@@ -71,6 +71,49 @@
     });
     update();
   }
+  // Review the exact CI artifact in memory. No upload or storage.
+  const designedConfirm=document.getElementById("designed-review-confirm"),designedFile=document.getElementById("designed-review-file"),designedClear=document.getElementById("designed-review-clear"),designedPlayer=document.getElementById("designed-review-player"),designedStatus=document.getElementById("designed-review-status");
+  if(designedConfirm&&designedFile&&designedClear&&designedPlayer&&designedStatus){
+    const expected="46505cfd59e6a9a8cc0f09388196bfcb91e6e7fb44240a20987cafd359d2a3a4",expectedSize=88810;
+    let url=null,epoch=0,loading=false;
+    function clearDesigned(){
+      epoch++;designedPlayer.pause();designedPlayer.removeAttribute("src");designedPlayer.load();designedPlayer.hidden=true;designedFile.value="";
+      if(url){URL.revokeObjectURL(url);url=null;}
+      designedStatus.textContent="Private preview cleared.";
+    }
+    const update=()=>{designedFile.disabled=loading||!designedConfirm.checked;};
+    designedConfirm.addEventListener("change",()=>{if(!designedConfirm.checked)clearDesigned();update();});
+    designedClear.addEventListener("click",()=>{clearDesigned();update();});
+    window.addEventListener("pagehide",clearDesigned);
+    designedPlayer.addEventListener("loadedmetadata",()=>{
+      if(url&&designedPlayer.currentSrc===url){
+        if(designedPlayer.videoWidth!==1920||designedPlayer.videoHeight!==1080||Math.abs(designedPlayer.duration-8)>0.1){clearDesigned();designedStatus.textContent="Unexpected video metadata.";return;}
+        designedStatus.textContent="Exact enhanced video verified. 1920 × 1080, 8 seconds. Human review pending. HELD / NOT_SENT.";
+      }
+    });
+    designedPlayer.addEventListener("error",()=>{if(url){clearDesigned();designedStatus.textContent="Browser playback failed."; }});
+    designedFile.addEventListener("change",async()=>{
+      if(loading||!designedConfirm.checked)return;
+      const file=designedFile.files?.[0];clearDesigned();if(!file)return;
+      const current=epoch;loading=true;update();
+      const active=()=>epoch===current&&designedConfirm.checked;
+      designedStatus.textContent="Checking operator access and exact file fingerprint…";
+      try{
+        await session();if(!active())return;
+        const response=await fetch("/api/creators/operator-review/designed-preview-review",{credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)});
+        if(!response.ok)throw Error("Operator review unavailable.");
+        const packet=await response.json();
+        if(packet.previewSha256!==expected||packet.bytes!==expectedSize||packet.fictionalOnly!==true||packet.delivery!=="NOT_SENT"||packet.visualReview!=="PENDING"||file.size!==expectedSize||!active())throw Error("Exact review file required.");
+        const bytes=await file.arrayBuffer();
+        if(!privateMp4Header(bytes))throw Error("Invalid MP4.");
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");
+        if(hash!==expected||!active())throw Error("Fingerprint mismatch.");
+        url=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));designedPlayer.src=url;designedPlayer.hidden=false;designedPlayer.load();
+      }catch{if(active()){clearDesigned();designedStatus.textContent="Review refused: sign in as an authorized operator and select the exact verified demonstration MP4.";}}
+      finally{loading=false;update();}
+    });
+    update();
+  }
   let busy = false;
   async function session() {
     const r = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
