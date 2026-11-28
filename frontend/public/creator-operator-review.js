@@ -766,27 +766,30 @@
                 const notes=node("textarea","");notes.maxLength=2000;notes.rows=3;notes.placeholder="Private visual review observations; do not include personal data";notes.setAttribute("aria-label","Private visual review observations");
                 const exportReview=node("button","Prepare and download review evidence");exportReview.type="button";
                 const status=node("p","");status.setAttribute("role","status");
-                let prepared=null;
-                const invalidate=()=>{if(prepared){prepared=null;hash.value="";status.textContent="Review observations changed. Prepare fresh evidence before recording."; }};
+                let prepared=null,reviewEpoch=0;
+                const invalidate=()=>{reviewEpoch++;if(prepared){prepared=null;hash.value="";status.textContent="Review observations changed. Prepare fresh evidence before recording."; }};
                 for(const check of checks)check.addEventListener("change",invalidate);
                 notes.addEventListener("input",invalidate);
-                hash.addEventListener("input",()=>{prepared=null;});
+                hash.addEventListener("input",()=>{reviewEpoch++;prepared=null;});
                 exportReview.addEventListener("click",async()=>{
                   if(busy||!item.isConnected||!card.isConnected||fulfillHandoff.value.trim().toLowerCase()!==handoffId||fulfillIllustration.value.trim().toLowerCase()!==illustrationId)return;
                   if(!checks[0].checked||!checks[4].checked||!notes.value.trim()){status.textContent="Review the exact private video, confirm it remains held, and enter your observations.";return;}
+                  const epoch=++reviewEpoch,observations=notes.value.trim(),confirmed=checks.map(x=>x.checked);
+                  const stillCurrent=()=>epoch===reviewEpoch&&item.isConnected&&current()&&notes.value.trim()===observations&&checks.every((x,i)=>x.checked===confirmed[i]);
                   busy=true;exportReview.disabled=true;prepared=null;hash.value="";
                   try{
                     await session();
+                    if(!stillCurrent())throw Error("Review changed");
                     const evidence={schema:"alpha.bliss.private-visual-review-evidence.v1",handoffId,placementId:m.placementId,manifestSha256:packet.manifestSha256,
-                      specSha256:row.specSha256,previewSha256:row.previewSha256,observations:notes.value.trim(),
-                      exactPreviewReviewed:checks[0].checked,brandReadabilityReviewed:checks[1].checked,creatorSafeAreaReviewed:checks[2].checked,audioTimingReviewed:checks[3].checked,
-                      confirmHeld:checks[4].checked,release:"HELD",delivery:"NOT_SENT",dispatchAuthorized:false,paymentAuthorized:false};
+                      specSha256:row.specSha256,previewSha256:row.previewSha256,observations,
+                      exactPreviewReviewed:confirmed[0],brandReadabilityReviewed:confirmed[1],creatorSafeAreaReviewed:confirmed[2],audioTimingReviewed:confirmed[3],
+                      confirmHeld:confirmed[4],release:"HELD",delivery:"NOT_SENT",dispatchAuthorized:false,paymentAuthorized:false};
                     const bytes=new TextEncoder().encode(JSON.stringify(evidence,null,2)+"\n");
                     const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
-                    if(!item.isConnected||notes.value.trim()!==evidence.observations||checks.some((v,i)=>v.checked!==[evidence.exactPreviewReviewed,evidence.brandReadabilityReviewed,evidence.creatorSafeAreaReviewed,evidence.audioTimingReviewed,evidence.confirmHeld][i]))throw Error("Review changed");
+                    if(!stillCurrent())throw Error("Review changed");
                     const url=URL.createObjectURL(new Blob([bytes],{type:"application/json"}));
                     const link=document.createElement("a");link.href=url;link.download="alpha-visual-review-"+row.specSha256.slice(0,16)+".json";link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-                    prepared={digest};hash.value=digest;status.textContent="Private review document download requested. Its exact SHA-256 is ready to record; no release authorized.";
+                    prepared={digest,epoch};hash.value=digest;status.textContent="Private review document download requested. Its exact SHA-256 is ready to record; no release authorized.";
                   }catch{status.textContent="Review evidence preparation failed. Refresh and retry."; }
                   finally{busy=false;exportReview.disabled=false;}
                 });
@@ -798,8 +801,9 @@
                     if(busy||!item.isConnected||!card.isConnected||fulfillHandoff.value.trim().toLowerCase()!==handoffId||fulfillIllustration.value.trim().toLowerCase()!==illustrationId)return;
                     const reviewDocumentSha256=hash.value.trim();
                     const confirmedChecks=checks.map(x=>x.checked);
-                    const reviewStillCurrent=()=>item.isConnected&&current()&&hash.value.trim()===reviewDocumentSha256&&checks.every((x,i)=>x.checked===confirmedChecks[i]);
-                    if(prepared&&prepared.digest!==reviewDocumentSha256){status.textContent="Review evidence changed. Prepare a fresh document.";return;}
+                    const submittedEpoch=reviewEpoch;
+                    const reviewStillCurrent=()=>submittedEpoch===reviewEpoch&&item.isConnected&&current()&&hash.value.trim()===reviewDocumentSha256&&checks.every((x,i)=>x.checked===confirmedChecks[i]);
+                    if(prepared&&(prepared.digest!==reviewDocumentSha256||prepared.epoch!==reviewEpoch)){status.textContent="Review evidence changed. Prepare a fresh document.";return;}
                     if(!/^[a-f0-9]{64}$/.test(reviewDocumentSha256)||!checks[0].checked||!checks[4].checked||(decision==="VISUAL_ACCEPTED"&&!checks.slice(1,4).every(x=>x.checked))){status.textContent="Complete the required review evidence and confirmations.";return;}
                     if(!window.confirm("Record this immutable review for the exact preview? No campaign release, delivery or payment is authorized."))return;
                     busy=true;b.disabled=true;
