@@ -43,6 +43,14 @@
     const update=()=>{fictionalLoad.disabled=loading||!fictionalConfirm.checked;};
     fictionalConfirm.addEventListener("change",()=>{if(!fictionalConfirm.checked)clear();update();});
     fictionalClear.addEventListener("click",()=>{clear();update();});
+    fictionalPlayer.addEventListener("loadedmetadata",()=>{
+      if(url&&fictionalPlayer.currentSrc===url)fictionalStatus.textContent="Exact video verified and playable. Human visual review pending. HELD / NOT_SENT.";
+    });
+    fictionalPlayer.addEventListener("error",()=>{
+      if(url&&fictionalPlayer.currentSrc===url){
+        clear();fictionalStatus.textContent="Video verified, but the browser could not decode or play it. No delivery authorized.";
+      }
+    });
     window.addEventListener("pagehide",clear);
     fictionalLoad.addEventListener("click",async()=>{
       if(loading||!fictionalConfirm.checked)return;
@@ -57,7 +65,7 @@
         const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");
         if(hash!==expected||!active())throw Error("Preview mismatch");
         url=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));fictionalPlayer.src=url;fictionalPlayer.hidden=false;
-        fictionalStatus.textContent="Exact video verified. Human visual review pending. HELD / NOT_SENT.";
+        fictionalStatus.textContent="Exact video verified; loading playback metadata. HELD / NOT_SENT.";fictionalPlayer.load();
       }catch{if(active()){clear();fictionalStatus.textContent="Preview unavailable or verification failed. No delivery authorized.";}}
       finally{loading=false;update();}
     });
