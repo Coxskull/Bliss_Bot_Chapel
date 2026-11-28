@@ -500,6 +500,8 @@ app.Use(async (context, next) =>
                 ? "img-src 'self' data: blob:; connect-src 'self' "
                 : "img-src 'self' data:; connect-src 'self' ")
             + (authentication.SupabaseEnabled ? new Uri(authentication.Authority).GetLeftPart(UriPartial.Authority) : "")
+            + (context.Request.Path.Equals(new PathString("/creator-operator-review.html"), StringComparison.OrdinalIgnoreCase)
+                ? "; media-src 'self' blob:" : "")
             + "; frame-ancestors 'none'; "
             + "base-uri 'self'; form-action 'self'";
         return Task.CompletedTask;

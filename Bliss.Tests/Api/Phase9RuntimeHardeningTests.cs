@@ -43,6 +43,17 @@ public sealed class Phase9RuntimeHardeningTests : IClassFixture<RuntimeHardening
     }
 
     [Fact]
+    public async Task Private_operator_video_blob_policy_is_scoped_to_operator_page()
+    {
+        var client = _factory.CreateClient();
+        var page = await client.GetAsync("/creator-operator-review.html");
+        var home = await client.GetAsync("/");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("media-src 'self' blob:", page.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.DoesNotContain("media-src", home.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    [Fact]
     public async Task Controlled_writes_are_rate_limited_per_runtime_policy()
     {
         var client = _factory.CreateClient();
