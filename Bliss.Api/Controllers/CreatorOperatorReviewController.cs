@@ -632,6 +632,23 @@ public sealed class CreatorOperatorReviewController(
         return File(bytes,"image/png","alpha-private-"+candidateId.ToString("N")+".png");
     }
 
+    // Fixed fictional preview only. No caller-supplied manifest, customer data,
+    // commercial review state, approval or delivery write.
+    [HttpPost("fictional-preview")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(128)]
+    public async Task<IActionResult> FictionalPreview([FromBody] bool confirmPrivateReview,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!CreatorFactoryVideoTransfer.FictionalPlaybackEnabled || !TryOperator(out _))return StatusCode(403);
+        if(!confirmPrivateReview)return BadRequest();
+        var bytes=await CreatorFactoryVideoTransfer.ReadFictional(ct);
+        if(bytes is null)return StatusCode(503,new {error="Private fictional preview unavailable."});
+        Response.Headers["X-Content-Type-Options"]="nosniff";
+        Response.Headers["X-Alpha-Preview-Sha256"]=CreatorFactoryVideoTransfer.FictionalPreviewSha256;
+        return File(bytes,"video/mp4","alpha-fictional-preview.mp4");
+    }
+
     [HttpPost("factory-private-video")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(2048)]
