@@ -4,6 +4,7 @@ on:
     paths:
       - 'scripts/task20-collect-openai-cost-evidence.mjs'
       - 'scripts/task20-reconcile-reviewed-cost*'
+      - 'scripts/task20-rollover-reviewed-month*'
       - '.github/workflows/task20-cost-evidence-ci.yml'
       - 'docs/task20-finance-evidence-operation.md'
 permissions:
@@ -42,3 +43,25 @@ jobs:
           persist-credentials: false
       - name: Run guarded reconciliation against disposable PostgreSQL
         run: bash scripts/task20-reconcile-reviewed-cost-fixture.sh
+
+  isolated-month-rollover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run reviewed month rollover against disposable PostgreSQL
+        run: bash scripts/task20-rollover-reviewed-month-fixture.sh
