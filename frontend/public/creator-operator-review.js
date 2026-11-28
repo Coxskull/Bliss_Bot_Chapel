@@ -784,15 +784,18 @@
         const watch=node("button","Synchronize scheduled render status");watch.type="button";
         const stopWatch=node("button","Stop synchronization");stopWatch.type="button";stopWatch.disabled=true;
         const syncStatus=node("p","");syncStatus.setAttribute("role","status");
-        let remaining=0,timer=null,watching=false;
+        const autoLabel=node("label",""),autoRetrieve=document.createElement("input");autoRetrieve.type="checkbox";
+        autoLabel.append(autoRetrieve,document.createTextNode(" Automatically retrieve one exact newly ready single-placement video during this synchronization (private operator review only)."));
+        autoLabel.hidden=packet.factoryPrivateVideoEnabled!==true||packet.factoryVisualReviewEnabled!==true;
+        let remaining=0,timer=null,watching=false,autoAttempted=false,syncEpoch=0,autoAbort=null;
         const current=()=>card.isConnected&&fulfillHandoff.value.trim().toLowerCase()===handoffId&&fulfillIllustration.value.trim().toLowerCase()===illustrationId;
-        const stop=message=>{watching=false;remaining=0;if(timer!==null)clearTimeout(timer);timer=null;watch.disabled=false;stopWatch.disabled=true;if(message)syncStatus.textContent=message;};
+        const stop=message=>{watching=false;remaining=0;syncEpoch++;if(autoAbort){autoAbort.abort();autoAbort=null;}if(timer!==null)clearTimeout(timer);timer=null;watch.disabled=false;stopWatch.disabled=true;autoRetrieve.disabled=false;if(message)syncStatus.textContent=message;};
         stopFulfillmentSync=()=>stop("");
         stopWatch.addEventListener("click",()=>stop("Synchronization stopped."));
         const readStatus=async()=>{
           if(busy||!card.isConnected||fulfillHandoff.value.trim().toLowerCase()!==handoffId||fulfillIllustration.value.trim().toLowerCase()!==illustrationId)return;
           busy=true;refresh.disabled=true;watch.disabled=true;clearPrivateVideos();results.replaceChildren();
-          let pending=false;
+          let pending=false,automaticTask=null;const readEpoch=syncEpoch;
           try{
             const s=await session();
             const response=await fetch("/api/creators/operator-review/factory-render-status",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",
@@ -853,24 +856,36 @@
                 item.append(videoLabel,videoStatus,video);
                 if(packet.factoryPrivateVideoEnabled===true&&row.status==="PRIVATE_PREVIEW_READY"){
                   const hosted=node("button","Retrieve verified private video from Factory");hosted.type="button";
-                  hosted.addEventListener("click",async()=>{
-                    if(busy||!item.isConnected||!current())return;
-                    if(!window.confirm("Retrieve this exact single-placement preview for private operator review only? No customer delivery is authorized."))return;
-                    busy=true;hosted.disabled=true;clearVideo();videoStatus.textContent="Retrieving exact private Factory video…";
+                  const retrieveHosted=async(automatic=false)=>{
+                    if(!item.isConnected||!current()||(!automatic&&busy))return;
+                    if(!automatic&&!window.confirm("Retrieve this exact single-placement preview for private operator review only? No customer delivery is authorized."))return;
+                    const controller=new AbortController();
+                    if(automatic)autoAbort=controller;else busy=true;
+                    const active=()=>item.isConnected&&current()&&!controller.signal.aborted&&(!automatic||(watching&&syncEpoch===readEpoch));
+                    hosted.disabled=true;clearVideo();videoStatus.textContent="Retrieving exact private Factory video…";
                     try{
-                      const s=await session();
+                      const s=await session();if(!active())throw Error("Selection changed");
                       const response=await fetch("/api/creators/operator-review/factory-private-video",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",
-                        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":s.csrfToken},signal:AbortSignal.timeout(60000),body:JSON.stringify({handoffId,illustrationId,manifestSha256:packet.manifestSha256,specSha256:row.specSha256,previewSha256:row.previewSha256,confirmPrivateHandling:true})});
-                      const bytes=await readPrivateHostedVideo(response,()=>item.isConnected&&current());
+                        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":s.csrfToken},signal:AbortSignal.any([controller.signal,AbortSignal.timeout(60000)]),body:JSON.stringify({handoffId,illustrationId,manifestSha256:packet.manifestSha256,specSha256:row.specSha256,previewSha256:row.previewSha256,confirmPrivateHandling:true})});
+                      const bytes=await readPrivateHostedVideo(response,active);
                       const blob=new Blob([bytes],{type:"video/mp4"});
                       const actual=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
-                      if(actual!==row.previewSha256||!item.isConnected||!current())throw Error("Mismatch");
+                      if(actual!==row.previewSha256||!active())throw Error("Mismatch");
                       videoUrl=URL.createObjectURL(blob);privateVideoUrls.add(videoUrl);video.src=videoUrl;video.hidden=false;
                       videoStatus.textContent="Exact hosted private video verified. Review locally; no delivery authorized.";
-                    }catch{clearVideo();videoStatus.textContent="Hosted preview unavailable or verification failed. Use the authorized local export for composites or larger files.";}
-                    finally{busy=false;hosted.disabled=false;}
-                  });
+                      video.load();
+                    }catch{clearVideo();videoStatus.textContent="Hosted preview unavailable, cancelled or verification failed. Use the authorized local export for composites or larger files.";}
+                    finally{if(automatic){if(autoAbort===controller)autoAbort=null;}else busy=false;hosted.disabled=false;}
+                  };
+                  hosted.addEventListener("click",()=>void retrieveHosted());
+                  video.addEventListener("error",()=>{if(videoUrl){clearVideo();videoStatus.textContent="Verified video could not be decoded by this browser."; }});
                   item.append(hosted);
+                  // Only one unambiguous current result, once per explicit opt-in.
+                  // Existing server still denies composites and revalidates authorization.
+                  if(watching&&syncEpoch===readEpoch&&autoRetrieve.checked&&!autoLabel.hidden&&!autoAttempted
+                     &&r.results.length===1&&/^[a-f0-9]{64}$/.test(row.previewSha256)&&/^[a-f0-9]{64}$/.test(row.specSha256)){
+                    automaticTask=()=>retrieveHosted(true);
+                  }
                 }
                 const hash=node("input","");hash.type="text";hash.maxLength=64;hash.placeholder="Review document SHA-256";hash.setAttribute("aria-label","Review document SHA-256");
                 const labels=["I reviewed the exact private video","Brand readability checked","Creator safe area checked","Audio and timing checked","Keep this output held"];
@@ -940,6 +955,7 @@
               }
               results.append(item);
             }
+            if(automaticTask&&watching&&syncEpoch===readEpoch&&current()&&!autoAttempted){autoAttempted=true;syncStatus.textContent="Retrieving the exact held video once…";await automaticTask();}
           }catch{if(card.isConnected){results.replaceChildren(node("p","Private render status unavailable."));}pending=false;}
           finally{
             busy=false;refresh.disabled=false;
@@ -953,10 +969,10 @@
         refresh.addEventListener("click",()=>{stop("");void readStatus();});
         watch.addEventListener("click",()=>{
           if(busy||!current()||watching)return;
-          if(!window.confirm("Read the existing held render status now and up to four more times at 30-second intervals? No execution or delivery is authorized."))return;
-          watching=true;remaining=4;watch.disabled=true;stopWatch.disabled=false;syncStatus.textContent="Synchronizing recorded held render status…";void readStatus();
+          if(!window.confirm("Read existing held render status now and up to four more times at 30-second intervals?"+(autoRetrieve.checked&&!autoLabel.hidden?" If exactly one ready result exists, retrieve its verified private video once.":"")+" No execution or delivery is authorized."))return;
+          watching=true;autoAttempted=false;syncEpoch++;autoRetrieve.disabled=true;remaining=4;watch.disabled=true;stopWatch.disabled=false;syncStatus.textContent="Synchronizing recorded held render status…";void readStatus();
         });
-        card.append(refresh,watch,stopWatch,syncStatus,results);
+        card.append(refresh,autoLabel,watch,stopWatch,syncStatus,results);
       }
       fulfillReview.append(card);fulfillStatus.textContent="Current preparation manifest generated.";
     }catch(e){clearFulfill();fulfillStatus.textContent=e.message;}
