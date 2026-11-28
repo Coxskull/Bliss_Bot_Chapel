@@ -247,20 +247,37 @@
             ack.hidden=result.receiptAcknowledged===true;ack.disabled=!result.downloadRequestRecorded;
             ack.addEventListener("click",()=>{if(!ack.disabled&&window.confirm("Confirm that you received this exact final artwork? This records your acknowledgment only; it does not waive support or refund rights."))artwork("ACKNOWLEDGE",result);});
             artPanel.appendChild(ack);
+            let finalSaveLink=null,finalSaveUrl=null;
             download.addEventListener("click",async()=>{
-              if(download.disabled || !csrf)return;download.disabled=true;
+              if(download.disabled || artButton.disabled || !csrf || panel.hidden || current!==generation || !download.isConnected)return;
+              const isCurrent=()=>current===generation && card.isConnected && download.isConnected && !panel.hidden;
+              const controls=[artButton,checkAsset,...artPanel.querySelectorAll("button")].map(button=>({button,disabled:button.disabled}));
+              for(const item of controls)item.button.disabled=true;
+              let verified=false;
               try{
                 const response=await send({campaignId:row.campaignId,action:"DOWNLOAD",candidateId:result.candidateId,reviewId:result.reviewId,imageSha256:result.imageSha256});
+                if(!isCurrent())return;
                 if(!response.ok || !response.headers.get("content-type")?.startsWith("image/png"))throw Error("Final download not available.");
                 const blob=await response.blob();
+                if(!isCurrent())return;
                 if(blob.size===0 || blob.size>16*1024*1024)throw Error("Unexpected final artwork size.");
                 const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),x=>x.toString(16).padStart(2,"0")).join("");
-                if(digest!==result.imageSha256 || current!==generation || !card.isConnected)throw Error("Final artwork verification failed.");
+                if(!isCurrent())return;
+                if(digest!==result.imageSha256)throw Error("Final artwork verification failed.");
                 const url=URL.createObjectURL(blob);previewUrls.push(url);
-                const link=document.createElement("a");link.href=url;link.download="alpha-artwork-"+row.campaignId+".png";link.textContent="Save verified final PNG";artPanel.appendChild(link);
-                if(!result.receiptAcknowledged){ack.disabled=false;delivery.textContent="Download request recorded; verified PNG received by this browser. Saving the file is not confirmed.";}
+                if(finalSaveUrl)URL.revokeObjectURL(finalSaveUrl);
+                finalSaveUrl=url;
+                if(!finalSaveLink){finalSaveLink=document.createElement("a");finalSaveLink.download="alpha-artwork-"+row.campaignId+".png";finalSaveLink.textContent="Save verified final PNG";artPanel.appendChild(finalSaveLink);}
+                finalSaveLink.href=url;verified=true;
+                if(!result.receiptAcknowledged)delivery.textContent="Download request recorded; verified PNG received by this browser. Saving the file is not confirmed.";
                 status.textContent="Final artwork received by browser. Save the verified PNG.";
-              }catch(e){status.textContent=e.message;}finally{download.disabled=false;}
+              }catch(e){if(isCurrent())status.textContent=e.message;}
+              finally{
+                if(isCurrent()){
+                  for(const item of controls)if(item.button.isConnected)item.button.disabled=item.disabled;
+                  if(verified&&!result.receiptAcknowledged)ack.disabled=false;
+                }
+              }
             });
           }
           status.textContent="Artwork decision: "+result.approval+". Campaign remains held.";
