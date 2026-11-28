@@ -1,0 +1,22 @@
+name: Task20 offline OpenAI cost evidence acceptance
+on:
+  pull_request:
+    paths:
+      - 'scripts/task20-collect-openai-cost-evidence.mjs'
+      - '.github/workflows/task20-cost-evidence-ci.yml'
+      - 'docs/task20-finance-evidence-operation.md'
+permissions:
+  contents: read
+jobs:
+  offline-cost-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate cost collector without credentials or provider calls
+        run: node scripts/task20-collect-openai-cost-evidence.mjs --self-test
