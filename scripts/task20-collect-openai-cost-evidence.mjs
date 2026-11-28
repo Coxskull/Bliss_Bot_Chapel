@@ -5,11 +5,13 @@ import assert from "node:assert/strict";
 
 const base="https://api.openai.com/v1/organization/";
 const DAY=86400;
-export async function collectCosts({key,projectId,now=new Date(),fetchImpl=globalThis.fetch}){
+export async function collectCosts({key,projectId,now=new Date(),period="current",fetchImpl=globalThis.fetch}){
  if(typeof key!=="string"||!key.trim()||!/^proj_[A-Za-z0-9_-]+$/.test(projectId??""))throw Error("FINANCE_CONFIGURATION_REQUIRED");
- const end=Math.floor(now.getTime()/1000);
- if(!Number.isSafeInteger(end)||end<=0)throw Error("INVALID_TIME");
- const start=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)/1000;
+ const observed=Math.floor(now.getTime()/1000);
+ if(!Number.isSafeInteger(observed)||observed<=0||!["current","previous"].includes(period))throw Error("INVALID_TIME_OR_PERIOD");
+ const boundary=Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)/1000;
+ const start=period==="previous"?Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-1,1)/1000:boundary;
+ const end=period==="previous"?boundary:observed;
  if(end<=start)throw Error("NEW_MONTH_DATA_NOT_READY");
  const get=async(path)=>{
   const response=await fetchImpl(new URL(path,base),{method:"GET",headers:{Authorization:"Bearer "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(15000)});
@@ -43,7 +45,7 @@ export async function collectCosts({key,projectId,now=new Date(),fetchImpl=globa
   }
  }
  if(hasMore||expected!==end||count===0)throw Error("INCOMPLETE_COST_EVIDENCE");
- return {status:"BILLING_EVIDENCE_ONLY",projectId,month:now.toISOString().slice(0,7)+"-01",queriedThroughUtc:new Date(end*1000).toISOString(),providerReportedUsd:micros/1000000,conservativeLedgerInputUsd:(micros+10000)/1000000,automaticMeterWrite:false,note:"Provider reporting may lag. Confirm project identity, complete cost evidence and unresolved reservations before any separate meter update. Do not reduce existing financial controls."};
+ return {status:"BILLING_EVIDENCE_ONLY",projectId,month:new Date(start*1000).toISOString().slice(0,7)+"-01",period,requestedAtUtc:new Date(observed*1000).toISOString(),queriedThroughUtc:new Date(end*1000).toISOString(),providerReportedUsd:micros/1000000,conservativeLedgerInputUsd:(micros+10000)/1000000,automaticMeterWrite:false,note:"Provider reporting may lag. Confirm project identity, complete cost evidence and unresolved reservations before any separate meter update. Do not reduce existing financial controls."};
 }
 async function selfTest(){
  const projectId="proj_fixture",now=new Date("2026-11-01T01:00:00Z"),start=Date.UTC(2026,10,1)/1000,end=now.getTime()/1000;
@@ -58,12 +60,19 @@ async function selfTest(){
  await assert.rejects(run(fixture,{id:projectId,name:"Wrong",status:"active"}),/IDENTITY/);
  await assert.rejects(run({...fixture,data:[{...fixture.data[0],results:[{...row,project_id:"proj_wrong"}]}]}),/UNVERIFIED/);
  await assert.rejects(run({...fixture,has_more:true,next_page:null}),/CURSOR/);
+ const prevStart=Date.UTC(2026,9,1)/1000,prevEnd=start;
+ const prior=await collectCosts({key:"fixture",projectId,now,period:"previous",fetchImpl:async(url)=>{
+  if(url.pathname.includes("/projects/"))return {ok:true,json:async()=>({id:projectId,name:"Ask Alpha Production",status:"active"})};
+  assert.equal(url.searchParams.get("start_time"),String(prevStart));assert.equal(url.searchParams.get("end_time"),String(prevEnd));
+  return {ok:true,json:async()=>({object:"page",has_more:false,data:Array.from({length:31},(_,i)=>({object:"bucket",start_time:prevStart+i*DAY,end_time:prevStart+(i+1)*DAY,results:i===0?[row]:[]}))})};
+ }});
+ assert.equal(prior.month,"2026-10-01");assert.equal(prior.period,"previous");assert.equal(prior.queriedThroughUtc,"2026-11-01T00:00:00.000Z");assert.equal(prior.providerReportedUsd,0.02);assert.equal(prior.automaticMeterWrite,false);
  console.log("TASK20_COST_EVIDENCE_SELF_TEST_PASS");
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  (async()=>{if(process.argv[2]==="--self-test")return selfTest();
- if(process.argv.length!==2)throw Error("UNSUPPORTED_ARGUMENTS");
- const evidence=await collectCosts({key:process.env.ALPHA_OPENAI_FINANCE_ADMIN_KEY,projectId:process.env.ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID});
+ if(process.argv.length>3||(process.argv.length===3&&process.argv[2]!=="--previous-month"))throw Error("UNSUPPORTED_ARGUMENTS");
+ const evidence=await collectCosts({key:process.env.ALPHA_OPENAI_FINANCE_ADMIN_KEY,projectId:process.env.ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID,period:process.argv[2]==="--previous-month"?"previous":"current"});
  console.log(JSON.stringify(evidence));
  })().catch(()=>{console.error("TASK20_COST_EVIDENCE_FAILED_CLOSED");process.exitCode=1;});
 }
