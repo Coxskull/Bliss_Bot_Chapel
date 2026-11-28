@@ -30,6 +30,39 @@
     }catch(e){await reader.cancel().catch(()=>{});throw e;}
     finally{reader.releaseLock();}
   }
+  // Fixed fixture playback: only authenticated explicit operator action.
+  const fictionalConfirm=document.getElementById("fictional-review-confirm"),fictionalLoad=document.getElementById("fictional-preview-load"),fictionalClear=document.getElementById("fictional-preview-clear"),fictionalPlayer=document.getElementById("fictional-preview-player"),fictionalStatus=document.getElementById("fictional-preview-status");
+  if(fictionalConfirm&&fictionalLoad&&fictionalClear&&fictionalPlayer&&fictionalStatus){
+    let url=null,epoch=0,loading=false;
+    const expected="cac4bba8da33e7dba83538de5334fadecea568e46adb7562483d0a2ff832997a";
+    function clear(){
+      epoch++;fictionalPlayer.pause();fictionalPlayer.removeAttribute("src");fictionalPlayer.load();fictionalPlayer.hidden=true;
+      if(url){URL.revokeObjectURL(url);url=null;}
+      fictionalStatus.textContent="Private video cleared.";
+    }
+    const update=()=>{fictionalLoad.disabled=loading||!fictionalConfirm.checked;};
+    fictionalConfirm.addEventListener("change",()=>{if(!fictionalConfirm.checked)clear();update();});
+    fictionalClear.addEventListener("click",()=>{clear();update();});
+    window.addEventListener("pagehide",clear);
+    fictionalLoad.addEventListener("click",async()=>{
+      if(loading||!fictionalConfirm.checked)return;
+      clear();const current=epoch;loading=true;update();
+      const active=()=>epoch===current&&fictionalConfirm.checked;
+      fictionalStatus.textContent="Retrieving and verifying the private hosted preview…";
+      try{
+        const s=await session();if(!active())return;
+        const r=await fetch("/api/creators/operator-review/fictional-preview",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(60000),headers:{"Content-Type":"application/json","X-CSRF-TOKEN":s.csrfToken},body:"true"});
+        if(r.headers.get("x-alpha-preview-sha256")!==expected){await r.body?.cancel();throw Error("Preview unavailable");}
+        const bytes=await readPrivateHostedVideo(r,active);
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");
+        if(hash!==expected||!active())throw Error("Preview mismatch");
+        url=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));fictionalPlayer.src=url;fictionalPlayer.hidden=false;
+        fictionalStatus.textContent="Exact video verified. Human visual review pending. HELD / NOT_SENT.";
+      }catch{if(active()){clear();fictionalStatus.textContent="Preview unavailable or verification failed. No delivery authorized.";}}
+      finally{loading=false;update();}
+    });
+    update();
+  }
   let busy = false;
   async function session() {
     const r = await fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" });
