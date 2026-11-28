@@ -60,7 +60,8 @@ def main():
                    '--cap-add', 'SETUID', '--cap-add', 'SETGID', '--security-opt', 'no-new-privileges',
                    '--pids-limit', '128', '--memory', '512m',
                    '--tmpfs', '/data:rw,nosuid,nodev,size=16m', '--tmpfs', '/tmp:rw,nosuid,nodev,size=16m',
-                   '-e', 'BLISS_DP_CERTIFICATE_BASE64', '-e', 'Runtime__DataProtectionCertificatePassword', image]
+                   '-e', 'BLISS_DP_CERTIFICATE_BASE64', '-e', 'Runtime__DataProtectionCertificatePassword',
+                   '-e', 'BLISS_DESIGNED_PREVIEW_CUSTODY=YES', image]
         container = run(command, env=env)
         try:
             run(['docker', 'start', container])
@@ -69,6 +70,8 @@ def main():
             captured = subprocess.run(['docker', 'logs', container], capture_output=True, text=True, env=clean_env, timeout=15)
             logs = captured.stdout + captured.stderr
             verify_refusal(uid, exit_code, logs)
+            if "BLISS_DESIGNED_PREVIEW_CUSTODY_DIRECTORY_READY" not in logs:
+                raise ValueError("Non-root private media directory not ready")
             report = {'source_revision': args.revision, 'image_id': image,
                       'application_uid': uid, 'production_auth_refusal': True,
                       'entrypoint_exercised': True, 'network': 'none', 'readonly_root': True,
