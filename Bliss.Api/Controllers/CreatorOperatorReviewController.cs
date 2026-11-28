@@ -634,6 +634,15 @@ public sealed class CreatorOperatorReviewController(
 
     // Fixed fictional preview only. No caller-supplied manifest, customer data,
     // commercial review state, approval or delivery write.
+    // Authorize only the exact offline designed demonstration. No upload or customer data.
+    [HttpGet("designed-preview-review")]
+    public IActionResult DesignedPreviewReview()
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!CreatorFactoryVideoTransfer.FictionalPlaybackEnabled || !TryOperator(out _))return StatusCode(403);
+        return Ok(new {previewSha256="46505cfd59e6a9a8cc0f09388196bfcb91e6e7fb44240a20987cafd359d2a3a4", bytes=88810, fictionalOnly=true, delivery="NOT_SENT", visualReview="PENDING"});
+    }
+
     [HttpPost("fictional-preview")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(128)]
