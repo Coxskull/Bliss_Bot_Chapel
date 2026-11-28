@@ -24,7 +24,13 @@ export function replayOrder(quote, events, deliverables) {
     const ev=ref(e.evidenceRef,"private evidence reference");
     if(evidenceSeen.has(ev))throw Error("Duplicate evidence reference");evidenceSeen.add(ev);
     ref(e.operator,"operator ID");
+    // An exception is a private operator-reported hold, not a refund or cancellation decision.
+    if(state.status==="EXCEPTION_REVIEW_REQUIRED")throw Error("Order exception requires separate authorized resolution; no further fulfillment events permitted");
     switch(e.type){
+      case "EXCEPTION_RECORDED":
+        if(!["AWAITING_ACCEPTANCE","AWAITING_PAYMENT","PAID_REPORTED","IN_PRODUCTION","DELIVERED_REPORTED","CLOSED_REPORTED"].includes(state.status)||!["CANCELLATION_REQUEST","REFUND_REQUEST","PAYMENT_DISPUTE","DELIVERY_COMPLAINT"].includes(e.reason))throw Error("Invalid order exception");
+        state.exception={reason:e.reason,priorStatus:state.status,evidenceRef:ev,reportedAt:e.at,caseReference:ref(e.caseReference,"private support case reference"),resolution:"PENDING_AUTHORIZED_REVIEW",refundAuthorized:false,refundExecuted:false};
+        state.status="EXCEPTION_REVIEW_REQUIRED";state.revenueRecognized=false;state.contributionCents=null;break;
       case "ACCEPTANCE_RECORDED":
         if(state.status!=="AWAITING_ACCEPTANCE"||Object.values(quote.policies??{}).length!==4||Object.values(quote.policies).some(v=>!v||/^(pending|draft|unknown|tbd|unverified)/i.test(v))||e.acceptedTotalCents!==quote.total)throw Error("Accepted scope, policy and exact total required");
         state.status="AWAITING_PAYMENT";break;
@@ -64,7 +70,10 @@ function selfTest(){
  const starter={...quote,packageKind:"starter"};
  const receipt={...seq[1],paymentLinkId:"plink_1UfWXNH6XjUXn6bha65jeI1t",priceId:"price_1UfWONH6XjUXn6bhPYLJNax5",productId:"prod_VguCvW3SA1yQUM"};
  const creative=replayOrder(starter,[seq[0],receipt],deliverables);assert.equal(creative.status,"PAID_REPORTED");assert.equal(creative.paymentReceipt.productId,receipt.productId);assert.ok(Object.hasOwn(creative.assignments,"custom_advertising_artwork"));assert.ok(!Object.hasOwn(creative.assignments,"campaign_discovery_brief"));assert.throws(()=>replayOrder(starter,[seq[0],{...receipt,productId:"wrong"}],deliverables));assert.throws(()=>replayOrder(quote,[seq[0],receipt],deliverables));assert.throws(()=>replayOrder(starter,[seq[0],seq[1]],deliverables));
- console.log("PASS: fictional lifecycle, contribution, and rejection of invalid transitions");
+ const hold={...seq[2],id:"demo-hold",evidenceRef:"fictional-hold",type:"EXCEPTION_RECORDED",reason:"REFUND_REQUEST",caseReference:"fictional-case"};
+ const held=replayOrder(quote,[seq[0],seq[1],hold],deliverables);assert.equal(held.status,"EXCEPTION_REVIEW_REQUIRED");assert.equal(held.exception.priorStatus,"PAID_REPORTED");assert.equal(held.exception.refundAuthorized,false);assert.equal(held.exception.refundExecuted,false);assert.equal(held.contributionCents,null);assert.throws(()=>replayOrder(quote,[seq[0],seq[1],hold,seq[2]],deliverables));assert.throws(()=>replayOrder(quote,[seq[0],{...hold,caseReference:""}],deliverables));assert.throws(()=>replayOrder(quote,[seq[0],{...hold,reason:"REFUND_APPROVED"}],deliverables));
+ const closedHold=replayOrder(quote,[...seq,{...hold,reason:"PAYMENT_DISPUTE"}],deliverables);assert.equal(closedHold.exception.priorStatus,"CLOSED_REPORTED");assert.equal(closedHold.contributionCents,null);
+ console.log("PASS: fictional lifecycle, contribution, exception holds, and rejection of invalid transitions");
 }
 async function main(){
  const a=process.argv.slice(2);
