@@ -640,7 +640,39 @@ public sealed class CreatorOperatorReviewController(
     {
         Response.Headers.CacheControl="private, no-store";
         if(!CreatorFactoryVideoTransfer.FictionalPlaybackEnabled || !TryOperator(out _))return StatusCode(403);
-        return Ok(new {previewSha256="46505cfd59e6a9a8cc0f09388196bfcb91e6e7fb44240a20987cafd359d2a3a4", bytes=88810, fictionalOnly=true, delivery="NOT_SENT", visualReview="PENDING"});
+        return Ok(new {previewSha256=DesignedPreviewCustody.PreviewSha256, bytes=DesignedPreviewCustody.ByteCount, fictionalOnly=true, delivery="NOT_SENT", visualReview="PENDING", hostedCustodyEnabled=DesignedPreviewCustody.Enabled});
+    }
+
+    // Fixed, bounded synthetic file; operator-only, explicit CSRF-protected writes.
+    [HttpPost("designed-preview-custody")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(DesignedPreviewCustody.ByteCount)]
+    public async Task<IActionResult> StoreDesignedPreview(CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!CreatorFactoryVideoTransfer.FictionalPlaybackEnabled||!DesignedPreviewCustody.Enabled||!TryOperator(out _))return StatusCode(403);
+        if(Request.ContentType!="video/mp4"||Request.ContentLength!=DesignedPreviewCustody.ByteCount)return BadRequest();
+        var bytes=new byte[DesignedPreviewCustody.ByteCount];
+        try{await Request.Body.ReadExactlyAsync(bytes,ct);}
+        catch(EndOfStreamException){return BadRequest();}
+        if(await Request.Body.ReadAsync(new byte[1],ct)!=0||!DesignedPreviewCustody.Valid(bytes))return BadRequest();
+        if(!await DesignedPreviewCustody.Store(bytes,ct))return Conflict(new {error="Private custody unavailable or differs."});
+        return Ok(new {previewSha256=DesignedPreviewCustody.PreviewSha256,bytes=DesignedPreviewCustody.ByteCount,release="HELD",delivery="NOT_SENT"});
+    }
+
+    [HttpPost("designed-preview-hosted")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(128)]
+    public async Task<IActionResult> ReadDesignedPreview([FromBody] bool confirmPrivateReview,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!CreatorFactoryVideoTransfer.FictionalPlaybackEnabled||!DesignedPreviewCustody.Enabled||!TryOperator(out _))return StatusCode(403);
+        if(!confirmPrivateReview)return BadRequest();
+        var bytes=await DesignedPreviewCustody.Read(ct);
+        if(bytes is null)return StatusCode(503,new {error="Exact private custody unavailable."});
+        Response.Headers["X-Content-Type-Options"]="nosniff";
+        Response.Headers["X-Alpha-Preview-Sha256"]=DesignedPreviewCustody.PreviewSha256;
+        return File(bytes,"video/mp4","alpha-designed-fictional.mp4");
     }
 
     [HttpPost("fictional-preview")]
