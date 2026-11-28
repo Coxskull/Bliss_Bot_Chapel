@@ -3,6 +3,12 @@ set -eu
 umask 077
 if [ "$(id -u)" = 0 ]; then
     install -d -m 0700 -o app -g app /data/keys /data/secrets
+    # Dedicated media directory: never change ownership of the volume root,
+    # existing keys, or other application data recursively.
+    if [ "${BLISS_DESIGNED_PREVIEW_CUSTODY:-}" = "YES" ]; then
+        test ! -L /data/designed-previews
+        install -d -m 0700 -o app -g app /data/designed-previews
+    fi
     exec setpriv --reuid=app --regid=app --init-groups --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/local/bin/bliss-railway-entrypoint "$@"
 fi
 test "$(id -u)" -ne 0
@@ -40,6 +46,12 @@ if [ -n "${BLISS_DATABASE_CA_PEM:-}" ]; then
     chmod 0600 /data/secrets/database-ca.pem
 fi
 test -w /data/keys
+if [ "${BLISS_DESIGNED_PREVIEW_CUSTODY:-}" = "YES" ]; then
+    test -d /data/designed-previews
+    test ! -L /data/designed-previews
+    test -w /data/designed-previews
+    echo "BLISS_DESIGNED_PREVIEW_CUSTODY_DIRECTORY_READY"
+fi
 unset BLISS_DP_CERTIFICATE_BASE64
 echo "Bliss persistent session storage prepared; launching as UID $(id -u)."
 exec dotnet /app/Bliss.Api.dll "$@"
