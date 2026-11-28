@@ -63,3 +63,9 @@ for (const clause of [
   'The original request may have been processed; no automatic retry was made.'
 ]) assert.ok(script.includes(clause),"AI consent withdrawal contract missing: "+clause);
 assert.ok(script.indexOf('consentEpoch !== askAlphaConsentEpoch') < script.indexOf('appendAskAlphaMessage("ai",result.answer)'),"Late response must be checked before displaying AI output");
+
+// Guided mode must not claim live AI; order support outranks generic pricing.
+assert.ok(script.includes('live ? "Ask AI" : "Ask Alpha"'));
+assert.ok(script.includes('askAlphaAiConsent.addEventListener("change", syncAskAlphaMode)'));
+assert.ok(script.indexOf('if (has("refund", "dispute", "complaint"') < script.indexOf('if (has("price", "pricing"'));
+assert.ok(script.includes("Ask Alpha cannot approve refunds, cancel orders or create a support case."));
