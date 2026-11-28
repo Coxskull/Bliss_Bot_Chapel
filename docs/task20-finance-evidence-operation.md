@@ -25,6 +25,10 @@ Before any meter refresh, verify actual provider reporting freshness, project/or
 
 A separate reviewed implementation must bind fresh evidence to an atomic guarded database update, exact UTC month, correct project, no unresolved reservations and an independently approved freshness/lag policy. A later scheduler must not treat a successful HTTP call or a recent timestamp as verified billing. Until then, owner-supplied current billing evidence and an authorized manual reconciliation remain the operational path.
 
+## Reviewed month transition (not automatic)
+
+At the UTC month boundary the current gateway refuses a mismatched month. Never set a new month simply because the calendar changed. Before an operator uses `scripts/task20-rollover-reviewed-month.sql`, the finance owner must approve the month-close method and separately review the previous month's final cost evidence and current month's fresh evidence, including reporting lag and unresolved reservations. Retain both private evidence documents and their exact SHA-256 references, the previous meter snapshot, and the committed readback. Do not proceed with incomplete prior-month reporting. New-month input includes at least $0.01 conservative headroom, even if verified provider cost is zero. The script requires the exact adjacent UTC months, previous verified timestamp, distinct evidence hashes, nondecreasing prior final amount, new evidence within one hour, and zero UNKNOWN/RESERVED turns. It does not create or verify evidence, approve policy, schedule execution, or alter the gateway's daily/monthly limits. It does not change prior turn history. A missed month requires separately reviewed recovery, not a skipped-month reset.
+
 ## Acceptance
 
 - Dedicated offline CI self-test passes.
