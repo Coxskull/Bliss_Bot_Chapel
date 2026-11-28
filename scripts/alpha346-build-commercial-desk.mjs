@@ -7,15 +7,38 @@ import {deliverables} from "./alpha346-manual-proposal-gate.mjs";
 
 function desk(){
  const $=id=>document.getElementById(id);
- let quote=null,raw=null;
+ let quote=null,raw=null,editEpoch=0;
  let paymentDraft=null;
  function clearPaymentDraft(){paymentDraft=null;$("paymentDraft").textContent="";$("copyPaymentDraft").disabled=true;}
  function save(data,name,type="application/json"){
   const u=URL.createObjectURL(new Blob([data],{type})),a=document.createElement("a");
   a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),60000);
  }
- function invalidate(){quote=null;raw=null;clearPaymentDraft();for(const id of ["private","proposal","report"])$(id).disabled=true;$("summary").textContent="Calculate a new estimate."; $("orderStatus").textContent="No current order report.";}
+ function invalidate(){editEpoch++;quote=null;raw=null;clearPaymentDraft();for(const id of ["private","proposal","report"])$(id).disabled=true;$("summary").textContent="Calculate a new estimate."; $("orderStatus").textContent="No current order report.";}
  $("quote").addEventListener("input",invalidate);
+ $("resumeQuote").addEventListener("change",async()=>{
+  const input=$("resumeQuote"),file=input.files[0];
+  if(!file)return;
+  invalidate();const epoch=editEpoch;
+  $("events").value="";
+  try{
+   if(file.size>100000)throw Error("Select a private estimate JSON under 100 KB.");
+   const envelope=JSON.parse(await file.text());
+   if(epoch!==editEpoch||input.files[0]!==file)return;
+   if(!envelope||typeof envelope!=="object"||Array.isArray(envelope)||!Object.hasOwn(envelope,"input"))throw Error("Select a private estimate exported by this desk.");
+   // Recalculate from inputs; never trust the imported estimate or order/payment state.
+   const restored=estimateQuote(envelope.input),fields=$("quote").elements;
+   const usd=c=>(c/100).toFixed(2);
+   const values={quoteId:restored.quoteId,customer:restored.customer,market:restored.market,scope:restored.scope,schedule:restored.schedule,revisions:String(restored.revisions),packageKind:restored.packageKind,service:usd(restored.subtotal),tax:usd(restored.tax),...restored.policies};
+   for(const category of ["labor","creative","thirdParty","processor","other"])values[category]=usd(restored.costs[category+"Cents"]);
+   for(const [key,value] of Object.entries(values))fields.namedItem(key).value=value;
+   // Imported tax/policy data can be stale. Require fresh tax entry and explicit recalculation.
+   fields.namedItem("tax").value="";
+   $("summary").textContent="Private quote inputs restored. Reverify tax and policy versions, then calculate a new draft. No acceptance, payment or delivery evidence restored.";
+   fields.namedItem("tax").focus();
+  }catch{if(epoch===editEpoch&&input.files[0]===file)$("summary").textContent="Private estimate could not be restored. Re-enter verified quote inputs.";}
+  finally{if(input.files[0]===file)input.value="";}
+ });
  $("planningPreset").addEventListener("click",()=>{
   const form=$("quote"),fields=form.elements;
   // Fill proposed commercial inputs only. Do not invent a customer, market,
@@ -48,7 +71,8 @@ function desk(){
   try{const file=$("events").files[0];if(!file||file.size>1000000)throw Error("Select a private events JSON array under 1 MB");
    const events=JSON.parse(await file.text());if(current!==quote||$("events").files[0]!==file)return;
    const report=replayOrder(current,events,deliverables);
-   $("orderStatus").textContent=report.status+" | "+report.events+" events | Operator-reported, not independently verified.";
+   const assignments=Object.values(report.assignments),complete=assignments.filter(a=>a.status==="COMPLETE_REPORTED").length;
+   $("orderStatus").textContent=report.status+" | "+report.events+" events | "+complete+"/"+assignments.length+" deliverables reported complete | Operator-reported, not independently verified.";
    save(JSON.stringify(report,null,2),"PRIVATE-"+current.quoteId+"-order.json");
    if(report.status==="AWAITING_PAYMENT"&&current.packageKind==="starter"&&current.subtotal===14900&&current.total===14900){
     const url=new URL("https://buy.stripe.com/14A00j8fN6El79Q8Df0Jq00");
@@ -68,6 +92,6 @@ if(creative.length>1000000||!creative.includes("<title>ALPHA Creative Desk</titl
 const attr=s=>s.replace(/[&"<>]/g,c=>({"&":"&amp;",'"':"&quot;","<":"&lt;",">":"&gt;"}[c]));
 const field=(name,label,value,type="text")=>'<label>'+label+'<input required name="'+name+'" type="'+type+'" value="'+attr(value)+'"></label>';
 const fields=[["quoteId","Quote ID",""],["customer","Customer business",""],["market","Market",""],["scope","Scope (asset count, formats, rights, review)",""],["schedule","Proposed schedule",""],["revisions","Included revisions","1","number"],["service","Service USD before tax","149.00"],["tax","Tax USD (enter 0 only if verified)",""],["labor","Labor estimate USD","0.00"],["creative","Creative estimate USD","0.00"],["thirdParty","Third-party estimate USD","0.00"],["processor","Processing estimate USD","0.00"],["other","Other estimate USD","0.00"],["termsVersion","Terms version","PENDING"],["refundVersion","Refund policy version","PENDING"],["privacyVersion","Privacy version","PENDING"],["supportContact","Support contact","PENDING"]].map(a=>field(...a)).join("");
-const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; frame-src 'self' about:; connect-src 'none'; form-action 'none'; base-uri 'none'"><title>ALPHA Commercial Desk</title><style>body{font:16px system-ui;background:#f6f5fa;color:#201b32;margin:0}main{max-width:1160px;margin:auto;padding:24px}section{background:white;border:1px solid #ddd9e8;border-radius:12px;padding:20px;margin:18px 0}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}label{display:grid;gap:5px}input,button{font:inherit;padding:9px;border:1px solid #aaa;border-radius:6px;min-width:0}button{background:#292553;color:white;cursor:pointer;margin:5px}button:disabled{opacity:.45}iframe{width:100%;height:950px;border:0}p{line-height:1.5}</style></head><body><main><h1>ALPHA Commercial Desk</h1><p>Private offline operator workflow: draft creative production, quote preparation and order evidence tracking. No payments, messages or publication are executed. Do not share private exports.</p><section><h2>1. Creative production</h2><iframe title="ALPHA Creative Desk" sandbox="allow-scripts allow-downloads allow-forms" srcdoc="${attr(creative)}"></iframe></section><section><h2>2. Quotation and estimated costs</h2><form id="quote"><label>Service package<select name="packageKind"><option value="planning">Campaign Planning &amp; Coordination</option><option value="starter">Digital Advertising Starter Package — $149</option></select></label>${fields}<button id="planningPreset" type="button">Load planning pilot estimates</button><button type="submit">Calculate draft quote</button></form><p role="status" id="summary">Calculate an estimate.</p><button id="private" disabled>Download private estimate</button><button id="proposal" disabled>Download customer draft</button></section><section><h2>3. Fulfillment evidence</h2><p>Import the private order event JSON array for the current quotation. Evidence is operator-reported, not a verified payment or accounting record.</p><label>Order events JSON<input id="events" type="file" accept=".json,application/json"></label><button id="report" disabled>Validate and export private order report</button><p id="orderStatus" role="status">No current order report.</p><p id="paymentDraft" role="status" style="overflow-wrap:anywhere"></p><button id="copyPaymentDraft" disabled>Download private payment-link draft</button><p>For a reviewed Starter Package $149 total order awaiting payment only. Planning quotes cannot generate this Stripe link. The link contains the non-secret quote reference; this is not verified payment or permission to send a link.</p></section></main><script>const deliverables=${JSON.stringify(deliverables)};\n${estimateQuote.toString()}\n${customerDraft.toString()}\n${replayOrder.toString()}\n(${desk.toString()})();</script></body></html>`;
+const html=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; frame-src 'self' about:; connect-src 'none'; form-action 'none'; base-uri 'none'"><title>ALPHA Commercial Desk</title><style>body{font:16px system-ui;background:#f6f5fa;color:#201b32;margin:0}main{max-width:1160px;margin:auto;padding:24px}section{background:white;border:1px solid #ddd9e8;border-radius:12px;padding:20px;margin:18px 0}form{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}label{display:grid;gap:5px}input,button{font:inherit;padding:9px;border:1px solid #aaa;border-radius:6px;min-width:0}button{background:#292553;color:white;cursor:pointer;margin:5px}button:disabled{opacity:.45}iframe{width:100%;height:950px;border:0}p{line-height:1.5}</style></head><body><main><h1>ALPHA Commercial Desk</h1><p>Private offline operator workflow: draft creative production, quote preparation and order evidence tracking. No payments, messages or publication are executed. Do not share private exports.</p><section><h2>1. Creative production</h2><iframe title="ALPHA Creative Desk" sandbox="allow-scripts allow-downloads allow-forms" srcdoc="${attr(creative)}"></iframe></section><section><h2>2. Quotation and estimated costs</h2><label>Resume private estimate (local JSON only)<input id="resumeQuote" type="file" accept=".json,application/json"></label><p>Restores draft inputs only; verify tax and policies again. No customer acceptance or payment status is imported.</p><form id="quote"><label>Service package<select name="packageKind"><option value="planning">Campaign Planning &amp; Coordination</option><option value="starter">Digital Advertising Starter Package — $149</option></select></label>${fields}<button id="planningPreset" type="button">Load planning pilot estimates</button><button type="submit">Calculate draft quote</button></form><p role="status" id="summary">Calculate an estimate.</p><button id="private" disabled>Download private estimate</button><button id="proposal" disabled>Download customer draft</button></section><section><h2>3. Fulfillment evidence</h2><p>Import the private order event JSON array for the current quotation. Evidence is operator-reported, not a verified payment or accounting record.</p><label>Order events JSON<input id="events" type="file" accept=".json,application/json"></label><button id="report" disabled>Validate and export private order report</button><p id="orderStatus" role="status">No current order report.</p><p id="paymentDraft" role="status" style="overflow-wrap:anywhere"></p><button id="copyPaymentDraft" disabled>Download private payment-link draft</button><p>For a reviewed Starter Package $149 total order awaiting payment only. Planning quotes cannot generate this Stripe link. The link contains the non-secret quote reference; this is not verified payment or permission to send a link.</p></section></main><script>const deliverables=${JSON.stringify(deliverables)};\n${estimateQuote.toString()}\n${customerDraft.toString()}\n${replayOrder.toString()}\n(${desk.toString()})();</script></body></html>`;
 await writeFile(args[1],html,{flag:"wx",mode:0o600});
 console.log("Offline commercial desk built.");
