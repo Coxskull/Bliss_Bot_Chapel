@@ -39,8 +39,14 @@ askAlphaAiConsent?.addEventListener("change", () => {
 let askAlphaPending = false;
 if (askAlphaLive && askAlphaAiPanel && askAlphaAiConsent) {
   askAlphaAiPanel.hidden = false;
-  if (askAlphaSend) askAlphaSend.textContent = "Ask AI";
-  if (askAlphaSend) askAlphaSend.setAttribute("aria-label","Send question to Ask Alpha AI");
+  const syncAskAlphaMode = () => {
+    if (!askAlphaSend) return;
+    const live = askAlphaAiConsent.checked && Boolean(askAlphaSessionId);
+    askAlphaSend.textContent = live ? "Ask AI" : "Ask Alpha";
+    askAlphaSend.setAttribute("aria-label", live ? "Send question to Ask Alpha AI" : "Get guided help from Ask Alpha");
+  };
+  askAlphaAiConsent.addEventListener("change", syncAskAlphaMode);
+  syncAskAlphaMode();
 }
 
 
@@ -55,7 +61,7 @@ function askAlphaGuideActions(question) {
   const q = question.toLowerCase();
   if (/privacy|personal|store|save|data|record|transcript/.test(q))
     return [askAlphaActions.privacy,askAlphaActions.privacyRequest];
-  if (/human|person|representative|contact|call|email|support|meeting|refund|dispute/.test(q))
+  if (/human|person|representative|contact|call|email|support|meeting|refund|dispute|complaint|cancel|failed delivery|charged twice/.test(q))
     return [askAlphaActions.contact,askAlphaActions.advertiser,askAlphaActions.creator];
   if (/price|pricing|cost|quote|budget|fee|payment/.test(q)) return [askAlphaActions.advertiser];
   if (/creator|podcast|streamer|influenc|channel|earn|monetiz/.test(q)) return [askAlphaActions.creator];
@@ -71,6 +77,9 @@ function askAlphaAnswer(question) {
   }
   if (has("privacy", "personal", "store", "save", "data", "record", "transcript")) {
     return "Guided answers are generated locally in this tab. If you explicitly opt in to live AI, your question and limited conversation context may be sent for AI processing under the separate Privacy Notice. This chat does not authorize commercial actions. Do not enter private business or personal details.";
+  }
+  if (has("refund", "dispute", "complaint", "cancel", "failed delivery", "charged twice")) {
+    return "For a cancellation, refund, dispute or delivery complaint, use the Contact page to request human support. Your accepted order and applicable terms must be reviewed before a decision. Ask Alpha cannot approve refunds, cancel orders or create a support case. Do not enter payment details here.";
   }
   if (has("price", "pricing", "cost", "quote", "budget", "fee", "payment")) {
     return "Start with your total campaign budget. Creator and media costs, creative scope and Alpha's disclosed fee must fit an accepted human-reviewed quote. A smaller scope or alternative inventory may be considered. Ask Alpha cannot invent prices or collect payment; use the advertiser inquiry form.";
