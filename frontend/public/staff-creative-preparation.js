@@ -20,6 +20,19 @@
   let manifest = null, brand = null, brandState = null, pendingBrand = null, busy = false, epoch = 0;
   let queuedCampaigns = [], queueLoading = false;
   const queueSelect=el("campaign-select"),queueRefresh=el("campaign-refresh"),queueOpen=el("campaign-open"),queueStatus=el("queue-status");
+  const queueFilter=el("campaign-filter");
+  const visibleCampaign = row => ({all:()=>true,review:()=>row.orderMilestone==="REVIEW_REQUIRED",revision:()=>["ADVERTISER_REVISION_RECORDED","STAFF_REVISION_RECORDED"].includes(row.creativeMilestone),accepted:()=>["AWAITING_PAYMENT_INSTRUCTIONS","PAYMENT_INSTRUCTIONS_RECORDED","RECONCILIATION_RECORDED"].includes(row.orderMilestone),creative:()=>["RECIPE_NOT_RECORDED","RECIPE_RECORDED","IMAGE_RUN_RECORDED","IMAGE_RECORDED","STAFF_REVIEW_PENDING"].includes(row.creativeMilestone)})[queueFilter.value]?.()===true;
+  function filterQueue(){
+    for(const option of queueSelect.options){
+      if(!option.value)continue;
+      option.hidden=!queuedCampaigns.some(row=>row.campaignId===option.value&&visibleCampaign(row));
+      option.disabled=option.hidden;
+    }
+    if(queueSelect.selectedOptions[0]?.disabled)queueSelect.value="";
+    el("campaign-filter-status").textContent=queuedCampaigns.filter(visibleCampaign).length+" of "+queuedCampaigns.length+" loaded campaigns shown. Filter only; no authorization changes.";
+    sync();
+  }
+  queueFilter.addEventListener("change",filterQueue);
   const unchanged = () => brandState && JSON.stringify(readBrand()) === JSON.stringify(brandState.fields);
   const get = path => fetch(path,{credentials:"same-origin",cache:"no-store",headers:{"Accept":"application/json"}});
   async function session() {
@@ -87,8 +100,8 @@
     el("offer-save").disabled=busy || !manifest || !offerWorkspace || !review.checked || !el("offer-approved").checked
         || restoredOrder!==null
         || !el("offer-tax").checked || !el("offer-scope").value.trim() || !el("offer-terms").value.trim();
-    queueRefresh.disabled=busy || queueLoading;queueSelect.disabled=busy || queueLoading;
-    queueOpen.disabled=busy || queueLoading || !queuedCampaigns.some(x=>x.campaignId===queueSelect.value);
+    queueRefresh.disabled=busy || queueLoading;queueSelect.disabled=busy || queueLoading;queueFilter.disabled=busy || queueLoading;
+    queueOpen.disabled=busy || queueLoading || !queuedCampaigns.some(x=>x.campaignId===queueSelect.value&&visibleCampaign(x));
     prepare.disabled = busy || !manifest || !review.checked;
     save.disabled = busy || !manifest || !review.checked || !brand || fields.some(f => !f.value.trim());
     fields.forEach(f => f.disabled = busy);
@@ -157,7 +170,7 @@
       const exceptions=queuedCampaigns.filter(row=>row.orderMilestone==="REVIEW_REQUIRED").length;
       queueStatus.textContent=queuedCampaigns.length+" eligible campaign(s); "+loaded+" with creative progress; "+revisions+" with revision feedback; "+accepted+" with current accepted-order milestones; "+exceptions+" requiring order review. Search by exact campaign ID for other progress. Recorded milestones do not authorize payment or delivery.";
     }catch(e){queuedCampaigns=[];queueSelect.replaceChildren(new Option("Queue unavailable",""));queueStatus.textContent=e.message;}
-    finally{queueLoading=false;sync();}
+    finally{queueLoading=false;filterQueue();}
   }
   queueRefresh.addEventListener("click",readQueue);queueSelect.addEventListener("change",sync);
   queueOpen.addEventListener("click",async()=>{
