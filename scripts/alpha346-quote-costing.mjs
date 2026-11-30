@@ -12,8 +12,9 @@ export function estimateQuote(input) {
   const money=(v,name)=>{if(!Number.isSafeInteger(v)||v<0||v>100000000)throw Error("Invalid cents: "+name);return v;};
   const id=text(input.quoteId,"quote ID",64);
   if(!/^[A-Za-z0-9_-]+$/.test(id))throw Error("Quote ID must use letters, digits, underscores or hyphens");
-  if(input.currency!=="USD")throw Error("This initial USD service requires USD; do not convert automatically");
   const packageKind=input.packageKind??"planning";
+  const international=input.currency!=="USD";
+  if(international&&(input.internationalPlanningOnly!==true||packageKind!=="planning"||!["PHP","MYR","IDR","COP","DOP","PAB","THB"].includes(input.currency)))throw Error("International drafts require an explicitly selected supported planning currency; Starter and payment replay remain USD only.");
   if(!["planning","starter"].includes(packageKind))throw Error("Unknown service package");
   const subtotal=money(input.serviceCents,"service price"),tax=money(input.taxCents,"tax");
   if(packageKind==="starter"&&subtotal!==14900)throw Error("Starter service price must be $149 USD before separately agreed tax");
@@ -28,7 +29,7 @@ export function estimateQuote(input) {
   const customer=text(input.customer,"customer"),market=text(input.market,"market"),scope=text(input.scope,"scope",500),schedule=text(input.schedule,"schedule",300);
   const policies={};
   for(const k of ["termsVersion","refundVersion","privacyVersion","supportContact"])policies[k]=text(input.policies?.[k],k);
-  return {quoteId:id,packageKind,currency:"USD",customer,market,scope,schedule,revisions,policies,subtotal,tax,total:subtotal+tax,costs,costTotal,contribution,marginBps,status:"DRAFT_NOT_SENT",costStatus:"ESTIMATED_NOT_ACTUAL",paymentStatus:"NOT_REQUESTED",fulfillmentStatus:"NOT_STARTED"};
+  return {quoteId:id,packageKind,currency:input.currency,internationalPlanningOnly:international,customer,market,scope,schedule,revisions,policies,subtotal,tax,total:subtotal+tax,costs,costTotal,contribution,marginBps,status:"DRAFT_NOT_SENT",costStatus:"ESTIMATED_NOT_ACTUAL",paymentStatus:"NOT_REQUESTED",fulfillmentStatus:"NOT_STARTED"};
 }
 const example={
   "quoteId": "ALPHA-SAMPLE-001",
@@ -55,7 +56,7 @@ const example={
   }
 };
 export function customerDraft(q){
- const dollars=c=>"$"+(c/100).toFixed(2)+" USD";
+ const dollars=c=>(q.currency==="USD"?"$":"")+(c/100).toFixed(2)+" "+q.currency;
  const md=s=>s.replace(/[\\`*_{}\[\]()<>#|!~]/g,"\\$&");
  return [
  q.packageKind==="starter"?"# ALPHA GLOBAL MEDIA LLC — Digital Advertising Starter Package":"# ALPHA GLOBAL MEDIA LLC — Campaign Planning & Coordination",
@@ -67,7 +68,8 @@ export function customerDraft(q){
  "","Proposed schedule: "+md(q.schedule),"Included revisions: "+q.revisions,
  "","## Proposed price","Service: "+dollars(q.subtotal),"Tax (operator-entered, verify applicability): "+dollars(q.tax),"Total: "+dollars(q.total),
  "","Terms: "+md(q.policies.termsVersion),"Cancellation/refund: "+md(q.policies.refundVersion),"Privacy: "+md(q.policies.privacyVersion),"Support: "+md(q.policies.supportContact),
- "","Written scope, policy, tax, merchant and customer approval required. No payment requested, no order accepted and no delivery initiated."
+ "",...(q.internationalPlanningOnly?["Native-currency estimate only. Amounts were entered in "+q.currency+"; no FX conversion or payment mechanism is authorized."]:[]),
+ "Written scope, policy, tax, merchant and customer approval required. No payment requested, no order accepted and no delivery initiated."
  ].join("\n")+"\n";
 }
 function selfTest(){
@@ -78,7 +80,9 @@ function selfTest(){
  const draft=customerDraft(q);assert.ok(draft.includes("$149.00 USD"));assert.ok(draft.includes("DRAFT"));assert.ok(!draft.includes("$70.00"));assert.ok(!draft.includes("marginBps"));
  const starter=estimateQuote({...example,packageKind:"starter",scope:"Custom artwork and agreed promotional materials"});
  assert.equal(starter.packageKind,"starter");assert.match(customerDraft(starter),/custom advertising artwork/);assert.match(customerDraft(starter),/promotional content design/);assert.doesNotMatch(customerDraft(starter),/No finished advertising media/);assert.throws(()=>estimateQuote({...example,packageKind:"starter",serviceCents:14800}));assert.throws(()=>estimateQuote({...example,packageKind:"unknown"}));
- console.log("PASS: cent-based costing, loss detection, input validation, customer draft separation");
+ for(const currency of ["PHP","MYR","IDR","COP","DOP","PAB","THB"]){const native=estimateQuote({...example,currency,internationalPlanningOnly:true});assert.equal(native.currency,currency);assert.equal(native.total,14900);assert.equal(native.internationalPlanningOnly,true);assert.ok(customerDraft(native).includes("149.00 "+currency));assert.ok(!customerDraft(native).includes("$149.00 USD"));}
+ assert.throws(()=>estimateQuote({...example,currency:"JPY",internationalPlanningOnly:true}));assert.throws(()=>estimateQuote({...example,currency:"PHP",internationalPlanningOnly:true,packageKind:"starter"}));
+ console.log("PASS: cent-based costing, native-currency planning drafts, loss detection, input validation, customer draft separation");
 }
 async function main(){
  const a=process.argv.slice(2);
