@@ -29,7 +29,7 @@ export async function collectCosts({key,projectId,now=new Date(),period="current
   const p=await get("costs?"+params.toString());
   if(p?.object!=="page"||!Array.isArray(p.data)||typeof p.has_more!=="boolean")throw Error("INVALID_COST_PAGE");
   for(const b of p.data){
-   if(b?.object!=="bucket"||b.start_time!==expected||!Number.isSafeInteger(b.end_time)||b.end_time<=b.start_time||b.end_time>Math.min(b.start_time+DAY,end)||!Array.isArray(b.results))throw Error("INCOMPLETE_COST_COVERAGE");
+   if(b?.object!=="bucket"||b.start_time!==expected||!Number.isSafeInteger(b.end_time)||b.end_time!==Math.min(b.start_time+DAY,end)||!Array.isArray(b.results)||b.results.length>1)throw Error("INCOMPLETE_COST_COVERAGE");
    for(const row of b.results){
     if(row?.object!=="organization.costs.result"||row.project_id!==projectId||row.amount?.currency!=="usd"||!Number.isFinite(row.amount?.value)||row.amount.value<0||row.amount.value>1000000)throw Error("UNVERIFIED_COST_ROW");
     micros+=Math.ceil(row.amount.value*1000000);
@@ -40,6 +40,7 @@ export async function collectCosts({key,projectId,now=new Date(),period="current
   }
   hasMore=p.has_more;
   if(hasMore){
+   if(p.data.length===0||expected>=end)throw Error("INVALID_COST_PAGINATION");
    if(typeof p.next_page!=="string"||!p.next_page||cursors.has(p.next_page))throw Error("INVALID_COST_CURSOR");
    cursors.add(p.next_page);params.set("page",p.next_page);
   }
@@ -57,9 +58,21 @@ async function selfTest(){
  }});
  const result=await run();assert.equal(result.providerReportedUsd,0.02);assert.equal(result.conservativeLedgerInputUsd,0.03);assert.equal(result.automaticMeterWrite,false);
  await assert.rejects(run({...fixture,data:[]}),/INCOMPLETE/);
+ await assert.rejects(run({...fixture,data:[{...fixture.data[0],results:[row,row]}]}),/INCOMPLETE/);
+ await assert.rejects(run({...fixture,data:[{...fixture.data[0],end_time:start+1},{...fixture.data[0],start_time:start+1}]}),/INCOMPLETE/);
+ await assert.rejects(run({...fixture,has_more:true,next_page:"extra"}),/PAGINATION/);
  await assert.rejects(run(fixture,{id:projectId,name:"Wrong",status:"active"}),/IDENTITY/);
  await assert.rejects(run({...fixture,data:[{...fixture.data[0],results:[{...row,project_id:"proj_wrong"}]}]}),/UNVERIFIED/);
- await assert.rejects(run({...fixture,has_more:true,next_page:null}),/CURSOR/);
+ await assert.rejects(run({...fixture,has_more:true,next_page:null}),/PAGINATION/);
+ const multiNow=new Date("2026-11-02T01:00:00Z"),multiEnd=multiNow.getTime()/1000;
+ const first={object:"bucket",start_time:start,end_time:start+DAY,results:[row]};
+ const second={object:"bucket",start_time:start+DAY,end_time:multiEnd,results:[]};
+ const multi=async(firstPage,secondPage)=>collectCosts({key:"fixture",projectId,now:multiNow,fetchImpl:async(url)=>({ok:true,json:async()=>url.pathname.includes("/projects/")?{id:projectId,name:"Ask Alpha Production",status:"active"}:url.searchParams.has("page")?secondPage:firstPage})});
+ const page1={object:"page",has_more:true,next_page:"next",data:[first]},page2={object:"page",has_more:false,data:[second]};
+ assert.equal((await multi(page1,page2)).providerReportedUsd,0.02);
+ await assert.rejects(multi({...page1,next_page:null},page2),/CURSOR/);
+ await assert.rejects(multi(page1,{...page2,data:[first]}),/INCOMPLETE/);
+ await assert.rejects(multi(page1,{...page2,data:[],has_more:true,next_page:"next"}),/PAGINATION/);
  const prevStart=Date.UTC(2026,9,1)/1000,prevEnd=start;
  const prior=await collectCosts({key:"fixture",projectId,now,period:"previous",fetchImpl:async(url)=>{
   if(url.pathname.includes("/projects/"))return {ok:true,json:async()=>({id:projectId,name:"Ask Alpha Production",status:"active"})};
