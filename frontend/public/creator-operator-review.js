@@ -787,22 +787,24 @@
         const autoLabel=node("label",""),autoRetrieve=document.createElement("input");autoRetrieve.type="checkbox";
         autoLabel.append(autoRetrieve,document.createTextNode(" Automatically retrieve one exact newly ready single-placement video during this synchronization (private operator review only)."));
         autoLabel.hidden=packet.factoryPrivateVideoEnabled!==true||packet.factoryVisualReviewEnabled!==true;
-        let remaining=0,timer=null,watching=false,autoAttempted=false,syncEpoch=0,autoAbort=null;
+        let remaining=0,timer=null,watching=false,autoAttempted=false,syncEpoch=0,autoAbort=null,statusAbort=null;
         const current=()=>card.isConnected&&fulfillHandoff.value.trim().toLowerCase()===handoffId&&fulfillIllustration.value.trim().toLowerCase()===illustrationId;
-        const stop=message=>{watching=false;remaining=0;syncEpoch++;if(autoAbort){autoAbort.abort();autoAbort=null;}if(timer!==null)clearTimeout(timer);timer=null;watch.disabled=false;stopWatch.disabled=true;autoRetrieve.disabled=false;if(message)syncStatus.textContent=message;};
+        const stop=message=>{watching=false;remaining=0;syncEpoch++;if(statusAbort){statusAbort.abort();statusAbort=null;}if(autoAbort){autoAbort.abort();autoAbort=null;}if(timer!==null)clearTimeout(timer);timer=null;watch.disabled=false;stopWatch.disabled=true;autoRetrieve.disabled=false;if(message)syncStatus.textContent=message;};
         stopFulfillmentSync=()=>stop("");
         stopWatch.addEventListener("click",()=>stop("Synchronization stopped."));
         const readStatus=async()=>{
           if(busy||!card.isConnected||fulfillHandoff.value.trim().toLowerCase()!==handoffId||fulfillIllustration.value.trim().toLowerCase()!==illustrationId)return;
           busy=true;refresh.disabled=true;watch.disabled=true;clearPrivateVideos();results.replaceChildren();
           let pending=false,automaticTask=null;const readEpoch=syncEpoch;
+          const controller=new AbortController();statusAbort=controller;
+          const statusActive=()=>current()&&syncEpoch===readEpoch&&!controller.signal.aborted;
           try{
-            const s=await session();
-            const response=await fetch("/api/creators/operator-review/factory-render-status",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",
+            const s=await session();if(!statusActive())return;
+            const response=await fetch("/api/creators/operator-review/factory-render-status",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)]),
               headers:{"Content-Type":"application/json","X-CSRF-TOKEN":s.csrfToken},body:JSON.stringify({handoffId,illustrationId,manifestSha256:packet.manifestSha256,confirmHeldMetadataOnly:true})});
             if(!response.ok)throw Error("Status unavailable.");
             const r=await response.json();
-            if(!card.isConnected)return;
+            if(!statusActive())return;
             if(r.schema!=="alpha.henry-ford.held-render-status.v1"||r.placementId!==m.placementId||r.handoffId!==handoffId||
               r.manifestSha256!==packet.manifestSha256||r.release!=="HELD"||r.delivery!=="NOT_SENT"||r.dispatchAuthorized!==false||
               r.visualQa!=="HUMAN_REVIEW_PENDING"||!Array.isArray(r.results)||r.results.length>20)throw Error("Status invalid.");
@@ -956,10 +958,11 @@
               results.append(item);
             }
             if(automaticTask&&watching&&syncEpoch===readEpoch&&current()&&!autoAttempted){autoAttempted=true;syncStatus.textContent="Retrieving the exact held video once…";await automaticTask();}
-          }catch{if(card.isConnected){results.replaceChildren(node("p","Private render status unavailable."));}pending=false;}
+          }catch{if(statusActive()){results.replaceChildren(node("p","Private render status unavailable."));}pending=false;}
           finally{
+            if(statusAbort===controller)statusAbort=null;
             busy=false;refresh.disabled=false;
-            if(watching&&current()&&pending&&remaining>0){
+            if(watching&&statusActive()&&pending&&remaining>0){
               syncStatus.textContent="Waiting for held render output. "+remaining+" refresh(es) remaining.";
               timer=setTimeout(()=>{timer=null;if(!watching||!current()||busy){stop("Synchronization stopped.");return;}remaining--;void readStatus();},30000);
             }else if(watching)stop("Synchronization finished. Review the current status; no job was dispatched.");
