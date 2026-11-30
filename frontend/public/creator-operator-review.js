@@ -75,27 +75,27 @@
   const designedConfirm=document.getElementById("designed-review-confirm"),designedFile=document.getElementById("designed-review-file"),designedStore=document.getElementById("designed-review-store"),designedHosted=document.getElementById("designed-review-hosted"),designedClear=document.getElementById("designed-review-clear"),designedPlayer=document.getElementById("designed-review-player"),designedStatus=document.getElementById("designed-review-status");
   if(designedConfirm&&designedFile&&designedStore&&designedHosted&&designedClear&&designedPlayer&&designedStatus){
     const expected="46505cfd59e6a9a8cc0f09388196bfcb91e6e7fb44240a20987cafd359d2a3a4",expectedSize=88810;
-    let url=null,epoch=0,loading=false,verifiedBytes=null;
+    let url=null,epoch=0,loading=false,verifiedBytes=null,metadataVerified=false;
     function clearDesigned(){
-      epoch++;verifiedBytes=null;designedPlayer.pause();designedPlayer.removeAttribute("src");designedPlayer.load();designedPlayer.hidden=true;designedFile.value="";
+      epoch++;verifiedBytes=null;metadataVerified=false;designedPlayer.pause();designedPlayer.removeAttribute("src");designedPlayer.load();designedPlayer.hidden=true;designedFile.value="";
       if(url){URL.revokeObjectURL(url);url=null;}
-      designedStatus.textContent="Private preview cleared.";
+      designedStatus.textContent="Private preview cleared.";update();
     }
-    const update=()=>{designedFile.disabled=loading||!designedConfirm.checked;designedHosted.disabled=loading||!designedConfirm.checked;designedStore.disabled=loading||!designedConfirm.checked||!verifiedBytes;};
+    const update=()=>{designedFile.disabled=loading||!designedConfirm.checked;designedHosted.disabled=loading||!designedConfirm.checked;designedStore.disabled=loading||!designedConfirm.checked||!verifiedBytes||!metadataVerified;};
     designedConfirm.addEventListener("change",()=>{if(!designedConfirm.checked)clearDesigned();update();});
     designedClear.addEventListener("click",()=>{clearDesigned();update();});
     window.addEventListener("pagehide",clearDesigned);
     designedPlayer.addEventListener("loadedmetadata",()=>{
       if(url&&designedPlayer.currentSrc===url){
-        if(designedPlayer.videoWidth!==1920||designedPlayer.videoHeight!==1080||Math.abs(designedPlayer.duration-8)>0.1){clearDesigned();designedStatus.textContent="Unexpected video metadata.";return;}
-        designedStatus.textContent="Exact enhanced video verified. 1920 × 1080, 8 seconds. Human review pending. HELD / NOT_SENT.";
+        if(!Number.isFinite(designedPlayer.duration)||designedPlayer.videoWidth!==1920||designedPlayer.videoHeight!==1080||Math.abs(designedPlayer.duration-8)>0.1){clearDesigned();designedStatus.textContent="Unexpected video metadata.";return;}
+        metadataVerified=true;update();designedStatus.textContent="Exact enhanced video verified. 1920 × 1080, 8 seconds. Human review pending. HELD / NOT_SENT.";
       }
     });
     designedPlayer.addEventListener("error",()=>{if(url){clearDesigned();designedStatus.textContent="Browser playback failed."; }});
     designedStore.addEventListener("click",async()=>{
-      if(loading||!designedConfirm.checked||!verifiedBytes)return;
+      if(loading||!designedConfirm.checked||!verifiedBytes||!metadataVerified)return;
       const bytes=verifiedBytes,current=epoch;loading=true;update();
-      const active=()=>epoch===current&&designedConfirm.checked;
+      const active=()=>epoch===current&&designedConfirm.checked&&metadataVerified;
       try{
         const s=await session();if(!active())return;
         const r=await fetch("/api/creators/operator-review/designed-preview-custody",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000),headers:{"Content-Type":"video/mp4","X-CSRF-TOKEN":s.csrfToken},body:bytes});
@@ -117,7 +117,7 @@
         const bytes=await readPrivateHostedVideo(r,active);
         const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");
         if(bytes.byteLength!==expectedSize||hash!==expected||!active())throw Error("Video mismatch");
-        verifiedBytes=bytes;url=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));designedPlayer.src=url;designedPlayer.hidden=false;designedPlayer.load();
+        verifiedBytes=bytes;metadataVerified=false;url=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));designedPlayer.src=url;designedPlayer.hidden=false;designedStatus.textContent="Exact video fingerprint verified; checking playback metadata…";designedPlayer.load();
       }catch{if(active()){clearDesigned();designedStatus.textContent="Hosted preview unavailable. Use local verified review or seed private custody once.";}}
       finally{loading=false;update();}
     });
@@ -137,7 +137,7 @@
         if(!privateMp4Header(bytes))throw Error("Invalid MP4.");
         const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))).map(x=>x.toString(16).padStart(2,"0")).join("");
         if(hash!==expected||!active())throw Error("Fingerprint mismatch.");
-        verifiedBytes=bytes;url=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));designedPlayer.src=url;designedPlayer.hidden=false;designedPlayer.load();
+        verifiedBytes=bytes;metadataVerified=false;url=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));designedPlayer.src=url;designedPlayer.hidden=false;designedStatus.textContent="Exact video fingerprint verified; checking playback metadata…";designedPlayer.load();
       }catch{if(active()){clearDesigned();designedStatus.textContent="Review refused: sign in as an authorized operator and select the exact verified demonstration MP4.";}}
       finally{loading=false;update();}
     });
