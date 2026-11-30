@@ -2,6 +2,7 @@
 // No database mutation, secret output, model request or scheduling.
 import {pathToFileURL} from "node:url";
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 
 const base="https://api.openai.com/v1/organization/";
 const DAY=86400;
@@ -48,6 +49,24 @@ export async function collectCosts({key,projectId,now=new Date(),period="current
  if(hasMore||expected!==end||count===0)throw Error("INCOMPLETE_COST_EVIDENCE");
  return {status:"BILLING_EVIDENCE_ONLY",projectId,month:new Date(start*1000).toISOString().slice(0,7)+"-01",period,requestedAtUtc:new Date(observed*1000).toISOString(),queriedThroughUtc:new Date(end*1000).toISOString(),providerReportedUsd:micros/1000000,conservativeLedgerInputUsd:(micros+10000)/1000000,automaticMeterWrite:false,note:"Provider reporting may lag. Confirm project identity, complete cost evidence and unresolved reservations before any separate meter update. Do not reduce existing financial controls."};
 }
+/** Gather both adjacent periods using one UTC observation boundary.
+ * Missing cost attribution remains a hold, not zero spend. This is not
+ * a finance approval, reporting-freshness attestation or SQL input writer. */
+export async function collectMonthCloseEvidence(options={}){
+ const now=options.now??new Date();
+ const previous=await collectCosts({...options,now,period:"previous"});
+ const current=await collectCosts({...options,now,period:"current"});
+ if(previous.projectId!==current.projectId||previous.requestedAtUtc!==current.requestedAtUtc||
+    previous.queriedThroughUtc!==current.month+"T00:00:00.000Z")
+   throw Error("MONTH_CLOSE_PERIOD_MISMATCH");
+ const document=evidence=>{
+   const canonical=JSON.stringify(evidence);
+   return {evidence,sha256:createHash("sha256").update(canonical,"utf8").digest("hex")};
+ };
+ return {status:"MONTH_CLOSE_REVIEW_REQUIRED",previous:document(previous),current:document(current),
+  automaticMeterWrite:false,reportingFreshnessVerified:false,financeApproval:false,
+  note:"Retain the exact UTF-8 JSON.stringify(evidence) bytes privately. Independently verify final prior-month reporting, new-month freshness, ledger and unresolved turns. Do not automatically roll over."};
+}
 async function selfTest(){
  const projectId="proj_fixture",now=new Date("2026-11-01T01:00:00Z"),start=Date.UTC(2026,10,1)/1000,end=now.getTime()/1000;
  const row={object:"organization.costs.result",project_id:projectId,amount:{currency:"usd",value:0.02}};
@@ -80,12 +99,26 @@ async function selfTest(){
   return {ok:true,json:async()=>({object:"page",has_more:false,data:Array.from({length:31},(_,i)=>({object:"bucket",start_time:prevStart+i*DAY,end_time:prevStart+(i+1)*DAY,results:i===0?[row]:[]}))})};
  }});
  assert.equal(prior.month,"2026-10-01");assert.equal(prior.period,"previous");assert.equal(prior.queriedThroughUtc,"2026-11-01T00:00:00.000Z");assert.equal(prior.providerReportedUsd,0.02);assert.equal(prior.automaticMeterWrite,false);
+ const pairFetch=async(url)=>{
+  if(url.pathname.includes("/projects/"))return {ok:true,json:async()=>({id:projectId,name:"Ask Alpha Production",status:"active"})};
+  const begin=Number(url.searchParams.get("start_time")),finish=Number(url.searchParams.get("end_time"));
+  return {ok:true,json:async()=>({object:"page",has_more:false,data:Array.from({length:Math.ceil((finish-begin)/DAY)},(_,i)=>({object:"bucket",start_time:begin+i*DAY,end_time:Math.min(begin+(i+1)*DAY,finish),results:i===0?[row]:[]}))})};
+ };
+ const pair=await collectMonthCloseEvidence({key:"fixture",projectId,now,fetchImpl:pairFetch});
+ assert.equal(pair.previous.evidence.month,"2026-10-01");
+ assert.equal(pair.current.evidence.month,"2026-11-01");
+ assert.equal(pair.financeApproval,false);assert.equal(pair.reportingFreshnessVerified,false);
+ assert.equal(pair.automaticMeterWrite,false);
+ for(const p of [pair.previous,pair.current])assert.equal(p.sha256,createHash("sha256").update(JSON.stringify(p.evidence)).digest("hex"));
+ assert.notEqual(pair.previous.sha256,pair.current.sha256);
+ await assert.rejects(collectMonthCloseEvidence({key:"fixture",projectId,now:new Date("2026-11-01T00:00:00Z"),fetchImpl:pairFetch}),/NEW_MONTH_DATA_NOT_READY/);
  console.log("TASK20_COST_EVIDENCE_SELF_TEST_PASS");
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  (async()=>{if(process.argv[2]==="--self-test")return selfTest();
- if(process.argv.length>3||(process.argv.length===3&&process.argv[2]!=="--previous-month"))throw Error("UNSUPPORTED_ARGUMENTS");
- const evidence=await collectCosts({key:process.env.ALPHA_OPENAI_FINANCE_ADMIN_KEY,projectId:process.env.ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID,period:process.argv[2]==="--previous-month"?"previous":"current"});
+ if(process.argv.length>3||(process.argv.length===3&&!["--previous-month","--month-close-pair"].includes(process.argv[2])))throw Error("UNSUPPORTED_ARGUMENTS");
+ const opts={key:process.env.ALPHA_OPENAI_FINANCE_ADMIN_KEY,projectId:process.env.ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID};
+ const evidence=process.argv[2]==="--month-close-pair"?await collectMonthCloseEvidence(opts):await collectCosts({...opts,period:process.argv[2]==="--previous-month"?"previous":"current"});
  console.log(JSON.stringify(evidence));
  })().catch(()=>{console.error("TASK20_COST_EVIDENCE_FAILED_CLOSED");process.exitCode=1;});
 }
