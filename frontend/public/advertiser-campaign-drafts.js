@@ -16,13 +16,19 @@
     const option=document.createElement("option");option.value=value;option.textContent=label;assetFilter.appendChild(option);
   }
   tools.appendChild(assetFilter);
+  const orderFilter=document.createElement("select");
+  orderFilter.setAttribute("aria-label","Filter recorded order progress");
+  const orderOptions=[["ALL","All order stages"],["UNCHECKED","Order progress not checked"],["AWAITING_ACCEPTANCE","Awaiting acceptance"],["AWAITING_PAYMENT_INSTRUCTIONS","Awaiting payment instructions"],["PAYMENT_INSTRUCTIONS_RECORDED","Payment instructions recorded"],["RECONCILIATION_RECORDED","Reconciliation recorded"],["REVIEW_REQUIRED","Manual review required"]];
+  for(const [value,label] of orderOptions){const option=document.createElement("option");option.value=value;option.textContent=label;orderFilter.appendChild(option);}
+  tools.appendChild(orderFilter);
+  orderFilter.addEventListener("change",filterCampaigns);
   assetFilter.addEventListener("change",()=>filterCampaigns());
   function filterCampaigns() {
     const q = search.value.trim().toLowerCase();
     const cards = Array.from(list.querySelectorAll("article[data-campaign-search]"));
     let visible = 0;
     for (const card of cards) {
-      card.hidden = !card.dataset.campaignSearch.includes(q) || (assetFilter.value!=="ALL" && card.dataset.assetState!==assetFilter.value);
+      card.hidden = !card.dataset.campaignSearch.includes(q) || (assetFilter.value!=="ALL" && card.dataset.assetState!==assetFilter.value) || (orderFilter.value!=="ALL" && card.dataset.orderState!==orderFilter.value);
       if (!card.hidden) visible++;
     }
     count.textContent = visible + " of " + cards.length + " saved campaigns shown" +
@@ -43,7 +49,7 @@
   }
   function clear() {
     generation++; loadSequence++; csrf = null; busy = false; retry = null;
-    assetFilter.value="ALL";tools.hidden = true; search.value = ""; count.textContent = ""; readback.textContent = ""; refresh.disabled = true;
+    assetFilter.value="ALL";orderFilter.value="ALL";tools.hidden = true; search.value = ""; count.textContent = ""; readback.textContent = ""; refresh.disabled = true;
     disposePreviews();
     panel.hidden = true; form.reset(); list.replaceChildren(); status.textContent = "";
     save.disabled = true;
@@ -54,7 +60,7 @@
     for (const row of rows) {
       const card = document.createElement("article");
       card.dataset.campaignSearch = (row.name + " " + row.campaignId).toLowerCase();
-      card.dataset.assetState="UNCHECKED";
+      card.dataset.assetState="UNCHECKED";card.dataset.orderState="UNCHECKED";
       for (const [tag, text] of [["h3",row.name],["p","Campaign reference: "+row.campaignId],
         ["p","Created: "+new Date(row.createdAt).toLocaleString()],["p",row.brief],["p","Status: "+row.status]]) {
         const node = document.createElement(tag); node.textContent = text; card.appendChild(node);
@@ -286,9 +292,10 @@
       }
       artButton.addEventListener("click",()=>artwork("STATUS"));
       const offerButton=document.createElement("button");offerButton.type="button";offerButton.textContent="Review $149 service offer";card.appendChild(offerButton);
+      const orderSummary=document.createElement("p");orderSummary.textContent="Order progress: not checked.";card.appendChild(orderSummary);
       const offerPanel=document.createElement("section");card.appendChild(offerPanel);
       async function serviceOffer(action,prior){
-        if(!csrf || offerButton.disabled || panel.hidden)return;
+        if(!csrf || offerButton.disabled || panel.hidden || !card.isConnected)return;
         const current=generation;offerButton.disabled=true;
         for(const button of offerPanel.querySelectorAll("button"))button.disabled=true;
         try{
@@ -327,6 +334,9 @@
           };
           if (result.creativeProgress !== undefined && !Object.hasOwn(creativeLabels,result.creativeProgress))
             throw Error("Unexpected creative progress.");
+          card.dataset.orderState=result.orderProgress??"UNCHECKED";
+          orderSummary.textContent="Order progress: "+(progressLabels[result.orderProgress]??"not confirmed.");
+          filterCampaigns();
           offerPanel.replaceChildren();
           for(const [tag,value] of [["h4","Service offer — USD 149 — "+result.status],["p",result.scope],["p",result.terms]]){
             const node=document.createElement(tag);node.textContent=value;offerPanel.appendChild(node);
@@ -371,7 +381,7 @@
             const refresh=document.createElement("button");refresh.type="button";refresh.textContent="Refresh order progress";
             refresh.addEventListener("click",()=>serviceOffer("STATUS"));offerPanel.appendChild(refresh);
           }
-        }catch(e){if(current===generation&&card.isConnected){offerPanel.replaceChildren();status.textContent=e.message;}}
+        }catch(e){if(current===generation&&card.isConnected){card.dataset.orderState="UNCHECKED";orderSummary.textContent="Order progress: current status unverified.";filterCampaigns();offerPanel.replaceChildren();status.textContent=e.message;}}
         finally{if(current===generation)offerButton.disabled=false;}
       }
       offerButton.addEventListener("click",()=>serviceOffer("STATUS"));
