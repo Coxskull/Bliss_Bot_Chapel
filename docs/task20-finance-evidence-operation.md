@@ -19,6 +19,12 @@ Run the existing collector using Node 22:
 
 The first command uses only local fixtures. The second reads the active exact project and UTC month costs using the documented project retrieval and Costs API. It does not call a model or update the database. A nonzero exit or incomplete coverage is a hold, never proof of zero spend. The collector currently requires at least one attributed cost row, so an empty new-month report requires human verification. The evidence's queriedThroughUtc is the query endpoint, not proof of the provider's reporting freshness.
 
+For the next UTC month close, collect both periods in one private evidence packet:
+
+    node scripts/task20-collect-openai-cost-evidence.mjs --month-close-pair
+
+Run only after the UTC boundary. The packet includes both period records, distinct SHA-256 digests of their exact compact UTF-8 JSON evidence bytes, and explicit review-required status. The collector does not attest provider reporting freshness, approve the close, or execute the rollover SQL. Empty or incomplete cost attribution still fails closed; do not manufacture a zero-spend report. Retain the exact compact JSON evidence bytes privately and verify the two hashes independently before using them as evidence references.
+
 ## Reconciliation gate
 
 Before any meter refresh, verify actual provider reporting freshness, project/organization identity, complete month coverage, current authoritative ledger, and zero unresolved UNKNOWN or RESERVED turns. Account for reporting lag and overlapping usage conservatively. Maintain the existing $1 daily and $9 monthly application limits, consent, request rate limits, and fail-closed behavior. Do not reduce an existing same-month external cost value solely from a lower observed report. Do not automatically roll over the month or backdate verification.
