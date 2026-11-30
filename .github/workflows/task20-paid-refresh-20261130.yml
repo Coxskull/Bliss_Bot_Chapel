@@ -1,0 +1,37 @@
+name: Task20 one-shot post-refresh production answer
+on:
+  pull_request:
+    types: [opened]
+    paths:
+      - '.github/workflows/task20-paid-refresh-20261130.yml'
+permissions:
+  contents: read
+concurrency:
+  group: task20-paid-refresh-20261130
+  cancel-in-progress: false
+jobs:
+  one-consented-answer:
+    if: github.event.pull_request.head.ref == 'ops/task20-paid-refresh-20261130' && github.event.pull_request.head.repo.full_name == 'Coxskull/Bliss_Bot_Chapel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: One synthetic consented request; never retry
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const payload={action:"ask_alpha",notice_version:"AGM-ASK-ALPHA-AI-2026-11-08",ai_processing_consent:true,marketing_opt_in:false,session_id:"ca3e1d79-3b8c-4e59-9b83-5216db304a1b",request_key:"7e2f9e65-6df0-4d82-9c40-7f88f0da3012",audience:"advertiser",message:"In one short sentence, how does an advertiser inquire about ALPHA GLOBAL MEDIA services?",history:[]};
+          const response=await fetch("https://bkutbglzivfdnoerigyb.supabase.co/functions/v1/alpha-public-intake",{method:"POST",headers:{Origin:"https://alphacreativecontent.com","Content-Type":"application/json","User-Agent":"ALPHA-TASK20-OWNER-AUTHORIZED-POST-REFRESH-20261130"},body:JSON.stringify(payload),redirect:"error",signal:AbortSignal.timeout(23000)});
+          const result=await response.json();
+          console.log("TASK20_HTTP",response.status,"STATUS",result.status==="ANSWERED"?"ANSWERED":"NOT_ANSWERED");
+          if(typeof result.receipt_id==="string"&&/^[a-f0-9-]{36}$/i.test(result.receipt_id)) console.log("TASK20_RECEIPT",result.receipt_id);
+          if(!response.ok&&typeof result.error==="string"&&/^[A-Z0-9_]{1,100}$/.test(result.error)) console.log("TASK20_ERROR",result.error);
+          assert.ok(response.ok);
+          assert.equal(result.status,"ANSWERED");
+          assert.equal(result.model,"gpt-6-luna");
+          assert.equal(result.marketing_opt_in,false);
+          assert.equal(result.support_case_created,false);
+          assert.match(result.receipt_id,/^[a-f0-9-]{36}$/i);
+          assert.ok(typeof result.answer==="string"&&result.answer.trim().length>10);
+          console.log("TASK20_ANSWERED_PASS",result.answer.length);
+          JS
