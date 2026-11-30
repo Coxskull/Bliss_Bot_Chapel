@@ -849,7 +849,8 @@
                 item.append(node("p","Recorded human decision: "+saved.decision+" · "+new Date(saved.recordedAt).toLocaleString()));
                 item.append(node("p","Review reference: "+saved.reviewId+". This exact preview remains HELD / NOT_SENT."));
                 if(saved.decision==="REVISION_REQUESTED")item.append(node("p","A new preview is required before another review."));
-              }else if(packet.factoryVisualReviewEnabled===true&&["PRIVATE_PREVIEW_READY","REVIEW_REQUIRED"].includes(row.status)&&/^[a-f0-9]{64}$/.test(row.previewSha256)){
+              }
+              if(packet.factoryVisualReviewEnabled===true&&["PRIVATE_PREVIEW_READY","REVIEW_REQUIRED"].includes(row.status)&&/^[a-f0-9]{64}$/.test(row.previewSha256)){
                 item.append(node("p","Exact preview SHA-256: "+row.previewSha256));
                 const videoFile=document.createElement("input");videoFile.type="file";videoFile.accept="video/mp4,.mp4";
                 const videoLabel=node("label","Open an authorized private Factory MP4 copy locally (optional; no upload)");videoLabel.append(videoFile);
@@ -857,6 +858,12 @@
                 const videoStatus=node("p","");videoStatus.setAttribute("role","status");
                 let videoUrl=null,videoEpoch=0;
                 const clearVideo=()=>{video.pause();video.removeAttribute("src");video.load();video.hidden=true;if(videoUrl){URL.revokeObjectURL(videoUrl);privateVideoUrls.delete(videoUrl);videoUrl=null;}};
+                video.addEventListener("loadedmetadata",()=>{
+                  if(!videoUrl||!item.isConnected||!current())return;
+                  if(!Number.isFinite(video.duration)||video.duration<=0||video.videoWidth<1||video.videoHeight<1){clearVideo();videoStatus.textContent="Verified video has invalid playback metadata.";return;}
+                  videoStatus.textContent="Exact private preview fingerprint matched; browser metadata loaded ("+video.videoWidth+" × "+video.videoHeight+", "+video.duration.toFixed(2)+" s). Play to review; delivery remains held.";
+                });
+                video.addEventListener("error",()=>{if(videoUrl){clearVideo();videoStatus.textContent="Verified video could not be decoded by this browser.";}});
                 videoFile.addEventListener("change",async()=>{
                   const version=++videoEpoch,selected=videoFile.files?.[0];clearVideo();
                   if(!selected)return;
@@ -868,7 +875,7 @@
                     const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
                     if(version!==videoEpoch||!item.isConnected||!current()||digest!==row.previewSha256)throw Error("Preview mismatch");
                     videoUrl=URL.createObjectURL(new Blob([bytes],{type:"video/mp4"}));privateVideoUrls.add(videoUrl);
-                    video.src=videoUrl;video.hidden=false;videoStatus.textContent="Exact Factory preview fingerprint matched. Private local playback only; human review still required.";
+                    video.src=videoUrl;video.hidden=false;videoStatus.textContent="Exact Factory preview fingerprint matched. Loading playback metadata…";video.load();
                   }catch{clearVideo();videoStatus.textContent="Local preview refused or fingerprint mismatch.";}
                   finally{busy=false;videoFile.disabled=false;videoFile.value="";}
                 });
@@ -891,21 +898,22 @@
                       const actual=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),v=>v.toString(16).padStart(2,"0")).join("");
                       if(actual!==row.previewSha256||!active())throw Error("Mismatch");
                       videoUrl=URL.createObjectURL(blob);privateVideoUrls.add(videoUrl);video.src=videoUrl;video.hidden=false;
-                      videoStatus.textContent="Exact hosted private video verified. Review locally; no delivery authorized.";
+                      videoStatus.textContent="Exact hosted private video fingerprint matched. Loading playback metadata…";
                       video.load();
                     }catch{clearVideo();videoStatus.textContent="Hosted preview unavailable, cancelled or verification failed. Use the authorized local export for composites or larger files.";}
                     finally{if(automatic){if(autoAbort===controller)autoAbort=null;}else busy=false;hosted.disabled=false;}
                   };
                   hosted.addEventListener("click",()=>void retrieveHosted());
-                  video.addEventListener("error",()=>{if(videoUrl){clearVideo();videoStatus.textContent="Verified video could not be decoded by this browser."; }});
+
                   item.append(hosted);
                   // Only one unambiguous current result, once per explicit opt-in.
                   // Existing server still denies composites and revalidates authorization.
-                  if(watching&&syncEpoch===readEpoch&&autoRetrieve.checked&&!autoLabel.hidden&&!autoAttempted
+                  if(!saved&&watching&&syncEpoch===readEpoch&&autoRetrieve.checked&&!autoLabel.hidden&&!autoAttempted
                      &&r.results.length===1&&/^[a-f0-9]{64}$/.test(row.previewSha256)&&/^[a-f0-9]{64}$/.test(row.specSha256)){
                     automaticTask=()=>retrieveHosted(true);
                   }
                 }
+                if(saved){results.append(item);continue;} // Reopen exact reviewed preview without offering a duplicate review.
                 const hash=node("input","");hash.type="text";hash.maxLength=64;hash.placeholder="Review document SHA-256";hash.setAttribute("aria-label","Review document SHA-256");
                 const labels=["I reviewed the exact private video","Brand readability checked","Creator safe area checked","Audio and timing checked","Keep this output held"];
                 const checks=labels.map(label=>{const wrapper=node("label",""),input=node("input","");input.type="checkbox";wrapper.append(input,document.createTextNode(" "+label));item.append(wrapper);return input;});
