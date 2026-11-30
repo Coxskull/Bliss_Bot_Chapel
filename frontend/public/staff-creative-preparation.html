@@ -11,7 +11,7 @@
 <p>Select an existing draft from the authorized production queue or import its private QA manifest below.</p>
 <label for="campaign-search">Exact campaign UUID (optional)</label><input id="campaign-search" maxlength="36">
 <button type="button" id="campaign-refresh">Load campaigns</button>
-<label for="campaign-filter">Filter loaded campaigns</label><select id="campaign-filter"><option value="all">All loaded campaigns</option><option value="review">Orders requiring review</option><option value="revision">Revision feedback</option><option value="accepted">Accepted order milestones</option><option value="creative">Creative preparation and review</option></select><p id="campaign-filter-status" role="status">Load campaigns to filter.</p><label for="campaign-select">Campaign</label><select id="campaign-select"><option value="">Load campaigns first</option></select>
+<label for="campaign-filter">Filter loaded campaigns</label><select id="campaign-filter"><option value="all">All loaded campaigns</option><option value="review">Orders requiring review</option><option value="revision">Revision feedback</option><option value="accepted">Accepted order milestones</option><option value="creative">Creative preparation and review</option><option value="delivery">Recorded delivery milestones</option></select><p id="campaign-filter-status" role="status">Load campaigns to filter.</p><label for="campaign-select">Campaign</label><select id="campaign-select"><option value="">Load campaigns first</option></select>
 <button type="button" id="campaign-open" disabled>Review selected campaign</button>
 <p id="queue-status" role="status"></p>
 <label for="manifest">Private campaign QA manifest (JSON, optional)</label>
