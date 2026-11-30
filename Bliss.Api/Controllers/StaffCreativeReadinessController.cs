@@ -57,6 +57,20 @@ public sealed class StaffCreativeReadinessController(
                 x.Kind == "IMAGE" && x.Model == "gpt-image-2.5-flare"
                 && x.Status != "QUEUED" && x.Status != "RUNNING" && x.CostStatus != "PROVIDER_REPORTED", ct));
         return Ok(new {
+            // Requested flags only; not a proof that the composed route or provider is operational.
+            commercialConfiguration = new {
+                advertiserCampaignDrafts = auth.AdvertiserCampaignDraftsRequested,
+                serviceOffers = auth.StarterServiceOfferRequested,
+                checkoutInstructions = auth.StarterCheckoutInstructionsRequested,
+                paymentReconciliation = auth.StarterPaymentReconciliationRequested,
+                advertiserArtwork = auth.AdvertiserCreativeArtworkRequested,
+                artworkDelivery = auth.StarterArtworkDeliveryRequested,
+                staffPreparation = auth.StaffCreativePreparationRequested,
+                creatorFulfillmentManifest = auth.CreatorFulfillmentManifestRequested,
+                factorySubmission = auth.CreatorFactorySubmissionRequested,
+                factoryVisualReview = auth.CreatorFactoryVisualReviewRequested,
+                creatorSettlementEvidence = auth.CreatorSettlementEvidenceRequested
+            },
             restrictedPreview = runtime.RestrictedPreview,
             workerRegistration = runtime.RestrictedPreview ? "DISABLED_BY_PREVIEW" : "CONFIGURED_NOT_ATTESTED",
             imageProviderConfigured = ai.Ready("IMAGE"),
