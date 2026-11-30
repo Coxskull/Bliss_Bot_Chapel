@@ -31,6 +31,23 @@ export function estimateQuote(input) {
   for(const k of ["termsVersion","refundVersion","privacyVersion","supportContact"])policies[k]=text(input.policies?.[k],k);
   return {quoteId:id,packageKind,currency:input.currency,internationalPlanningOnly:international,customer,market,scope,schedule,revisions,policies,subtotal,tax,total:subtotal+tax,costs,costTotal,contribution,marginBps,status:"DRAFT_NOT_SENT",costStatus:"ESTIMATED_NOT_ACTUAL",paymentStatus:"NOT_REQUESTED",fulfillmentStatus:"NOT_STARTED"};
 }
+// Private estimate portfolio only: never combines currencies or recognizes revenue.
+export function summarizeQuotePortfolio(inputs) {
+ if(!Array.isArray(inputs)||inputs.length<1||inputs.length>1000)throw Error("Select 1 to 1000 private quote inputs.");
+ const seen=new Set(), groups=new Map();
+ for(const input of inputs){
+   const quote=estimateQuote(input);
+   const key=quote.quoteId.toUpperCase();
+   if(seen.has(key))throw Error("Duplicate quotation reference; select only one current draft per quote.");
+   seen.add(key);
+   if(!groups.has(quote.currency))groups.set(quote.currency,{currency:quote.currency,quoteCount:0,subtotal:0,tax:0,total:0,costTotal:0,contribution:0,negativeContributionCount:0});
+   const group=groups.get(quote.currency);group.quoteCount++;
+   for(const field of ["subtotal","tax","total","costTotal","contribution"])group[field]+=quote[field];
+   if(quote.contribution<0)group.negativeContributionCount++;
+ }
+ const currencies=Array.from(groups.values()).sort((a,b)=>a.currency.localeCompare(b.currency)).map(group=>({...group,marginBps:Math.round(group.contribution*10000/group.subtotal)}));
+ return {status:"DRAFT_ESTIMATES_ONLY",quoteCount:inputs.length,currencies,combinedCurrencyTotal:null,fxApplied:false,revenueRecognized:false,paymentVerified:false};
+}
 const example={
   "quoteId": "ALPHA-SAMPLE-001",
   "currency": "USD",
@@ -82,6 +99,11 @@ function selfTest(){
  assert.equal(starter.packageKind,"starter");assert.match(customerDraft(starter),/custom advertising artwork/);assert.match(customerDraft(starter),/promotional content design/);assert.doesNotMatch(customerDraft(starter),/No finished advertising media/);assert.throws(()=>estimateQuote({...example,packageKind:"starter",serviceCents:14800}));assert.throws(()=>estimateQuote({...example,packageKind:"unknown"}));
  for(const currency of ["PHP","MYR","IDR","COP","DOP","PAB","THB"]){const native=estimateQuote({...example,currency,internationalPlanningOnly:true});assert.equal(native.currency,currency);assert.equal(native.total,14900);assert.equal(native.internationalPlanningOnly,true);assert.ok(customerDraft(native).includes("149.00 "+currency));assert.ok(!customerDraft(native).includes("$149.00 USD"));}
  assert.throws(()=>estimateQuote({...example,currency:"JPY",internationalPlanningOnly:true}));assert.throws(()=>estimateQuote({...example,currency:"PHP",internationalPlanningOnly:true,packageKind:"starter"}));
+ const portfolio=summarizeQuotePortfolio([example,{...example,quoteId:"PHP-1",currency:"PHP",internationalPlanningOnly:true},{...example,quoteId:"USD-2",costs:{...example.costs,laborCents:20000}}]);
+ assert.equal(portfolio.quoteCount,3);assert.equal(portfolio.currencies.length,2);assert.equal(portfolio.combinedCurrencyTotal,null);
+ const usd=portfolio.currencies.find(x=>x.currency==="USD");assert.equal(usd.total,29800);assert.equal(usd.costTotal,28000);assert.equal(usd.contribution,1800);assert.equal(usd.negativeContributionCount,1);
+ assert.equal(portfolio.currencies.find(x=>x.currency==="PHP").total,14900);assert.equal(portfolio.revenueRecognized,false);
+ assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:example.quoteId.toLowerCase()}]));assert.throws(()=>summarizeQuotePortfolio([]));assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:"BAD",taxCents:-1}]));
  console.log("PASS: cent-based costing, native-currency planning drafts, loss detection, input validation, customer draft separation");
 }
 async function main(){
