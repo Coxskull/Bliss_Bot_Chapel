@@ -506,17 +506,19 @@
         const update=()=>{review.disabled=!/^[a-f0-9]{64}$/.test(fulfillment.value.trim())||!/^[a-f0-9]{64}$/.test(funding.value.trim())||!Number.isFinite(Date.parse(fulfilled.value))||Date.parse(fulfilled.value)>Date.now()||!checks.every(x=>x.checked);};
         for(const input of [fulfillment,funding,fulfilled])input.addEventListener("input",update);
         for(const input of checks)input.addEventListener("change",update);
+        let evidenceRevision=0;for(const input of [fulfillment,funding,fulfilled,...checks]){input.addEventListener("input",()=>evidenceRevision++);input.addEventListener("change",()=>evidenceRevision++);}
+        const reviewPayload=()=>({historyId,digest:v.digest,amount:row.creatorAllocation,currencyCode:row.currencyCode,fulfillmentSha256:fulfillment.value.trim(),fundingSha256:funding.value.trim(),fulfilledAt:new Date(fulfilled.value).toISOString(),fulfillmentAcceptedReviewed:checks[0].checked,fundingReceivedReviewed:checks[1].checked,paymentTermsReviewed:checks[2].checked,noDisputeReviewed:checks[3].checked,noPriorPaymentReviewed:checks[4].checked});
         review.addEventListener("click",async()=>{
           if(busy||review.disabled||!card.isConnected||settlementInput.value.trim().toLowerCase()!==historyId)return;
           if(!window.confirm("Record the human-reviewed fulfillment and funding evidence? This does not authorize payment."))return;
+          const confirmed=JSON.stringify(reviewPayload()),revision=evidenceRevision;
           busy=true;lock(true);review.disabled=true;
           try{
             const s=await session();
+            if(!card.isConnected||settlementInput.value.trim().toLowerCase()!==historyId||revision!==evidenceRevision||confirmed!==JSON.stringify(reviewPayload()))throw Error("Confirmed evidence changed.");
             const r=await fetch("/api/creators/operator-review/payable-review",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",
               headers:{"Content-Type":"application/json","X-CSRF-TOKEN":s.csrfToken},
-              body:JSON.stringify({historyId,digest:v.digest,amount:row.creatorAllocation,currencyCode:row.currencyCode,fulfillmentSha256:fulfillment.value.trim(),
-                fundingSha256:funding.value.trim(),fulfilledAt:new Date(fulfilled.value).toISOString(),fulfillmentAcceptedReviewed:checks[0].checked,
-                fundingReceivedReviewed:checks[1].checked,paymentTermsReviewed:checks[2].checked,noDisputeReviewed:checks[3].checked,noPriorPaymentReviewed:checks[4].checked})});
+              body:confirmed});
             if(!r.ok)throw Error("Payable review refused.");
             const receipt=await r.json();
             if(receipt.historyId!==historyId||!guid.test(receipt.payableReviewId)||receipt.reviewRecorded!==true||receipt.liabilityVerified!==false||
@@ -537,17 +539,19 @@
       const update=()=>{record.disabled=!/^[a-f0-9]{64}$/.test(transfer.value.trim())||!/^[a-f0-9]{64}$/.test(documentHash.value.trim())||!Number.isFinite(Date.parse(completed.value))||Date.parse(completed.value)>Date.now()||!checks.every(x=>x.checked);};
       for(const input of [transfer,documentHash,completed])input.addEventListener("input",update);
       for(const input of checks)input.addEventListener("change",update);
+      let evidenceRevision=0;for(const input of [transfer,documentHash,completed,...checks]){input.addEventListener("input",()=>evidenceRevision++);input.addEventListener("change",()=>evidenceRevision++);}
+        const transferPayload=()=>({historyId,digest:v.digest,amount:row.creatorAllocation,currencyCode:row.currencyCode,transferReferenceSha256:transfer.value.trim(),evidenceDocumentSha256:documentHash.value.trim(),completedAt:new Date(completed.value).toISOString(),fulfillmentReviewed:checks[0].checked,recipientReviewed:checks[1].checked,completedTransferReviewed:checks[2].checked,noReversalReviewed:checks[3].checked,noDuplicateReviewed:checks[4].checked});
       record.addEventListener("click",async()=>{
         if(busy||record.disabled||!card.isConnected||settlementInput.value.trim().toLowerCase()!==historyId)return;
         if(!window.confirm("Record evidence of the external transfer already completed? This does not send money or independently verify the provider."))return;
+        const confirmed=JSON.stringify(transferPayload()),revision=evidenceRevision;
         busy=true;lock(true);record.disabled=true;
         try{
           const s=await session();
+          if(!card.isConnected||settlementInput.value.trim().toLowerCase()!==historyId||revision!==evidenceRevision||confirmed!==JSON.stringify(transferPayload()))throw Error("Confirmed evidence changed.");
           const r=await fetch("/api/creators/operator-review/settlement-evidence",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",
             headers:{"Content-Type":"application/json","X-CSRF-TOKEN":s.csrfToken},
-            body:JSON.stringify({historyId,digest:v.digest,amount:row.creatorAllocation,currencyCode:row.currencyCode,transferReferenceSha256:transfer.value.trim(),
-              evidenceDocumentSha256:documentHash.value.trim(),completedAt:new Date(completed.value).toISOString(),fulfillmentReviewed:checks[0].checked,
-              recipientReviewed:checks[1].checked,completedTransferReviewed:checks[2].checked,noReversalReviewed:checks[3].checked,noDuplicateReviewed:checks[4].checked})});
+            body:confirmed});
           if(!r.ok)throw Error("Settlement evidence refused.");
           const receipt=await r.json();
           if(receipt.historyId!==historyId||!guid.test(receipt.settlementEvidenceId)||receipt.evidenceRecorded!==true||receipt.providerVerified!==false||
