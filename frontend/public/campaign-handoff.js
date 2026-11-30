@@ -223,7 +223,7 @@ $("#plan-form").addEventListener("submit", event => { event.preventDefault(); ac
   if (!match || !slot || !campaign || !quote || quote.quantity !== 1) throw Error("Selected match, slot, draft and single-placement accepted quote do not agree.");
   const advertiser = latest("ADVERTISER"), qa = latest("ALPHA_QA"), fit = latest(`FIT:${$("#slot").value}`);
   const review=latestReview();
-  if (!currentPlacementApprovals(review,advertiser,qa,fit,slot.id)) throw new Error("Current passing creative review, exact advertiser and Alpha QA approvals, and all three slot-fit checks are required.");
+  if (!currentPlacementApprovals(review,advertiser,qa,fit,slot.id)) throw new Error("The latest advertiser approval, Alpha QA, and exact inventory fit must all be approved for the current passing creative review, with all three slot-fit checks confirmed.");
   const payload = { candidateId: $("#candidate").value, reviewId: review.id, advertiserApprovalId: advertiser.id, alphaQaApprovalId: qa.id,
     inventoryFitId: fit.id, blissMatchId: $("#match").value, campaignId: $("#campaign").value, adInventorySlotId: $("#slot").value, quoteLineItemId: $("#quote").value };
   const start=$("#proposed-start").value,end=$("#proposed-end").value;
