@@ -44,6 +44,16 @@
       throw Error("Sign in with an authorized operator account.");
     const ready = await get("/api/internal/creative-readiness");
     if (!ready.ok) throw Error("Staff creative preparation is unavailable or access is not authorized.");
+    const configPanel=el("commercial-configuration");
+    if(configPanel){
+      configPanel.textContent="Commercial configuration not verified.";
+      const reading=await ready.json(), flags=reading.commercialConfiguration;
+      const labels={advertiserCampaignDrafts:"Campaign drafts",serviceOffers:"Service offers",checkoutInstructions:"Checkout instructions",paymentReconciliation:"Payment reconciliation",advertiserArtwork:"Artwork review",artworkDelivery:"Artwork delivery",staffPreparation:"Staff preparation",creatorFulfillmentManifest:"Fulfillment manifests",factorySubmission:"Factory submission",factoryVisualReview:"Factory visual review",creatorSettlementEvidence:"Creator settlement evidence"};
+      if(flags&&Object.keys(labels).every(k=>typeof flags[k]==="boolean")&&reading.dispatchAuthorized===false&&reading.release==="HELD"&&reading.delivery==="NOT_SENT"){
+        configPanel.replaceChildren();
+        for(const [key,label] of Object.entries(labels)){const item=document.createElement("p");item.textContent=label+": "+(flags[key]?"requested":"not requested");configPanel.append(item);}
+      }
+    }
     return data.csrfToken;
   }
   const placementPanel=el("placement-preview-panel"),placementCanvas=el("placement-canvas"),
