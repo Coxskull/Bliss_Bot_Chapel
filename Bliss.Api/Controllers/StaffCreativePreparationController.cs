@@ -71,6 +71,7 @@ public sealed class StaffCreativePreparationController(
             .OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
         var progress = new Dictionary<Guid, string>();
         var orderProgress = new Dictionary<Guid, string>();
+        var deliveryProgress = new Dictionary<Guid, string>();
         // Optional bounded progress readback; normal campaign listing remains unchanged.
         // These are recorded milestones, not an assertion of current consent or authorization.
         if (includeProgress)
@@ -126,16 +127,43 @@ public sealed class StaffCreativePreparationController(
                 if (review.Decision != "PASS") { progress[row.Id] = "STAFF_REVIEW_RECORDED"; continue; }
                 var approval = await db.CandidateApprovalDecisions.AsNoTracking().Where(x => x.CandidateId == candidate.Id
                     && x.ScopeKey == "ADVERTISER").OrderByDescending(x => x.Version)
-                    .Select(x => new { x.ReviewId, x.Decision }).FirstOrDefaultAsync(ct);
+                    .Select(x => new { x.Id, x.ReviewId, x.Decision, x.ActorSubject }).FirstOrDefaultAsync(ct);
                 progress[row.Id] = approval?.ReviewId != review.Id ? "ADVERTISER_REVIEW_PENDING"
                     : approval.Decision == "WITHHOLD" ? "ADVERTISER_REVISION_RECORDED"
                     : approval.Decision == "APPROVE" ? "ADVERTISER_APPROVAL_RECORDED" : "ADVERTISER_REVIEW_PENDING";
+                // Historical evidence only, scoped to this exact current artwork. Never authorize release from this projection.
+                if (!auth.StarterArtworkDeliveryRequested || !auth.AdvertiserCreativeArtworkRequested || !auth.StarterPaymentReconciliationRequested) continue;
+                if (approval is null || approval.ReviewId != review.Id || approval.Decision != "APPROVE" || string.IsNullOrWhiteSpace(approval.ActorSubject)) continue;
+                var suffix = StarterArtworkDelivery.Suffix(row.Id,candidate.Id,review.Id,approval.Id,candidate.ImageSha256);
+                var releases = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.AdvertiserId == row.AdvertiserId
+                    && x.WorkspaceId == recipe.WorkspaceId && x.Action == StarterArtworkDelivery.ReleaseAction
+                    && x.Detail != null && x.Detail.EndsWith(suffix)).Take(2).ToListAsync(ct);
+                if (releases.Count == 0) { deliveryProgress[row.Id] = "NO_MATCHING_RELEASE_RECORDED"; continue; }
+                if (releases.Count != 1) { deliveryProgress[row.Id] = "DELIVERY_REVIEW_REQUIRED"; continue; }
+                var release = releases[0];
+                var prefix = release.Detail![..^suffix.Length];
+                if (!Guid.TryParseExact(prefix,"N",out var paymentId) || paymentId == Guid.Empty
+                    || release.Id != StarterArtworkDelivery.StableId(StarterArtworkDelivery.ReleaseAction,prefix)
+                    || release.ActorType != "OPERATOR" || release.Outcome != "RELEASED")
+                { deliveryProgress[row.Id] = "DELIVERY_REVIEW_REQUIRED"; continue; }
+                var customer = approval.ActorSubject;
+                var downloadId = StarterArtworkDelivery.DownloadRequestId(release.Id,customer);
+                var ackId = StarterArtworkDelivery.AcknowledgmentId(release.Id,customer);
+                var evidence = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Id == downloadId || x.Id == ackId).ToListAsync(ct);
+                var download = evidence.SingleOrDefault(x => x.Id == downloadId);
+                var ack = evidence.SingleOrDefault(x => x.Id == ackId);
+                if ((download is not null && !StarterArtworkDelivery.MatchesDownloadRequest(download,row.AdvertiserId,recipe.WorkspaceId,release.Id,customer))
+                    || (ack is not null && (download is null || !StarterArtworkDelivery.MatchesAcknowledgment(ack,row.AdvertiserId,recipe.WorkspaceId,release.Id,customer,candidate.ImageSha256))))
+                { deliveryProgress[row.Id] = "DELIVERY_REVIEW_REQUIRED"; continue; }
+                deliveryProgress[row.Id] = ack is not null ? "RECEIPT_ACKNOWLEDGED_RECORDED"
+                    : download is not null ? "DOWNLOAD_REQUEST_RECORDED" : "RELEASE_RECORDED";
             }
         }
         return Ok(new { campaigns = rows.Select(x => new { campaignId = x.Id, campaignName = x.Name,
             creativeBrief = x.Brief, briefSha256 = CampaignDigest(x.Id, x.Name, x.Brief),
             creativeMilestone = progress.GetValueOrDefault(x.Id, "NOT_LOADED"),
-            orderMilestone = orderProgress.GetValueOrDefault(x.Id, "NOT_LOADED") }),
+            orderMilestone = orderProgress.GetValueOrDefault(x.Id, "NOT_LOADED"),
+            deliveryMilestone = deliveryProgress.GetValueOrDefault(x.Id, "NOT_LOADED") }),
             families, dispatchAuthorized = false, release = "HELD", delivery = "NOT_SENT" });
     }
 
