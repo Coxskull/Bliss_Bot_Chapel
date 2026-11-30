@@ -143,10 +143,12 @@
       const assetSummary=document.createElement("p");assetSummary.textContent="Private artwork: not yet checked.";card.appendChild(assetSummary);
       const checkAsset=document.createElement("button");checkAsset.type="button";checkAsset.textContent="Check artwork availability";card.appendChild(checkAsset);
       checkAsset.addEventListener("click",()=>artwork("STATUS",null,null,true));
-      let artUrl = null, artRetry = null;
+      let artUrl = null, artRetry = null, finalSaveUrl = null;
+      const clearFinalSave=()=>{if(finalSaveUrl){URL.revokeObjectURL(finalSaveUrl);finalSaveUrl=null;}};
       async function artwork(action, prior, rationale, metadataOnly=false) {
-        if(!csrf || panel.hidden || artButton.disabled) return;
+        if(!csrf || panel.hidden || artButton.disabled || !card.isConnected) return;
         const current=generation; artButton.disabled=true;checkAsset.disabled=true;
+        clearFinalSave();
         for(const button of artPanel.querySelectorAll("button"))button.disabled=true;
         try {
           const send = body=>fetch(endpoint+"/creative-artwork",{method:"POST",credentials:"same-origin",cache:"no-store",
@@ -165,9 +167,9 @@
           const result=await response.json();
           if(current!==generation || !card.isConnected)return;
           if(result.campaignId!==row.campaignId || !/^[0-9a-f]{64}$/.test(result.imageSha256)
-              || !result.candidateId || !result.reviewId || !Number.isInteger(result.approvalVersion)
+              || !uuid.test(result.candidateId||"") || !uuid.test(result.reviewId||"") || !Number.isSafeInteger(result.approvalVersion) || result.approvalVersion<0
               || !["HELD","ARTWORK_DOWNLOAD_AVAILABLE"].includes(result.release)
-              || (result.release==="HELD" ? result.delivery!=="NOT_SENT" : result.delivery!=="DOWNLOAD_NOT_CONFIRMED" || !result.releaseId)
+              || (result.release==="HELD" ? result.delivery!=="NOT_SENT" : result.delivery!=="DOWNLOAD_NOT_CONFIRMED" || !uuid.test(result.releaseId||"") || result.approval!=="APPROVE")
               || result.dispatchAuthorized!==false
               || result.paymentAuthorized!==false || !["PENDING","APPROVE","WITHHOLD"].includes(result.approval))
             throw Error("Unexpected artwork receipt.");
@@ -251,15 +253,16 @@
             const download=document.createElement("button");download.type="button";download.textContent="Download final approved artwork";artPanel.appendChild(download);
             const ack=document.createElement("button");ack.type="button";ack.textContent="Confirm I received the final artwork";
             ack.hidden=result.receiptAcknowledged===true;ack.disabled=!result.downloadRequestRecorded;
-            ack.addEventListener("click",()=>{if(!ack.disabled&&window.confirm("Confirm that you received this exact final artwork? This records your acknowledgment only; it does not waive support or refund rights."))artwork("ACKNOWLEDGE",result);});
+            ack.addEventListener("click",()=>{if(!ack.disabled&&!artButton.disabled&&current===generation&&ack.isConnected&&card.isConnected&&window.confirm("Confirm that you received this exact final artwork? This records your acknowledgment only; it does not waive support or refund rights."))artwork("ACKNOWLEDGE",result);});
             artPanel.appendChild(ack);
-            let finalSaveLink=null,finalSaveUrl=null;
+            let finalSaveLink=null;
             download.addEventListener("click",async()=>{
               if(download.disabled || artButton.disabled || !csrf || panel.hidden || current!==generation || !download.isConnected)return;
               const isCurrent=()=>current===generation && card.isConnected && download.isConnected && !panel.hidden;
               const controls=[artButton,checkAsset,...artPanel.querySelectorAll("button")].map(button=>({button,disabled:button.disabled}));
               for(const item of controls)item.button.disabled=true;
               let verified=false;
+              clearFinalSave();if(finalSaveLink){finalSaveLink.remove();finalSaveLink=null;}
               try{
                 const response=await send({campaignId:row.campaignId,action:"DOWNLOAD",candidateId:result.candidateId,reviewId:result.reviewId,imageSha256:result.imageSha256});
                 if(!isCurrent())return;
@@ -271,17 +274,16 @@
                 if(!isCurrent())return;
                 if(digest!==result.imageSha256)throw Error("Final artwork verification failed.");
                 const url=URL.createObjectURL(blob);previewUrls.push(url);
-                if(finalSaveUrl)URL.revokeObjectURL(finalSaveUrl);
                 finalSaveUrl=url;
                 if(!finalSaveLink){finalSaveLink=document.createElement("a");finalSaveLink.download="alpha-artwork-"+row.campaignId+".png";finalSaveLink.textContent="Save verified final PNG";artPanel.appendChild(finalSaveLink);}
                 finalSaveLink.href=url;verified=true;
                 if(!result.receiptAcknowledged)delivery.textContent="Download request recorded; verified PNG received by this browser. Saving the file is not confirmed.";
                 status.textContent="Final artwork received by browser. Save the verified PNG.";
-              }catch(e){if(isCurrent())status.textContent=e.message;}
+              }catch(e){if(isCurrent()){clearFinalSave();if(finalSaveLink){finalSaveLink.remove();finalSaveLink=null;}delivery.textContent="Current download not verified. Refresh artwork status before retrying.";status.textContent=e.message;}}
               finally{
                 if(isCurrent()){
                   for(const item of controls)if(item.button.isConnected)item.button.disabled=item.disabled;
-                  if(verified&&!result.receiptAcknowledged)ack.disabled=false;
+                  if(!result.receiptAcknowledged)ack.disabled=!verified&&!result.downloadRequestRecorded;
                 }
               }
             });
