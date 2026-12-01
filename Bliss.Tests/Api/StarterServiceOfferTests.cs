@@ -14,6 +14,25 @@ public sealed class StarterServiceOfferTests
         Assert.NotEqual(StarterServiceOffer.OfferId(id,sha),StarterServiceOffer.OfferId(id,new string('b',64)));
     }
     [Fact]
+    public void Current_package_scope_is_versioned_and_does_not_assert_completion()
+    {
+        var terms = new StarterServiceOffer.Terms(Guid.NewGuid(), new string('a',64),
+            StarterServiceOffer.CurrentScope,"Terms",14900,"usd",StarterServiceOffer.CurrentPackageVersion);
+        Assert.Equal(terms,StarterServiceOffer.Parse(StarterServiceOffer.Serialize(terms)));
+        var pack=Assert.IsType<StarterServiceOffer.PackageReadback>(StarterServiceOffer.Package(terms));
+        Assert.Equal(6,pack.Outputs.Length);
+        Assert.Equal(6,pack.Outputs.Select(x=>x.Id).Distinct().Count());
+        Assert.Equal(1,pack.IncludedRevisionRounds);
+        Assert.Equal(1,pack.Languages);
+        Assert.Equal("FULL_PACKAGE_COMPLETION_NOT_TRACKED",pack.CompletionStatus);
+        Assert.Null(StarterServiceOffer.Parse(StarterServiceOffer.Serialize(terms with {Scope="Different scope"})));
+        Assert.Null(StarterServiceOffer.Parse(StarterServiceOffer.Serialize(terms with {PackageVersion="unknown"})));
+        var legacy=terms with {PackageVersion=null};
+        Assert.DoesNotContain("packageVersion",StarterServiceOffer.Serialize(legacy));
+        Assert.Equal(legacy,StarterServiceOffer.Parse(StarterServiceOffer.Serialize(legacy)));
+        Assert.Null(StarterServiceOffer.Package(legacy));
+    }
+    [Fact]
     public void Staff_offer_is_exact_post_only()
     {
         const string path="/api/internal/creative-preparation/starter-offer";

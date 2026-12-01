@@ -226,7 +226,8 @@ public sealed class StaffCreativePreparationController(
         if(request.CampaignId==Guid.Empty || request.WorkspaceId==Guid.Empty || request.BriefSha256 is not {Length:64}
             || request.Scope is not {Length:>0 and <=1000} || request.Terms is not {Length:>0 and <=700}
             || !request.ScopeAndTermsApproved || !request.TaxTreatmentApproved)return BadRequest();
-        var terms=new StarterServiceOffer.Terms(request.CampaignId,request.BriefSha256,request.Scope.Trim(),request.Terms.Trim(),14900,"usd");
+        var scope=request.Scope.Trim();
+        var terms=new StarterServiceOffer.Terms(request.CampaignId,request.BriefSha256,scope,request.Terms.Trim(),14900,"usd",StarterServiceOffer.VersionForScope(scope));
         var detail=StarterServiceOffer.Serialize(terms);
         if(StarterServiceOffer.Parse(detail) is null)return BadRequest(new{error="Complete scope and terms required (max 2000 serialized characters)."});
         var subject=User.FindFirst("sub")!.Value;
@@ -242,8 +243,16 @@ public sealed class StaffCreativePreparationController(
                 || !await db.WeddingPlannerWorkspaces.AnyAsync(x=>x.Id==request.WorkspaceId && x.AdvertiserId==campaign.AdvertiserId && x.IsPrimary && x.Status=="ACTIVE",ct))return Conflict();
             var id=StarterServiceOffer.OfferId(request.CampaignId,request.BriefSha256);
             var existing=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
-            if(existing is not null && (existing.Action!=StarterServiceOffer.OfferAction || existing.Detail!=detail
-                || existing.AdvertiserId!=campaign.AdvertiserId || existing.WorkspaceId!=request.WorkspaceId))return Conflict(new{error="Existing immutable offer differs; do not overwrite."});
+            // Preserve the exact previously stored bytes and acceptance hash on an idempotent legacy retry.
+            if(existing is not null){
+                var prior=StarterServiceOffer.Parse(existing.Detail);
+                if(existing.Action!=StarterServiceOffer.OfferAction || existing.ActorType!="OPERATOR" || existing.Outcome!="OFFERED"
+                    || existing.AdvertiserId!=campaign.AdvertiserId || existing.WorkspaceId!=request.WorkspaceId
+                    || (existing.Detail!=detail && !(prior is not null && prior.PackageVersion is null
+                        && prior == (terms with {PackageVersion=null}))))
+                    return Conflict(new{error="Existing immutable offer differs; do not overwrite."});
+                detail=existing.Detail!;
+            }
             if(existing is null){
                 db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=campaign.AdvertiserId,WorkspaceId=request.WorkspaceId,
                     Action=StarterServiceOffer.OfferAction,ActorType="OPERATOR",ActorLabel=subject,Outcome="OFFERED",Detail=detail,OccurredAt=DateTime.UtcNow});
@@ -389,7 +398,7 @@ public sealed class StaffCreativePreparationController(
                     var milestone=recorded?.Milestone ?? (await db.WeddingPlannerAuditEvents.AnyAsync(x=>x.Id==StarterServiceOffer.AcceptanceId(offerId),ct)
                             ? "REVIEW_REQUIRED" : "AWAITING_ACCEPTANCE");
                     currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,
-                        terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId};
+                        terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId,package=StarterServiceOffer.Package(terms)};
                 }
             }
             return Ok(new { campaignId = draft.Id, briefSha256 = request.BriefSha256,

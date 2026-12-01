@@ -345,6 +345,16 @@
           }
           const creative = document.createElement("p");creative.textContent=creativeLabels[result.creativeProgress] || "Creative progress unavailable.";
           offerPanel.appendChild(creative);
+          if(result.package!=null){
+            const pack=result.package;
+            const ids=["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"];
+            if(pack.version!=="starter-2026-11-30"||pack.includedRevisionRounds!==1||pack.languages!==1
+              ||pack.completionStatus!=="FULL_PACKAGE_COMPLETION_NOT_TRACKED"||!Array.isArray(pack.outputs)||pack.outputs.length!==ids.length
+              ||pack.outputs.some((o,i)=>o?.id!==ids[i]||typeof o.label!=="string"||!o.label.trim()))throw Error("Unexpected package scope.");
+            const title=document.createElement("p");title.textContent="Included deliverables — one language, one revision round:";offerPanel.appendChild(title);
+            const list=document.createElement("ul");for(const output of pack.outputs){const item=document.createElement("li");item.textContent=output.label;list.appendChild(item);}offerPanel.appendChild(list);
+            const note=document.createElement("p");note.textContent="This list describes the agreed scope, not completed files. An individual artwork approval or receipt does not confirm delivery of the entire package.";offerPanel.appendChild(note);
+          }
           if(result.status==="OFFERED"){
             const accept=document.createElement("button");accept.type="button";accept.textContent="Accept exact service scope and terms ($149)";
             accept.addEventListener("click",()=>{if(window.confirm("Accept the displayed service scope and terms for USD 149? No payment will be taken by this action."))serviceOffer("ACCEPT",result);});offerPanel.appendChild(accept);
