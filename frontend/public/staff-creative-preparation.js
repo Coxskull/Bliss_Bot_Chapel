@@ -14,6 +14,10 @@
     budgetApproval = el("image-budget-approved");
   let imageTarget = null, imageGrant = null, offerWorkspace = null;
   let restoredOrder=null;
+  const packageIds=["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"];
+  const packageFiles=packageIds.map((_,i)=>el("package-file-"+i));
+  const packageReady=()=>!!restoredOrder&&restoredOrder.milestone==="RECONCILIATION_RECORDED"&&uuid.test(restoredOrder.reconciliationId||"")&&restoredOrder.package?.version==="starter-2026-11-30"&&restoredOrder.package.outputs?.length===6&&restoredOrder.package.outputs.every((x,i)=>x?.id===packageIds[i]);
+  function clearPackage(){packageFiles.forEach(f=>f.value="");el("package-payment").checked=el("package-delivered").checked=false;el("package-status").textContent="";}
   let artworkRun = null, artworkCandidate = null, artworkVersion = 0, artworkUrl = null, artworkRetry = null, revisionReviewId=null;
   const artworkPanel = el("artwork-panel"), artwork = el("artwork"), artworkReview = el("artwork-review");
   const artworkFields = ["decision","custom","quality","original","geo","defect","rationale","preserve","repair"].map(k=>el("artwork-"+k));
@@ -105,6 +109,9 @@
   placementButton.addEventListener("click",previewPlacement);
   function sync() {
     file.disabled = busy; review.disabled = busy;
+    el("package-handoff").hidden=!packageReady();
+    packageFiles.forEach(f=>f.disabled=busy);el("package-payment").disabled=el("package-delivered").disabled=busy;
+    el("package-record").disabled=busy||!manifest||!review.checked||!packageReady()||!el("package-payment").checked||!el("package-delivered").checked||packageFiles.some(f=>f.files.length!==1);
     el("checkout-issue").disabled=busy || !manifest || !offerWorkspace || !review.checked
         || (restoredOrder!==null && (restoredOrder.milestone!=="AWAITING_PAYMENT_INSTRUCTIONS" || el("checkout-offer-id").value.trim()!==restoredOrder.offerId))
         || !uuid.test(el("checkout-offer-id").value.trim()) || !el("checkout-merchant").checked || !el("checkout-clear").checked;
@@ -141,7 +148,7 @@
   }
   function reset() {
     manifest = brand = brandState = pendingBrand = null; review.checked = approval.checked = false;
-    restoredOrder=null;el("offer-scope").readOnly=el("offer-terms").readOnly=el("checkout-offer-id").readOnly=false;offerWorkspace=null;el("starter-offer").hidden=true;el("offer-scope").value=el("offer-terms").value="";
+    clearPackage();restoredOrder=null;el("offer-scope").readOnly=el("offer-terms").readOnly=el("checkout-offer-id").readOnly=false;offerWorkspace=null;el("starter-offer").hidden=true;el("offer-scope").value=el("offer-terms").value="";
     el("offer-approved").checked=el("offer-tax").checked=false;el("offer-status").textContent="";
     el("checkout-offer-id").value=el("checkout-url").value=el("checkout-status").textContent="";
     el("checkout-merchant").checked=el("checkout-clear").checked=false;
@@ -264,7 +271,7 @@
         throw Error("Stored order could not be verified.");
       if(order!=null && (order.milestone==="RECONCILIATION_RECORDED"? !uuid.test(order.reconciliationId||""):order.reconciliationId!=null))
         throw Error("Stored order reconciliation reference invalid.");
-      restoredOrder=order??null;
+      clearPackage();restoredOrder=order??null;
       offerWorkspace=result.workspaceId;el("starter-offer").hidden=false;
       if(restoredOrder){
         el("offer-scope").value=order.scope;el("offer-terms").value=order.terms;
@@ -526,6 +533,31 @@
       el("checkout-url").value=url.href;el("checkout-status").textContent="Instructions recorded. Send privately only to the accepted customer. No payment initiated.";
       el("checkout-merchant").checked=el("checkout-clear").checked=false;
     }catch(e){if(current===epoch)el("checkout-status").textContent=e.message;}finally{busy=false;sync();}
+  });
+  packageFiles.forEach(f=>f.addEventListener("change",()=>{el("package-delivered").checked=false;sync();}));
+  ["package-payment","package-delivered"].forEach(id=>el(id).addEventListener("change",sync));
+  el("package-record").addEventListener("click",async()=>{
+    if(el("package-record").disabled)return;
+    const current=epoch,order=restoredOrder,campaign=manifest.campaignId,files=packageFiles.map(f=>f.files[0]);
+    busy=true;sync();
+    try{
+      if(files.some(f=>!f||f.size<1||f.size>50*1024*1024)||files.reduce((n,f)=>n+f.size,0)>150*1024*1024)throw Error("Choose six nonempty files, up to 50 MB each and 150 MB total.");
+      const outputs=[];
+      for(let i=0;i<files.length;i++){
+        const digest=await crypto.subtle.digest("SHA-256",await files[i].arrayBuffer());
+        if(current!==epoch)return;
+        outputs.push({id:packageIds[i],sha256:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")});
+      }
+      if(new Set(outputs.map(x=>x.sha256)).size!==6)throw Error("Each output must be a distinct file.");
+      const csrf=await session();if(current!==epoch||order!==restoredOrder)return;
+      const response=await fetch("/api/internal/creative-preparation/starter-package-evidence",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,reconciliationId:order.reconciliationId,outputs,currentPaymentReviewed:true,actualHandoffReviewed:true})});
+      if(!response.ok)throw Error("Handoff evidence not recorded (HTTP "+response.status+"). Verify the existing order and payment records.");
+      const result=await response.json();if(current!==epoch)return;
+      const ev=result.packageEvidence;
+      if(result.campaignId!==campaign||result.offerId!==order.offerId||!ev||!uuid.test(ev.evidenceId)||!hex.test(ev.manifestSha256)||ev.status!=="HANDOFF_REPORTED"||ev.outputsReported!==6||!Array.isArray(ev.outputs)||ev.outputs.length!==6||ev.outputs.some((o,i)=>o.id!==outputs[i].id||o.sha256!==outputs[i].sha256)||result.deliveryExecuted!==false||result.customerAcknowledged!==false||result.revenueRecognized!==false)throw Error("Unexpected handoff receipt.");
+      clearPackage();el("package-status").textContent="Handoff evidence recorded: "+ev.evidenceId+" | Manifest SHA-256: "+ev.manifestSha256+". Customer receipt remains separate.";
+    }catch(e){if(current===epoch)el("package-status").textContent=e.message;}finally{busy=false;sync();}
   });
   review.addEventListener("change",sync); fields.forEach(f=>f.addEventListener("input",sync));
   prepare.addEventListener("click",()=>submit("workspace")); save.addEventListener("click",()=>submit("recipe"));
