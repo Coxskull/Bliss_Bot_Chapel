@@ -13,7 +13,7 @@ permissions:
 jobs:
   offline-manual-service:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,6 +41,23 @@ jobs:
           node scripts/alpha346-build-commercial-desk.mjs "$work/creative.html" "$work/commercial.html"
           node scripts/alpha346-quote-costing.mjs scripts/alpha346-quote-costing-example.json "$work/quote"
           node --input-type=module -e 'import fs from "node:fs";import assert from "node:assert/strict";let p=process.argv[1];let h=fs.readFileSync(p+"/commercial.html","utf8");assert.ok(h.includes("ALPHA Commercial Desk")&&h.includes("srcdoc=")&&h.includes("Validate and export private order report"));let q=JSON.parse(fs.readFileSync(p+"/quote/PRIVATE-estimate.json"));assert.equal(q.total,14900);assert.equal(q.contribution,7900);assert.ok(!fs.readFileSync(p+"/quote/customer-proposal-DRAFT.md","utf8").includes("$70.00"));' "$work"
+      - name: Build five fictional industry demonstration packs
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/alpha346-industry-demo-library.mjs --self-test
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! ffmpeg -hide_banner -decoders 2>/dev/null | grep -E 'librsvg' >/dev/null; then
+            timeout 120 sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25
+            timeout 240 sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          fi
+          ffmpeg -version
+          node scripts/alpha346-industry-demo-library.mjs "$RUNNER_TEMP/alpha-industry-demo"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpha-industry-demo-library
+          path: ${{ runner.temp }}/alpha-industry-demo/
+          if-no-files-found: error
+          retention-days: 14
       - name: Assert unapproved synthetic offer never passes
         shell: bash
         run: |
