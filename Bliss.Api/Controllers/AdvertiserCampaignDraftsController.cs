@@ -174,7 +174,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             if(accepted is not null && packageEvidence is not null)
                 packageReceipt=await StarterPackageEvidence.RecordedReceipt(db,accepted,packageEvidence,ct);
             if(request.Action=="ACK_PACKAGE"){
-                if(accepted is null || packageEvidence is null || request.OfferId!=offerId || request.OfferSha256!=sha
+                if(accepted is null || packageEvidence is null || revision is not null&&revisedPackage is null || request.OfferId!=offerId || request.OfferSha256!=sha
                     || request.PackageEvidenceId!=packageEvidence.EvidenceId || request.PackageManifestSha256!=packageEvidence.ManifestSha256
                     || request.ConfirmedPackageReceipt!=true || progress?.ReconciliationId is not Guid reconciliationId
                     || await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,draft.CampaignId,reconciliationId,ct) is null)
