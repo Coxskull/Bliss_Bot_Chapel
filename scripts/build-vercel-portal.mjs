@@ -47,6 +47,8 @@ if (process.env.ALPHA_ASK_ALPHA_FRONTEND_ENABLED === 'true') {
 await mkdir(resolve(output, 'assets'), { recursive: true });
 await writeFile(resolve(output, 'index.html'), html);
 await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-media.css'));
+await copyFile(resolve(source, 'alpha-brand-system.css'), resolve(output, 'alpha-brand-system.css'));
+await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
 // The two account-specific notices are READ-ONLY, effective-dated policy pages.
 // Publishing them NEVER publishes advertiser-registration.html, sign-in cookies,
