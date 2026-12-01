@@ -275,6 +275,10 @@
         el("offer-status").textContent="Existing immutable offer: "+order.offerId;
         el("checkout-status").textContent=({AWAITING_ACCEPTANCE:"Await customer acceptance.",AWAITING_PAYMENT_INSTRUCTIONS:"Accepted order; independently check Stripe before preparing instructions.",PAYMENT_INSTRUCTIONS_RECORDED:"Instructions already recorded. Do not issue another.",RECONCILIATION_RECORDED:"Reconciliation recorded. Continue creative preparation; verify current payment before release.",REVIEW_REQUIRED:"Resolve order discrepancies before proceeding."})[order.milestone];
       }
+      // Prefill only a new empty offer; never replace saved scope or staff edits.
+      if(!restoredOrder && !el("offer-scope").value.trim()){
+        el("offer-scope").value="Digital Advertising Starter Package: three advertising creatives total (two static or carousel advertising images and one short social media or vertical video advertisement), three advertising copy sets, one primary language, and one included revision round. Estimated turnaround: 48–72 hours after confirmed payment and receipt of complete brief and usable materials. Excludes advertising media expenditure, ongoing advertising management, paid placement and guaranteed results.";
+      }
       el("offer-scope").readOnly=el("offer-terms").readOnly=!!restoredOrder;
       el("checkout-offer-id").readOnly=!!restoredOrder;
       const values = Object.fromEntries(brandKeys.map(k=>[k,result.brandFields?.[k]??""]));
