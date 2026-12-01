@@ -290,7 +290,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build Docker image
-        run: docker build --file "${{ matrix.dockerfile }}" --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --tag bliss-bot-chapel:ci .
+        run: docker build --file "${{ matrix.dockerfile }}" --build-arg UBUNTU_APT_SOURCE=princeton-ci --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --tag bliss-bot-chapel:ci .
 
       - name: Test container evidence guardrails
         run: python3 -m unittest discover -s scripts -p 'test_container_runtime.py' -v
