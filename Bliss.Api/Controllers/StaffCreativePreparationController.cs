@@ -445,7 +445,11 @@ public sealed class StaffCreativePreparationController(
                     var recorded=accepted is null ? null : await StarterServiceOffer.OrderProgressReference(db,accepted,draft.Id,ct);
                     var milestone=recorded?.Milestone ?? (await db.WeddingPlannerAuditEvents.AnyAsync(x=>x.Id==StarterServiceOffer.AcceptanceId(offerId),ct)
                             ? "REVIEW_REQUIRED" : "AWAITING_ACCEPTANCE");
-                    currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,
+                    var originalPackage=accepted is null?null:await StarterPackageEvidence.Recorded(db,terms,accepted,recorded?.ReconciliationId,ct);
+                    var packageRevision=accepted is null||originalPackage is null?null:await StarterPackageEvidence.RecordedRevision(db,accepted,originalPackage,ct);
+                    var revisedPackage=accepted is null||originalPackage is null||packageRevision is null||recorded?.ReconciliationId is not Guid rid
+                        ?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,rid,originalPackage,ct);
+                    currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageRevisionDelivered=revisedPackage is not null,
                         terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId,package=StarterServiceOffer.Package(terms)};
                 }
             }
