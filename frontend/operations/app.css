@@ -1,3 +1,4 @@
+@import url("/alpha-brand-system.css");
 :root {
   --ink: #17231f;
   --muted: #68766f;
@@ -343,3 +344,12 @@ dialog::backdrop { background:rgba(7,16,13,.56);backdrop-filter:blur(3px); }
 @media (prefers-reduced-motion:reduce) {
   *,*::before,*::after { scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important; }
 }
+
+
+/* Shared corporate identity for the authenticated Bliss/Fleet operations shell.
+   Preserve semantic green online/success and red danger indicators. */
+:root{--ink:var(--agm-text);--muted:var(--agm-muted);--paper:var(--agm-paper);--surface:#fff;--surface-strong:#fff;--line:var(--agm-line);--forest:var(--agm-navy-mid);--forest-deep:var(--agm-navy);--gold:var(--agm-gold);--shadow:var(--agm-shadow);--serif:var(--agm-font);--sans:var(--agm-font)}
+.sidebar{background:linear-gradient(165deg,var(--agm-navy-mid),var(--agm-navy) 70%);color:#fff}
+.sidebar .brand{display:block;width:100%;min-height:62px;margin:0 0 16px;padding:0;border-radius:7px;background:#fff var(--agm-logo) center/contain no-repeat;font-size:0;color:transparent}.sidebar .brand span,.sidebar .brand strong,.sidebar .brand small{font-size:0;color:transparent;display:inline}.sidebar .brand-mark svg{display:none}
+.nav-heading{color:#aebed4}.nav-item{color:#d5dfec}.nav-icon{color:#f0cc74}.nav-item.active{background:#ffffff17;box-shadow:inset 3px 0 var(--agm-gold)}.nav-count{color:#e5ecf5}.connection-card small{color:#b4c1d3}
+.topbar{background:#fffffff2}.eyebrow{color:var(--agm-gold-deep)}.topbar h1{font-weight:700}.welcome-row{background:linear-gradient(135deg,var(--agm-navy),var(--agm-navy-mid));color:#fff}
