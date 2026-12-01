@@ -56,6 +56,7 @@ await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-medi
 // on Railway so OIDC cookies, CSRF and API calls remain same-origin.
 for (const filename of [
   'join-creator.html', 'join-advertiser.html', 'privacy-request.html',
+  'advertising-medellin.html', 'advertising-bucharest.html',
   'creator-account.html', 'creator-login.html', 'advertiser-login.html',
   'alpha-privacy.html', 'alpha-terms.html',
   'advertiser-account-privacy.html', 'advertiser-account-terms.html',
