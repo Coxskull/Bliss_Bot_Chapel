@@ -116,8 +116,9 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                 }
             }
             var accepted=await StarterServiceOffer.CurrentAccepted(db,draft.CampaignId,offerId,ct);
-            var orderProgress = accepted is null ? "AWAITING_ACCEPTANCE"
-                : await StarterServiceOffer.OrderProgress(db,accepted,draft.CampaignId,ct);
+            var progress = accepted is null ? null : await StarterServiceOffer.OrderProgressReference(db,accepted,draft.CampaignId,ct);
+            var orderProgress=progress?.Milestone??"AWAITING_ACCEPTANCE";
+            var packageEvidence=accepted is null ? null : await StarterPackageEvidence.Recorded(db,terms,accepted,progress?.ReconciliationId,ct);
             var creativeProgress = "NOT_AVAILABLE";
             if (auth.AdvertiserCreativeProviderConsentRequested && auth.AdvertiserCreativeArtworkRequested)
             {
@@ -182,7 +183,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             await tx.CommitAsync(ct);
             return Ok(new{campaignId=draft.CampaignId,offerId,offerSha256=sha,scope=terms.Scope,terms=terms.TermsText,
                 amountCents=14900,currency="usd",status=accepted is null?"OFFERED":"ACCEPTED",
-                orderProgress,creativeProgress,package=StarterServiceOffer.Package(terms),paymentAuthorized=false,release="HELD"});
+                orderProgress,creativeProgress,package=StarterServiceOffer.Package(terms),packageEvidence,paymentAuthorized=false,release="HELD"});
         }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure){return Conflict();}
         catch(DbUpdateException){return Conflict();}
     }
