@@ -126,6 +126,7 @@ await copyFile(resolve(source, 'wedding-planner.js'), resolve(output, 'wedding-p
 await copyFile(resolve(source, 'assets/bliss-chapel-hero.jpg'), resolve(output, 'assets/bliss-chapel-hero.jpg'));
 // Fail Vercel builds if the public inquiry hero loses safe routes or disclosures.
 await import('./task19-public-cta-smoke.mjs');
+await import('./alpha-corporate-ui-smoke.mjs');
 await import('./task21-public-manual-support-smoke.mjs');
 await import('./task21-production-operator-browser-safety.mjs');
 await import('./alpha-public-demo-safety.test.mjs');
