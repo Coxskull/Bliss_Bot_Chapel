@@ -68,3 +68,19 @@ assert.ok(!creatorLogin.includes('href="/creator-signin-preview.html"') && !crea
 assert.ok(!existsSync(resolve(root, ".vercel-portal/creator-registration.html")), "creator registration and its credentials remain on application origin");
 assert.ok(creatorLogin.includes("manual review") && creatorLogin.includes("payout permissions"), "creator access and commercial boundaries disclosed");
 console.log("TASK4_CREATOR_PUBLIC_ENTRY_BUILD_PASS");
+
+
+ // Eight market acquisition links are suggestions only; no automated consent or checkout.
+ const services = read(".vercel-portal/services.html");
+ const intake = read(".vercel-portal/join-advertiser.html");
+ const script = read(".vercel-portal/alpha-intake.js");
+ for (const [market,currency] of Object.entries({MANILA:"PHP",KUALA_LUMPUR:"MYR",MEDELLIN:"COP",SANTO_DOMINGO:"DOP",BUCHAREST:"RON",MADRID:"EUR",LISBON:"EUR",VILNIUS:"EUR"})) {
+   assert.ok(services.includes('href="/join-advertiser.html?service=starter&amp;market='+market+'"'),market+" direct Starter inquiry link");
+   assert.ok(intake.includes('<option value="'+market+'">'),market+" supported intake option");
+   assert.ok(intake.includes('<option value="'+currency+'">'),market+" local budget currency option");
+   assert.ok(script.includes(market+': ["'+currency+'",'),market+" allowlisted market suggestion");
+ }
+ assert.ok(services.includes("proposed service price remains $149 USD"));
+ assert.ok(intake.includes('name="contact_consent" required'));
+ assert.ok(!/name="contact_consent"[^>]*\bchecked\b/.test(intake),"contact consent never prechecked");
+ console.log("EIGHT_MARKET_STARTER_INQUIRY_BUILD_PASS");
