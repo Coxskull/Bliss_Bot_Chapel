@@ -12,7 +12,22 @@ public static class StarterServiceOffer
 {
     public const string OfferAction = "STARTER_SERVICE_OFFER";
     public const string AcceptAction = "STARTER_SERVICE_ACCEPTED";
-    public sealed record Terms(Guid CampaignId,string CampaignDigest,string Scope,string TermsText,int AmountCents,string Currency);
+    public const string CurrentPackageVersion = "starter-2026-11-30";
+    public const string CurrentScope = "Digital Advertising Starter Package: three advertising creatives total (two static or carousel advertising images and one short social media or vertical video advertisement), three advertising copy sets, one primary language, and one included revision round. Estimated turnaround: 48–72 hours after confirmed payment and receipt of complete brief and usable materials. Excludes advertising media expenditure, ongoing advertising management, paid placement and guaranteed results.";
+    public sealed record Terms(Guid CampaignId,string CampaignDigest,string Scope,string TermsText,int AmountCents,string Currency,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? PackageVersion = null);
+    public static string? VersionForScope(string scope) => string.Equals(scope,CurrentScope,StringComparison.Ordinal) ? CurrentPackageVersion : null;
+    public sealed record PackageOutput(string Id,string Label);
+    public sealed record PackageReadback(string Version,PackageOutput[] Outputs,int IncludedRevisionRounds,int Languages,string CompletionStatus);
+    // Scope only, not proof that any artifact exists or that the order is paid or completed.
+    public static PackageReadback? Package(Terms terms) => terms.PackageVersion == CurrentPackageVersion
+        ? new(CurrentPackageVersion, [
+            new("static_or_carousel_creative_1","Static or carousel creative 1"),
+            new("static_or_carousel_creative_2","Static or carousel creative 2"),
+            new("short_vertical_or_social_video","Short social or vertical video"),
+            new("advertising_copy_set_1","Advertising copy set 1"),
+            new("advertising_copy_set_2","Advertising copy set 2"),
+            new("advertising_copy_set_3","Advertising copy set 3")],1,1,"FULL_PACKAGE_COMPLETION_NOT_TRACKED") : null;
     public sealed record Accepted(Guid AdvertiserId,Guid VersionId,Guid WorkspaceId);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static string Serialize(Terms terms) => JsonSerializer.Serialize(terms,Json);
@@ -23,7 +38,8 @@ public static class StarterServiceOffer
             var t=JsonSerializer.Deserialize<Terms>(detail,Json);
             return t is not null && t.CampaignId!=Guid.Empty && t.CampaignDigest is {Length:64}
                 && t.AmountCents==14900 && t.Currency=="usd" && !string.IsNullOrWhiteSpace(t.Scope)
-                && !string.IsNullOrWhiteSpace(t.TermsText) ? t : null;
+                && !string.IsNullOrWhiteSpace(t.TermsText)
+                && (t.PackageVersion is null || t.PackageVersion==CurrentPackageVersion && VersionForScope(t.Scope)==CurrentPackageVersion) ? t : null;
         } catch(JsonException){return null;}
     }
     public static Guid OfferId(Guid campaignId,string digest) =>
