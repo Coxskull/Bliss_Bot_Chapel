@@ -31,12 +31,24 @@ export function selfTest(){
   assert.ok(a.every(x=>x.svg.includes("DRAFT / REVIEW BEFORE PUBLICATION")));
   assert.deepEqual(a.map(x=>[x.width,x.height]),[[1080,1080],[1080,1080],[1080,1920],[1080,1920]]);
  }
- console.log("PASS: five fictional industries, two distinct creatives and three copy sets each");
+ const html=reviewHtml(industries.map(i=>({industry:i.id,brand:i.brand,copy:i.copy})));assert.equal((html.match(/<video controls/g)||[]).length,5);assert.equal((html.match(/proposal-demo-reference.json/g)||[]).length,5);assert.ok(html.includes("Fictional drafts only"));assert.ok(!html.includes("https://"));
+ console.log("PASS: five fictional industries, two distinct creatives and three copy sets each, private review page");
 }
 const sha=data=>createHash("sha256").update(data).digest("hex");
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+export function reviewHtml(catalog){
+ const cards=catalog.map(i=>{
+  assert.match(i.industry,/^[a-z-]+$/);
+  const base=i.industry+"/";
+  const label=esc(i.industry.replaceAll("-"," "));
+  return '<article><h2>'+label+'</h2><p>'+esc(i.brand)+' · fictional English demonstration</p><div class="media"><img loading="lazy" src="'+base+'creative-01.png" alt="First static creative"><img loading="lazy" src="'+base+'creative-02.png" alt="Second static creative"><video controls preload="metadata" playsinline src="'+base+'creative-03.mp4" poster="'+base+'video-frame-01.png">Local MP4 preview unavailable.</video></div><h3>Copy examples</h3><ol>'+i.copy.map(c=>'<li>'+esc(c)+'</li>').join("")+'</ol><p><a href="'+base+'proposal-demo-reference.json" download>Download private proposal reference</a> · <a href="'+base+'manifest.json">Asset manifest</a></p></article>';
+ }).join("");
+ return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; img-src &apos;self&apos;; media-src &apos;self&apos;; style-src &apos;unsafe-inline&apos;; connect-src &apos;none&apos;; form-action &apos;none&apos;"><title>ALPHA Private Industry Demo Review</title><style>body{font:16px system-ui;background:#f3f5f9;color:#182238;margin:0}main{max-width:1050px;margin:auto;padding:24px}article{background:white;padding:20px;margin:20px 0;border:1px solid #dce2ec;border-radius:12px}h2{text-transform:capitalize}.media{display:grid;grid-template-columns:1fr 1fr .6fr;gap:12px;align-items:start}.media img,.media video{width:100%;height:auto}a{color:#214c96}@media(max-width:600px){.media{grid-template-columns:1fr 1fr}.media video{grid-column:1/-1;max-width:240px}}</style></head><body><main><h1>ALPHA Private Industry Demo Review</h1><p>Fictional drafts only. Extract this private artifact before opening the page. No network, customer delivery or approval. Review all media before selecting a proposal reference.</p>'+cards+'</main></body></html>';
+}
+
 export async function build(root){
  await mkdir(root);
- const catalog=[];
+ const catalog=[];const review=[];
  for(const i of industries){
   const dir=join(root,i.id);await mkdir(dir);
   const files=[];
@@ -57,11 +69,16 @@ export async function build(root){
   await writeFile(join(dir,"copy-sets.json"),copyJson,{flag:"wx"});
   files.push({name:"copy-sets.json",sha256:sha(copyJson)});
   const manifest={industry:i.id,brand:i.brand,language:"en",status:"FICTIONAL_DEMONSTRATION_DRAFT",delivery:"NOT_SENT",providerCalls:0,files};
-  await writeFile(join(dir,"manifest.json"),JSON.stringify(manifest,null,2)+"\n",{flag:"wx"});
+  const manifestJson=JSON.stringify(manifest,null,2)+"\n";
+  await writeFile(join(dir,"manifest.json"),manifestJson,{flag:"wx"});
+  const reference={schema:"alpha-proposal-demo-reference/v1",industry:i.id,manifestSha256:sha(manifestJson),status:"FICTIONAL_DEMONSTRATION_DRAFT",customerDelivery:"NOT_SENT"};
+  await writeFile(join(dir,"proposal-demo-reference.json"),JSON.stringify(reference,null,2)+"\n",{flag:"wx"});
+  review.push({industry:i.id,brand:i.brand,copy:i.copy});
   catalog.push({industry:i.id,brand:i.brand,manifest:i.id+"/manifest.json",preview:i.id+"/creative-01.png",video:i.id+"/creative-03.mp4"});
  }
  const index={schema:"alpha-industry-demo-library/v1",status:"FICTIONAL_DEMONSTRATION_DRAFT",providerCalls:0,catalog};
  await writeFile(join(root,"catalog.json"),JSON.stringify(index,null,2)+"\n",{flag:"wx"});
+ await writeFile(join(root,"index.html"),reviewHtml(review),{flag:"wx"});
  console.log("Produced five private demo packs: ten static creatives, five 8-second videos and fifteen copy sets.");
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
