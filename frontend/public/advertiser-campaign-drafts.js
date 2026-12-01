@@ -380,6 +380,28 @@
               const outputList=document.createElement("ul");
               ev.outputs.forEach((o,i)=>{const li=document.createElement("li");li.textContent=result.package.outputs[i].label+": "+o.sha256;outputList.appendChild(li);});
               details.appendChild(outputList);offerPanel.appendChild(details);
+              if(result.privateCopyAccessEnabled===true&&(!result.packageRevision||result.packageRevisionDelivered===true)){
+                const label=document.createElement("p");label.textContent="Private file copies (availability checked on request):";offerPanel.appendChild(label);
+                for(const output of ev.outputs){
+                  const download=document.createElement("button");download.type="button";download.textContent="Download "+result.package.outputs.find(x=>x.id===output.id).label;
+                  download.addEventListener("click",async()=>{
+                    if(current!==generation||!csrf||!card.isConnected||offerButton.disabled)return;
+                    download.disabled=true;
+                    try{
+                      const response=await fetch(endpoint+"/starter-offer",{method:"POST",credentials:"same-origin",cache:"no-store",
+                        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:row.campaignId,action:"DOWNLOAD_PACKAGE_OUTPUT",offerId:result.offerId,offerSha256:result.offerSha256,packageEvidenceId:ev.evidenceId,packageManifestSha256:ev.manifestSha256,packageOutputId:output.id})});
+                      if(!response.ok)throw Error("Private copy unavailable. Contact ALPHA support.");
+                      const bytes=await response.arrayBuffer();if(bytes.byteLength<1||bytes.byteLength>8*1024*1024)throw Error("Unexpected file size.");
+                      const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+                      if(digest!==output.sha256)throw Error("File checksum mismatch.");
+                      if(current!==generation||!card.isConnected)return;
+                      const ext=output.id.startsWith("static_")?".png":output.id==="short_vertical_or_social_video"?".mp4":".txt";
+                      const url=URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));previewUrls.push(url);
+                      const a=document.createElement("a");a.href=url;a.download="alpha-"+output.id+ext;a.textContent="Save verified "+result.package.outputs.find(x=>x.id===output.id).label;download.replaceWith(a);
+                    }catch(e){if(current===generation&&card.isConnected)status.textContent=e.message;}finally{if(current===generation&&download.isConnected)download.disabled=false;}
+                  });offerPanel.appendChild(download);
+                }
+              }
               if(ack==null){
                 const confirm=document.createElement("button");confirm.type="button";confirm.textContent="Acknowledge receipt of all six outputs";
                 confirm.addEventListener("click",()=>{if(window.confirm("Have you actually received all six outputs listed for this exact package? This confirms receipt only, not creative approval, waiver of revisions, or payment status."))serviceOffer("ACK_PACKAGE",result);});offerPanel.appendChild(confirm);
