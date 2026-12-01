@@ -13,7 +13,7 @@ public static class StarterOrderCompletion
     public static Guid ApprovalId(Guid offerId)=>StarterArtworkDelivery.StableId(ApprovalAction,offerId.ToString("N"));
     public static Guid ClosureId(Guid offerId)=>StarterArtworkDelivery.StableId(ClosureAction,offerId.ToString("N"));
     public sealed record Approval(Guid ApprovalId,Guid EvidenceId,string ManifestSha256,Guid ReceiptId);
-    public sealed record Costs(long AcquisitionCents,long LaborCents,long CreativeCents,long ThirdPartyCents,long OtherCents,long ProcessorFeeCents,long RefundCents);
+    public sealed record Costs([property: System.Text.Json.Serialization.JsonRequired] long AcquisitionCents,[property: System.Text.Json.Serialization.JsonRequired] long LaborCents,[property: System.Text.Json.Serialization.JsonRequired] long CreativeCents,[property: System.Text.Json.Serialization.JsonRequired] long ThirdPartyCents,[property: System.Text.Json.Serialization.JsonRequired] long OtherCents,[property: System.Text.Json.Serialization.JsonRequired] long ProcessorFeeCents,[property: System.Text.Json.Serialization.JsonRequired] long RefundCents);
     public sealed record Snapshot(Guid OfferId,Guid ReconciliationId,Guid ApprovalId,Guid EvidenceId,string ManifestSha256,Costs Costs,long GrossCents,long ContributionCents,string EvidenceReference);
     public sealed record Closure(Guid ClosureId,long GrossCents,long ContributionCents,string Currency,string Status);
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
