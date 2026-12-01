@@ -13,7 +13,7 @@ permissions:
 jobs:
   offline-manual-service:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +46,10 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/alpha346-industry-demo-library.mjs --self-test
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null || ! ffmpeg -hide_banner -decoders 2>/dev/null | grep -E 'librsvg' >/dev/null; then
+            timeout 120 sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25
+            timeout 240 sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          fi
           ffmpeg -version
           node scripts/alpha346-industry-demo-library.mjs "$RUNNER_TEMP/alpha-industry-demo"
       - uses: actions/upload-artifact@v4
