@@ -32,6 +32,20 @@ public sealed class StarterStripeReceiptTests
         Assert.False(StarterStripeReceipt.Verify(bytes, Sign(bytes, Now), "whsec_wrong_fixture_key", Now));
     }
     [Fact]
+    public void Receipt_conflict_is_not_a_successful_replay()
+    {
+        var stored = Assert.IsType<StarterStripeReceipt>(StarterStripeReceipt.Parse(Payload()));
+        Assert.True(stored.MatchesStored(stored));
+        Assert.True((stored with { EventId = "evt_followup", EventType = "checkout.session.async_payment_succeeded" }).MatchesStored(stored));
+        Assert.False((stored with { EventType = "checkout.session.async_payment_succeeded" }).MatchesStored(stored));
+        Assert.False((stored with { SessionId = "cs_live_other" }).MatchesStored(stored));
+        Assert.False((stored with { PaymentIntentId = "pi_other" }).MatchesStored(stored));
+        Assert.False((stored with { QuoteReference = null }).MatchesStored(stored));
+        Assert.False((stored with { QuoteReference = "OTHER" }).MatchesStored(stored));
+        Assert.False((stored with { AmountCents = 14899 }).MatchesStored(stored));
+        Assert.False((stored with { Currency = "eur" }).MatchesStored(stored));
+    }
+    [Fact]
     public void Only_matching_live_paid_starter_notifications_are_parsed()
     {
         var receipt = Assert.IsType<StarterStripeReceipt>(StarterStripeReceipt.Parse(Payload()));
