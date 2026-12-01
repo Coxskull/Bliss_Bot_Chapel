@@ -93,7 +93,8 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/creative-preparation/starter-order-closure", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-checkout", StringComparison.OrdinalIgnoreCase))) return true;
         if (staffCreativePreparationEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(value, "/api/internal/creative-preparation/queue", StringComparison.OrdinalIgnoreCase)) return true;
+            && (string.Equals(value, "/api/internal/creative-preparation/queue", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/creative-preparation/starter-country-closure-report", StringComparison.OrdinalIgnoreCase))) return true;
         if (staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/creative-readiness", StringComparison.OrdinalIgnoreCase)) return true;
         // Static staff console contains no customer data; APIs still enforce issuer-bound staff.
