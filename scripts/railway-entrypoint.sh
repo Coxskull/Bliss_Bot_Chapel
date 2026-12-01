@@ -9,6 +9,13 @@ if [ "$(id -u)" = 0 ]; then
         test ! -L /data/designed-previews
         install -d -m 0700 -o app -g app /data/designed-previews
     fi
+    # Prepare only the dedicated private package directory on explicit opt-in.
+    if [ "${BLISS_STARTER_PACKAGE_FILE_CUSTODY:-}" = "YES" ]; then
+        test -d /data
+        test ! -L /data
+        test ! -L /data/starter-package-files
+        install -d -m 0700 -o app -g app /data/starter-package-files
+    fi
     exec setpriv --reuid=app --regid=app --init-groups --inh-caps=-all --ambient-caps=-all --no-new-privs /usr/local/bin/bliss-railway-entrypoint "$@"
 fi
 test "$(id -u)" -ne 0
@@ -51,6 +58,13 @@ if [ "${BLISS_DESIGNED_PREVIEW_CUSTODY:-}" = "YES" ]; then
     test ! -L /data/designed-previews
     test -w /data/designed-previews
     echo "BLISS_DESIGNED_PREVIEW_CUSTODY_DIRECTORY_READY"
+fi
+if [ "${BLISS_STARTER_PACKAGE_FILE_CUSTODY:-}" = "YES" ]; then
+    test ! -L /data
+    test -d /data/starter-package-files
+    test ! -L /data/starter-package-files
+    test -w /data/starter-package-files
+    echo "BLISS_STARTER_PACKAGE_CUSTODY_DIRECTORY_READY"
 fi
 unset BLISS_DP_CERTIFICATE_BASE64
 echo "Bliss persistent session storage prepared; launching as UID $(id -u)."
