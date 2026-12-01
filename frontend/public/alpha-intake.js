@@ -40,6 +40,9 @@
   }
 
   const value = name => String(field(name)?.value ?? "").trim();
+  // Match the existing server-side market/currency rules before submission.
+  // Never reinterpret an entered amount or perform a currency conversion.
+  const inquiryCurrencies=Object.freeze({SANTO_DOMINGO:"DOP",PANAMA_CITY:"PAB",MEDELLIN:"COP",MANILA:"PHP",KUALA_LUMPUR:"MYR",JAKARTA:"IDR",BUCHAREST:"RON",MADRID:"EUR",LISBON:"EUR",VILNIUS:"EUR"});
   const checked = name => Boolean(field(name)?.checked);
   const checkedValues = name => [...form.querySelectorAll('input[name="' + name + '"]:checked')].map(el => el.value);
   const csvValues = name => value(name).split(",").map(v => v.trim()).filter(Boolean);
@@ -90,6 +93,16 @@
       draft.market_code = value("market_code");
       draft.budget_amount = value("budget_amount");
       draft.budget_currency = value("budget_currency");
+      const expectedCurrency = Object.hasOwn(inquiryCurrencies,draft.market_code) ? inquiryCurrencies[draft.market_code] : null;
+      if (!expectedCurrency || draft.budget_currency !== expectedCurrency) {
+        show(expectedCurrency ? "Select "+expectedCurrency+" for your chosen market and enter your budget in that currency. No conversion is performed." : "Select a supported campaign market.", "error");
+        return;
+      }
+      const budgetPattern = expectedCurrency==="IDR" ? /^(?:0|[1-9][0-9]*)$/ : /^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?$/;
+      if (!budgetPattern.test(draft.budget_amount) || Number(draft.budget_amount)<=0) {
+        show("Enter a positive budget in "+expectedCurrency+(expectedCurrency==="IDR"?" using whole units.":" with no more than two decimal places."), "error");
+        return;
+      }
       draft.campaign_objective = value("campaign_objective");
       draft.preferred_media_formats = checkedValues("preferred_media_formats");
       draft.audience_requirements = value("audience_requirements");
