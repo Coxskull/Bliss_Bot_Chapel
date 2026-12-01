@@ -403,10 +403,10 @@
                   });offerPanel.appendChild(download);
                 }
               }
-              if(ack==null){
+              if(ack==null&&(!result.packageRevision||result.packageRevisionDelivered===true)){
                 const confirm=document.createElement("button");confirm.type="button";confirm.textContent="Acknowledge receipt of all six outputs";
                 confirm.addEventListener("click",()=>{if(window.confirm("Have you actually received all six outputs listed for this exact package? This confirms receipt only, not creative approval, waiver of revisions, or payment status."))serviceOffer("ACK_PACKAGE",result);});offerPanel.appendChild(confirm);
-              }else{const ref=document.createElement("p");ref.textContent="Receipt reference: "+ack.receiptId;offerPanel.appendChild(ref);}
+              }else if(ack!=null){const ref=document.createElement("p");ref.textContent="Receipt reference: "+ack.receiptId;offerPanel.appendChild(ref);}
               const rev=result.packageRevision;
               if(rev!=null){
                 if(!uuid.test(rev.revisionId)||!uuid.test(rev.evidenceId)||!sha(rev.manifestSha256)||typeof rev.feedback!=="string"||!rev.feedback.trim()||rev.feedback.length>400
