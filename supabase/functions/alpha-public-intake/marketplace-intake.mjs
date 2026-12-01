@@ -7,8 +7,14 @@ export const MARKET_LABELS = Object.freeze({
   MEDELLIN: "Medellín, Colombia",
   MANILA: "Manila, Philippines",
   KUALA_LUMPUR: "Kuala Lumpur, Malaysia",
-  JAKARTA: "Jakarta, Indonesia"
+  JAKARTA: "Jakarta, Indonesia",
+  BUCHAREST: "Bucharest, Romania",
+  MADRID: "Madrid, Spain",
+  LISBON: "Lisbon, Portugal",
+  VILNIUS: "Vilnius, Lithuania"
 });
+// Intake-only expansion. Does not expand the existing quote/inventory market or checkout scope.
+export const INTAKE_MARKET_CURRENCIES=Object.freeze({...MARKET_CURRENCIES,BUCHAREST:"RON",MADRID:"EUR",LISBON:"EUR",VILNIUS:"EUR"});
 const objectives = new Set([
   "awareness", "engagement", "website_visits", "leads", "sales",
   "community_reach", "other"
@@ -39,7 +45,7 @@ export function normalizeStructuredAdvertiser(payload) {
   const amount = typeof payload?.budget_amount === "string"
     ? payload.budget_amount.trim() : "";
   if (!marketCode || !Object.hasOwn(MARKET_LABELS, marketCode) ||
-      MARKET_CURRENCIES[marketCode] !== currency ||
+      INTAKE_MARKET_CURRENCIES[marketCode] !== currency ||
       !objective || !objectives.has(objective) ||
       audience === null || payload?.contact_consent !== true)
     throw new Error("INVALID_OR_UNCONSENTED_ADVERTISER_INTAKE");
