@@ -216,6 +216,46 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    [HttpPost("starter-package-evidence")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(8192)]
+    public async Task<IActionResult> RecordPackageEvidence([FromBody] StaffStarterPackageEvidenceRequest request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested || !auth.StarterPaymentReconciliationRequested
+            || !auth.StaffCreativePreparationRequested || !StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        var subject=User.FindFirst("sub")?.Value;
+        if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
+        if(request.CampaignId==Guid.Empty || request.OfferId==Guid.Empty || request.ReconciliationId==Guid.Empty
+            || !request.CurrentPaymentReviewed || !request.ActualHandoffReviewed)return BadRequest();
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
+            if(accepted is null)return Conflict();
+            var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==request.OfferId,ct);
+            var terms=StarterServiceOffer.Parse(offer.Detail);
+            if(terms is null)return Conflict();
+            var detail=StarterPackageEvidence.Canonical(terms,request.OfferId,request.ReconciliationId,request.Outputs);
+            if(detail is null || detail.Length>2000)return BadRequest(new{error="Exact six distinct output hashes required for the current package."});
+            var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+            if(progress.ReconciliationId!=request.ReconciliationId ||
+                await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,request.ReconciliationId,ct) is null)
+                return Conflict(new{error="Matching signed payment reconciliation required."});
+            var id=StarterPackageEvidence.Id(request.OfferId);
+            var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            if(prior is not null && (prior.Detail!=detail || StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,prior) is null))
+                return Conflict(new{error="Existing immutable evidence differs; do not overwrite."});
+            var row=prior??new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
+                Action=StarterPackageEvidence.Action,ActorType="OPERATOR",ActorLabel=subject,Outcome="REPORTED",Detail=detail,OccurredAt=DateTime.UtcNow};
+            if(prior is null){db.WeddingPlannerAuditEvents.Add(row);await db.SaveChangesAsync(ct);}
+            await tx.CommitAsync(ct);
+            return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,packageEvidence=StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,row),
+                customerAcknowledged=false,deliveryExecuted=false,revenueRecognized=false});
+        }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure || pg.SqlState==PostgresErrorCodes.UniqueViolation){return Conflict();}
+        catch(DbUpdateException){return Conflict();}
+        catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
     [HttpPost("starter-offer")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(8192)]
@@ -432,3 +472,5 @@ public sealed record StaffCampaignPreparationRequest(Guid CampaignId, string Bri
 public sealed record StaffStarterOfferRequest(Guid CampaignId,string BriefSha256,Guid WorkspaceId,string Scope,string Terms,bool ScopeAndTermsApproved,bool TaxTreatmentApproved);
 
 public sealed record StaffStarterCheckoutRequest(Guid CampaignId,Guid OfferId,bool MerchantPriceAndTaxVerified,bool NoPriorOrOpenPaymentVerified);
+
+public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed);
