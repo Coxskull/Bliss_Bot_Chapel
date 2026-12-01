@@ -57,7 +57,53 @@ export const commercialTerritories=Object.freeze([
  ["CO","Medellín"],["RO","Bucharest"],["DO","Santo Domingo"],["PH","Manila"],
  ["MY","Kuala Lumpur"],["PT","Lisbon"],["LT","Vilnius"],["ES","Madrid"]
 ].map(([countryCode,city])=>Object.freeze({countryCode,city})));
+// Version 2 separates cash, earned revenue, refund adjustments and expense classes.
+// Amounts are USD cents from operator-provided reconciliations, never provider-verified here.
+export function summarizeCommercialTerritoriesV2(input){
+ if(!input||input.schema!=="alpha-commercial-country-reconciliation/v2"||input.currency!=="USD"||!Array.isArray(input.countries))throw Error("Expected version 2 USD commercial reconciliation");
+ const date=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;
+ if(!date(input.periodStart)||!date(input.periodEnd)||input.periodStart>input.periodEnd)throw Error("Invalid reporting period");
+ const counts=["prospects_discovered","qualified","outreach_sent","interested","proposals","paid_orders"];
+ const cash=["gross_customer_payments","taxes_collected","cash_refunds"];
+ const revenue=["recognized_revenue_before_refunds","revenue_refund_adjustments"];
+ const direct=["cac","ai_provider_cost","creative_production_cost_excluding_ai","human_fulfillment_cost","stripe_fees","other_direct_cost"];
+ const overhead=["allocated_overhead"];
+ const financial=[...cash,...revenue,...direct,...overhead];
+ const groups=[["cashEvidenceRef",cash],["revenueEvidenceRef",revenue],["costEvidenceRef",direct],["overheadEvidenceRef",overhead]];
+ const evidence=(v)=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(v);
+ const byCountry=new Map();
+ for(const row of input.countries){
+  if(!row||!commercialTerritories.some(t=>t.countryCode===row.countryCode)||byCountry.has(row.countryCode))throw Error("Unknown or duplicate country");
+  // Reject ambiguous legacy fields rather than silently counting them again.
+  for(const field of ["gross_revenue","fulfillment_cost","fees","refunds","net_contribution","recognized_net_revenue","operating_profit","contribution_margin_bps"])if(Object.hasOwn(row,field))throw Error("Ambiguous or derived input: "+field);
+  if(!evidence(row.evidenceRef))throw Error("Country source evidence reference required");
+  const clean={evidenceRef:row.evidenceRef};
+  for(const field of [...counts,...financial]){
+   const value=row[field]??null;
+   if(value!==null&&(!Number.isSafeInteger(value)||value<0||value>1000000000000))throw Error("Invalid "+field);
+   clean[field]=value;
+  }
+  for(const [key,fields] of groups){
+   const value=row[key]??null;
+   if((value!==null&&!evidence(value))||(fields.some(field=>clean[field]!==null)&&!evidence(value)))throw Error("Missing or invalid "+key);
+   clean[key]=value;
+  }
+  if(clean.gross_customer_payments!==null&&clean.taxes_collected!==null&&clean.taxes_collected>clean.gross_customer_payments)throw Error("Collected tax exceeds gross customer payments");
+  byCountry.set(row.countryCode,clean);
+ }
+ const countries=commercialTerritories.map(t=>{
+  const row=byCountry.get(t.countryCode)??Object.fromEntries([...counts,...financial,"evidenceRef",...groups.map(g=>g[0])].map(k=>[k,null]));
+  // Recognition is not inferred from cash, paid-order counts or payment fees.
+  // Cash refunds can include taxes and prior-period items: only the distinct revenue adjustment reduces recognized revenue.
+  const recognized=revenue.every(k=>row[k]!==null)?row.recognized_revenue_before_refunds-row.revenue_refund_adjustments:null;
+  const contribution=recognized!==null&&direct.every(k=>row[k]!==null)?recognized-direct.reduce((sum,k)=>sum+row[k],0):null;
+  const margin=contribution!==null&&recognized>0?Number((BigInt(contribution)*10000n+(contribution>=0?BigInt(recognized)/2n:-BigInt(recognized)/2n))/BigInt(recognized)):null;
+  return {...t,...row,recognized_net_revenue:recognized,net_contribution:contribution,contribution_margin_bps:margin,operating_profit:contribution!==null&&row.allocated_overhead!==null?contribution-row.allocated_overhead:null};
+ });
+ return {schema:input.schema,currency:"USD",moneyUnit:"cents",periodStart:input.periodStart,periodEnd:input.periodEnd,sourceStatus:"OPERATOR_REPORTED_RECONCILIATION_NOT_INDEPENDENTLY_VERIFIED",paymentVerified:false,ledgerPosted:false,countries};
+}
 export function summarizeCommercialTerritories(input){
+ if(input?.schema==="alpha-commercial-country-reconciliation/v2")return summarizeCommercialTerritoriesV2(input);
  if(!input||input.currency!=="USD"||!Array.isArray(input.countries))throw Error("Expected USD commercial snapshot");
  const validDate=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;
  if(!validDate(input.periodStart)||!validDate(input.periodEnd)||input.periodStart>input.periodEnd)throw Error("Invalid reporting period");
@@ -152,6 +198,18 @@ function selfTest(){
  assert.throws(()=>summarizeCommercialTerritories({...base,countries:[{...actual,paid_orders:0}]}));
  assert.throws(()=>summarizeCommercialTerritories({...base,countries:[{...actual,fees:-1}]}));
  assert.throws(()=>summarizeCommercialTerritories({...base,periodStart:"2026-02-31"}));
+ const reconciled={countryCode:"RO",evidenceRef:"fixture-country",cashEvidenceRef:"fixture-cash",revenueEvidenceRef:"fixture-revenue",costEvidenceRef:"fixture-costs",overheadEvidenceRef:"fixture-overhead",paid_orders:1,gross_customer_payments:15900,taxes_collected:1000,cash_refunds:1200,recognized_revenue_before_refunds:14900,revenue_refund_adjustments:1000,cac:1000,ai_provider_cost:500,creative_production_cost_excluding_ai:1500,human_fulfillment_cost:2500,stripe_fees:500,other_direct_cost:100,allocated_overhead:800};
+ const version2={...base,schema:"alpha-commercial-country-reconciliation/v2",countries:[reconciled]};
+ const report2=summarizeCommercialTerritories(version2),ro=report2.countries.find(x=>x.countryCode==="RO");
+ assert.equal(ro.recognized_net_revenue,13900);assert.equal(ro.net_contribution,7800);assert.equal(ro.contribution_margin_bps,5612);assert.equal(ro.operating_profit,7000);assert.equal(report2.paymentVerified,false);
+ const absent=report2.countries.find(x=>x.countryCode==="CO");assert.equal(absent.net_contribution,null);assert.equal(absent.gross_customer_payments,null);
+ const row2=changes=>summarizeCommercialTerritories({...version2,countries:[{...reconciled,...changes}]}).countries.find(x=>x.countryCode==="RO");
+ assert.equal(row2({stripe_fees:null}).net_contribution,null);assert.equal(row2({allocated_overhead:null}).operating_profit,null);
+ assert.equal(row2({recognized_revenue_before_refunds:0,revenue_refund_adjustments:1000}).contribution_margin_bps,null);
+ assert.equal(row2({paid_orders:0,gross_customer_payments:0,taxes_collected:0,cash_refunds:20000}).recognized_net_revenue,13900);
+ assert.equal(row2({human_fulfillment_cost:20000}).contribution_margin_bps,-6978);
+ for(const change of [{taxes_collected:16000},{cashEvidenceRef:null},{stripe_fees:-1},{refunds:100},{net_contribution:1}])assert.throws(()=>row2(change));
+ assert.throws(()=>summarizeCommercialTerritories({...version2,countries:[reconciled,reconciled]}));
  console.log("PASS: cent-based costing, native-currency planning drafts, loss detection, input validation, customer draft separation");
 }
 async function main(){
