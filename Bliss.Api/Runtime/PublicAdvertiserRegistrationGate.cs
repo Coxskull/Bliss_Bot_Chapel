@@ -90,6 +90,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/creative-preparation/starter-offer", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-package-evidence", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-package-file", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/creative-preparation/starter-order-closure", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-checkout", StringComparison.OrdinalIgnoreCase))) return true;
         if (staffCreativePreparationEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/creative-preparation/queue", StringComparison.OrdinalIgnoreCase)) return true;
