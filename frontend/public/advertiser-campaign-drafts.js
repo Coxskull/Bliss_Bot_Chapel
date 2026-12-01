@@ -304,6 +304,7 @@
           const payload={campaignId:row.campaignId,action};
           if(action==="ACCEPT")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,acceptedExactTerms:true});
           if(action==="ACK_PACKAGE")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,packageEvidenceId:prior.packageEvidence.evidenceId,packageManifestSha256:prior.packageEvidence.manifestSha256,confirmedPackageReceipt:true});
+          if(action==="REQUEST_PACKAGE_REVISION")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,packageEvidenceId:prior.packageEvidence.evidenceId,packageManifestSha256:prior.packageEvidence.manifestSha256,revisionFeedback:prior.revisionFeedback});
           const response=await fetch(endpoint+"/starter-offer",{method:"POST",credentials:"same-origin",cache:"no-store",
             headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(payload)});
           if(!response.ok)throw Error("Service offer unavailable or no longer current.");
@@ -383,6 +384,19 @@
                 const confirm=document.createElement("button");confirm.type="button";confirm.textContent="Acknowledge receipt of all six outputs";
                 confirm.addEventListener("click",()=>{if(window.confirm("Have you actually received all six outputs listed for this exact package? This confirms receipt only, not creative approval, waiver of revisions, or payment status."))serviceOffer("ACK_PACKAGE",result);});offerPanel.appendChild(confirm);
               }else{const ref=document.createElement("p");ref.textContent="Receipt reference: "+ack.receiptId;offerPanel.appendChild(ref);}
+              const rev=result.packageRevision;
+              if(rev!=null){
+                if(!uuid.test(rev.revisionId)||!uuid.test(rev.evidenceId)||!sha(rev.manifestSha256)||typeof rev.feedback!=="string"||!rev.feedback.trim()||rev.feedback.length>400
+                  ||typeof result.packageRevisionDelivered!=="boolean"||(!result.packageRevisionDelivered&&(rev.evidenceId!==ev.evidenceId||rev.manifestSha256!==ev.manifestSha256)))throw Error("Unexpected revision record.");
+                const p=document.createElement("p");p.textContent=result.packageRevisionDelivered?"Revised handoff reported; review the new package before acknowledging it.":"One included revision requested. Await revised package.";offerPanel.appendChild(p);
+                const f=document.createElement("p");f.textContent="Revision feedback: "+rev.feedback;offerPanel.appendChild(f);
+              }else if(result.packageRevisionDelivered===true)throw Error("Revised package without request.");
+              else{
+                const label=document.createElement("label");label.textContent="Request your one included revision (1–400 characters)";
+                const feedback=document.createElement("textarea");feedback.maxLength=400;feedback.rows=3;label.appendChild(feedback);offerPanel.appendChild(label);
+                const requestRevision=document.createElement("button");requestRevision.type="button";requestRevision.textContent="Request included revision";
+                requestRevision.addEventListener("click",()=>{const value=feedback.value.trim();if(!value||/[\x00-\x1f\x7f]/.test(value)){status.textContent="Enter revision feedback on one line.";return;}if(window.confirm("Submit your one included revision request for this exact package?"))serviceOffer("REQUEST_PACKAGE_REVISION",{...result,revisionFeedback:value});});offerPanel.appendChild(requestRevision);
+              }
               const disclaimer=document.createElement("p");disclaimer.textContent="Receipt does not establish creative approval, waive revisions or confirm payment status. Contact support if any output is missing.";offerPanel.appendChild(disclaimer);
             }else if(result.packageReceipt!=null)throw Error("Receipt without matching handoff evidence.");
             const receipt=document.createElement("button");receipt.type="button";receipt.textContent="Save order acceptance record (TXT)";
