@@ -25,6 +25,20 @@
     }
   }
 
+  // Public market links carry only an allowlisted market suggestion.
+  // No contact data, consent, order or payment may be prefilled.
+  if (form.dataset.kind === "advertiser") {
+    const market = new URLSearchParams(window.location.search).get("market");
+    const defaults = { MEDELLIN: ["COP","Spanish"], BUCHAREST: ["RON","Romanian"] };
+    if (Object.hasOwn(defaults,market)) {
+      const [currency,language] = defaults[market];
+      const m = field("market_code"), c = field("budget_currency"), l = field("preferred_languages");
+      if (m && !m.value && [...m.options].some(o=>o.value===market)) m.value=market;
+      if (c && !c.value && m?.value===market && [...c.options].some(o=>o.value===currency)) c.value=currency;
+      if (l && !l.value && m?.value===market) l.value=language;
+    }
+  }
+
   const value = name => String(field(name)?.value ?? "").trim();
   const checked = name => Boolean(field(name)?.checked);
   const checkedValues = name => [...form.querySelectorAll('input[name="' + name + '"]:checked')].map(el => el.value);
