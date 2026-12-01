@@ -216,6 +216,53 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    [HttpGet("starter-country-closure-report")]
+    public async Task<IActionResult> CountryClosureReport([FromQuery] string? from,[FromQuery] string? through,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
+            ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(!DateOnly.TryParseExact(from,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var start)
+            ||!DateOnly.TryParseExact(through,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var end)
+            ||end<start||end.DayNumber-start.DayNumber>30||end==DateOnly.MaxValue)return BadRequest(new{error="Choose an inclusive UTC period up to 31 days."});
+        var first=start.ToDateTime(TimeOnly.MinValue,DateTimeKind.Utc);
+        var last=end.AddDays(1).ToDateTime(TimeOnly.MinValue,DateTimeKind.Utc);
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+            var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==StarterOrderCompletion.ClosureAction
+                &&x.OccurredAt>=first&&x.OccurredAt<last).OrderBy(x=>x.OccurredAt).ThenBy(x=>x.Id).Take(101).ToArrayAsync(ct);
+            if(rows.Length>100)return BadRequest(new{error="More than 100 closure records; select a shorter period."});
+            var snapshots=new List<StarterOrderCompletion.Snapshot>();
+            foreach(var row in rows){
+                var offerId=StarterOrderCompletion.CandidateOfferId(row);
+                if(offerId is null)continue;
+                var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==offerId,ct);
+                var terms=StarterServiceOffer.Parse(offer?.Detail);
+                if(terms is null)continue;
+                var accepted=await StarterServiceOffer.CurrentAccepted(db,terms.CampaignId,offerId.Value,ct);
+                if(accepted is null)continue;
+                var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,terms.CampaignId,ct);
+                if(progress.ReconciliationId is not Guid rid||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,terms.CampaignId,rid,ct) is null)continue;
+                var original=await StarterPackageEvidence.Recorded(db,terms,accepted,rid,ct);
+                if(original is null)continue;
+                var revision=await StarterPackageEvidence.RecordedRevision(db,accepted,original,ct);
+                var revised=revision is null?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,rid,original,ct);
+                if(revision is not null&&revised is null)continue;
+                var current=revised??original;
+                var receipt=await StarterPackageEvidence.RecordedReceipt(db,accepted,current,ct);
+                var approval=receipt is null?null:await StarterOrderCompletion.RecordedApproval(db,accepted,current,receipt,ct);
+                if(approval is null)continue;
+                var snapshot=StarterOrderCompletion.ReadSnapshot(accepted,rid,approval,row);
+                if(snapshot is not null)snapshots.Add(snapshot);
+            }
+            await tx.CommitAsync(ct);
+            return Ok(new{from,through,currency="USD",moneyUnit="cents",source="VALIDATED_OPERATOR_REPORTED_CLOSURE_SNAPSHOTS",
+                inspected=rows.Length,validated=snapshots.Count,reviewRequired=rows.Length-snapshots.Count,
+                countries=StarterOrderCompletion.Aggregate(snapshots),ledgerPosted=false,currentStripeStatusVerified=false,
+                funnelMetricsAvailable=false});
+        }catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
     [HttpPost("starter-order-closure")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(4096)]
