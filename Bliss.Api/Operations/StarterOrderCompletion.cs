@@ -51,6 +51,24 @@ public static class StarterOrderCompletion
                 ?value:null;
         }catch(JsonException){return null;}
     }
+    // Parse only a candidate offer identifier; never treat this as validated financial evidence.
+    public static Guid? CandidateOfferId(WeddingPlannerAuditEvent row)
+    {
+        if(row.Detail is not {Length:>0 and <=2000})return null;
+        try{return JsonSerializer.Deserialize<Snapshot>(row.Detail,Json)?.OfferId;}
+        catch(JsonException){return null;}
+    }
+    public sealed record CountryTotal(string CountryCode,int ClosedOrderSnapshots,long GrossCents,long AcquisitionCents,long FulfillmentCents,long FeeCents,long RefundCents,long ContributionCents);
+    public static CountryTotal[] Aggregate(IEnumerable<Snapshot> snapshots)
+    {
+        var rows=snapshots.ToArray();
+        return new[]{"ES","PT","RO","LT","CO","DO","PH","MY","UNATTRIBUTED"}.Select(code=>{
+            var selected=rows.Where(x=>(x.CountryCode??"UNATTRIBUTED")==code).ToArray();
+            return new CountryTotal(code,selected.Length,selected.Sum(x=>x.GrossCents),selected.Sum(x=>x.Costs.AcquisitionCents),
+                selected.Sum(x=>x.Costs.LaborCents+x.Costs.CreativeCents+x.Costs.ThirdPartyCents+x.Costs.OtherCents),
+                selected.Sum(x=>x.Costs.ProcessorFeeCents),selected.Sum(x=>x.Costs.RefundCents),selected.Sum(x=>x.ContributionCents));
+        }).ToArray();
+    }
     public static Closure? ReadClosure(StarterServiceOffer.Accepted accepted,Guid reconciliationId,Approval approval,WeddingPlannerAuditEvent? row)
     {
         var value=ReadSnapshot(accepted,reconciliationId,approval,row);
