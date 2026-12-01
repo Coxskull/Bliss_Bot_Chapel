@@ -1,0 +1,23 @@
+name: Private commercial prospect triage
+on:
+  pull_request:
+    paths:
+      - 'scripts/alpha346-prospect-assessment.mjs'
+      - '.github/workflows/alpha346-prospect-assessment.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/alpha346-prospect-assessment.mjs'
+      - '.github/workflows/alpha346-prospect-assessment.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/alpha346-prospect-assessment.mjs --self-test
