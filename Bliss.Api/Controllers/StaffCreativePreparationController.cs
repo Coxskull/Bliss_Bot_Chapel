@@ -243,8 +243,16 @@ public sealed class StaffCreativePreparationController(
                 || !await db.WeddingPlannerWorkspaces.AnyAsync(x=>x.Id==request.WorkspaceId && x.AdvertiserId==campaign.AdvertiserId && x.IsPrimary && x.Status=="ACTIVE",ct))return Conflict();
             var id=StarterServiceOffer.OfferId(request.CampaignId,request.BriefSha256);
             var existing=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
-            if(existing is not null && (existing.Action!=StarterServiceOffer.OfferAction || existing.Detail!=detail
-                || existing.AdvertiserId!=campaign.AdvertiserId || existing.WorkspaceId!=request.WorkspaceId))return Conflict(new{error="Existing immutable offer differs; do not overwrite."});
+            // Preserve the exact previously stored bytes and acceptance hash on an idempotent legacy retry.
+            if(existing is not null){
+                var prior=StarterServiceOffer.Parse(existing.Detail);
+                if(existing.Action!=StarterServiceOffer.OfferAction || existing.ActorType!="OPERATOR" || existing.Outcome!="OFFERED"
+                    || existing.AdvertiserId!=campaign.AdvertiserId || existing.WorkspaceId!=request.WorkspaceId
+                    || (existing.Detail!=detail && !(prior is not null && prior.PackageVersion is null
+                        && prior == (terms with {PackageVersion=null}))))
+                    return Conflict(new{error="Existing immutable offer differs; do not overwrite."});
+                detail=existing.Detail!;
+            }
             if(existing is null){
                 db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=campaign.AdvertiserId,WorkspaceId=request.WorkspaceId,
                     Action=StarterServiceOffer.OfferAction,ActorType="OPERATOR",ActorLabel=subject,Outcome="OFFERED",Detail=detail,OccurredAt=DateTime.UtcNow});
