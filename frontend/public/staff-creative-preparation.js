@@ -16,6 +16,14 @@
   let restoredOrder=null;
   const packageIds=["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"];
   const packageFiles=packageIds.map((_,i)=>el("package-file-"+i));
+  const closureKeys=["acquisition","labor","creative","third-party","other","processor","refund"];
+  const closureFields=closureKeys.map(k=>el("closure-"+k));
+  const closureChecks=["closure-costs","closure-payment","closure-clear"].map(el);
+  const closureReady=()=>packageReady()&&!!restoredOrder.packageApproval&&uuid.test(restoredOrder.packageApproval.approvalId)
+    &&restoredOrder.packageApproval.evidenceId===restoredOrder.packageEvidence?.evidenceId
+    &&restoredOrder.packageApproval.manifestSha256===restoredOrder.packageEvidence?.manifestSha256;
+  function clearClosure(){closureFields.forEach(x=>x.value="");closureChecks.forEach(x=>x.checked=false);el("closure-evidence").value="";el("closure-status").textContent="";}
+  function closureCents(x){const v=x.value.trim();if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(v))return null;const n=Math.round(Number(v)*100);return n<=100000000?n:null;}
   const packageReady=()=>!!restoredOrder&&restoredOrder.milestone==="RECONCILIATION_RECORDED"&&uuid.test(restoredOrder.reconciliationId||"")&&restoredOrder.package?.version==="starter-2026-11-30"&&restoredOrder.package.outputs?.length===6&&restoredOrder.package.outputs.every((x,i)=>x?.id===packageIds[i]);
   function clearPackage(){packageFiles.forEach(f=>f.value="");el("package-payment").checked=el("package-delivered").checked=el("package-copy-approved").checked=false;el("package-status").textContent=el("package-copy-status").textContent="";}
   const copyReady=()=>packageReady()&&restoredOrder.privateCopyAccessEnabled===true&&!!restoredOrder.packageEvidence
@@ -115,6 +123,10 @@
   function sync() {
     file.disabled = busy; review.disabled = busy;
     el("package-handoff").hidden=!packageReady();
+    el("order-closure").hidden=!closureReady();
+    closureFields.forEach(x=>x.disabled=busy);closureChecks.forEach(x=>x.disabled=busy);el("closure-evidence").disabled=busy;
+    el("closure-record").disabled=busy||!manifest||!review.checked||!closureReady()||!!restoredOrder.packageClosure
+      ||closureFields.some(x=>closureCents(x)===null)||closureCents(closureFields[6])>14900||closureChecks.some(x=>!x.checked)||!el("closure-evidence").value.trim();
     el("package-copy-panel").hidden=!copyReady();
     el("package-copy-approved").disabled=busy;
     el("package-copy-store").disabled=busy||!manifest||!review.checked||!copyReady()||!el("package-copy-approved").checked||packageFiles.some(f=>f.files.length!==1);
@@ -156,7 +168,7 @@
   }
   function reset() {
     manifest = brand = brandState = pendingBrand = null; review.checked = approval.checked = false;
-    clearPackage();restoredOrder=null;el("offer-scope").readOnly=el("offer-terms").readOnly=el("checkout-offer-id").readOnly=false;offerWorkspace=null;el("starter-offer").hidden=true;el("offer-scope").value=el("offer-terms").value="";
+    clearPackage();clearClosure();restoredOrder=null;el("offer-scope").readOnly=el("offer-terms").readOnly=el("checkout-offer-id").readOnly=false;offerWorkspace=null;el("starter-offer").hidden=true;el("offer-scope").value=el("offer-terms").value="";
     el("offer-approved").checked=el("offer-tax").checked=false;el("offer-status").textContent="";
     el("checkout-offer-id").value=el("checkout-url").value=el("checkout-status").textContent="";
     el("checkout-merchant").checked=el("checkout-clear").checked=false;
@@ -279,7 +291,8 @@
         throw Error("Stored order could not be verified.");
       if(order!=null && (order.milestone==="RECONCILIATION_RECORDED"? !uuid.test(order.reconciliationId||""):order.reconciliationId!=null))
         throw Error("Stored order reconciliation reference invalid.");
-      clearPackage();restoredOrder=order??null;
+      clearPackage();clearClosure();restoredOrder=order??null;
+      if(order?.packageClosure){const c=order.packageClosure;if(!uuid.test(c.closureId)||c.grossCents!==14900||!Number.isSafeInteger(c.contributionCents)||c.currency!=="USD"||c.status!=="CLOSURE_REPORTED_NOT_LEDGER_POSTED")throw Error("Unexpected closure record.");el("closure-status").textContent="Closure recorded: "+c.closureId+" | Historical reported contribution USD "+(c.contributionCents/100).toFixed(2)+". Not ledger posted."; }
       if(order?.packageRevision){const rev=order.packageRevision;if(!uuid.test(rev.revisionId)||typeof rev.feedback!=="string"||!rev.feedback.trim()||rev.feedback.length>400||typeof order.packageRevisionDelivered!=="boolean")throw Error("Unexpected package revision record.");el("package-status").textContent=(order.packageRevisionDelivered?"Revised handoff already recorded.":"Included revision requested. Select all six files in the revised package, including unchanged files.")+" Feedback: "+rev.feedback;}
       offerWorkspace=result.workspaceId;el("starter-offer").hidden=false;
       if(restoredOrder){
@@ -594,6 +607,24 @@
       el("package-copy-approved").checked=false;
       el("package-copy-status").textContent="6/6 private copies stored. Customer must independently download and acknowledge receipt.";
     }catch(e){if(current===epoch)el("package-copy-status").textContent=stored+"/6 confirmed in this attempt. "+e.message+" Retry only the same exact package.";}finally{busy=false;sync();}
+  });
+  [...closureFields,...closureChecks,el("closure-evidence")].forEach(x=>x.addEventListener("input",sync));
+  el("closure-record").addEventListener("click",async()=>{
+    if(el("closure-record").disabled)return;
+    const current=epoch,order=restoredOrder,campaign=manifest.campaignId,amounts=closureFields.map(closureCents);
+    const costs=Object.fromEntries(["acquisitionCents","laborCents","creativeCents","thirdPartyCents","otherCents","processorFeeCents","refundCents"].map((k,i)=>[k,amounts[i]]));
+    const evidenceReference=el("closure-evidence").value.trim();
+    busy=true;sync();
+    try{
+      const csrf=await session();if(current!==epoch||order!==restoredOrder)return;
+      const response=await fetch("/api/internal/creative-preparation/starter-order-closure",{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,reconciliationId:order.reconciliationId,approvalId:order.packageApproval.approvalId,costs,evidenceReference,allActualCostsReviewed:true,currentPaymentReviewed:true,noOpenDisputeOrRefundRequest:true})});
+      if(!response.ok)throw Error("Closure not recorded (HTTP "+response.status+"). Check actual financial evidence.");
+      const result=await response.json();if(current!==epoch)return;const c=result.closure;
+      if(result.campaignId!==campaign||result.offerId!==order.offerId||!c||!uuid.test(c.closureId)||c.grossCents!==14900||c.contributionCents!==14900-amounts.reduce((a,b)=>a+b,0)||c.currency!=="USD"||c.status!=="CLOSURE_REPORTED_NOT_LEDGER_POSTED"||result.revenueRecognized!==false||result.ledgerPosted!==false)throw Error("Unexpected closure receipt.");
+      restoredOrder={...order,packageClosure:c};clearClosure();
+      el("closure-status").textContent="Closure recorded: "+c.closureId+" | Reported contribution USD "+(c.contributionCents/100).toFixed(2)+". Not ledger posted.";
+    }catch(e){if(current===epoch)el("closure-status").textContent=e.message;}finally{busy=false;sync();}
   });
   review.addEventListener("change",sync); fields.forEach(f=>f.addEventListener("input",sync));
   prepare.addEventListener("click",()=>submit("workspace")); save.addEventListener("click",()=>submit("recipe"));
