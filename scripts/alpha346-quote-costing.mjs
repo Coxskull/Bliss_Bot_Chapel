@@ -48,6 +48,38 @@ export function summarizeQuotePortfolio(inputs) {
  const currencies=Array.from(groups.values()).sort((a,b)=>a.currency.localeCompare(b.currency)).map(group=>({...group,marginBps:Math.round(group.contribution*10000/group.subtotal)}));
  return {status:"DRAFT_ESTIMATES_ONLY",quoteCount:inputs.length,currencies,combinedCurrencyTotal:null,fxApplied:false,revenueRecognized:false,paymentVerified:false};
 }
+// REV-007: country-level reporting from independently reconciled period totals.
+// Missing data stays null; quotes and operator-reported payments are not cash evidence.
+export const commercialTerritories=Object.freeze([
+ ["CO","Medellín"],["RO","Bucharest"],["DO","Santo Domingo"],["PH","Manila"],
+ ["MY","Kuala Lumpur"],["PT","Lisbon"],["LT","Vilnius"],["ES","Madrid"]
+].map(([countryCode,city])=>Object.freeze({countryCode,city})));
+export function summarizeCommercialTerritories(input){
+ if(!input||input.currency!=="USD"||!Array.isArray(input.countries))throw Error("Expected USD commercial snapshot");
+ const validDate=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;
+ if(!validDate(input.periodStart)||!validDate(input.periodEnd)||input.periodStart>input.periodEnd)throw Error("Invalid reporting period");
+ const counts=["prospects_discovered","qualified","outreach_sent","interested","proposals","paid_orders"];
+ const financial=["gross_revenue","cac","fulfillment_cost","fees","refunds"];
+ const byCountry=new Map();
+ for(const row of input.countries){
+  if(!row||!commercialTerritories.some(t=>t.countryCode===row.countryCode)||byCountry.has(row.countryCode))throw Error("Unknown or duplicate country");
+  if(typeof row.evidenceRef!=="string"||!row.evidenceRef.trim()||row.evidenceRef.length>200)throw Error("Source evidence reference required");
+  const clean={evidenceRef:row.evidenceRef};
+  for(const field of [...counts,...financial]){
+   const value=row[field]??null;
+   if(value!==null&&(!Number.isSafeInteger(value)||value<0||value>1000000000000))throw Error("Invalid "+field);
+   clean[field]=value;
+  }
+  if((clean.paid_orders===0&&clean.gross_revenue>0)||(clean.paid_orders>0&&clean.gross_revenue===0))throw Error("Paid order and gross revenue mismatch");
+  byCountry.set(row.countryCode,clean);
+ }
+ const countries=commercialTerritories.map(t=>{
+  const row=byCountry.get(t.countryCode)??Object.fromEntries([...counts,...financial,"evidenceRef"].map(k=>[k,null]));
+  const net=financial.every(k=>row[k]!==null)?row.gross_revenue-row.cac-row.fulfillment_cost-row.fees-row.refunds:null;
+  return {...t,...row,net_contribution:net};
+ });
+ return {currency:"USD",moneyUnit:"cents",periodStart:input.periodStart,periodEnd:input.periodEnd,sourceStatus:"INPUT_RECONCILIATION_REQUIRED",countries};
+}
 const example={
   "quoteId": "ALPHA-SAMPLE-001",
   "currency": "USD",
@@ -104,11 +136,27 @@ function selfTest(){
  const usd=portfolio.currencies.find(x=>x.currency==="USD");assert.equal(usd.total,29800);assert.equal(usd.costTotal,28000);assert.equal(usd.contribution,1800);assert.equal(usd.negativeContributionCount,1);
  assert.equal(portfolio.currencies.find(x=>x.currency==="PHP").total,14900);assert.equal(portfolio.revenueRecognized,false);
  assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:example.quoteId.toLowerCase()}]));assert.throws(()=>summarizeQuotePortfolio([]));assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:"BAD",taxCents:-1}]));
+ const base={currency:"USD",periodStart:"2026-12-01",periodEnd:"2026-12-01",countries:[]};
+ const actual={countryCode:"CO",evidenceRef:"fictional-reconciliation-fixture",paid_orders:1,gross_revenue:14900,cac:1000,fulfillment_cost:5000,fees:500,refunds:0};
+ const report=summarizeCommercialTerritories({...base,countries:[actual]});
+ assert.equal(report.countries.length,8);assert.equal(report.countries[0].net_contribution,8400);
+ assert.equal(report.countries[1].gross_revenue,null);assert.equal(report.countries[1].net_contribution,null);
+ assert.equal(summarizeCommercialTerritories({...base,countries:[{...actual,fees:null}]}).countries[0].net_contribution,null);
+ assert.throws(()=>summarizeCommercialTerritories({...base,countries:[actual,actual]}));
+ assert.throws(()=>summarizeCommercialTerritories({...base,countries:[{...actual,countryCode:"ID"}]}));
+ assert.throws(()=>summarizeCommercialTerritories({...base,countries:[{...actual,paid_orders:0}]}));
+ assert.throws(()=>summarizeCommercialTerritories({...base,countries:[{...actual,fees:-1}]}));
+ assert.throws(()=>summarizeCommercialTerritories({...base,periodStart:"2026-02-31"}));
  console.log("PASS: cent-based costing, native-currency planning drafts, loss detection, input validation, customer draft separation");
 }
 async function main(){
  const a=process.argv.slice(2);
  if(a.length===1&&a[0]==="--self-test"){selfTest();return;}
+ if(a.length===3&&a[0]==="--country-report"){
+  const report=summarizeCommercialTerritories(JSON.parse(await readFile(a[1],"utf8")));
+  await writeFile(a[2],JSON.stringify(report,null,2)+"\n",{flag:"wx",mode:0o600});
+  console.log("Private country report exported; no payment or database write performed.");return;
+ }
  if(a.length!==2)throw Error("Usage: node scripts/alpha346-quote-costing.mjs INPUT.json NEW_OUTPUT_DIRECTORY");
  const quote=estimateQuote(JSON.parse(await readFile(a[0],"utf8")));
  await mkdir(a[1]);
