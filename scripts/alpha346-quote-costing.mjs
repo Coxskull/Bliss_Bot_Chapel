@@ -97,8 +97,10 @@ export function summarizeCommercialTerritoriesV2(input){
   // Cash refunds can include taxes and prior-period items: only the distinct revenue adjustment reduces recognized revenue.
   const recognized=revenue.every(k=>row[k]!==null)?row.recognized_revenue_before_refunds-row.revenue_refund_adjustments:null;
   const contribution=recognized!==null&&direct.every(k=>row[k]!==null)?recognized-direct.reduce((sum,k)=>sum+row[k],0):null;
-  const margin=contribution!==null&&recognized>0?Number((BigInt(contribution)*10000n+(contribution>=0?BigInt(recognized)/2n:-BigInt(recognized)/2n))/BigInt(recognized)):null;
-  return {...t,...row,recognized_net_revenue:recognized,net_contribution:contribution,contribution_margin_bps:margin,operating_profit:contribution!==null&&row.allocated_overhead!==null?contribution-row.allocated_overhead:null};
+  const exactMargin=contribution!==null&&recognized>0?(BigInt(contribution)*10000n+(contribution>=0?BigInt(recognized)/2n:-BigInt(recognized)/2n))/BigInt(recognized):null;
+  const margin=exactMargin!==null&&exactMargin<=BigInt(Number.MAX_SAFE_INTEGER)&&exactMargin>=-BigInt(Number.MAX_SAFE_INTEGER)?Number(exactMargin):null;
+  const marginStatus=margin!==null?"CALCULATED":exactMargin!==null?"OUT_OF_SAFE_RANGE":recognized===null||contribution===null?"INCOMPLETE":"NONPOSITIVE_REVENUE";
+  return {...t,...row,recognized_net_revenue:recognized,net_contribution:contribution,contribution_margin_bps:margin,contribution_margin_status:marginStatus,operating_profit:contribution!==null&&row.allocated_overhead!==null?contribution-row.allocated_overhead:null};
  });
  return {schema:input.schema,currency:"USD",moneyUnit:"cents",periodStart:input.periodStart,periodEnd:input.periodEnd,sourceStatus:"OPERATOR_REPORTED_RECONCILIATION_NOT_INDEPENDENTLY_VERIFIED",paymentVerified:false,ledgerPosted:false,countries};
 }
@@ -208,6 +210,7 @@ function selfTest(){
  assert.equal(row2({recognized_revenue_before_refunds:0,revenue_refund_adjustments:1000}).contribution_margin_bps,null);
  assert.equal(row2({paid_orders:0,gross_customer_payments:0,taxes_collected:0,cash_refunds:20000}).recognized_net_revenue,13900);
  assert.equal(row2({human_fulfillment_cost:20000}).contribution_margin_bps,-6978);
+ assert.equal(row2({recognized_revenue_before_refunds:1,revenue_refund_adjustments:0,human_fulfillment_cost:1000000000000}).contribution_margin_status,"OUT_OF_SAFE_RANGE");
  for(const change of [{taxes_collected:16000},{cashEvidenceRef:null},{stripe_fees:-1},{refunds:100},{net_contribution:1}])assert.throws(()=>row2(change));
  assert.throws(()=>summarizeCommercialTerritories({...version2,countries:[reconciled,reconciled]}));
  console.log("PASS: cent-based costing, native-currency planning drafts, loss detection, input validation, customer draft separation");
