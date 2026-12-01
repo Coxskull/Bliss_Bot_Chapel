@@ -48,6 +48,7 @@ ENV ASPNETCORE_ENVIRONMENT=Production
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
 COPY --chmod=755 scripts/railway-entrypoint.sh /usr/local/bin/bliss-railway-entrypoint
+COPY --chmod=755 scripts/check-starter-custody-readiness.sh /usr/local/bin/bliss-starter-custody-preflight
 # Only the entrypoint initializes mount ownership as root; it immediately drops to app.
 USER root
 ENTRYPOINT ["/usr/local/bin/bliss-railway-entrypoint"]
