@@ -9,6 +9,27 @@ namespace Bliss.Api.Operations;
 public static class StarterPackageFileCustody
 {
     public const int MaxBytes=8*1024*1024;
+    // Initial bounded allocation on the existing 500 MB shared /data volume.
+    public const long MaxCustodyBytes=128L*1024*1024;
+    public const long ReservedFreeBytes=100L*1024*1024;
+    public static bool FitsBudget(long used,long free,int incoming) =>
+        used>=0&&used<=MaxCustodyBytes&&incoming>0&&incoming<=MaxBytes
+        &&incoming<=MaxCustodyBytes-used&&free>=ReservedFreeBytes+incoming;
+    private static long? CurrentUsage(string directory,int depth,ref int entries)
+    {
+        if(depth>3||!SafeDirectory(directory))return null;
+        long total=0;
+        foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
+            if(++entries>2048)return null;
+            var attributes=File.GetAttributes(path);
+            if((attributes&FileAttributes.ReparsePoint)!=0)return null;
+            long? size=(attributes&FileAttributes.Directory)!=0
+                ?CurrentUsage(path,depth+1,ref entries):new FileInfo(path).Length;
+            if(size is null||size<0||size>MaxCustodyBytes-total)return null;
+            total+=size.Value;
+        }
+        return total;
+    }
     public static bool Enabled=>Environment.GetEnvironmentVariable("BLISS_STARTER_PACKAGE_FILE_CUSTODY")=="YES";
     private const string Root="/data/starter-package-files";
     public static string? MediaType(string id)=>id switch{
@@ -64,6 +85,17 @@ public static class StarterPackageFileCustody
         try{
             var target=PathFor(offerId,evidenceId,id,true);if(target is null)return false;
             if(File.Exists(target))return await Read(offerId,evidenceId,id,hash,ct) is not null;
+            // Serialize quota calculation and writes across requests/processes using
+            // the same private volume. Fail closed if the mount is unavailable.
+            var lockPath=Path.Combine(Root,".write-lock");
+            if(File.Exists(lockPath)&&(File.GetAttributes(lockPath)&FileAttributes.ReparsePoint)!=0)return false;
+            await using var volumeLock=new FileStream(lockPath,new FileStreamOptions{
+                Mode=FileMode.OpenOrCreate,Access=FileAccess.ReadWrite,Share=FileShare.None,
+                UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite});
+            if(File.Exists(target))return await Read(offerId,evidenceId,id,hash,ct) is not null;
+            int entries=0;
+            var used=CurrentUsage(Root,0,ref entries);
+            if(used is null||!FitsBudget(used.Value,new DriveInfo("/data").AvailableFreeSpace,bytes.Length))return false;
             temp=Path.Combine(Path.GetDirectoryName(target)!,"."+Guid.NewGuid().ToString("N")+".tmp");
             await using(var stream=new FileStream(temp,new FileStreamOptions{Mode=FileMode.CreateNew,Access=FileAccess.Write,
                 Share=FileShare.None,Options=FileOptions.Asynchronous,UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite})){
