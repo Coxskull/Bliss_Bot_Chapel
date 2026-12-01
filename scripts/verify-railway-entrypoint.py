@@ -61,7 +61,8 @@ def main():
                    '--pids-limit', '128', '--memory', '512m',
                    '--tmpfs', '/data:rw,nosuid,nodev,size=16m', '--tmpfs', '/tmp:rw,nosuid,nodev,size=16m',
                    '-e', 'BLISS_DP_CERTIFICATE_BASE64', '-e', 'Runtime__DataProtectionCertificatePassword',
-                   '-e', 'BLISS_DESIGNED_PREVIEW_CUSTODY=YES', image]
+                   '-e', 'BLISS_DESIGNED_PREVIEW_CUSTODY=YES',
+                   '-e', 'BLISS_STARTER_PACKAGE_FILE_CUSTODY=YES', image]
         container = run(command, env=env)
         try:
             run(['docker', 'start', container])
@@ -72,6 +73,8 @@ def main():
             verify_refusal(uid, exit_code, logs)
             if "BLISS_DESIGNED_PREVIEW_CUSTODY_DIRECTORY_READY" not in logs:
                 raise ValueError("Non-root private media directory not ready")
+            if "BLISS_STARTER_PACKAGE_CUSTODY_DIRECTORY_READY" not in logs:
+                raise ValueError("Non-root private Starter package directory not ready")
             report = {'source_revision': args.revision, 'image_id': image,
                       'application_uid': uid, 'production_auth_refusal': True,
                       'entrypoint_exercised': True, 'network': 'none', 'readonly_root': True,
