@@ -18,11 +18,14 @@ export function replayOrder(quote, events, deliverables) {
   const policyKeys=["termsVersion","refundVersion","privacyVersion","supportContact"];
   const policiesReady=()=>!!quote.policies&&Object.keys(quote.policies).length===policyKeys.length&&policyKeys.every(k=>Object.hasOwn(quote.policies,k)&&typeof quote.policies[k]==="string"&&quote.policies[k].trim().length>0&&!/^(pending|draft|unknown|tbd|unverified)/i.test(quote.policies[k].trim()));
   const version=quote.fulfillmentVersion??"legacy";
-  if(!["legacy","starter-2026-11-30"].includes(version)||version!=="legacy"&&(packageKind!=="starter"||quote.revisions!==1))throw Error("Invalid fulfillment version");
-  const current=version==="starter-2026-11-30";
+  if(!["legacy","starter-2026-11-30","starter-2026-12-01"].includes(version)||version!=="legacy"&&(packageKind!=="starter"||quote.revisions!==1))throw Error("Invalid fulfillment version");
+  const intakeRequired=version==="starter-2026-12-01";
+  const current=version==="starter-2026-11-30"||intakeRequired;
   const outputs=current?["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"]:packageKind==="starter"?["brand_and_campaign_brief","custom_advertising_artwork","promotional_content_design","digital_marketing_materials","customer_review_and_delivery"]:deliverables;
   const state={quoteId:quote.quoteId,packageKind,currency:"USD",status:"AWAITING_ACCEPTANCE",expectedTotalCents:quote.total,serviceSubtotalCents:quote.subtotal,paymentCents:0,actualCostCents:0,costs:[],assignments:Object.fromEntries(outputs.map(d=>[d,{status:"UNASSIGNED"}])),events:0,evidenceStatus:"OPERATOR_REPORTED_NOT_INDEPENDENTLY_VERIFIED",revenueRecognized:false,contributionCents:null};
   if(current)Object.assign(state,{fulfillmentVersion:version,revisionRoundsUsed:0,includedRevisionRounds:1,customerApproval:null,deliveryHistory:[]});
+  if(intakeRequired)Object.assign(state,{intakeStatus:"AWAITING_APPROVED_BRIEF",approvedBrief:null,paymentReportedAt:null,deliveryTarget:null,initialDeliveryWithinTarget:null});
+  const updateTarget=()=>{if(intakeRequired&&state.approvedBrief&&state.paymentReportedAt){const start=Math.max(Date.parse(state.approvedBrief.at),Date.parse(state.paymentReportedAt));const iso=ms=>new Date(ms).toISOString().replace(".000Z","Z");state.deliveryTarget={startAt:iso(start),target48hAt:iso(start+48*3600000),target72hAt:iso(start+72*3600000),basis:"OPERATOR_REPORTED_PAYMENT_AND_APPROVED_BRIEF"};}};
   const seen=new Set(),evidenceSeen=new Set();let last="";
   for(const e of events){
     if(!e||typeof e!=="object")throw Error("Invalid event");
@@ -47,8 +50,12 @@ export function replayOrder(quote, events, deliverables) {
         if(e.checkoutReference!==quote.quoteId||!/^cs_live_[A-Za-z0-9]{8,200}$/.test(e.checkoutSessionId??"")||!/^pi_[A-Za-z0-9]{8,200}$/.test(e.paymentIntentId??""))throw Error("Matching Stripe live checkout and payment intent references required");
         if(packageKind==="planning"&&(e.paymentLinkId==="plink_1UfWXNH6XjUXn6bha65jeI1t"||e.productId==="prod_VguCvW3SA1yQUM"||e.priceId==="price_1UfWONH6XjUXn6bhPYLJNax5"))throw Error("Starter Package payment cannot settle a planning-only order");
         if(packageKind==="starter"&&(e.paymentLinkId!=="plink_1UfWXNH6XjUXn6bha65jeI1t"||e.priceId!=="price_1UfWONH6XjUXn6bhPYLJNax5"||e.productId!=="prod_VguCvW3SA1yQUM"))throw Error("Verified Starter Package payment-link, price and product references required");
-        state.paymentCents=cents(e.amountCents);state.paymentReceipt={provider:"Stripe",checkoutSessionId:e.checkoutSessionId,paymentIntentId:e.paymentIntentId,checkoutReference:e.checkoutReference,...(packageKind==="starter"?{paymentLinkId:e.paymentLinkId,priceId:e.priceId,productId:e.productId}:{}),evidenceRef:ev,verification:"OPERATOR_REPORTED_NOT_INDEPENDENTLY_VERIFIED"};state.status="PAID_REPORTED";break;
+        state.paymentCents=cents(e.amountCents);state.paymentReceipt={provider:"Stripe",checkoutSessionId:e.checkoutSessionId,paymentIntentId:e.paymentIntentId,checkoutReference:e.checkoutReference,...(packageKind==="starter"?{paymentLinkId:e.paymentLinkId,priceId:e.priceId,productId:e.productId}:{}),evidenceRef:ev,verification:"OPERATOR_REPORTED_NOT_INDEPENDENTLY_VERIFIED"};state.status="PAID_REPORTED";if(intakeRequired){state.paymentReportedAt=e.at;updateTarget();}break;
+      case "INTAKE_APPROVED":
+        if(!intakeRequired||!["AWAITING_PAYMENT","PAID_REPORTED"].includes(state.status)||state.approvedBrief!==null||e.completeBrief!==true||e.usableAssets!==true||e.rightsConfirmed!==true||e.languageConfirmed!==true)throw Error("Complete approved brief, usable assets, rights and language required");
+        state.approvedBrief={at:e.at,evidenceRef:ev,briefReference:ref(e.briefReference,"private approved brief reference")};state.intakeStatus="APPROVED_REPORTED";updateTarget();break;
       case "ASSIGN":
+        if(intakeRequired&&!state.deliveryTarget)throw Error("Reported payment and approved complete intake required before assignment");
         if(!["PAID_REPORTED","IN_PRODUCTION"].includes(state.status)||!Object.hasOwn(state.assignments,e.deliverable)||state.assignments[e.deliverable].status!=="UNASSIGNED")throw Error("Assignment unavailable");
         state.assignments[e.deliverable]={status:"ASSIGNED",assignee:ref(e.assignee,"assignee")};state.status="IN_PRODUCTION";break;
       case "COMPLETE":
@@ -59,6 +66,7 @@ export function replayOrder(quote, events, deliverables) {
         state.costs.push({category:e.category,cents:cents(e.amountCents),evidenceRef:ev});state.actualCostCents+=e.amountCents;break;
       case "DELIVERY_RECORDED":
         if(state.status!=="IN_PRODUCTION"||Object.values(state.assignments).some(a=>a.status!=="COMPLETE_REPORTED"))throw Error("All deliverables must be completed first");
+        if(intakeRequired&&state.revisionRoundsUsed===0){state.initialDeliveryWithinTarget=Date.parse(e.at)<=Date.parse(state.deliveryTarget.target72hAt);}
         if(current)state.deliveryHistory.push({evidenceRef:ev,at:e.at,revisionRound:state.revisionRoundsUsed});
         state.status="DELIVERED_REPORTED";break;
       case "REVISION_REQUESTED":
@@ -106,7 +114,17 @@ function selfTest(){
  assert.throws(()=>replayOrder(revisedQuote,[...first,{...rev,deliverables:["bogus"]}],deliverables));
  const finished=replayOrder(revisedQuote,[...second,approve,finalize],deliverables);
  assert.equal(finished.status,"CLOSED_REPORTED");assert.equal(finished.revisionRoundsUsed,1);assert.equal(finished.deliveryHistory.length,2);assert.equal(finished.revenueRecognized,false);
- console.log("PASS: fictional lifecycle, contribution, exception holds, exact Starter outputs, one revision and latest delivery approval");
+ const gated={...revisedQuote,fulfillmentVersion:"starter-2026-12-01"};
+ const intake=event("INTAKE_APPROVED",19,{at:"2026-11-25T01:00:00Z",completeBrief:true,usableAssets:true,rightsConfirmed:true,languageConfirmed:true,briefReference:"fictional-brief"});
+ assert.throws(()=>replayOrder(gated,[...initial,production[0]],deliverables));
+ assert.throws(()=>replayOrder(gated,[...initial,{...intake,rightsConfirmed:false}],deliverables));
+ const ready=replayOrder(gated,[...initial,intake],deliverables);
+ assert.equal(ready.deliveryTarget.startAt,"2026-11-25T01:00:00Z");assert.equal(ready.deliveryTarget.target48hAt,"2026-11-27T01:00:00Z");assert.equal(ready.deliveryTarget.target72hAt,"2026-11-28T01:00:00Z");
+ assert.throws(()=>replayOrder(gated,[...initial,intake,{...intake,id:"another",evidenceRef:"another"}],deliverables));
+ const before=replayOrder(gated,[seq[0],{...intake,at:seq[0].at},{...receipt,at:"2026-11-25T02:00:00Z"}],deliverables);assert.equal(before.deliveryTarget.startAt,"2026-11-25T02:00:00Z");
+ const work=production.map(e=>({...e,at:"2026-11-25T02:00:00Z"}));
+ for(const [at,expected] of [["2026-11-28T01:00:00Z",true],["2026-11-28T01:00:01Z",false]])assert.equal(replayOrder(gated,[...initial,intake,...work,{...delivery,at}],deliverables).initialDeliveryWithinTarget,expected);
+ console.log("PASS: fictional lifecycle, contribution, exception holds, exact Starter outputs, one revision, latest delivery approval and versioned intake/deadline gate");
 }
 async function main(){
  const a=process.argv.slice(2);

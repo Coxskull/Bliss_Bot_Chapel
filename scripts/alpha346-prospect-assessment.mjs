@@ -13,12 +13,12 @@ const gaps=["ADDRESS_DISCREPANCY","OPERATING_STATUS_UNCONFIRMED","CONTACT_CONFLI
  if(!input||input.schema!=="alpha-prospect-review-snapshot/v1"||!Array.isArray(input.reviews)||input.reviews.length>200)throw Error("Invalid review snapshot");
  const ids=new Set(),receipts=new Set();
  const rows=input.reviews.map(r=>{
-  if(!r||!uuid.test(r.discovery_id||"")||!uuid.test(r.review_id||"")||ids.has(r.discovery_id)||receipts.has(r.review_id)||
+  if(!r||!uuid.test(r.discovery_id||"")||!uuid.test(r.review_id||"")||ids.has(r.discovery_id.toLowerCase())||receipts.has(r.review_id.toLowerCase())||
     !Object.hasOwn(markets,r.countryCode)||markets[r.countryCode]!==r.market||
     !verification.includes(r.verification_status)||!quality.includes(r.contact_data_quality)||r.qualification_status!=="NOT_ASSESSED"||
     !Array.isArray(r.evidence_gaps)||r.evidence_gaps.length>gaps.length||new Set(r.evidence_gaps).size!==r.evidence_gaps.length||!r.evidence_gaps.every(g=>gaps.includes(g)))
     throw Error("Invalid, duplicate, or already-assessed review");
-  ids.add(r.discovery_id);receipts.add(r.review_id);
+  ids.add(r.discovery_id.toLowerCase());receipts.add(r.review_id.toLowerCase());
   const blockers=[];
   if(r.verification_status==="REJECTED")blockers.push("REJECTED");
   else if(r.verification_status==="NOT_YET_VERIFIED")blockers.push("IDENTITY_REVIEW_REQUIRED");
@@ -27,7 +27,7 @@ const gaps=["ADDRESS_DISCREPANCY","OPERATING_STATUS_UNCONFIRMED","CONTACT_CONFLI
   if(r.evidence_gaps.includes("OPERATING_STATUS_UNCONFIRMED"))blockers.push("CURRENT_OPERATION_REVIEW_REQUIRED");
   if(r.evidence_gaps.includes("IDENTITY_INCOMPLETE")&&!blockers.includes("IDENTITY_REVIEW_REQUIRED"))blockers.push("IDENTITY_REVIEW_REQUIRED");
   const tier=blockers.length?"HOLD_EVIDENCE_REVIEW":r.verification_status==="VERIFIED"?"PRIORITY_COMMERCIAL_REVIEW":"ADDITIONAL_IDENTITY_REVIEW";
-  return {discovery_id:r.discovery_id,review_id:r.review_id,countryCode:r.countryCode,market:r.market,
+  return {discovery_id:r.discovery_id.toLowerCase(),review_id:r.review_id.toLowerCase(),countryCode:r.countryCode,market:r.market,
    verification_status:r.verification_status,contact_data_quality:r.contact_data_quality,
    evidence_gaps:[...r.evidence_gaps],triage:tier,blockers,
    requirements:["CONFIRM_CURRENT_BUSINESS_IDENTITY","CONFIRM_AUTHORIZED_DECISION_MAKER","CONFIRM_LAWFUL_CONTACT_AND_CONSENT","CHECK_SUPPRESSION_AND_APPROVAL","CONFIRM_CUSTOMER_SPECIFIC_SCOPE_AND_COSTS"],
@@ -48,6 +48,12 @@ function selfTest(){
  assert.equal(assess([{...base,contact_data_quality:"CONFLICT"}]).heldCount,1);
  assert.equal(assess([{...base,verification_status:"PARTIALLY_VERIFIED"}]).additionalReviewCount,1);
  assert.equal(assess([{...base,verification_status:"NOT_YET_VERIFIED"}]).heldCount,1);
+ const mixed={...base,discovery_id:"abcdefab-1111-4111-8111-111111111111",review_id:"fedcbafe-2222-4222-8222-222222222222"};
+ const upper={...mixed,discovery_id:mixed.discovery_id.toUpperCase(),review_id:mixed.review_id.toUpperCase()};
+ assert.equal(assess([upper]).rows[0].discovery_id,mixed.discovery_id);assert.equal(assess([upper]).rows[0].review_id,mixed.review_id);
+ assert.throws(()=>assess([mixed,{...upper,review_id:base.review_id}]));
+ assert.throws(()=>assess([mixed,{...upper,discovery_id:base.discovery_id}]));
+ assert.throws(()=>assess([mixed,upper]));
  assert.throws(()=>assess([base,base]));assert.throws(()=>assess([{...base,countryCode:"ID"}]));assert.throws(()=>assess([{...base,qualification_status:"QUALIFIED"}]));
  assert.throws(()=>assess([{...base,evidence_gaps:["UNKNOWN"]}]));
  console.log("Private prospect triage self-test PASS");

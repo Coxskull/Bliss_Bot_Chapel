@@ -14,7 +14,7 @@ export function estimateQuote(input) {
   if(!/^[A-Za-z0-9_-]+$/.test(id))throw Error("Quote ID must use letters, digits, underscores or hyphens");
   const packageKind=input.packageKind??"planning";
   const fulfillmentVersion=input.fulfillmentVersion??"legacy";
-  if(!["legacy","starter-2026-11-30"].includes(fulfillmentVersion)||fulfillmentVersion!=="legacy"&&packageKind!=="starter")throw Error("Invalid fulfillment version");
+  if(!["legacy","starter-2026-11-30","starter-2026-12-01"].includes(fulfillmentVersion)||fulfillmentVersion!=="legacy"&&packageKind!=="starter")throw Error("Invalid fulfillment version");
   const international=input.currency!=="USD";
   if(international&&(input.internationalPlanningOnly!==true||packageKind!=="planning"||!["PHP","MYR","IDR","COP","DOP","PAB","THB"].includes(input.currency)))throw Error("International drafts require an explicitly selected supported planning currency; Starter and payment replay remain USD only.");
   if(!["planning","starter"].includes(packageKind))throw Error("Unknown service package");
@@ -28,7 +28,7 @@ export function estimateQuote(input) {
   const marginBps=Math.round(contribution*10000/subtotal);
   const revisions=input.revisions;
   if(!Number.isInteger(revisions)||revisions<0||revisions>20)throw Error("Invalid revision count");
-  if(fulfillmentVersion==="starter-2026-11-30"&&revisions!==1)throw Error("Current Starter Package includes one revision round");
+  if(fulfillmentVersion!=="legacy"&&revisions!==1)throw Error("Current Starter Package includes one revision round");
   const customer=text(input.customer,"customer"),market=text(input.market,"market"),scope=text(input.scope,"scope",500),schedule=text(input.schedule,"schedule",300);
   const policies={};
   for(const k of ["termsVersion","refundVersion","privacyVersion","supportContact"])policies[k]=text(input.policies?.[k],k);
@@ -57,7 +57,55 @@ export const commercialTerritories=Object.freeze([
  ["CO","Medellín"],["RO","Bucharest"],["DO","Santo Domingo"],["PH","Manila"],
  ["MY","Kuala Lumpur"],["PT","Lisbon"],["LT","Vilnius"],["ES","Madrid"]
 ].map(([countryCode,city])=>Object.freeze({countryCode,city})));
+// Version 2 separates cash, earned revenue, refund adjustments and expense classes.
+// Amounts are USD cents from operator-provided reconciliations, never provider-verified here.
+export function summarizeCommercialTerritoriesV2(input){
+ if(!input||input.schema!=="alpha-commercial-country-reconciliation/v2"||input.currency!=="USD"||!Array.isArray(input.countries))throw Error("Expected version 2 USD commercial reconciliation");
+ const date=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;
+ if(!date(input.periodStart)||!date(input.periodEnd)||input.periodStart>input.periodEnd)throw Error("Invalid reporting period");
+ const counts=["prospects_discovered","qualified","outreach_sent","interested","proposals","paid_orders"];
+ const cash=["gross_customer_payments","taxes_collected","cash_refunds"];
+ const revenue=["recognized_revenue_before_refunds","revenue_refund_adjustments"];
+ const direct=["cac","ai_provider_cost","creative_production_cost_excluding_ai","human_fulfillment_cost","stripe_fees","other_direct_cost"];
+ const overhead=["allocated_overhead"];
+ const financial=[...cash,...revenue,...direct,...overhead];
+ const groups=[["cashEvidenceRef",cash],["revenueEvidenceRef",revenue],["costEvidenceRef",direct],["overheadEvidenceRef",overhead]];
+ const evidence=(v)=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(v);
+ const byCountry=new Map();
+ for(const row of input.countries){
+  if(!row||!commercialTerritories.some(t=>t.countryCode===row.countryCode)||byCountry.has(row.countryCode))throw Error("Unknown or duplicate country");
+  // Reject ambiguous legacy fields rather than silently counting them again.
+  for(const field of ["gross_revenue","fulfillment_cost","fees","refunds","net_contribution","recognized_net_revenue","operating_profit","contribution_margin_bps"])if(Object.hasOwn(row,field))throw Error("Ambiguous or derived input: "+field);
+  if(!evidence(row.evidenceRef))throw Error("Country source evidence reference required");
+  const clean={evidenceRef:row.evidenceRef};
+  for(const field of [...counts,...financial]){
+   const value=row[field]??null;
+   if(value!==null&&(!Number.isSafeInteger(value)||value<0||value>1000000000000))throw Error("Invalid "+field);
+   clean[field]=value;
+  }
+  for(const [key,fields] of groups){
+   const value=row[key]??null;
+   if((value!==null&&!evidence(value))||(fields.some(field=>clean[field]!==null)&&!evidence(value)))throw Error("Missing or invalid "+key);
+   clean[key]=value;
+  }
+  if(clean.gross_customer_payments!==null&&clean.taxes_collected!==null&&clean.taxes_collected>clean.gross_customer_payments)throw Error("Collected tax exceeds gross customer payments");
+  byCountry.set(row.countryCode,clean);
+ }
+ const countries=commercialTerritories.map(t=>{
+  const row=byCountry.get(t.countryCode)??Object.fromEntries([...counts,...financial,"evidenceRef",...groups.map(g=>g[0])].map(k=>[k,null]));
+  // Recognition is not inferred from cash, paid-order counts or payment fees.
+  // Cash refunds can include taxes and prior-period items: only the distinct revenue adjustment reduces recognized revenue.
+  const recognized=revenue.every(k=>row[k]!==null)?row.recognized_revenue_before_refunds-row.revenue_refund_adjustments:null;
+  const contribution=recognized!==null&&direct.every(k=>row[k]!==null)?recognized-direct.reduce((sum,k)=>sum+row[k],0):null;
+  const exactMargin=contribution!==null&&recognized>0?(BigInt(contribution)*10000n+(contribution>=0?BigInt(recognized)/2n:-BigInt(recognized)/2n))/BigInt(recognized):null;
+  const margin=exactMargin!==null&&exactMargin<=BigInt(Number.MAX_SAFE_INTEGER)&&exactMargin>=-BigInt(Number.MAX_SAFE_INTEGER)?Number(exactMargin):null;
+  const marginStatus=margin!==null?"CALCULATED":exactMargin!==null?"OUT_OF_SAFE_RANGE":recognized===null||contribution===null?"INCOMPLETE":"NONPOSITIVE_REVENUE";
+  return {...t,...row,recognized_net_revenue:recognized,net_contribution:contribution,contribution_margin_bps:margin,contribution_margin_status:marginStatus,operating_profit:contribution!==null&&row.allocated_overhead!==null?contribution-row.allocated_overhead:null};
+ });
+ return {schema:input.schema,currency:"USD",moneyUnit:"cents",periodStart:input.periodStart,periodEnd:input.periodEnd,sourceStatus:"OPERATOR_REPORTED_RECONCILIATION_NOT_INDEPENDENTLY_VERIFIED",paymentVerified:false,ledgerPosted:false,countries};
+}
 export function summarizeCommercialTerritories(input){
+ if(input?.schema==="alpha-commercial-country-reconciliation/v2")return summarizeCommercialTerritoriesV2(input);
  if(!input||input.currency!=="USD"||!Array.isArray(input.countries))throw Error("Expected USD commercial snapshot");
  const validDate=v=>typeof v==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v+"T00:00:00Z"))&&new Date(v+"T00:00:00Z").toISOString().slice(0,10)===v;
  if(!validDate(input.periodStart)||!validDate(input.periodEnd)||input.periodStart>input.periodEnd)throw Error("Invalid reporting period");
@@ -115,7 +163,7 @@ export function customerDraft(q){
  "**DRAFT — NOT AN OFFER OR INVOICE; review before sending**",
  "Quote: "+md(q.quoteId),"Customer: "+md(q.customer),"Market: "+md(q.market),
  "","## Scope",md(q.scope),"",
- ...(q.fulfillmentVersion==="starter-2026-11-30"?["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"]:q.packageKind==="starter"?["brand_and_campaign_brief","custom_advertising_artwork","promotional_content_design","digital_marketing_materials","customer_review_and_delivery"]:deliverables).map((d,i)=>(i+1)+". "+d.replaceAll("_"," ")),
+ ...(["starter-2026-11-30","starter-2026-12-01"].includes(q.fulfillmentVersion)?["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"]:q.packageKind==="starter"?["brand_and_campaign_brief","custom_advertising_artwork","promotional_content_design","digital_marketing_materials","customer_review_and_delivery"]:deliverables).map((d,i)=>(i+1)+". "+d.replaceAll("_"," ")),
  "",q.packageKind==="starter"?"Exclusions: No advertising media expenditure, ongoing advertising management, booked creators, paid placement, publication, guaranteed audience or results. Specify formats, usage rights and acceptance in the written scope.":"Exclusions: No finished advertising media, booked creators, paid placement, publication, guaranteed audience or results.",
  "","Proposed schedule: "+md(q.schedule),"Included revisions: "+q.revisions,
  "","## Proposed price","Service: "+dollars(q.subtotal),"Tax (operator-entered, verify applicability): "+dollars(q.tax),"Total: "+dollars(q.total),
@@ -140,6 +188,7 @@ function selfTest(){
  assert.equal(portfolio.currencies.find(x=>x.currency==="PHP").total,14900);assert.equal(portfolio.revenueRecognized,false);
  assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:example.quoteId.toLowerCase()}]));assert.throws(()=>summarizeQuotePortfolio([]));assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:"BAD",taxCents:-1}]));
  const currentStarter=estimateQuote({...example,packageKind:"starter",fulfillmentVersion:"starter-2026-11-30",scope:"Two static creatives, one short video and three copy sets, one language",schedule:"48–72 hours after payment and complete brief"});
+ const gatedStarter=estimateQuote({...example,packageKind:"starter",fulfillmentVersion:"starter-2026-12-01",scope:"Two graphics, one video, three copy sets"});assert.match(customerDraft(gatedStarter),/short vertical or social video/);assert.throws(()=>estimateQuote({...example,packageKind:"starter",fulfillmentVersion:"starter-2026-12-01",revisions:2}));
  assert.match(customerDraft(currentStarter),/short vertical or social video/);assert.match(customerDraft(currentStarter),/advertising copy set 3/);assert.throws(()=>estimateQuote({...example,packageKind:"starter",fulfillmentVersion:"starter-2026-11-30",revisions:2}));assert.throws(()=>estimateQuote({...example,fulfillmentVersion:"starter-2026-11-30"}));
  const base={currency:"USD",periodStart:"2026-12-01",periodEnd:"2026-12-01",countries:[]};
  const actual={countryCode:"CO",evidenceRef:"fictional-reconciliation-fixture",paid_orders:1,gross_revenue:14900,cac:1000,fulfillment_cost:5000,fees:500,refunds:0};
@@ -152,6 +201,19 @@ function selfTest(){
  assert.throws(()=>summarizeCommercialTerritories({...base,countries:[{...actual,paid_orders:0}]}));
  assert.throws(()=>summarizeCommercialTerritories({...base,countries:[{...actual,fees:-1}]}));
  assert.throws(()=>summarizeCommercialTerritories({...base,periodStart:"2026-02-31"}));
+ const reconciled={countryCode:"RO",evidenceRef:"fixture-country",cashEvidenceRef:"fixture-cash",revenueEvidenceRef:"fixture-revenue",costEvidenceRef:"fixture-costs",overheadEvidenceRef:"fixture-overhead",paid_orders:1,gross_customer_payments:15900,taxes_collected:1000,cash_refunds:1200,recognized_revenue_before_refunds:14900,revenue_refund_adjustments:1000,cac:1000,ai_provider_cost:500,creative_production_cost_excluding_ai:1500,human_fulfillment_cost:2500,stripe_fees:500,other_direct_cost:100,allocated_overhead:800};
+ const version2={...base,schema:"alpha-commercial-country-reconciliation/v2",countries:[reconciled]};
+ const report2=summarizeCommercialTerritories(version2),ro=report2.countries.find(x=>x.countryCode==="RO");
+ assert.equal(ro.recognized_net_revenue,13900);assert.equal(ro.net_contribution,7800);assert.equal(ro.contribution_margin_bps,5612);assert.equal(ro.operating_profit,7000);assert.equal(report2.paymentVerified,false);
+ const absent=report2.countries.find(x=>x.countryCode==="CO");assert.equal(absent.net_contribution,null);assert.equal(absent.gross_customer_payments,null);
+ const row2=changes=>summarizeCommercialTerritories({...version2,countries:[{...reconciled,...changes}]}).countries.find(x=>x.countryCode==="RO");
+ assert.equal(row2({stripe_fees:null}).net_contribution,null);assert.equal(row2({allocated_overhead:null}).operating_profit,null);
+ assert.equal(row2({recognized_revenue_before_refunds:0,revenue_refund_adjustments:1000}).contribution_margin_bps,null);
+ assert.equal(row2({paid_orders:0,gross_customer_payments:0,taxes_collected:0,cash_refunds:20000}).recognized_net_revenue,13900);
+ assert.equal(row2({human_fulfillment_cost:20000}).contribution_margin_bps,-6978);
+ assert.equal(row2({recognized_revenue_before_refunds:1,revenue_refund_adjustments:0,human_fulfillment_cost:1000000000000}).contribution_margin_status,"OUT_OF_SAFE_RANGE");
+ for(const change of [{taxes_collected:16000},{cashEvidenceRef:null},{stripe_fees:-1},{refunds:100},{net_contribution:1}])assert.throws(()=>row2(change));
+ assert.throws(()=>summarizeCommercialTerritories({...version2,countries:[reconciled,reconciled]}));
  console.log("PASS: cent-based costing, native-currency planning drafts, loss detection, input validation, customer draft separation");
 }
 async function main(){
