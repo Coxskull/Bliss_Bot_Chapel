@@ -226,7 +226,8 @@ public sealed class StaffCreativePreparationController(
         if(request.CampaignId==Guid.Empty || request.WorkspaceId==Guid.Empty || request.BriefSha256 is not {Length:64}
             || request.Scope is not {Length:>0 and <=1000} || request.Terms is not {Length:>0 and <=700}
             || !request.ScopeAndTermsApproved || !request.TaxTreatmentApproved)return BadRequest();
-        var terms=new StarterServiceOffer.Terms(request.CampaignId,request.BriefSha256,request.Scope.Trim(),request.Terms.Trim(),14900,"usd");
+        var scope=request.Scope.Trim();
+        var terms=new StarterServiceOffer.Terms(request.CampaignId,request.BriefSha256,scope,request.Terms.Trim(),14900,"usd",StarterServiceOffer.VersionForScope(scope));
         var detail=StarterServiceOffer.Serialize(terms);
         if(StarterServiceOffer.Parse(detail) is null)return BadRequest(new{error="Complete scope and terms required (max 2000 serialized characters)."});
         var subject=User.FindFirst("sub")!.Value;
@@ -389,7 +390,7 @@ public sealed class StaffCreativePreparationController(
                     var milestone=recorded?.Milestone ?? (await db.WeddingPlannerAuditEvents.AnyAsync(x=>x.Id==StarterServiceOffer.AcceptanceId(offerId),ct)
                             ? "REVIEW_REQUIRED" : "AWAITING_ACCEPTANCE");
                     currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,
-                        terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId};
+                        terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId,package=StarterServiceOffer.Package(terms)};
                 }
             }
             return Ok(new { campaignId = draft.Id, briefSha256 = request.BriefSha256,
