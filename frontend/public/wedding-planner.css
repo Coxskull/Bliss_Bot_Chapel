@@ -1,3 +1,4 @@
+@import url("/alpha-brand-system.css");
 :root {
   --night: #10052f;
   --night-2: #1e0757;
@@ -261,3 +262,19 @@ footer > a span { margin-left: 8px; }
 .ask-alpha-composer .send { width: auto; padding: 0 8px; font-weight: 700; }
 .ask-alpha-composer .send:disabled { background: #9d9ba9; }
 @media (max-width: 750px) { .ask-alpha-thread { margin-left: 0; } }
+
+
+/* Bliss Chapel and guided Ask Alpha: shared corporate shell with existing workflow intact. */
+:root{--night:var(--agm-navy);--night-2:var(--agm-navy-mid);--violet:var(--agm-navy-mid);--electric:var(--agm-navy);--pink:var(--agm-gold);--gold:var(--agm-gold);--ink:var(--agm-text);--muted:var(--agm-muted);--paper:var(--agm-paper);--line:var(--agm-line);--serif:var(--agm-font);--sans:var(--agm-font)}
+.site-header{height:auto;min-height:80px;background:#fff;color:var(--agm-navy);box-shadow:var(--agm-shadow);gap:12px;padding:12px clamp(18px,3vw,48px)}
+.site-header a.alpha-brand{display:block;width:210px;max-width:100%;height:60px;background:#fff var(--agm-logo) center/contain no-repeat;font-size:0;letter-spacing:0}.site-header a.alpha-brand span,.site-header a.alpha-brand strong,.site-header a.alpha-brand small{font-size:0;letter-spacing:0;display:inline;background:none;clip-path:none;color:transparent}.site-header .alpha-mark{width:0;height:0}
+.site-header nav{gap:clamp(10px,1.2vw,18px);flex-wrap:wrap}.site-header nav a{font-weight:650;font-size:12px;padding:10px 0}.site-header nav a.active::after{background:var(--agm-gold);bottom:3px}
+.header-cta{background:linear-gradient(135deg,#f7dc8d,var(--agm-gold));border-color:var(--agm-gold);color:var(--agm-navy);box-shadow:none;padding:12px}
+.hero{background:var(--agm-navy)}.hero::before{background:linear-gradient(160deg,#071c3c,#15345c);filter:none}.hero-art{max-height:580px;border-radius:14px;box-shadow:none}
+.promise-strip{background:var(--agm-navy);box-shadow:none}.promise-strip span{color:#f4d784}.promise-strip small{color:#e5ecf5;font-size:11px}
+.planner-section{background:var(--agm-paper)}.planner-heading p{color:var(--agm-gold-deep)}.planner-heading h2{color:var(--agm-navy)}.planner-heading span{color:var(--agm-muted);font-size:14px}
+.planner-profile,.conversation-card,.suggestions section{background:white;border-color:var(--agm-line);box-shadow:var(--agm-shadow)}
+.planner-avatar,.mini-bot{background:var(--agm-navy);color:#f4d784;border-color:#e8c76d;box-shadow:none}.planner-profile li{font-size:12px;color:var(--agm-text)}.planner-profile li::before{background:var(--agm-navy)}.profile-note span{color:var(--agm-gold-deep)}.profile-note p{font-size:12px;color:var(--agm-muted)}
+.message,.phase-notice{background:var(--agm-paper);border-color:var(--agm-line);color:var(--agm-text)}.message strong,.message b,.phase-notice span{color:var(--agm-navy)}.message p,.phase-notice p,.privacy-note{color:var(--agm-muted)}
+.send,.message-composer button{background:var(--agm-navy);color:#fff;border-color:var(--agm-navy);box-shadow:none}.suggestions button{background:#fff;color:var(--agm-navy);border-color:var(--agm-line)}.suggestions button:hover{background:var(--agm-gold-light)}
+@media(max-width:950px){.site-header{height:auto}.site-header nav{background:#fff;color:var(--agm-navy)}.menu-button{color:var(--agm-navy);background:#fff;border-color:var(--agm-line)}}

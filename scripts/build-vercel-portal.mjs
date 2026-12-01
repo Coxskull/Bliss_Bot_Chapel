@@ -47,6 +47,8 @@ if (process.env.ALPHA_ASK_ALPHA_FRONTEND_ENABLED === 'true') {
 await mkdir(resolve(output, 'assets'), { recursive: true });
 await writeFile(resolve(output, 'index.html'), html);
 await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-media.css'));
+await copyFile(resolve(source, 'alpha-brand-system.css'), resolve(output, 'alpha-brand-system.css'));
+await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
 // The two account-specific notices are READ-ONLY, effective-dated policy pages.
 // Publishing them NEVER publishes advertiser-registration.html, sign-in cookies,
@@ -124,6 +126,7 @@ await copyFile(resolve(source, 'wedding-planner.js'), resolve(output, 'wedding-p
 await copyFile(resolve(source, 'assets/bliss-chapel-hero.jpg'), resolve(output, 'assets/bliss-chapel-hero.jpg'));
 // Fail Vercel builds if the public inquiry hero loses safe routes or disclosures.
 await import('./task19-public-cta-smoke.mjs');
+await import('./alpha-corporate-ui-smoke.mjs');
 await import('./task21-public-manual-support-smoke.mjs');
 await import('./task21-production-operator-browser-safety.mjs');
 await import('./alpha-public-demo-safety.test.mjs');

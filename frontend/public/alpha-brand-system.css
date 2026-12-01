@@ -1,0 +1,9 @@
+/* Shared corporate visual identity — approved ALPHA logo, navy, gold and white.
+   No changes to navigation destinations, permissions, consent or provider behavior. */
+:root{--agm-navy:#071c3c;--agm-navy-mid:#15345c;--agm-gold:#d5a333;--agm-gold-deep:#79520a;--agm-gold-light:#fff2d0;--agm-paper:#f5f7fa;--agm-white:#fff;--agm-text:#132743;--agm-muted:#52627a;--agm-line:#dce3ed;--agm-shadow:0 10px 30px #071c3c0b;--agm-font:Inter,"Segoe UI",Arial,sans-serif;--agm-logo:url("/assets/alpha-global-media-logo.svg")}
+:where(.topbar,.site-header,body>header) :is(a.brand,a.alpha-brand){box-sizing:border-box;display:block;flex:0 0 auto;width:230px;max-width:100%;height:66px;padding:6px;background:#fff var(--agm-logo) center/contain no-repeat;border-radius:6px;text-decoration:none;color:transparent;font-size:0;letter-spacing:0;overflow:hidden}
+:where(.topbar,.site-header,body>header) :is(a.brand,a.alpha-brand) span,:where(.topbar,.site-header,body>header) :is(a.brand,a.alpha-brand) strong,:where(.topbar,.site-header,body>header) :is(a.brand,a.alpha-brand) small{font-size:0;color:transparent;display:inline;clip-path:none;background:none;line-height:0;letter-spacing:0}
+:focus-visible{outline:3px solid #a7740d;outline-offset:3px}
+input[type=checkbox],input[type=radio]{accent-color:var(--agm-navy-mid)}
+@media(max-width:600px){:where(.topbar,.site-header,body>header) :is(a.brand,a.alpha-brand){width:205px;height:59px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
