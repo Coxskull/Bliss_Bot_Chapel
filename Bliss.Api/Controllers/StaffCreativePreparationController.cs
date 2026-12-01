@@ -216,6 +216,57 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    [HttpPost("starter-order-closure")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(4096)]
+    public async Task<IActionResult> RecordOrderClosure([FromBody] StaffStarterClosureRequest request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
+            ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        var subject=User.FindFirst("sub")?.Value;
+        if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
+        if(request.CampaignId==Guid.Empty||request.OfferId==Guid.Empty||request.ApprovalId==Guid.Empty
+            ||request.ReconciliationId==Guid.Empty||!request.AllActualCostsReviewed||!request.CurrentPaymentReviewed
+            ||!request.NoOpenDisputeOrRefundRequest)return BadRequest();
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
+            if(accepted is null)return Conflict();
+            var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==request.OfferId,ct);
+            var terms=StarterServiceOffer.Parse(offer.Detail);
+            var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+            if(terms is null||progress.ReconciliationId!=request.ReconciliationId
+                ||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,request.ReconciliationId,ct) is null)
+                return Conflict();
+            var original=await StarterPackageEvidence.Recorded(db,terms,accepted,request.ReconciliationId,ct);
+            if(original is null)return Conflict();
+            var revision=await StarterPackageEvidence.RecordedRevision(db,accepted,original,ct);
+            var revised=revision is null?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,request.ReconciliationId,original,ct);
+            if(revision is not null&&revised is null)return Conflict();
+            var current=revised??original;
+            var receipt=await StarterPackageEvidence.RecordedReceipt(db,accepted,current,ct);
+            var approval=receipt is null?null:await StarterOrderCompletion.RecordedApproval(db,accepted,current,receipt,ct);
+            if(approval is null||approval.ApprovalId!=request.ApprovalId)return Conflict(new{error="Final approval of the latest acknowledged package required."});
+            var approvalRow=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==approval.ApprovalId,ct);
+            if(approvalRow.ActorLabel==subject)return StatusCode(403);
+            var detail=StarterOrderCompletion.Canonical(accepted,request.ReconciliationId,approval,request.Costs,request.EvidenceReference);
+            if(detail is null||detail.Length>2000)return BadRequest(new{error="Seven actual USD cost components and a private evidence reference required."});
+            var id=StarterOrderCompletion.ClosureId(request.OfferId);
+            var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            if(prior is not null&&(prior.Detail!=detail||StarterOrderCompletion.ReadClosure(accepted,request.ReconciliationId,approval,prior) is null))
+                return Conflict(new{error="Immutable closure already recorded; use the financial adjustment process for changes."});
+            var row=prior??new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
+                Action=StarterOrderCompletion.ClosureAction,ActorType="OPERATOR",ActorLabel=subject,Outcome="REPORTED",Detail=detail,OccurredAt=DateTime.UtcNow};
+            if(prior is null){db.WeddingPlannerAuditEvents.Add(row);await db.SaveChangesAsync(ct);}
+            await tx.CommitAsync(ct);
+            return Ok(new{offerId=request.OfferId,campaignId=request.CampaignId,closure=StarterOrderCompletion.ReadClosure(accepted,request.ReconciliationId,approval,row),
+                revenueRecognized=false,ledgerPosted=false});
+        }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure||pg.SqlState==PostgresErrorCodes.UniqueViolation){return Conflict();}
+        catch(DbUpdateException){return Conflict();}
+        catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
     [HttpPost("starter-package-file")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(12*1024*1024)]
@@ -489,7 +540,17 @@ public sealed class StaffCreativePreparationController(
                     var packageRevision=accepted is null||originalPackage is null?null:await StarterPackageEvidence.RecordedRevision(db,accepted,originalPackage,ct);
                     var revisedPackage=accepted is null||originalPackage is null||packageRevision is null||recorded?.ReconciliationId is not Guid rid
                         ?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,rid,originalPackage,ct);
-                    currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageRevisionDelivered=revisedPackage is not null,packageEvidence=revisedPackage??originalPackage,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,
+                    var currentPackage=revisedPackage??originalPackage;
+                    var packageReceipt=accepted is null||currentPackage is null?null:await StarterPackageEvidence.RecordedReceipt(db,accepted,currentPackage,ct);
+                    var packageApproval=accepted is null||currentPackage is null||packageReceipt is null||packageRevision is not null&&revisedPackage is null
+                        ?null:await StarterOrderCompletion.RecordedApproval(db,accepted,currentPackage,packageReceipt,ct);
+                    StarterOrderCompletion.Closure? packageClosure=null;
+                    if(accepted is not null&&packageApproval is not null&&recorded?.ReconciliationId is Guid closeRec){
+                        var closeId=StarterOrderCompletion.ClosureId(offerId);
+                        var closeRow=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==closeId,ct);
+                        packageClosure=StarterOrderCompletion.ReadClosure(accepted,closeRec,packageApproval,closeRow);
+                    }
+                    currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageApproval,packageClosure,packageRevisionDelivered=revisedPackage is not null,packageEvidence=revisedPackage??originalPackage,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,
                         terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId,package=StarterServiceOffer.Package(terms)};
                 }
             }
@@ -528,3 +589,5 @@ public sealed record StaffStarterCheckoutRequest(Guid CampaignId,Guid OfferId,bo
 public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed,Guid? RevisionId=null);
 
 public sealed record StaffStarterPackageFileRequest(Guid CampaignId,Guid OfferId,Guid EvidenceId,string? ManifestSha256,string? OutputId,string? ContentBase64,bool CurrentPaymentReviewed,bool PrivateCopyApproved);
+
+public sealed record StaffStarterClosureRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,Guid ApprovalId,StarterOrderCompletion.Costs? Costs,string? EvidenceReference,bool AllActualCostsReviewed,bool CurrentPaymentReviewed,bool NoOpenDisputeOrRefundRequest);
