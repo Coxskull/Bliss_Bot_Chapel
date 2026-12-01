@@ -3,12 +3,13 @@
 import {readFile,writeFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
 import assert from "node:assert/strict";
+export function assessProspectReviews(input){
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const markets={CO:"Medellín, Colombia",RO:"Bucharest, Romania",DO:"Santo Domingo, Dominican Republic",PH:"Manila, Philippines",MY:"Kuala Lumpur, Malaysia",PT:"Lisbon, Portugal",LT:"Vilnius, Lithuania",ES:"Madrid, Spain"};
 const verification=["VERIFIED","PARTIALLY_VERIFIED","NOT_YET_VERIFIED","REJECTED"];
 const quality=["COMPLETE","INCOMPLETE","CONFLICT","NOT_CHECKED"];
 const gaps=["ADDRESS_DISCREPANCY","OPERATING_STATUS_UNCONFIRMED","CONTACT_CONFLICT","IDENTITY_INCOMPLETE"];
-export function assessProspectReviews(input){
+
  if(!input||input.schema!=="alpha-prospect-review-snapshot/v1"||!Array.isArray(input.reviews)||input.reviews.length>200)throw Error("Invalid review snapshot");
  const ids=new Set(),receipts=new Set();
  const rows=input.reviews.map(r=>{
@@ -39,7 +40,7 @@ export function assessProspectReviews(input){
   qualifiedCount:0,outreachAuthorizedCount:0,paymentVerified:false,ledgerPosted:false,rows};
 }
 function selfTest(){
- const base={discovery_id:"11111111-1111-4111-8111-111111111111",review_id:"22222222-2222-4222-8222-222222222222",countryCode:"RO",market:markets.RO,verification_status:"VERIFIED",contact_data_quality:"INCOMPLETE",qualification_status:"NOT_ASSESSED",evidence_gaps:[]};
+ const base={discovery_id:"11111111-1111-4111-8111-111111111111",review_id:"22222222-2222-4222-8222-222222222222",countryCode:"RO",market:"Bucharest, Romania",verification_status:"VERIFIED",contact_data_quality:"INCOMPLETE",qualification_status:"NOT_ASSESSED",evidence_gaps:[]};
  const assess=reviews=>assessProspectReviews({schema:"alpha-prospect-review-snapshot/v1",reviews});
  const result=assess([base]);
  assert.equal(result.priorityReviewCount,1);assert.equal(result.qualifiedCount,0);assert.equal(result.outreachAuthorizedCount,0);
