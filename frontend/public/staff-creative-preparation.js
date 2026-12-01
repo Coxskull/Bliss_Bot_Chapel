@@ -111,7 +111,7 @@
     file.disabled = busy; review.disabled = busy;
     el("package-handoff").hidden=!packageReady();
     packageFiles.forEach(f=>f.disabled=busy);el("package-payment").disabled=el("package-delivered").disabled=busy;
-    el("package-record").disabled=busy||!manifest||!review.checked||!packageReady()||!el("package-payment").checked||!el("package-delivered").checked||packageFiles.some(f=>f.files.length!==1);
+    el("package-record").disabled=busy||restoredOrder?.packageRevisionDelivered===true||!manifest||!review.checked||!packageReady()||!el("package-payment").checked||!el("package-delivered").checked||packageFiles.some(f=>f.files.length!==1);
     el("checkout-issue").disabled=busy || !manifest || !offerWorkspace || !review.checked
         || (restoredOrder!==null && (restoredOrder.milestone!=="AWAITING_PAYMENT_INSTRUCTIONS" || el("checkout-offer-id").value.trim()!==restoredOrder.offerId))
         || !uuid.test(el("checkout-offer-id").value.trim()) || !el("checkout-merchant").checked || !el("checkout-clear").checked;
@@ -272,6 +272,7 @@
       if(order!=null && (order.milestone==="RECONCILIATION_RECORDED"? !uuid.test(order.reconciliationId||""):order.reconciliationId!=null))
         throw Error("Stored order reconciliation reference invalid.");
       clearPackage();restoredOrder=order??null;
+      if(order?.packageRevision){const rev=order.packageRevision;if(!uuid.test(rev.revisionId)||typeof rev.feedback!=="string"||!rev.feedback.trim()||rev.feedback.length>400||typeof order.packageRevisionDelivered!=="boolean")throw Error("Unexpected package revision record.");el("package-status").textContent=(order.packageRevisionDelivered?"Revised handoff already recorded.":"Included revision requested. Select all six files in the revised package, including unchanged files.")+" Feedback: "+rev.feedback;}
       offerWorkspace=result.workspaceId;el("starter-offer").hidden=false;
       if(restoredOrder){
         el("offer-scope").value=order.scope;el("offer-terms").value=order.terms;
@@ -551,12 +552,12 @@
       if(new Set(outputs.map(x=>x.sha256)).size!==6)throw Error("Each output must be a distinct file.");
       const csrf=await session();if(current!==epoch||order!==restoredOrder)return;
       const response=await fetch("/api/internal/creative-preparation/starter-package-evidence",{method:"POST",credentials:"same-origin",cache:"no-store",
-        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,reconciliationId:order.reconciliationId,outputs,currentPaymentReviewed:true,actualHandoffReviewed:true})});
+        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,reconciliationId:order.reconciliationId,outputs,currentPaymentReviewed:true,actualHandoffReviewed:true,revisionId:order.packageRevision?.revisionId??null})});
       if(!response.ok)throw Error("Handoff evidence not recorded (HTTP "+response.status+"). Verify the existing order and payment records.");
       const result=await response.json();if(current!==epoch)return;
       const ev=result.packageEvidence;
       if(result.campaignId!==campaign||result.offerId!==order.offerId||!ev||!uuid.test(ev.evidenceId)||!hex.test(ev.manifestSha256)||ev.status!=="HANDOFF_REPORTED"||ev.outputsReported!==6||!Array.isArray(ev.outputs)||ev.outputs.length!==6||ev.outputs.some((o,i)=>o.id!==outputs[i].id||o.sha256!==outputs[i].sha256)||result.deliveryExecuted!==false||result.customerAcknowledged!==false||result.revenueRecognized!==false)throw Error("Unexpected handoff receipt.");
-      clearPackage();el("package-status").textContent="Handoff evidence recorded: "+ev.evidenceId+" | Manifest SHA-256: "+ev.manifestSha256+". Customer receipt remains separate.";
+      clearPackage();if(order.packageRevision)restoredOrder={...order,packageRevisionDelivered:true};el("package-status").textContent="Handoff evidence recorded: "+ev.evidenceId+" | Manifest SHA-256: "+ev.manifestSha256+". Customer receipt remains separate.";
     }catch(e){if(current===epoch)el("package-status").textContent=e.message;}finally{busy=false;sync();}
   });
   review.addEventListener("change",sync); fields.forEach(f=>f.addEventListener("input",sync));
