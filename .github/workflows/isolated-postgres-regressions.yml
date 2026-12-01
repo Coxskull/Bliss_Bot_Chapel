@@ -70,6 +70,8 @@ jobs:
             Bliss.Infrastructure/Migrations/FinancialMockReviewV1.sql; do
             pg -d financial_test -f "$script"
           done
+          # Rehearse the exact receipt schema only in the guarded disposable financial_test database.
+          pg -d financial_test -f scripts/alpha346-starter-stripe-receipts.sql
           # Fixture-only consent audit. This is NOT a hosted migration.
           pg -d financial_test -f Bliss.Infrastructure/Migrations/AskAlphaConsentFixtureV1.sql
           # Synthetic session-at-creation ownership proof, isolated/test-only.
@@ -106,7 +108,7 @@ jobs:
           set -euo pipefail
           dotnet test Bliss.Tests/Bliss.Tests.csproj \
             --configuration Release --no-build --no-restore \
-            --filter 'FullyQualifiedName~Bliss.Tests.Financials|FullyQualifiedName~Bliss.Tests.CommandGateway|FullyQualifiedName~Bliss.Tests.Api.Financial' \
+            --filter 'FullyQualifiedName~Bliss.Tests.Financials|FullyQualifiedName~Bliss.Tests.CommandGateway|FullyQualifiedName~Bliss.Tests.Api.Financial|FullyQualifiedName~Bliss.Tests.Api.StarterStripeReceiptTests' \
             --logger 'console;verbosity=minimal' \
             --logger 'trx;LogFileName=isolated-fixtures.trx' \
             --results-directory IsolatedFixtureResults | tee isolated-fixture-console.txt

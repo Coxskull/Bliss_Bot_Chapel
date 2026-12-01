@@ -65,7 +65,36 @@ public sealed class StarterStripeWebhookController(IConfiguration configuration,
                 Add("amount", receipt.AmountCents, System.Data.DbType.Int64);
                 Add("currency", receipt.Currency, System.Data.DbType.String);
                 Add("type", receipt.EventType, System.Data.DbType.String);
-                await cmd.ExecuteNonQueryAsync(ct);
+                var inserted = await cmd.ExecuteNonQueryAsync(ct);
+                if (inserted == 0)
+                {
+                    // A uniqueness conflict is not necessarily a replay. Read all
+                    // possible conflicting identities using a fresh statement snapshot.
+                    await using var check = db.Database.GetDbConnection().CreateCommand();
+                    check.CommandTimeout = 10;
+                    check.CommandText = """
+                        SELECT event_id, session_id, payment_intent_id, quote_reference,
+                               amount_cents, currency, event_type
+                        FROM public.alpha_starter_stripe_receipts
+                        WHERE event_id = @event OR session_id = @session OR payment_intent_id = @intent
+                        LIMIT 2
+                        """;
+                    foreach (var (name, value) in new[] { ("event", receipt.EventId), ("session", receipt.SessionId), ("intent", receipt.PaymentIntentId) })
+                    {
+                        var p = check.CreateParameter();
+                        p.ParameterName = name; p.DbType = System.Data.DbType.String; p.Value = value;
+                        check.Parameters.Add(p);
+                    }
+                    await using var reader = await check.ExecuteReaderAsync(ct);
+                    if (!await reader.ReadAsync(ct)) return StatusCode(503);
+                    var stored = new StarterStripeReceipt(reader.GetString(0), reader.GetString(1),
+                        reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+                        reader.GetInt64(4), reader.GetString(5), reader.GetString(6));
+                    if (!receipt.MatchesStored(stored) || await reader.ReadAsync(ct))
+                        return Conflict(new { received = true, recorded = false, fulfillmentAuthorized = false });
+                    return Ok(new { received = true, recorded = true, duplicate = true, fulfillmentAuthorized = false });
+                }
+                if (inserted != 1) return StatusCode(503);
             }
             finally { await db.Database.CloseConnectionAsync(); }
         }
