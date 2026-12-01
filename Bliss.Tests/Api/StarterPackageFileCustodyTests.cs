@@ -21,6 +21,17 @@ public sealed class StarterPackageFileCustodyTests
         Assert.False(StarterPackageFileCustody.Valid("short_vertical_or_social_video",Hash(tooLarge),tooLarge));
     }
     [Fact]
+    public void Custody_budget_preserves_shared_volume_headroom()
+    {
+        const long cap=StarterPackageFileCustody.MaxCustodyBytes;
+        const long reserve=StarterPackageFileCustody.ReservedFreeBytes;
+        Assert.True(StarterPackageFileCustody.FitsBudget(cap-1,reserve+1,1));
+        Assert.False(StarterPackageFileCustody.FitsBudget(cap,reserve+1,1));
+        Assert.False(StarterPackageFileCustody.FitsBudget(0,reserve,1));
+        Assert.False(StarterPackageFileCustody.FitsBudget(-1,reserve+1,1));
+        Assert.False(StarterPackageFileCustody.FitsBudget(0,long.MaxValue,StarterPackageFileCustody.MaxBytes+1));
+    }
+    [Fact]
     public void Route_is_staff_only_post()
     {
         var path=new PathString("/api/internal/creative-preparation/starter-package-file");
