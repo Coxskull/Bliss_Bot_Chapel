@@ -216,6 +216,46 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    [HttpPost("starter-package-file")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(12*1024*1024)]
+    public async Task<IActionResult> StorePackageFile([FromBody] StaffStarterPackageFileRequest request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!StarterPackageFileCustody.Enabled||!auth.StarterArtworkDeliveryRequested||!auth.StarterServiceOfferRequested
+            ||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
+            ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(request.CampaignId==Guid.Empty||request.OfferId==Guid.Empty||request.EvidenceId==Guid.Empty
+            ||!request.CurrentPaymentReviewed||!request.PrivateCopyApproved||request.ContentBase64 is not {Length:>0 and <=11184812}
+            ||request.OutputId is null||StarterPackageFileCustody.MediaType(request.OutputId) is null)return BadRequest();
+        byte[] bytes;
+        try{bytes=Convert.FromBase64String(request.ContentBase64);}catch(FormatException){return BadRequest();}
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
+            if(accepted is null)return Conflict();
+            var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==request.OfferId,ct);
+            var terms=StarterServiceOffer.Parse(offer.Detail);
+            var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+            if(terms is null||progress.ReconciliationId is not Guid rid
+                ||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,rid,ct) is null)return Conflict();
+            var original=await StarterPackageEvidence.Recorded(db,terms,accepted,rid,ct);
+            if(original is null)return Conflict();
+            var revision=await StarterPackageEvidence.RecordedRevision(db,accepted,original,ct);
+            var revised=revision is null?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,rid,original,ct);
+            if(revision is not null&&revised is null)return Conflict(new{error="Await revised handoff before storing current copies."});
+            var current=revised??original;
+            var output=current.Outputs.SingleOrDefault(x=>x.Id==request.OutputId);
+            if(current.EvidenceId!=request.EvidenceId||current.ManifestSha256!=request.ManifestSha256||output is null
+                ||!StarterPackageFileCustody.Valid(output.Id,output.Sha256,bytes))return Conflict(new{error="Exact current handoff file and supported format required."});
+            if(!await StarterPackageFileCustody.Store(accepted.VersionId,current.EvidenceId,output.Id,output.Sha256,bytes,ct))return StatusCode(503);
+            await tx.CommitAsync(ct);
+            return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,evidenceId=current.EvidenceId,outputId=output.Id,
+                sha256=output.Sha256,status="PRIVATE_COPY_STORED",deliveryExecuted=false});
+        }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure){return Conflict();}
+        catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
     [HttpPost("starter-package-evidence")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(8192)]
@@ -486,3 +526,5 @@ public sealed record StaffStarterOfferRequest(Guid CampaignId,string BriefSha256
 public sealed record StaffStarterCheckoutRequest(Guid CampaignId,Guid OfferId,bool MerchantPriceAndTaxVerified,bool NoPriorOrOpenPaymentVerified);
 
 public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed,Guid? RevisionId=null);
+
+public sealed record StaffStarterPackageFileRequest(Guid CampaignId,Guid OfferId,Guid EvidenceId,string? ManifestSha256,string? OutputId,string? ContentBase64,bool CurrentPaymentReviewed,bool PrivateCopyApproved);
