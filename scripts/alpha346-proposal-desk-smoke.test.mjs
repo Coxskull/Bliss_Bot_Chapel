@@ -37,3 +37,14 @@ test('internal proposal desk is NEVER copied into public Vercel allowlist',()=>{
   assert.ok(!publicBuilder.includes('tools/commercial/'));
   assert.match(contact,/Online paid orders are <strong>not currently available/);
 });
+
+test('private demo reference remains illustrative, offline and excluded from fulfillment',()=>{
+  assert.match(desk,/alpha-proposal-demo-reference\/v1/);
+  assert.match(desk,/FICTIONAL_DEMONSTRATION_DRAFT/);
+  assert.match(desk,/customerDelivery!=='NOT_SENT'/);
+  assert.match(desk,/Manifest SHA-256/);
+  assert.match(desk,/not customer artwork or delivery/);
+  assert.match(desk,/file.size>4096/);
+  assert.match(desk,/demoEpoch\+\+;demo=null/);
+  assert.ok(!desk.includes('src="https:'));
+});
