@@ -29,6 +29,19 @@ public sealed class StarterOrderCompletionTests
         Assert.Equal(7700L,closure.ContributionCents);
         Assert.Equal("CLOSURE_REPORTED_NOT_LEDGER_POSTED",closure.Status);
         Assert.Null(StarterOrderCompletion.ReadClosure(accepted,Guid.NewGuid(),approval,row));
+        var legacy=StarterOrderCompletion.ReadSnapshot(accepted,rec,approval,row)!;
+        Assert.Null(legacy.CountryCode);
+        Assert.DoesNotContain("countryCode",detail!);
+        Assert.Null(StarterOrderCompletion.Canonical(accepted,rec,approval,costs,"fixture","ID"));
+        row.Detail=StarterOrderCompletion.Canonical(accepted,rec,approval,costs,"fixture","CO");
+        var attributed=StarterOrderCompletion.ReadSnapshot(accepted,rec,approval,row)!;
+        Assert.Equal("CO",attributed.CountryCode);
+        var totals=StarterOrderCompletion.Aggregate([legacy,attributed]);
+        Assert.Equal(9,totals.Length);
+        Assert.Equal(1,totals.Single(x=>x.CountryCode=="CO").ClosedOrderSnapshots);
+        Assert.Equal(7700L,totals.Single(x=>x.CountryCode=="CO").ContributionCents);
+        Assert.Equal(1,totals.Single(x=>x.CountryCode=="UNATTRIBUTED").ClosedOrderSnapshots);
+        Assert.Equal(0,totals.Single(x=>x.CountryCode=="RO").ClosedOrderSnapshots);
     }
     [Fact]
     public void Closure_route_requires_staff_gate_and_post()

@@ -18,11 +18,12 @@
   const packageFiles=packageIds.map((_,i)=>el("package-file-"+i));
   const closureKeys=["acquisition","labor","creative","third-party","other","processor","refund"];
   const closureFields=closureKeys.map(k=>el("closure-"+k));
-  const closureChecks=["closure-costs","closure-payment","closure-clear"].map(el);
+  const closureChecks=["closure-costs","closure-payment","closure-clear","closure-territory"].map(el);
+  const closureCountry=el("closure-country"),allowedCountries=["ES","PT","RO","LT","CO","DO","PH","MY"];
   const closureReady=()=>packageReady()&&!!restoredOrder.packageApproval&&uuid.test(restoredOrder.packageApproval.approvalId)
     &&restoredOrder.packageApproval.evidenceId===restoredOrder.packageEvidence?.evidenceId
     &&restoredOrder.packageApproval.manifestSha256===restoredOrder.packageEvidence?.manifestSha256;
-  function clearClosure(){closureFields.forEach(x=>x.value="");closureChecks.forEach(x=>x.checked=false);el("closure-evidence").value="";el("closure-status").textContent="";}
+  function clearClosure(){closureFields.forEach(x=>x.value="");closureChecks.forEach(x=>x.checked=false);el("closure-evidence").value="";closureCountry.value="";el("closure-status").textContent="";}
   function closureCents(x){const v=x.value.trim();if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(v))return null;const n=Math.round(Number(v)*100);return n<=100000000?n:null;}
   const packageReady=()=>!!restoredOrder&&restoredOrder.milestone==="RECONCILIATION_RECORDED"&&uuid.test(restoredOrder.reconciliationId||"")&&restoredOrder.package?.version==="starter-2026-11-30"&&restoredOrder.package.outputs?.length===6&&restoredOrder.package.outputs.every((x,i)=>x?.id===packageIds[i]);
   function clearPackage(){packageFiles.forEach(f=>f.value="");el("package-payment").checked=el("package-delivered").checked=el("package-copy-approved").checked=false;el("package-status").textContent=el("package-copy-status").textContent="";}
@@ -124,9 +125,9 @@
     file.disabled = busy; review.disabled = busy;
     el("package-handoff").hidden=!packageReady();
     el("order-closure").hidden=!closureReady();
-    closureFields.forEach(x=>x.disabled=busy);closureChecks.forEach(x=>x.disabled=busy);el("closure-evidence").disabled=busy;
+    closureFields.forEach(x=>x.disabled=busy);closureChecks.forEach(x=>x.disabled=busy);el("closure-evidence").disabled=busy;closureCountry.disabled=busy;
     el("closure-record").disabled=busy||!manifest||!review.checked||!closureReady()||!!restoredOrder.packageClosure
-      ||closureFields.some(x=>closureCents(x)===null)||closureCents(closureFields[6])>14900||closureChecks.some(x=>!x.checked)||!el("closure-evidence").value.trim();
+      ||closureFields.some(x=>closureCents(x)===null)||closureCents(closureFields[6])>14900||closureChecks.some(x=>!x.checked)||!allowedCountries.includes(closureCountry.value)||!el("closure-evidence").value.trim();
     el("package-copy-panel").hidden=!copyReady();
     el("package-copy-approved").disabled=busy;
     el("package-copy-store").disabled=busy||!manifest||!review.checked||!copyReady()||!el("package-copy-approved").checked||packageFiles.some(f=>f.files.length!==1);
@@ -608,20 +609,21 @@
       el("package-copy-status").textContent="6/6 private copies stored. Customer must independently download and acknowledge receipt.";
     }catch(e){if(current===epoch)el("package-copy-status").textContent=stored+"/6 confirmed in this attempt. "+e.message+" Retry only the same exact package.";}finally{busy=false;sync();}
   });
-  [...closureFields,...closureChecks,el("closure-evidence")].forEach(x=>x.addEventListener("input",sync));
+  [...closureFields,...closureChecks,el("closure-evidence"),closureCountry].forEach(x=>x.addEventListener("input",sync));
+  closureCountry.addEventListener("change",()=>{el("closure-territory").checked=false;sync();});
   el("closure-record").addEventListener("click",async()=>{
     if(el("closure-record").disabled)return;
     const current=epoch,order=restoredOrder,campaign=manifest.campaignId,amounts=closureFields.map(closureCents);
     const costs=Object.fromEntries(["acquisitionCents","laborCents","creativeCents","thirdPartyCents","otherCents","processorFeeCents","refundCents"].map((k,i)=>[k,amounts[i]]));
-    const evidenceReference=el("closure-evidence").value.trim();
+    const evidenceReference=el("closure-evidence").value.trim(),countryCode=closureCountry.value;
     busy=true;sync();
     try{
       const csrf=await session();if(current!==epoch||order!==restoredOrder)return;
       const response=await fetch("/api/internal/creative-preparation/starter-order-closure",{method:"POST",credentials:"same-origin",cache:"no-store",
-        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,reconciliationId:order.reconciliationId,approvalId:order.packageApproval.approvalId,costs,evidenceReference,allActualCostsReviewed:true,currentPaymentReviewed:true,noOpenDisputeOrRefundRequest:true})});
+        headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,reconciliationId:order.reconciliationId,approvalId:order.packageApproval.approvalId,costs,evidenceReference,countryCode,territoryVerified:true,allActualCostsReviewed:true,currentPaymentReviewed:true,noOpenDisputeOrRefundRequest:true})});
       if(!response.ok)throw Error("Closure not recorded (HTTP "+response.status+"). Check actual financial evidence.");
       const result=await response.json();if(current!==epoch)return;const c=result.closure;
-      if(result.campaignId!==campaign||result.offerId!==order.offerId||!c||!uuid.test(c.closureId)||c.grossCents!==14900||c.contributionCents!==14900-amounts.reduce((a,b)=>a+b,0)||c.currency!=="USD"||c.status!=="CLOSURE_REPORTED_NOT_LEDGER_POSTED"||result.revenueRecognized!==false||result.ledgerPosted!==false)throw Error("Unexpected closure receipt.");
+      if(result.campaignId!==campaign||result.offerId!==order.offerId||!c||!uuid.test(c.closureId)||c.grossCents!==14900||c.contributionCents!==14900-amounts.reduce((a,b)=>a+b,0)||c.currency!=="USD"||c.status!=="CLOSURE_REPORTED_NOT_LEDGER_POSTED"||c.countryCode!==countryCode||result.revenueRecognized!==false||result.ledgerPosted!==false)throw Error("Unexpected closure receipt.");
       restoredOrder={...order,packageClosure:c};clearClosure();
       el("closure-status").textContent="Closure recorded: "+c.closureId+" | Reported contribution USD "+(c.contributionCents/100).toFixed(2)+". Not ledger posted.";
     }catch(e){if(current===epoch)el("closure-status").textContent=e.message;}finally{busy=false;sync();}
