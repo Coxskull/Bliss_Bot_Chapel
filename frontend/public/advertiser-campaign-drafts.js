@@ -303,6 +303,7 @@
         try{
           const payload={campaignId:row.campaignId,action};
           if(action==="ACCEPT")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,acceptedExactTerms:true});
+          if(action==="ACK_PACKAGE")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,packageEvidenceId:prior.packageEvidence.evidenceId,packageManifestSha256:prior.packageEvidence.manifestSha256,confirmedPackageReceipt:true});
           const response=await fetch(endpoint+"/starter-offer",{method:"POST",credentials:"same-origin",cache:"no-store",
             headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(payload)});
           if(!response.ok)throw Error("Service offer unavailable or no longer current.");
@@ -363,6 +364,27 @@
             const progress=document.createElement("p");progress.setAttribute("role","status");
             progress.textContent=progressLabels[result.orderProgress] || "Order progress unavailable. Contact ALPHA before making any payment.";
             offerPanel.appendChild(progress);
+            if(result.packageEvidence!=null){
+              const ev=result.packageEvidence,ack=result.packageReceipt;
+              const sha=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);
+              if(!result.package||!uuid.test(ev.evidenceId)||!sha(ev.manifestSha256)||ev.status!=="HANDOFF_REPORTED"
+                ||ev.outputsReported!==6||!Array.isArray(ev.outputs)||ev.outputs.length!==6
+                ||ev.outputs.some((o,i)=>o?.id!==result.package.outputs[i].id||!sha(o.sha256))
+                ||new Set(ev.outputs.map(o=>o.sha256)).size!==6
+                ||(ack!=null&&(!uuid.test(ack.receiptId)||ack.evidenceId!==ev.evidenceId||ack.manifestSha256!==ev.manifestSha256||ack.status!=="CUSTOMER_RECEIPT_ACKNOWLEDGED")))throw Error("Unexpected package evidence.");
+              const heading=document.createElement("p");heading.textContent=ack?"Package receipt acknowledged.":"ALPHA has recorded a six-output handoff. Confirm only after you actually receive all six outputs.";offerPanel.appendChild(heading);
+              const details=document.createElement("details"),summary=document.createElement("summary");
+              summary.textContent="View exact package references and checksums";details.appendChild(summary);
+              const fingerprint=document.createElement("p");fingerprint.textContent="Manifest SHA-256: "+ev.manifestSha256;details.appendChild(fingerprint);
+              const outputList=document.createElement("ul");
+              ev.outputs.forEach((o,i)=>{const li=document.createElement("li");li.textContent=result.package.outputs[i].label+": "+o.sha256;outputList.appendChild(li);});
+              details.appendChild(outputList);offerPanel.appendChild(details);
+              if(ack==null){
+                const confirm=document.createElement("button");confirm.type="button";confirm.textContent="Acknowledge receipt of all six outputs";
+                confirm.addEventListener("click",()=>{if(window.confirm("Have you actually received all six outputs listed for this exact package? This confirms receipt only, not creative approval, waiver of revisions, or payment status."))serviceOffer("ACK_PACKAGE",result);});offerPanel.appendChild(confirm);
+              }else{const ref=document.createElement("p");ref.textContent="Receipt reference: "+ack.receiptId;offerPanel.appendChild(ref);}
+              const disclaimer=document.createElement("p");disclaimer.textContent="Receipt does not establish creative approval, waive revisions or confirm payment status. Contact support if any output is missing.";offerPanel.appendChild(disclaimer);
+            }else if(result.packageReceipt!=null)throw Error("Receipt without matching handoff evidence.");
             const receipt=document.createElement("button");receipt.type="button";receipt.textContent="Save order acceptance record (TXT)";
             receipt.addEventListener("click",()=>{
               if(current!==generation||!csrf||panel.hidden||!card.isConnected||!receipt.isConnected||offerButton.disabled)return;
