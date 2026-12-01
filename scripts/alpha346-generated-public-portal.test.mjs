@@ -129,3 +129,17 @@ test('localized acquisition pages remain nontransactional and route to existing 
  assert.match(js,/Object\.hasOwn\(defaults,market\)/);
  assert.match(advertiser,/name="contact_consent" required/);
 });
+
+test('starter service details and local budget validation align with acquisition pages',async()=>{
+ const services=await load('services.html'),js=await load('alpha-intake.js');
+ for(const item of ["two static or carousel","one short social advertising video","three advertising copy sets","one revision","48–72 hours","Paid media, ongoing management"])assert.ok(services.includes(item));
+ for(const path of ["advertising-medellin.html","advertising-bucharest.html"])assert.ok(services.includes('href="/'+path+'"'));
+ const {INTAKE_MARKET_CURRENCIES}=await import('../supabase/functions/alpha-public-intake/marketplace-intake.mjs');
+ const {runInNewContext}=await import('node:vm');
+ const match=js.match(/const inquiryCurrencies=Object\.freeze\((\{[^}]+\})\);/);
+ assert.ok(match);
+ assert.deepEqual(JSON.parse(JSON.stringify(runInNewContext('('+match[1]+')'))),INTAKE_MARKET_CURRENCIES);
+ assert.match(js,/draft\.budget_currency !== expectedCurrency/);
+ assert.match(js,/No conversion is performed/);
+ assert.match(js,/expectedCurrency==="IDR" \?/);
+});
