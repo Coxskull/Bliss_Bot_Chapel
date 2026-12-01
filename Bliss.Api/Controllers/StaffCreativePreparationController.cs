@@ -241,15 +241,23 @@ public sealed class StaffCreativePreparationController(
             if(progress.ReconciliationId!=request.ReconciliationId ||
                 await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,request.ReconciliationId,ct) is null)
                 return Conflict(new{error="Matching signed payment reconciliation required."});
-            var id=StarterPackageEvidence.Id(request.OfferId);
+            var revised=request.RevisionId.HasValue;
+            if(revised){
+                var original=await StarterPackageEvidence.Recorded(db,terms,accepted,request.ReconciliationId,ct);
+                var revision=original is null?null:await StarterPackageEvidence.RecordedRevision(db,accepted,original,ct);
+                if(original is null||revision is null||revision.RevisionId!=request.RevisionId
+                    || ControlledAiService.Hash(detail)==original.ManifestSha256)return Conflict(new{error="A matching revision request and changed package are required."});
+            }
+            var action=revised?StarterPackageEvidence.RevisedAction:StarterPackageEvidence.Action;
+            var id=revised?StarterPackageEvidence.RevisedId(request.OfferId):StarterPackageEvidence.Id(request.OfferId);
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
-            if(prior is not null && (prior.Detail!=detail || StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,prior) is null))
+            if(prior is not null && (prior.Detail!=detail || StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,prior,revised) is null))
                 return Conflict(new{error="Existing immutable evidence differs; do not overwrite."});
             var row=prior??new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
-                Action=StarterPackageEvidence.Action,ActorType="OPERATOR",ActorLabel=subject,Outcome="REPORTED",Detail=detail,OccurredAt=DateTime.UtcNow};
+                Action=action,ActorType="OPERATOR",ActorLabel=subject,Outcome="REPORTED",Detail=detail,OccurredAt=DateTime.UtcNow};
             if(prior is null){db.WeddingPlannerAuditEvents.Add(row);await db.SaveChangesAsync(ct);}
             await tx.CommitAsync(ct);
-            return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,packageEvidence=StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,row),
+            return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,packageEvidence=StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,row,revised),
                 customerAcknowledged=false,deliveryExecuted=false,revenueRecognized=false});
         }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure || pg.SqlState==PostgresErrorCodes.UniqueViolation){return Conflict();}
         catch(DbUpdateException){return Conflict();}
@@ -473,4 +481,4 @@ public sealed record StaffStarterOfferRequest(Guid CampaignId,string BriefSha256
 
 public sealed record StaffStarterCheckoutRequest(Guid CampaignId,Guid OfferId,bool MerchantPriceAndTaxVerified,bool NoPriorOrOpenPaymentVerified);
 
-public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed);
+public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed,Guid? RevisionId=null);
