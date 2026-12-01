@@ -228,7 +228,7 @@ public sealed class StaffCreativePreparationController(
         if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
         if(request.CampaignId==Guid.Empty||request.OfferId==Guid.Empty||request.ApprovalId==Guid.Empty
             ||request.ReconciliationId==Guid.Empty||!request.AllActualCostsReviewed||!request.CurrentPaymentReviewed
-            ||!request.NoOpenDisputeOrRefundRequest)return BadRequest();
+            ||!request.NoOpenDisputeOrRefundRequest||!StarterOrderCompletion.ValidCountry(request.CountryCode)||!request.TerritoryVerified)return BadRequest();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
@@ -250,7 +250,7 @@ public sealed class StaffCreativePreparationController(
             if(approval is null||approval.ApprovalId!=request.ApprovalId)return Conflict(new{error="Final approval of the latest acknowledged package required."});
             var approvalRow=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==approval.ApprovalId,ct);
             if(approvalRow.ActorLabel==subject)return StatusCode(403);
-            var detail=StarterOrderCompletion.Canonical(accepted,request.ReconciliationId,approval,request.Costs,request.EvidenceReference);
+            var detail=StarterOrderCompletion.Canonical(accepted,request.ReconciliationId,approval,request.Costs,request.EvidenceReference,request.CountryCode);
             if(detail is null||detail.Length>2000)return BadRequest(new{error="Seven actual USD cost components and a private evidence reference required."});
             var id=StarterOrderCompletion.ClosureId(request.OfferId);
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
@@ -590,4 +590,4 @@ public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid Off
 
 public sealed record StaffStarterPackageFileRequest(Guid CampaignId,Guid OfferId,Guid EvidenceId,string? ManifestSha256,string? OutputId,string? ContentBase64,bool CurrentPaymentReviewed,bool PrivateCopyApproved);
 
-public sealed record StaffStarterClosureRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,Guid ApprovalId,StarterOrderCompletion.Costs? Costs,string? EvidenceReference,bool AllActualCostsReviewed,bool CurrentPaymentReviewed,bool NoOpenDisputeOrRefundRequest);
+public sealed record StaffStarterClosureRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,Guid ApprovalId,StarterOrderCompletion.Costs? Costs,string? EvidenceReference,bool AllActualCostsReviewed,bool CurrentPaymentReviewed,bool NoOpenDisputeOrRefundRequest,string? CountryCode=null,bool TerritoryVerified=false);
