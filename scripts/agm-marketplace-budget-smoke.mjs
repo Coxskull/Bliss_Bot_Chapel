@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {runSyntheticBudgetWorkflow,evaluateVerifiedInventory,calculateSustainableQuote,parseBudgetToMinor,MARKET_CURRENCIES} from "../supabase/functions/alpha-public-intake/marketplace-budget.mjs";
-import {normalizeStructuredAdvertiser,BUDGET_NOTICE} from "../supabase/functions/alpha-public-intake/marketplace-intake.mjs";
+import {normalizeStructuredAdvertiser,BUDGET_NOTICE,INTAKE_MARKET_CURRENCIES} from "../supabase/functions/alpha-public-intake/marketplace-intake.mjs";
 
 const now="2026-11-08T12:00:00.000Z";
 const structured=normalizeStructuredAdvertiser({
@@ -29,6 +29,16 @@ assert.throws(()=>normalizeStructuredAdvertiser({
 }),/INVALID_OR_UNCONSENTED_ADVERTISER_INTAKE/);
 assert.deepEqual(Object.keys(MARKET_CURRENCIES).sort(),["JAKARTA","KUALA_LUMPUR","MANILA","MEDELLIN","PANAMA_CITY","SANTO_DOMINGO"]);
 assert.equal(parseBudgetToMinor("900.00","PHP"),90000);
+for(const [market,currency,label] of [["BUCHAREST","RON","Bucharest, Romania"],["MADRID","EUR","Madrid, Spain"],["LISBON","EUR","Lisbon, Portugal"],["VILNIUS","EUR","Vilnius, Lithuania"]]){
+ const input={budget_amount:"149.25",budget_currency:currency,market_code:market,campaign_objective:"sales",preferred_media_formats:["digital_creator"],preferred_languages:["English"],contact_consent:true};
+ const normalized=normalizeStructuredAdvertiser(input);
+ assert.equal(normalized.market,label);assert.equal(normalized.budget_amount_minor,14925);
+ assert.equal(INTAKE_MARKET_CURRENCIES[market],currency);
+ assert.equal(Object.hasOwn(MARKET_CURRENCIES,market),false);
+ assert.throws(()=>normalizeStructuredAdvertiser({...input,budget_currency:currency==="EUR"?"RON":"EUR"}),/INVALID_OR_UNCONSENTED/);
+ assert.throws(()=>normalizeStructuredAdvertiser({...input,contact_consent:false}),/INVALID_OR_UNCONSENTED/);
+ assert.throws(()=>normalizeStructuredAdvertiser({...input,budget_amount:"149.251"}),/CURRENCY_PRECISION/);
+}
 assert.equal(parseBudgetToMinor("100000","IDR"),100000);
 assert.throws(()=>parseBudgetToMinor("1000.25","IDR"),/CURRENCY_PRECISION/);
 assert.throws(()=>parseBudgetToMinor("1,000","PHP"),/INVALID_BUDGET/);
