@@ -23,7 +23,15 @@ public sealed class StarterPackageEvidenceTests
             WorkspaceId=accepted.WorkspaceId,Action=StarterPackageEvidence.Action,ActorType="OPERATOR",ActorLabel="fixture",Outcome="REPORTED",Detail=canonical};
         var report=Assert.IsType<StarterPackageEvidence.Readback>(StarterPackageEvidence.Read(terms,accepted,reconciliation,row));
         Assert.Equal(6,report.OutputsReported);
-        Assert.Equal("HANDOFF_REPORTED_NOT_CUSTOMER_ACKNOWLEDGED",report.Status);
+        Assert.Equal("HANDOFF_REPORTED",report.Status);
+        Assert.Equal(6,report.Outputs.Length);
+        var receipt=new WeddingPlannerAuditEvent{Id=StarterPackageEvidence.ReceiptId(report.EvidenceId),AdvertiserId=accepted.AdvertiserId,
+            WorkspaceId=accepted.WorkspaceId,Action=StarterPackageEvidence.AcknowledgeAction,ActorType="ADVERTISER",ActorLabel="customer",Outcome="ACKNOWLEDGED",
+            Detail=StarterPackageEvidence.ReceiptDetail(report)};
+        Assert.Equal("CUSTOMER_RECEIPT_ACKNOWLEDGED",StarterPackageEvidence.ReadReceipt(accepted,report,receipt)!.Status);
+        Assert.Null(StarterPackageEvidence.ReadReceipt(accepted with {WorkspaceId=Guid.NewGuid()},report,receipt));
+        Assert.Null(StarterPackageEvidence.ReadReceipt(accepted,report with {ManifestSha256=new string('f',64)},receipt));
+        receipt.ActorType="OPERATOR";Assert.Null(StarterPackageEvidence.ReadReceipt(accepted,report,receipt));
         Assert.Null(StarterPackageEvidence.Read(terms,accepted,Guid.NewGuid(),row));
         Assert.Null(StarterPackageEvidence.Read(terms,accepted with {AdvertiserId=Guid.NewGuid()},reconciliation,row));
         row.Detail=canonical+" ";Assert.Null(StarterPackageEvidence.Read(terms,accepted,reconciliation,row));
