@@ -489,7 +489,7 @@ public sealed class StaffCreativePreparationController(
                     var packageRevision=accepted is null||originalPackage is null?null:await StarterPackageEvidence.RecordedRevision(db,accepted,originalPackage,ct);
                     var revisedPackage=accepted is null||originalPackage is null||packageRevision is null||recorded?.ReconciliationId is not Guid rid
                         ?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,rid,originalPackage,ct);
-                    currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageRevisionDelivered=revisedPackage is not null,
+                    currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageRevisionDelivered=revisedPackage is not null,packageEvidence=revisedPackage??originalPackage,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,
                         terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId,package=StarterServiceOffer.Package(terms)};
                 }
             }
