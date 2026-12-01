@@ -12,6 +12,13 @@ public sealed record StarterStripeReceipt(string EventId, string SessionId, stri
 {
     public const string PaymentLinkId = "plink_1UfWXNH6XjUXn6bha65jeI1t";
     public const int MaxBodyBytes = 256 * 1024;
+    // A different Stripe event can describe the same paid session. Its immutable
+    // session, intent, quote, amount and currency must agree with the stored receipt.
+    public bool MatchesStored(StarterStripeReceipt stored) =>
+        SessionId == stored.SessionId && PaymentIntentId == stored.PaymentIntentId &&
+        QuoteReference == stored.QuoteReference && AmountCents == stored.AmountCents &&
+        Currency == stored.Currency && (EventId != stored.EventId || EventType == stored.EventType);
+
     public static bool Verify(ReadOnlySpan<byte> body, string signature, string secret, DateTimeOffset now)
     {
         if (body.Length == 0 || body.Length > MaxBodyBytes || signature.Length > 4096 ||
