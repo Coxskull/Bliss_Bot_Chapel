@@ -114,3 +114,18 @@ test('generated Starter Package inquiry remains non-transactional',async()=>{
  assert.match(services,/free inquiry, not a purchase or a request for payment/);
  assert.doesNotMatch(services,/buy\.stripe\.com/);
 });
+
+test('localized acquisition pages remain nontransactional and route to existing consented intake',async()=>{
+ const advertiser=await load('join-advertiser.html'),js=await load('alpha-intake.js');
+ for(const [file,language,market,currency] of [['advertising-medellin.html','es','MEDELLIN','COP'],['advertising-bucharest.html','ro','BUCHAREST','RON']]){
+  const page=await load(file);
+  assert.ok(page.includes('<html lang="'+language+'">'));
+  assert.ok(page.includes('149 USD')&&page.includes(currency)&&page.includes('48–72'));
+  assert.ok(page.includes('href="/join-advertiser.html?service=starter&amp;market='+market+'"'));
+  assert.ok(page.includes('href="/alpha-privacy.html"'));
+  assert.doesNotMatch(page,/<form\b|<script\b|buy\.stripe\.com|<input\b/i);
+  assert.ok(advertiser.includes('href="/'+file+'"'));
+ }
+ assert.match(js,/Object\.hasOwn\(defaults,market\)/);
+ assert.match(advertiser,/name="contact_consent" required/);
+});
