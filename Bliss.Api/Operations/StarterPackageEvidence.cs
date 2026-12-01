@@ -13,6 +13,39 @@ public static class StarterPackageEvidence
     public sealed record Output(string Id,string Sha256);
     public sealed record Manifest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,Output[] Outputs);
     public sealed record Readback(Guid EvidenceId,string ManifestSha256,string Status,int OutputsReported,Output[] Outputs);
+    public const string RevisionAction = "STARTER_PACKAGE_REVISION_REQUESTED";
+    public const string RevisedAction = "STARTER_PACKAGE_REVISED_HANDOFF_REPORTED";
+    public sealed record Revision(Guid RevisionId,Guid EvidenceId,string ManifestSha256,string Feedback);
+    public static Guid RevisionId(Guid offerId)=>StarterArtworkDelivery.StableId(RevisionAction,offerId.ToString("N"));
+    public static Guid RevisedId(Guid offerId)=>StarterArtworkDelivery.StableId(RevisedAction,offerId.ToString("N"));
+    public static string? RevisionDetail(Readback original,string? feedback)
+    {
+        var text=feedback?.Trim();
+        if(text is not {Length:>0 and <=400} || text.Any(char.IsControl))return null;
+        return JsonSerializer.Serialize(new Revision(Guid.Empty,original.EvidenceId,original.ManifestSha256,text),Json);
+    }
+    public static Revision? ReadRevision(StarterServiceOffer.Accepted accepted,Readback original,WeddingPlannerAuditEvent? row)
+    {
+        if(row is null || row.Id!=RevisionId(accepted.VersionId)||row.AdvertiserId!=accepted.AdvertiserId||row.WorkspaceId!=accepted.WorkspaceId
+            ||row.Action!=RevisionAction||row.ActorType!="ADVERTISER"||row.Outcome!="REQUESTED"||string.IsNullOrWhiteSpace(row.ActorLabel)
+            ||row.Detail is not {Length:>0 and <=2000})return null;
+        try{
+            var value=JsonSerializer.Deserialize<Revision>(row.Detail,Json);
+            return value is not null && RevisionDetail(original,value.Feedback)==row.Detail ? value with {RevisionId=row.Id}:null;
+        }catch(JsonException){return null;}
+    }
+    public static async Task<Revision?> RecordedRevision(BlissDbContext db,StarterServiceOffer.Accepted accepted,Readback original,CancellationToken ct)
+    {
+        var id=RevisionId(accepted.VersionId);
+        return ReadRevision(accepted,original,await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct));
+    }
+    public static async Task<Readback?> RecordedRevised(BlissDbContext db,StarterServiceOffer.Terms terms,StarterServiceOffer.Accepted accepted,Guid reconciliationId,Readback original,CancellationToken ct)
+    {
+        var id=RevisedId(accepted.VersionId);
+        var row=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+        var revised=Read(terms,accepted,reconciliationId,row,true);
+        return revised is not null && revised.ManifestSha256!=original.ManifestSha256 ? revised:null;
+    }
     public const string AcknowledgeAction = "STARTER_PACKAGE_RECEIPT_ACKNOWLEDGED";
     public sealed record Receipt(Guid ReceiptId,Guid EvidenceId,string ManifestSha256,string Status);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -54,10 +87,10 @@ public static class StarterPackageEvidence
             && x.AdvertiserId==accepted.AdvertiserId && x.WorkspaceId==accepted.WorkspaceId,ct);
         return ReadReceipt(accepted,handoff,row);
     }
-    public static Readback? Read(StarterServiceOffer.Terms terms,StarterServiceOffer.Accepted accepted,Guid reconciliationId,WeddingPlannerAuditEvent? row)
+    public static Readback? Read(StarterServiceOffer.Terms terms,StarterServiceOffer.Accepted accepted,Guid reconciliationId,WeddingPlannerAuditEvent? row,bool revised=false)
     {
-        if(row is null || row.Id!=Id(accepted.VersionId) || row.AdvertiserId!=accepted.AdvertiserId
-            || row.WorkspaceId!=accepted.WorkspaceId || row.Action!=Action || row.ActorType!="OPERATOR"
+        if(row is null || row.Id!=(revised?RevisedId(accepted.VersionId):Id(accepted.VersionId)) || row.AdvertiserId!=accepted.AdvertiserId
+            || row.WorkspaceId!=accepted.WorkspaceId || row.Action!=(revised?RevisedAction:Action) || row.ActorType!="OPERATOR"
             || row.Outcome!="REPORTED" || string.IsNullOrWhiteSpace(row.ActorLabel) || row.Detail is not {Length:>0 and <=2000})return null;
         try{
             var m=JsonSerializer.Deserialize<Manifest>(row.Detail,Json);

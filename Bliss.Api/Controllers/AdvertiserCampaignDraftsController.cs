@@ -85,7 +85,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
     public async Task<IActionResult> StarterOffer([FromBody] CustomerStarterOfferRequest request,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
-        if(!auth.StarterServiceOfferRequested || request.CampaignId==Guid.Empty || request.Action is not ("STATUS" or "ACCEPT" or "ACK_PACKAGE"))return StatusCode(403);
+        if(!auth.StarterServiceOfferRequested || request.CampaignId==Guid.Empty || request.Action is not ("STATUS" or "ACCEPT" or "ACK_PACKAGE" or "REQUEST_PACKAGE_REVISION"))return StatusCode(403);
         var subject=User.FindFirst("sub")?.Value;
         if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
         try{
@@ -119,6 +119,30 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             var progress = accepted is null ? null : await StarterServiceOffer.OrderProgressReference(db,accepted,draft.CampaignId,ct);
             var orderProgress=progress?.Milestone??"AWAITING_ACCEPTANCE";
             var packageEvidence=accepted is null ? null : await StarterPackageEvidence.Recorded(db,terms,accepted,progress?.ReconciliationId,ct);
+            var originalPackage=packageEvidence;
+            var revision=accepted is null||originalPackage is null?null:await StarterPackageEvidence.RecordedRevision(db,accepted,originalPackage,ct);
+            var revisedPackage=revision is null||accepted is null||originalPackage is null||progress?.ReconciliationId is not Guid revisionReconciliation
+                ?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,revisionReconciliation,originalPackage,ct);
+            if(revisedPackage is not null)packageEvidence=revisedPackage;
+            if(request.Action=="REQUEST_PACKAGE_REVISION"){
+                if(accepted is null||originalPackage is null||revisedPackage is not null||request.OfferId!=offerId||request.OfferSha256!=sha
+                    ||request.PackageEvidenceId!=originalPackage.EvidenceId||request.PackageManifestSha256!=originalPackage.ManifestSha256
+                    ||progress?.ReconciliationId is not Guid paidId
+                    ||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,draft.CampaignId,paidId,ct) is null)
+                    return Conflict(new{error="Current original package and matching reconciliation required."});
+                var detail=StarterPackageEvidence.RevisionDetail(originalPackage,request.RevisionFeedback);
+                if(detail is null||detail.Length>2000)return BadRequest(new{error="Provide 1–400 characters of revision feedback."});
+                var handoff=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==originalPackage.EvidenceId,ct);
+                if(handoff.ActorLabel==subject)return StatusCode(403);
+                var id=StarterPackageEvidence.RevisionId(offerId);
+                var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+                if(prior is not null&&(prior.ActorLabel!=subject||prior.Detail!=detail||StarterPackageEvidence.ReadRevision(accepted,originalPackage,prior) is null))
+                    return Conflict(new{error="One included revision already requested."});
+                var record=prior??new WeddingPlannerAuditEvent{Id=id,AdvertiserId=advertiserId,WorkspaceId=accepted.WorkspaceId,
+                    Action=StarterPackageEvidence.RevisionAction,ActorType="ADVERTISER",ActorLabel=subject,Outcome="REQUESTED",Detail=detail,OccurredAt=DateTime.UtcNow};
+                if(prior is null){db.WeddingPlannerAuditEvents.Add(record);await db.SaveChangesAsync(ct);}
+                revision=StarterPackageEvidence.ReadRevision(accepted,originalPackage,record);
+            }
             StarterPackageEvidence.Receipt? packageReceipt=null;
             if(accepted is not null && packageEvidence is not null)
                 packageReceipt=await StarterPackageEvidence.RecordedReceipt(db,accepted,packageEvidence,ct);
@@ -203,7 +227,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             await tx.CommitAsync(ct);
             return Ok(new{campaignId=draft.CampaignId,offerId,offerSha256=sha,scope=terms.Scope,terms=terms.TermsText,
                 amountCents=14900,currency="usd",status=accepted is null?"OFFERED":"ACCEPTED",
-                orderProgress,creativeProgress,package=StarterServiceOffer.Package(terms),packageEvidence,packageReceipt,paymentAuthorized=false,release="HELD"});
+                orderProgress,creativeProgress,package=StarterServiceOffer.Package(terms),packageEvidence,packageReceipt,packageRevision=revision,packageRevisionDelivered=revisedPackage is not null,paymentAuthorized=false,release="HELD"});
         }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure){return Conflict();}
         catch(DbUpdateException){return Conflict();}
     }
@@ -583,4 +607,4 @@ public sealed record CampaignArtworkRequest(Guid CampaignId, string Action, Guid
     Guid? ReleaseId = null, bool? ConfirmedReceipt = null);
 
 public sealed record CustomerStarterOfferRequest(Guid CampaignId,string Action,Guid? OfferId,string? OfferSha256,bool AcceptedExactTerms,
-    Guid? PackageEvidenceId=null,string? PackageManifestSha256=null,bool? ConfirmedPackageReceipt=null);
+    Guid? PackageEvidenceId=null,string? PackageManifestSha256=null,bool? ConfirmedPackageReceipt=null,string? RevisionFeedback=null);
