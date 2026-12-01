@@ -21,9 +21,21 @@ RUN --mount=type=secret,id=proxy_ca \
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS runtime
 WORKDIR /app
-RUN apt-get update \
+# Use Ubuntu-signed HTTPS repositories; CI may explicitly select one alternate mirror.
+ARG UBUNTU_APT_SOURCE=canonical
+RUN test -s /etc/ssl/certs/ca-certificates.crt \
+    && test -s /etc/apt/sources.list.d/ubuntu.sources \
+    && sed -i 's|http://archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://security.ubuntu.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources \
+    && case "$UBUNTU_APT_SOURCE" in \
+         canonical) : ;; \
+         princeton-ci) sed -i 's|https://archive.ubuntu.com/ubuntu|https://mirror.math.princeton.edu/pub/ubuntu/ubuntu|g; s|https://security.ubuntu.com/ubuntu|https://mirror.math.princeton.edu/pub/ubuntu/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources ;; \
+         *) exit 2 ;; \
+       esac \
+    && grep -q '^Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' /etc/apt/sources.list.d/ubuntu.sources \
+    && ! grep -Eq '^URIs:.*http://' /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 -o APT::Update::Error-Mode=any update \
     && apt-cache policy perl-base \
-    && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core perl-base \
+    && apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=30 install -y --no-install-recommends ffmpeg fonts-dejavu-core perl-base \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' perl-base)" ge '5.38.2-3.2ubuntu0.6' \
     && dpkg-query -W -f='perl-base installed: ${Version}\n' perl-base \
     && rm -rf /var/lib/apt/lists/*
