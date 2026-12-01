@@ -17,8 +17,12 @@ export function replayOrder(quote, events, deliverables) {
   if(packageKind==="starter"&&quote.subtotal!==14900)throw Error("Invalid Starter price");
   const policyKeys=["termsVersion","refundVersion","privacyVersion","supportContact"];
   const policiesReady=()=>!!quote.policies&&Object.keys(quote.policies).length===policyKeys.length&&policyKeys.every(k=>Object.hasOwn(quote.policies,k)&&typeof quote.policies[k]==="string"&&quote.policies[k].trim().length>0&&!/^(pending|draft|unknown|tbd|unverified)/i.test(quote.policies[k].trim()));
-  const outputs=packageKind==="starter"?["brand_and_campaign_brief","custom_advertising_artwork","promotional_content_design","digital_marketing_materials","customer_review_and_delivery"]:deliverables;
+  const version=quote.fulfillmentVersion??"legacy";
+  if(!["legacy","starter-2026-11-30"].includes(version)||version!=="legacy"&&(packageKind!=="starter"||quote.revisions!==1))throw Error("Invalid fulfillment version");
+  const current=version==="starter-2026-11-30";
+  const outputs=current?["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"]:packageKind==="starter"?["brand_and_campaign_brief","custom_advertising_artwork","promotional_content_design","digital_marketing_materials","customer_review_and_delivery"]:deliverables;
   const state={quoteId:quote.quoteId,packageKind,currency:"USD",status:"AWAITING_ACCEPTANCE",expectedTotalCents:quote.total,serviceSubtotalCents:quote.subtotal,paymentCents:0,actualCostCents:0,costs:[],assignments:Object.fromEntries(outputs.map(d=>[d,{status:"UNASSIGNED"}])),events:0,evidenceStatus:"OPERATOR_REPORTED_NOT_INDEPENDENTLY_VERIFIED",revenueRecognized:false,contributionCents:null};
+  if(current)Object.assign(state,{fulfillmentVersion:version,revisionRoundsUsed:0,includedRevisionRounds:1,customerApproval:null,deliveryHistory:[]});
   const seen=new Set(),evidenceSeen=new Set();let last="";
   for(const e of events){
     if(!e||typeof e!=="object")throw Error("Invalid event");
@@ -55,9 +59,18 @@ export function replayOrder(quote, events, deliverables) {
         state.costs.push({category:e.category,cents:cents(e.amountCents),evidenceRef:ev});state.actualCostCents+=e.amountCents;break;
       case "DELIVERY_RECORDED":
         if(state.status!=="IN_PRODUCTION"||Object.values(state.assignments).some(a=>a.status!=="COMPLETE_REPORTED"))throw Error("All deliverables must be completed first");
+        if(current)state.deliveryHistory.push({evidenceRef:ev,at:e.at,revisionRound:state.revisionRoundsUsed});
         state.status="DELIVERED_REPORTED";break;
+      case "REVISION_REQUESTED":
+        if(!current||state.status!=="DELIVERED_REPORTED"||state.customerApproval!==null||state.revisionRoundsUsed>=1||!Array.isArray(e.deliverables)||e.deliverables.length<1||new Set(e.deliverables).size!==e.deliverables.length||e.deliverables.some(d=>typeof d!=="string"||!Object.hasOwn(state.assignments,d)))throw Error("One included revision requires a delivered current Starter order and valid deliverables");
+        state.revisionRoundsUsed++;state.revisionEvidenceRef=ev;
+        for(const d of e.deliverables)state.assignments[d]={...state.assignments[d],status:"ASSIGNED"};
+        state.status="IN_PRODUCTION";break;
+      case "CUSTOMER_APPROVAL_RECORDED":
+        if(!current||state.status!=="DELIVERED_REPORTED"||state.customerApproval!==null||e.deliveryEvidenceRef!==state.deliveryHistory.at(-1)?.evidenceRef)throw Error("Approval must reference the latest reported delivery");
+        state.customerApproval={evidenceRef:ev,deliveryEvidenceRef:e.deliveryEvidenceRef,at:e.at};break;
       case "COSTS_FINALIZED":
-        if(state.status!=="DELIVERED_REPORTED"||e.allCostsRecorded!==true)throw Error("Delivery and full cost review required");
+        if(state.status!=="DELIVERED_REPORTED"||e.allCostsRecorded!==true||current&&state.customerApproval===null)throw Error("Delivery, current package customer approval and full cost review required");
         state.status="CLOSED_REPORTED";state.contributionCents=quote.subtotal-state.actualCostCents;break;
       default:throw Error("Unknown event type");
     }
@@ -79,7 +92,21 @@ function selfTest(){
  const hold={...seq[2],id:"demo-hold",evidenceRef:"fictional-hold",type:"EXCEPTION_RECORDED",reason:"REFUND_REQUEST",caseReference:"fictional-case"};
  const held=replayOrder(quote,[seq[0],seq[1],hold],deliverables);assert.equal(held.status,"EXCEPTION_REVIEW_REQUIRED");assert.equal(held.exception.priorStatus,"PAID_REPORTED");assert.equal(held.exception.refundAuthorized,false);assert.equal(held.exception.refundExecuted,false);assert.equal(held.contributionCents,null);assert.throws(()=>replayOrder(quote,[seq[0],seq[1],hold,seq[2]],deliverables));assert.throws(()=>replayOrder(quote,[seq[0],{...hold,caseReference:""}],deliverables));assert.throws(()=>replayOrder(quote,[seq[0],{...hold,reason:"REFUND_APPROVED"}],deliverables));
  const closedHold=replayOrder(quote,[...seq,{...hold,reason:"PAYMENT_DISPUTE"}],deliverables);assert.equal(closedHold.exception.priorStatus,"CLOSED_REPORTED");assert.equal(closedHold.contributionCents,null);
- console.log("PASS: fictional lifecycle, contribution, exception holds, and rejection of invalid transitions");
+ const revisedQuote={...starter,fulfillmentVersion:"starter-2026-11-30",revisions:1};
+ const initial=[seq[0],receipt];
+ const outputs=Object.keys(replayOrder(revisedQuote,initial,deliverables).assignments);assert.equal(outputs.length,6);
+ const event=(type,n,extra={})=>({type,quoteId:quote.quoteId,id:"v2-"+n,evidenceRef:"v2-evidence-"+n,at:"2026-11-25T00:00:00Z",operator:"fixture",...extra});
+ const production=outputs.flatMap((d,i)=>[event("ASSIGN",i*2,{deliverable:d,assignee:"operator-1"}),event("COMPLETE",i*2+1,{deliverable:d})]);
+ const delivery=event("DELIVERY_RECORDED",12),rev=event("REVISION_REQUESTED",13,{deliverables:[outputs[0]]}),complete=event("COMPLETE",14,{deliverable:outputs[0]}),redelivery=event("DELIVERY_RECORDED",15),approve=event("CUSTOMER_APPROVAL_RECORDED",16,{deliveryEvidenceRef:redelivery.evidenceRef}),finalize=event("COSTS_FINALIZED",17,{allCostsRecorded:true});
+ const first=[...initial,...production,delivery];const second=[...first,rev,complete,redelivery];
+ assert.equal(replayOrder(revisedQuote,first,deliverables).status,"DELIVERED_REPORTED");
+ assert.throws(()=>replayOrder(revisedQuote,[...first,finalize],deliverables));
+ assert.throws(()=>replayOrder(revisedQuote,[...second,event("REVISION_REQUESTED",18,{deliverables:[outputs[0]]})],deliverables));
+ assert.throws(()=>replayOrder(revisedQuote,[...second,{...approve,deliveryEvidenceRef:delivery.evidenceRef}],deliverables));
+ assert.throws(()=>replayOrder(revisedQuote,[...first,{...rev,deliverables:["bogus"]}],deliverables));
+ const finished=replayOrder(revisedQuote,[...second,approve,finalize],deliverables);
+ assert.equal(finished.status,"CLOSED_REPORTED");assert.equal(finished.revisionRoundsUsed,1);assert.equal(finished.deliveryHistory.length,2);assert.equal(finished.revenueRecognized,false);
+ console.log("PASS: fictional lifecycle, contribution, exception holds, exact Starter outputs, one revision and latest delivery approval");
 }
 async function main(){
  const a=process.argv.slice(2);
