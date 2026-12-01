@@ -326,6 +326,28 @@ jobs:
           '
           echo STARTER_CUSTODY_PREFLIGHT_ISOLATED_FIXTURE_PASS
 
+      - name: Verify six fictional custody files across independent containers
+        if: matrix.dockerfile == 'Dockerfile.railway'
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$(mktemp -d "$RUNNER_TEMP/custody-fixture.XXXXXXXX")"
+          chmod 0755 "$out"
+          volume="starter-custody-fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker volume create "$volume" >/dev/null
+          trap 'docker volume rm "$volume" >/dev/null; rm -rf "$out"' EXIT
+          docker run --rm --network none --mount "type=bind,source=$PWD,target=/source,readonly" --mount "type=bind,source=$out,target=/output" mcr.microsoft.com/dotnet/sdk:10.0-noble sh -ec '
+            mkdir -p /tmp/fixture/scripts /tmp/fixture/Bliss.Api/Operations
+            cp -r /source/scripts/starter-custody-fixture /tmp/fixture/scripts/
+            cp /source/Bliss.Api/Operations/StarterPackageFileCustody.cs /tmp/fixture/Bliss.Api/Operations/
+            dotnet publish /tmp/fixture/scripts/starter-custody-fixture/StarterCustodyFixture.csproj -c Release -o /output -p:NuGetAudit=false --ignore-failed-sources
+            chmod -R a+rX /output
+          '
+          docker run --rm --network none --read-only --mount "type=volume,source=$volume,target=/data" --entrypoint sh bliss-bot-chapel:ci -ec 'install -d -m 0700 -o app -g app /data/starter-package-files'
+          for phase in write read; do
+            docker run --rm --network none --read-only --user app --mount "type=volume,source=$volume,target=/data" --mount "type=bind,source=$out,target=/fixture,readonly" -e BLISS_STARTER_PACKAGE_FILE_CUSTODY=YES -e STARTER_CUSTODY_CI_FIXTURE=YES --entrypoint dotnet bliss-bot-chapel:ci /fixture/StarterCustodyFixture.dll "$phase"
+          done
+
       - name: Test vulnerability evidence guardrails
         run: python3 -m unittest discover -s scripts -p 'test_container_vulnerabilities.py' -v
 
