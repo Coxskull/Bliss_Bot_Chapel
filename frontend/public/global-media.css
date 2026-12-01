@@ -80,3 +80,21 @@ figure{transform:none;border-color:var(--agm-line);border-radius:18px;background
 .notice{color:var(--agm-muted)}footer{max-width:none;padding:24px max(24px,calc((100vw - 1168px)/2));background:var(--agm-navy);color:#e5ecf5;border-color:var(--agm-gold)}
 @media(max-width:850px){.topbar nav{justify-content:flex-start}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:600px){.topbar{padding:14px 20px;gap:12px}.topbar nav{gap:8px 16px}.topbar nav a{min-height:36px;display:flex;align-items:center}.cards{grid-template-columns:1fr}.hero-actions a{width:100%}.hero{padding-top:28px}.ask-alpha-panel{margin-bottom:28px}}
+
+/* Homepage corporate composition; illustrative workflow, not invented metrics. */
+.hero h1 em{font-style:normal;color:var(--agm-gold-deep)}
+.corporate-visual{position:relative;overflow:hidden;isolation:isolate;min-width:0;padding:clamp(24px,4vw,46px);border-radius:22px;color:#fff;background:radial-gradient(ellipse at 95% 5%,#355b86,transparent 65%),linear-gradient(145deg,#071c3c,#102e54);box-shadow:0 18px 44px #071c3c25}
+.corporate-visual:before{content:"";position:absolute;z-index:-1;right:-100px;top:-140px;width:380px;height:380px;border:1px solid #d5a33366;border-radius:50%;box-shadow:0 0 0 34px #d5a3330c,0 0 0 68px #d5a3330c;pointer-events:none}
+.corporate-visual .eyebrow,.corporate-markets .eyebrow{color:#f0cc74}
+.corporate-visual h2,.corporate-markets h2{color:#fff;margin:12px 0;font-size:clamp(1.7rem,3vw,2.4rem)}
+.visual-subtitle{color:#e1eaf6;margin:0 0 24px}
+.visual-path{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.visual-path article{min-width:0;display:grid;gap:5px;padding:18px 16px;border:1px solid #ffffff30;border-radius:12px;background:#ffffff0d}
+.visual-path article span{color:#f0cc74;font-size:1.45rem;font-weight:800}.visual-path article strong{font-size:1.05rem}.visual-path article small{font-size:.82rem;color:#d7e3f4}
+.visual-caption{color:#d7e3f4;font-size:.78rem;margin:20px 0 0}
+.corporate-services{padding:10px 0}.corporate-services .cards{margin-bottom:32px}
+.corporate-markets{margin:10px 0 36px;padding:clamp(24px,4vw,40px);border-radius:18px;background:var(--agm-navy);color:#e5ecf5}
+.corporate-markets ul{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));list-style:none;gap:10px;padding:0;margin:20px 0}.corporate-markets li{border:1px solid #ffffff30;border-radius:8px;padding:10px 12px;font-weight:650;color:#fff}.corporate-markets a{color:#f4d784;font-weight:650}
+#workspaces .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:700px){.corporate-markets ul{grid-template-columns:repeat(2,minmax(0,1fr))}#workspaces .cards{grid-template-columns:1fr}}
+@media(max-width:350px){.visual-path{grid-template-columns:1fr}}
