@@ -13,6 +13,8 @@ export function estimateQuote(input) {
   const id=text(input.quoteId,"quote ID",64);
   if(!/^[A-Za-z0-9_-]+$/.test(id))throw Error("Quote ID must use letters, digits, underscores or hyphens");
   const packageKind=input.packageKind??"planning";
+  const fulfillmentVersion=input.fulfillmentVersion??"legacy";
+  if(!["legacy","starter-2026-11-30"].includes(fulfillmentVersion)||fulfillmentVersion!=="legacy"&&packageKind!=="starter")throw Error("Invalid fulfillment version");
   const international=input.currency!=="USD";
   if(international&&(input.internationalPlanningOnly!==true||packageKind!=="planning"||!["PHP","MYR","IDR","COP","DOP","PAB","THB"].includes(input.currency)))throw Error("International drafts require an explicitly selected supported planning currency; Starter and payment replay remain USD only.");
   if(!["planning","starter"].includes(packageKind))throw Error("Unknown service package");
@@ -26,10 +28,11 @@ export function estimateQuote(input) {
   const marginBps=Math.round(contribution*10000/subtotal);
   const revisions=input.revisions;
   if(!Number.isInteger(revisions)||revisions<0||revisions>20)throw Error("Invalid revision count");
+  if(fulfillmentVersion==="starter-2026-11-30"&&revisions!==1)throw Error("Current Starter Package includes one revision round");
   const customer=text(input.customer,"customer"),market=text(input.market,"market"),scope=text(input.scope,"scope",500),schedule=text(input.schedule,"schedule",300);
   const policies={};
   for(const k of ["termsVersion","refundVersion","privacyVersion","supportContact"])policies[k]=text(input.policies?.[k],k);
-  return {quoteId:id,packageKind,currency:input.currency,internationalPlanningOnly:international,customer,market,scope,schedule,revisions,policies,subtotal,tax,total:subtotal+tax,costs,costTotal,contribution,marginBps,status:"DRAFT_NOT_SENT",costStatus:"ESTIMATED_NOT_ACTUAL",paymentStatus:"NOT_REQUESTED",fulfillmentStatus:"NOT_STARTED"};
+  return {quoteId:id,packageKind,fulfillmentVersion,currency:input.currency,internationalPlanningOnly:international,customer,market,scope,schedule,revisions,policies,subtotal,tax,total:subtotal+tax,costs,costTotal,contribution,marginBps,status:"DRAFT_NOT_SENT",costStatus:"ESTIMATED_NOT_ACTUAL",paymentStatus:"NOT_REQUESTED",fulfillmentStatus:"NOT_STARTED"};
 }
 // Private estimate portfolio only: never combines currencies or recognizes revenue.
 export function summarizeQuotePortfolio(inputs) {
@@ -112,8 +115,8 @@ export function customerDraft(q){
  "**DRAFT — NOT AN OFFER OR INVOICE; review before sending**",
  "Quote: "+md(q.quoteId),"Customer: "+md(q.customer),"Market: "+md(q.market),
  "","## Scope",md(q.scope),"",
- ...(q.packageKind==="starter"?["brand_and_campaign_brief","custom_advertising_artwork","promotional_content_design","digital_marketing_materials","customer_review_and_delivery"]:deliverables).map((d,i)=>(i+1)+". "+d.replaceAll("_"," ")),
- "",q.packageKind==="starter"?"Exclusions: No booked creators, paid placement, publication, guaranteed audience or results. Specify asset count, formats, usage rights and acceptance in the written scope.":"Exclusions: No finished advertising media, booked creators, paid placement, publication, guaranteed audience or results.",
+ ...(q.fulfillmentVersion==="starter-2026-11-30"?["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"]:q.packageKind==="starter"?["brand_and_campaign_brief","custom_advertising_artwork","promotional_content_design","digital_marketing_materials","customer_review_and_delivery"]:deliverables).map((d,i)=>(i+1)+". "+d.replaceAll("_"," ")),
+ "",q.packageKind==="starter"?"Exclusions: No advertising media expenditure, ongoing advertising management, booked creators, paid placement, publication, guaranteed audience or results. Specify formats, usage rights and acceptance in the written scope.":"Exclusions: No finished advertising media, booked creators, paid placement, publication, guaranteed audience or results.",
  "","Proposed schedule: "+md(q.schedule),"Included revisions: "+q.revisions,
  "","## Proposed price","Service: "+dollars(q.subtotal),"Tax (operator-entered, verify applicability): "+dollars(q.tax),"Total: "+dollars(q.total),
  "","Terms: "+md(q.policies.termsVersion),"Cancellation/refund: "+md(q.policies.refundVersion),"Privacy: "+md(q.policies.privacyVersion),"Support: "+md(q.policies.supportContact),
@@ -136,6 +139,8 @@ function selfTest(){
  const usd=portfolio.currencies.find(x=>x.currency==="USD");assert.equal(usd.total,29800);assert.equal(usd.costTotal,28000);assert.equal(usd.contribution,1800);assert.equal(usd.negativeContributionCount,1);
  assert.equal(portfolio.currencies.find(x=>x.currency==="PHP").total,14900);assert.equal(portfolio.revenueRecognized,false);
  assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:example.quoteId.toLowerCase()}]));assert.throws(()=>summarizeQuotePortfolio([]));assert.throws(()=>summarizeQuotePortfolio([example,{...example,quoteId:"BAD",taxCents:-1}]));
+ const currentStarter=estimateQuote({...example,packageKind:"starter",fulfillmentVersion:"starter-2026-11-30",scope:"Two static creatives, one short video and three copy sets, one language",schedule:"48–72 hours after payment and complete brief"});
+ assert.match(customerDraft(currentStarter),/short vertical or social video/);assert.match(customerDraft(currentStarter),/advertising copy set 3/);assert.throws(()=>estimateQuote({...example,packageKind:"starter",fulfillmentVersion:"starter-2026-11-30",revisions:2}));assert.throws(()=>estimateQuote({...example,fulfillmentVersion:"starter-2026-11-30"}));
  const base={currency:"USD",periodStart:"2026-12-01",periodEnd:"2026-12-01",countries:[]};
  const actual={countryCode:"CO",evidenceRef:"fictional-reconciliation-fixture",paid_orders:1,gross_revenue:14900,cac:1000,fulfillment_cost:5000,fees:500,refunds:0};
  const report=summarizeCommercialTerritories({...base,countries:[actual]});
