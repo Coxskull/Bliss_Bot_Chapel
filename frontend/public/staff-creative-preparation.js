@@ -76,7 +76,17 @@
   }
   const placementPanel=el("placement-preview-panel"),placementCanvas=el("placement-canvas"),
     placementLayout=el("placement-layout"),placementSlot=el("placement-slot"),placementButton=el("placement-preview");
+  let professionalImageUrl=null,professionalVideoUrl=null;
+  function clearProfessional(){
+    const image=el("placement-professional-image"),video=el("placement-professional-player"),link=el("placement-professional-download");
+    image.removeAttribute("src");image.hidden=true;video.pause();video.removeAttribute("src");video.load();video.hidden=true;
+    link.removeAttribute("href");link.hidden=true;
+    if(professionalImageUrl)URL.revokeObjectURL(professionalImageUrl);
+    if(professionalVideoUrl)URL.revokeObjectURL(professionalVideoUrl);
+    professionalImageUrl=professionalVideoUrl=null;el("placement-professional-status").textContent="";
+  }
   function clearPlacement(){
+    clearProfessional();
     placementCanvas.hidden=true;placementCanvas.width=1920;placementCanvas.height=1080;
     el("placement-status").textContent="";
   }
@@ -118,6 +128,46 @@
       el("placement-status").textContent="Source "+artwork.naturalWidth+" × "+artwork.naturalHeight+"; slot "+slot.width+" × "+slot.height+". "+(artwork.naturalWidth===slot.width&&artwork.naturalHeight===slot.height?"Native dimensions match.":"Scaled down or letterboxed for preview only. Native placement artwork still required.")+" No placement or release authorized.";
     }catch(e){clearPlacement();el("placement-status").textContent=e.message;}
   }
+  async function professionalPlacement(record){
+    if(busy||!manifest||!imageTarget||!artworkRun||!artworkUrl||!review.checked)return;
+    clearProfessional();const current=epoch,slot=selectedLayout()?.slots.find(s=>s.id===placementSlot.value);
+    if(!slot)return;
+    busy=true;sync();
+    try{
+      const csrf=await session(),payload={...manifest,...imageTarget,runId:artworkRun};
+      const request=action=>fetch("/api/internal/creative-image-review",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({...payload,action})});
+      const read=async()=>{const r=await request("STATUS");if(!r.ok)throw Error("Current reviewed artwork is unavailable.");
+        const result=await r.json(),p=result.professionalPreview;
+        if(result.runId!==payload.runId||!uuid.test(result.candidateId)||!hex.test(result.imageSha256)||!p||!uuid.test(p.reviewId)||p.reviewId!==result.reviewId||result.decision!=="PASS"||result.release!=="HELD"||result.delivery!=="NOT_SENT"||result.dispatchAuthorized!==false)
+          throw Error("Save a current all-PASS human assessment before composing.");
+        return result;};
+      const before=await read(),res=await request("PREVIEW");
+      if(!res.ok||res.headers.get("content-type")?.split(";")[0]!=="image/png")throw Error("Private source image unavailable.");
+      const source=await res.blob();if(source.size<24||source.size>16*1024*1024)throw Error("Invalid private source size.");
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await source.arrayBuffer())),x=>x.toString(16).padStart(2,"0")).join("");
+      if(hash!==before.imageSha256)throw Error("Source image checksum mismatch.");
+      const bitmap=await createImageBitmap(source);
+      let png,webm;
+      try{
+        const p=before.professionalPreview;
+        png=await window.AlphaTemplateComposer.renderProfessionalSlot({width:slot.width,height:slot.height,artwork:bitmap,brandName:p.brandName,headline:p.headline,cta:p.cta,colors:p.colors,privatePreview:true});
+        if(record){el("placement-professional-status").textContent="Recording eight seconds. Keep this tab visible.";webm=await window.AlphaTemplateComposer.recordProfessionalSlot(png);}
+      }finally{bitmap.close();}
+      const after=await read();
+      if(current!==epoch||!review.checked||before.candidateId!==after.candidateId||before.imageSha256!==after.imageSha256||before.reviewId!==after.reviewId||JSON.stringify(before.professionalPreview)!==JSON.stringify(after.professionalPreview))throw Error("Source review changed; preview discarded.");
+      professionalImageUrl=URL.createObjectURL(png);
+      const image=el("placement-professional-image");image.src=professionalImageUrl;image.hidden=false;
+      if(webm){
+        professionalVideoUrl=URL.createObjectURL(webm);
+        const video=el("placement-professional-player"),link=el("placement-professional-download");
+        video.src=professionalVideoUrl;video.hidden=false;link.href=professionalVideoUrl;link.download="alpha-private-ad-preview.webm";link.hidden=false;
+      }
+      el("placement-professional-status").textContent=slot.width+" × "+slot.height+" · verified reviewed source · "+(record?"eight-second local WebM preview":"native PNG preview")+" · NOT SENT.";
+    }catch(e){clearProfessional();el("placement-professional-status").textContent=e.message;}
+    finally{busy=false;sync();}
+  }
+  el("placement-professional").addEventListener("click",()=>professionalPlacement(false));
+  el("placement-video").addEventListener("click",()=>professionalPlacement(true));
   placementLayout.addEventListener("change",placementOptions);
   placementSlot.addEventListener("change",clearPlacement);
   placementButton.addEventListener("click",previewPlacement);
@@ -158,6 +208,8 @@
     imageReserve.disabled = busy || !imageTarget || !imageGrant || !budgetApproval.checked || !unchanged() || !review.checked;
     placementPanel.hidden=!artworkUrl||!review.checked;
     placementButton.disabled=busy||placementPanel.hidden;
+    el("placement-professional").disabled=el("placement-video").disabled=busy||placementPanel.hidden;
+    placementLayout.disabled=placementSlot.disabled=busy;
     if(placementPanel.hidden)clearPlacement();
     el("artwork-preview").disabled = busy || !artworkRun || !review.checked;
     el("artwork-attach").disabled = busy || !artworkRun || !artworkUrl || !!artworkCandidate || !review.checked;
