@@ -1,0 +1,18 @@
+name: Private Factory export gallery
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/alpha346-factory-export-gallery*'
+      - '.github/workflows/private-factory-export-gallery.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node --test scripts/alpha346-factory-export-gallery.test.mjs
