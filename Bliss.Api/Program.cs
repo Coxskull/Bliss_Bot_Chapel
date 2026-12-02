@@ -497,10 +497,13 @@ app.Use(async (context, next) =>
             "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             + (context.Request.Path.Equals(new PathString("/staff-creative-preparation.html"), StringComparison.OrdinalIgnoreCase)
                 || context.Request.Path.Equals(new PathString("/advertiser-dashboard.html"), StringComparison.OrdinalIgnoreCase)
+                || context.Request.Path.Equals(new PathString("/production.html"), StringComparison.OrdinalIgnoreCase)
                 ? "img-src 'self' data: blob:; connect-src 'self' "
                 : "img-src 'self' data:; connect-src 'self' ")
             + (authentication.SupabaseEnabled ? new Uri(authentication.Authority).GetLeftPart(UriPartial.Authority) : "")
             + (context.Request.Path.Equals(new PathString("/creator-operator-review.html"), StringComparison.OrdinalIgnoreCase)
+                || context.Request.Path.Equals(new PathString("/staff-creative-preparation.html"), StringComparison.OrdinalIgnoreCase)
+                || context.Request.Path.Equals(new PathString("/production.html"), StringComparison.OrdinalIgnoreCase)
                 ? "; media-src 'self' blob:" : "")
             + "; frame-ancestors 'none'; "
             + "base-uri 'self'; form-action 'self'";
