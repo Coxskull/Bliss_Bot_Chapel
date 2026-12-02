@@ -20,7 +20,7 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
     private static readonly Regex Hex = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
     private const int MaxPng = 10 * 1024 * 1024;
     private bool Allowed() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
-    private string? Token => configuration["FactoryOwnerGallery:ReadToken"];
+    private string? Token => configuration["FACTORY_CHANNEL_TOKEN_BLISS"];
     private static string? Field(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
     private static bool InternalHeld(JsonElement e) => Field(e, "release") == "HELD" && Field(e, "delivery") == "NOT_SENT";
