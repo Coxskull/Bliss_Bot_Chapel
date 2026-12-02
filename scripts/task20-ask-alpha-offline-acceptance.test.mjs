@@ -359,7 +359,7 @@ test("signed agent requests use high quality on shared metered provider and refu
  const req=(signature=sig,origin=false)=>new Request("https://example.invalid/?lane=agent-illustration",{method:"POST",headers:{"content-type":"application/json","x-alpha-timestamp":ts,"x-alpha-signature":signature,...(origin?{origin:"https://alphacreativecontent.com"}:{})},body});
  let calls=0,providers=0,settled=false;
  const client={rpc:async(name)=>{calls++;return name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:settled}]}:{data:(settled=true)};}};
- const providerFetch=async(url,opts)=>{providers++;assert.equal(JSON.parse(opts.body).quality,"high");assert.equal(JSON.parse(opts.body).model,"gpt-image-2.5-flare");return new Response("synthetic failure",{status:503,headers:{"x-request-id":"req_synthetic_agent"}});};
+ const providerFetch=async(url,opts)=>{providers++;assert.equal(JSON.parse(opts.body).quality,"high");assert.match(JSON.parse(opts.body).prompt,/MANDATORY COMMERCIAL COPY RULE/);assert.match(JSON.parse(opts.body).prompt,/entirely text-free image/);assert.match(JSON.parse(opts.body).prompt,/never improvise a replacement/);assert.equal(JSON.parse(opts.body).model,"gpt-image-2.5-flare");return new Response("synthetic failure",{status:503,headers:{"x-request-id":"req_synthetic_agent"}});};
  assert.equal((await executeAgentIllustration({req:req("b".repeat(64)),client,out,env,providerFetch})).status,403);
  assert.equal((await executeAgentIllustration({req:req(sig,true),client,out,env,providerFetch})).status,403);
  assert.equal(calls,0);
@@ -367,4 +367,12 @@ test("signed agent requests use high quality on shared metered provider and refu
  assert.equal(providers,1);assert.equal(calls,2);
  assert.equal((await executeAgentIllustration({req:req(),client,out,env,providerFetch})).status,409);
  assert.equal(providers,1);
+});
+
+import {buildPremiumIllustrationPrompt} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
+test("premium copy control excludes invented slogans and leaves exact typography to compositor",()=>{
+ const p={...imagePayload,subject:"Fictional restaurant with exact headline Wood-Fired Friday"};
+ const prompt=buildPremiumIllustrationPrompt(p);
+ assert.match(prompt,/Wood-Fired Friday/);assert.match(prompt,/Do not add slogans, taglines/);assert.match(prompt,/comparative or superiority claims/);assert.match(prompt,/leave its space blank for the ALPHA compositor/);
+ assert.doesNotMatch(buildIllustrationPrompt(p),/MANDATORY COMMERCIAL COPY RULE/);
 });

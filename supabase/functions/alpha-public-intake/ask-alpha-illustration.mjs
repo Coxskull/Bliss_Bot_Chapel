@@ -49,6 +49,11 @@ export function buildIllustrationPrompt(p){
  }else guidance=" Create the requested original commercial artwork with legible brand messaging, appropriate visual hierarchy and no imitation of another brand.";
  return "Create an original professional illustration. Visual style: "+p.style+". Subject (creative brief): "+subject+"."+guidance+" No invented contact details, prices, certifications, endorsements or guaranteed results.";
 }
+// Prompt policy is a creative instruction, not OCR or proof of copy accuracy.
+export const premiumCopyPolicy="ALPHA_APPROVED_COPY_ONLY_V1";
+export function buildPremiumIllustrationPrompt(p){
+ return buildIllustrationPrompt(p)+"\nMANDATORY COMMERCIAL COPY RULE: Use only the exact text explicitly requested for display in the brief. Do not add slogans, taglines, captions, filler, prices, discounts, calls to action, comparative or superiority claims, endorsements, contact details, extra brand names, or invented factual statements. If no exact display copy is supplied, render an entirely text-free image. Descriptions of mood, design and scene are not display copy. If a requested word cannot be rendered accurately, leave its space blank for the ALPHA compositor; never improvise a replacement. Preserve clear negative space, professional visual hierarchy and product fidelity. Internal concept, not approved advertising.";
+}
 export async function handleIllustration({payload,req,client,origin,out,env=k=>Deno.env.get(k),providerFetch=fetch,internal=null}){
  const p=payload;
  if(!internal&&(p.notice_version!==illustrationNotice||p.image_processing_consent!==true))return out(origin,{error:"ILLUSTRATION_CONSENT_REQUIRED"},403);
@@ -78,7 +83,7 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),internal?105000:55000);
  try{
  const response=await providerFetch("https://api.openai.com/v1/images/generations",{method:"POST",redirect:"error",signal:abort.signal,headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","OpenAI-Project":project,"OpenAI-Organization":org,"Idempotency-Key":p.request_key},
- body:JSON.stringify({model,n:1,quality,size:sizes[p.format],output_format:"png",prompt:buildIllustrationPrompt(p)})});
+ body:JSON.stringify({model,n:1,quality,size:sizes[p.format],output_format:"png",prompt:internal?buildPremiumIllustrationPrompt(p):buildIllustrationPrompt(p)})});
  providerStatus=response.status;
  const candidateId=response.headers.get("x-request-id");
  if(candidateId&&/^[A-Za-z0-9_-]{1,180}$/.test(candidateId))providerId=candidateId;
