@@ -26,7 +26,13 @@ test("current paid Starter static artwork rechecks live payment and binds exact 
  const r=await reverifyPaidStarterArtwork(current,seq,output,reader);
  assert.equal(reads,5);assert.equal(r.briefReference,"approved-brief");assert.equal(r.payment.paymentIntentId,pi);assert.equal(r.requestedTier.model,"gpt-image-2.6-sunburst");assert.equal(r.requestedTier.quality,"high");assert.equal(r.renderAuthorized,false);assert.equal(r.payment.fulfillmentAuthorized,false);assert.equal(r.providerCalls,0);assert.equal(r.delivery,"NOT_SENT");
  const none=async()=>{throw Error("unexpected read");};
- for(const [q,e,o] of [[input,seq,output],[current,seq.slice(0,2),output],[current,seq,"short_vertical_or_social_video"],[current,[...seq,ev("EXCEPTION_RECORDED",{reason:"REFUND_REQUEST",caseReference:"case-fixture"},3)],output],[current,[...seq,ev("ASSIGN",{deliverable:output,assignee:"fixture"},3),ev("COMPLETE",{deliverable:output},4)],output]])await assert.rejects(reverifyPaidStarterArtwork(q,e,o,none),/Current paid Starter artwork preparation required|Invalid order|Assignment/);
+ for(const [q,e,o,expected] of [
+  [input,seq,output,/Complete approved brief, usable assets, rights and language required/],
+  [current,seq.slice(0,2),output,/Current paid Starter artwork preparation required/],
+  [current,seq,"short_vertical_or_social_video",/Current paid Starter artwork preparation required/],
+  [current,[...seq,ev("EXCEPTION_RECORDED",{reason:"REFUND_REQUEST",caseReference:"case-fixture"},3)],output,/Current paid Starter artwork preparation required/],
+  [current,[...seq,ev("ASSIGN",{deliverable:output,assignee:"fixture"},3),ev("COMPLETE",{deliverable:output},4)],output,/Current paid Starter artwork preparation required/]
+ ])await assert.rejects(reverifyPaidStarterArtwork(q,e,o,none),expected);
  await assert.rejects(reverifyPaidStarterArtwork(current,[events[0],{...paid,paymentIntentId:"pi_DIFFERENT123"},intake],output,reader),/does not match current live payment/);
  for(const patch of [{amount_refunded:1},{disputed:true}])await assert.rejects(reverifyPaidStarterArtwork(current,seq,output,async p=>p==="/v1/account"?account:p==="/v1/charges/"+ch?{...records[p],...patch}:records[p]),/refunded, or disputed/);
 });
