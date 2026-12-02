@@ -48,28 +48,45 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  let receipt;
  try{
  const result=await client.rpc("alpha_ask_illustration_reserve",{p_request_key:p.request_key,p_session_hash:await hash(salt,"image-session:"+p.session_id),p_ip_hash:await hash(salt,"image-ip:"+ip),p_input_hash:await hash(salt,"image-input:"+input)});
- if(result.error)return out(origin,{error:"ILLUSTRATION_BUDGET_OR_METERING_HOLD"},503);
+ if(result.error){
+  const code=result.error.message;
+  if(code==="UNRECONCILED_IMAGE_USAGE")return out(origin,{error:"ILLUSTRATION_RECONCILIATION_REQUIRED"},503);
+  return out(origin,{error:"ILLUSTRATION_BUDGET_OR_METERING_HOLD"},503);
+ }
  receipt=Array.isArray(result.data)?result.data[0]:result.data;
  if(!uuid(receipt?.receipt_id)||receipt.state!=="RESERVED"||receipt.is_replay!==false)return out(origin,{error:"ILLUSTRATION_ALREADY_RESERVED"},409);
  }catch{return out(origin,{error:"ILLUSTRATION_METERING_UNAVAILABLE"},503);}
  let state="UNKNOWN",image=null,usd=null,providerId=null,outputHash=null,usage=null;
+ let failure="NETWORK",providerStatus=0;
  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),55000);
  try{
  const response=await providerFetch("https://api.openai.com/v1/images/generations",{method:"POST",redirect:"error",signal:abort.signal,headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","OpenAI-Project":project,"OpenAI-Organization":org,"Idempotency-Key":p.request_key},
  body:JSON.stringify({model,n:1,quality:"low",size:sizes[p.format],output_format:"png",prompt:"Create an original, professional illustration. Visual style: "+p.style+". Subject: "+p.subject.trim()+". No invented contact details, prices, certifications or endorsements."})});
+ providerStatus=response.status;
+ const candidateId=response.headers.get("x-request-id");
+ if(candidateId&&/^[A-Za-z0-9_-]{1,180}$/.test(candidateId))providerId=candidateId;
+ failure="PROVIDER_HTTP";
  if(!response.ok)throw Error("PROVIDER");
+ failure="PROVIDER_BODY";
  const data=await boundedJson(response,abort.signal);
+ failure="OUTPUT_VALIDATION";
  if(!Array.isArray(data.data)||data.data.length!==1)throw Error("OUTPUT");
  const b64=data.data[0]?.b64_json;
  if(typeof b64!=="string"||b64.length>8*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(b64))throw Error("PNG");
  const header=atob(b64.slice(0,32)),view=new DataView(Uint8Array.from(header,c=>c.charCodeAt(0)).buffer);
  const [w,h]=sizes[p.format].split("x").map(Number);
  if(view.getUint32(16)!==w||view.getUint32(20)!==h)throw Error("DIMENSIONS");
+ failure="USAGE_VALIDATION";
  usd=illustrationCost(data.usage);usage=data.usage;
- providerId=response.headers.get("x-request-id");
- if(!providerId||providerId.length>180)throw Error("RECEIPT");
+ failure="PROVIDER_RECEIPT";
+ if(!providerId)throw Error("RECEIPT");
  outputHash=await hash(salt,"image-output:"+b64);image=b64;state="SETTLED";
- }catch{image=null;state="UNKNOWN";}finally{clearTimeout(timer);}
+ }catch{
+  image=null;state="UNKNOWN";
+  if(abort.signal.aborted)failure="TIMEOUT";
+  // Only fixed categories and HTTP status; no prompt, credentials or provider body.
+  console.warn("ASK_ALPHA_ILLUSTRATION_FAILURE",failure,providerStatus);
+ }finally{clearTimeout(timer);}
  try{
  const result=await client.rpc("alpha_ask_illustration_settle",{p_receipt_id:receipt.receipt_id,p_state:state,p_actual_usd:usd,p_provider_id:providerId,p_output_hash:outputHash,p_input_tokens:usage?.input_tokens??null,p_output_tokens:usage?.output_tokens??null});
  if(result.error||result.data!==true)return out(origin,{error:"ILLUSTRATION_RECEIPT_UNVERIFIED"},503);
