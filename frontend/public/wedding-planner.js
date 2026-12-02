@@ -92,7 +92,33 @@ function wireAskAlphaIllustration() {
     try{await navigator.clipboard.writeText(output.value);status.textContent="Brief copied. Paste into the illustration inquiry message before submitting.";}
     catch{output.focus();output.select();status.textContent="Select and copy the brief manually.";}
   });
-  form.addEventListener("input",()=>{output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
+  const generate=field("illustration-generate"),consent=field("illustration-consent"),live=field("illustration-live"),preview=field("illustration-image"),save=field("illustration-save");
+  let imageUrl=null,generating=false,epoch=0;
+  function clearImage(){if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=null;preview.removeAttribute("src");preview.hidden=true;save.removeAttribute("href");save.hidden=true;}
+  function sync(){generate.disabled=generating||!consent.checked||!askAlphaSessionId;}
+  if(panel.dataset.imageEnabled==="true"&&askAlphaSessionId){live.hidden=false;sync();}
+  consent.addEventListener("change",()=>{if(!consent.checked){epoch++;clearImage();}sync();});
+  generate.addEventListener("click",async()=>{
+    if(generating||!consent.checked||panel.dataset.imageEnabled!=="true"||!form.reportValidity())return;
+    const subject=field("illustration-subject").value.trim();
+    if(!subject||subject.includes("@")||/(?:\+?\d[ -]?){8,}/.test(subject)||/\b(?:password|passcode|otp|cvv|cvc|secret(?: key)?|api[- ]?key)\s*[:=]\s*\S{2,}/i.test(subject)){status.textContent="Use a non-confidential visual description.";return;}
+    const current=++epoch;generating=true;sync();clearImage();status.textContent="Requesting one AI illustration…";
+    try{
+      const res=await fetch("https://bkutbglzivfdnoerigyb.supabase.co/functions/v1/alpha-public-intake",{method:"POST",mode:"cors",credentials:"omit",cache:"no-store",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(65000),
+        body:JSON.stringify({action:"ask_alpha_illustration",notice_version:"AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02",image_processing_consent:true,session_id:askAlphaSessionId,request_key:crypto.randomUUID(),subject,style:field("illustration-style").value,format:field("illustration-format").value})});
+      const data=await res.json();
+      if(current!==epoch||!consent.checked){status.textContent="Consent or brief changed; result not displayed. The request may already have been processed.";return;}
+      if(!res.ok||data.status!=="ILLUSTRATED"||data.media_type!=="image/png"||!/^[0-9a-f-]{36}$/i.test(data.receipt_id||"")||typeof data.image_base64!=="string"||data.image_base64.length>8*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data.image_base64))throw Error("Illustration or usage receipt not confirmed.");
+      const bytes=Uint8Array.from(atob(data.image_base64),c=>c.charCodeAt(0)),blob=new Blob([bytes],{type:"image/png"});
+      const bitmap=await createImageBitmap(blob);try{if(bitmap.width!==data.width||bitmap.height!==data.height)throw Error("Image dimensions could not be verified.");}finally{bitmap.close();}
+      if(current!==epoch||!consent.checked)return;
+      imageUrl=URL.createObjectURL(blob);preview.src=imageUrl;preview.hidden=false;save.href=imageUrl;save.download="ask-alpha-illustration.png";save.hidden=false;
+      status.textContent="AI illustration draft · receipt "+data.receipt_id+". Review before commercial use. No campaign created.";
+    }catch{status.textContent="Image request or receipt not confirmed. No automatic retry was made; the brief remains available.";}
+    finally{generating=false;sync();}
+  });
+  window.addEventListener("pagehide",clearImage);
+  form.addEventListener("input",()=>{epoch++;clearImage();output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
 }
 function askAlphaGuideActions(question) {
   const q = question.toLowerCase();
