@@ -61,7 +61,7 @@ async function composeReviewedStream(id,candidateId,reviewId,size){
   if(digest!==candidate.imageSha256?.toLowerCase())throw Error("Candidate image integrity mismatch.");
   const artwork=await createImageBitmap(blob);
   try{
-    const rendered=await window.AlphaTemplateComposer.renderProfessionalSlot({width,height,artwork,brandName:dna.brandName,headline:brief.headline,cta:brief.callToAction,colors:dna.colors,privatePreview:true});
+    const rendered=await window.AlphaTemplateComposer.renderProfessionalSlot({width,height,artwork,brandName:dna.brandName,headline:brief.headline,cta:brief.cta,colors:dna.colors,privatePreview:true});
     streamPreviewUrl=URL.createObjectURL(rendered);
     $("#stream-preview-image").src=streamPreviewUrl;
     $("#stream-preview-status").textContent=`${width} × ${height} · current reviewed source SHA-256 verified · private preview only`;
