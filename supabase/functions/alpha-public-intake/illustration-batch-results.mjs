@@ -63,3 +63,22 @@ export async function readBatchFile(fileId,env,providerFetch,limit){
  try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>limit)bad();text+=decoder.decode(value,{stream:true});}return text+decoder.decode();}
  finally{await reader.cancel().catch(()=>{});}
 }
+
+export async function buildBatchInput(items,digest){
+ if(!Array.isArray(items)||items.length<1||items.length>20)bad();
+ const ids=new Set(),lines=[];
+ for(const item of items){
+  if(!item||Object.keys(item).sort().join(",")!=="customId,model,prompt,quality"||!uuid(item.customId)||ids.has(item.customId)||item.model!==model||item.quality!==quality||typeof item.prompt!=="string"||!item.prompt.trim()||enc.encode(item.prompt).byteLength>6000)bad();
+  ids.add(item.customId);
+  lines.push(JSON.stringify({custom_id:item.customId,method:"POST",url:"/v1/images/generations",body:{model,quality,prompt:item.prompt,n:1,output_format:"png"}}));
+ }
+ const result=lines.join("\n")+"\n";
+ await verifyBatchInput(result,digest,items.length);
+ return result;
+}
+export async function providerJson(r){
+ if(!r.ok||!r.body?.getReader){await r.body?.cancel().catch(()=>{});bad();}
+ const reader=r.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let bytes=0,text="";
+ try{for(;;){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>65536)bad();text+=decoder.decode(value,{stream:true});}return JSON.parse(text+decoder.decode());}
+ finally{await reader.cancel().catch(()=>{});}
+}

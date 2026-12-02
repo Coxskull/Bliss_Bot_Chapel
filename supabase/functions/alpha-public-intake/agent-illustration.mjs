@@ -1,4 +1,4 @@
-import {verifyBatchInput,normalizeBatchResults,readBatchFile,maxTransportBytes,maxFileBytes} from "./illustration-batch-results.mjs";
+import {verifyBatchInput,normalizeBatchResults,readBatchFile,buildBatchInput,providerJson,maxTransportBytes,maxFileBytes} from "./illustration-batch-results.mjs";
 import {handleIllustration,illustrationReadiness} from "./ask-alpha-illustration.mjs";
 const agents=new Set(["codex","github","devin","chatgpt"]);
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
@@ -10,7 +10,7 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
  if(!/^[a-f0-9]{64}$/.test(secret||"")||!/^\d{10}$/.test(ts||"")||Math.abs(now-Number(ts))>60||!/^[a-f0-9]{64}$/.test(sig||""))return null;
  const reader=req.body?.getReader();if(!reader)return null;
  const chunks=[];let size=0;
- try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>6000)return null;chunks.push(value);}}
+ try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>128*1024)return null;chunks.push(value);}}
  catch{return null;}finally{await reader.cancel().catch(()=>{});}
  const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.length;}
  const prefix=enc.encode("alpha-agent-illustration-v1\n"+ts+"\n"),message=new Uint8Array(prefix.length+size);message.set(prefix);message.set(bytes,prefix.length);
@@ -19,12 +19,14 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
  if(!await crypto.subtle.verify("HMAC",key,fromHex(sig),message))return null;
  try{
   const p=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+  if(size>6000&&!(p?.schema==="alpha.agent-illustration-batch/v1"&&p.operation==="CREATE_BATCH"))return null;
   if(p?.schema==="alpha.agent-illustration-batch/v1"){
    // Read-only operations only. Never interpret an unresolved reservation as no submission.
    if(p.tenant!=="ALPHA_INTERNAL"||!uuid(p.requestId))return null;
    const keys=Object.keys(p).sort().join(",");
    if(p.operation==="PROBE_ELIGIBILITY")return keys==="operation,requestId,schema,tenant"?p:null;
    if(p.operation==="FIND_BATCH")return keys==="inputDigest,operation,requestId,schema,tenant"&&typeof p.inputDigest==="string"&&/^[a-f0-9]{64}$/.test(p.inputDigest)?p:null;
+   if(p.operation==="CREATE_BATCH")return keys==="inputDigest,items,model,operation,quality,requestId,schema,tenant"&&p.model==="gpt-image-2.6-flare"&&p.quality==="medium"&&typeof p.inputDigest==="string"&&/^[a-f0-9]{64}$/.test(p.inputDigest)&&Array.isArray(p.items)&&p.items.length>=1&&p.items.length<=20?p:null;
    if(["BATCH_STATUS","BATCH_RESULTS"].includes(p.operation))return keys==="operation,providerBatchId,requestId,schema,tenant"&&typeof p.providerBatchId==="string"&&/^batch_[A-Za-z0-9_-]{4,120}$/.test(p.providerBatchId)?p:null;
    return null;
   }
@@ -42,6 +44,7 @@ export async function executeAgentIllustration({req,client,out,env=k=>Deno.env.g
   if(p.operation==="FIND_BATCH")return batchFind({p,client,out,env});
   if(p.operation==="BATCH_STATUS")return batchStatus({p,req,client,out,env,providerFetch});
   if(p.operation==="BATCH_RESULTS")return batchResults({p,req,client,out,env,providerFetch});
+  if(p.operation==="CREATE_BATCH")return batchCreate({p,req,client,out,env,providerFetch});
   return batchEligibilityReadback({p,req,out,env,providerFetch});
  }
  if(p.schema==="alpha.agent-model-readback/v1")return modelReadback({p,req,out,env,providerFetch});
@@ -97,7 +100,12 @@ async function batchEligibilityReadback({p,req,out,env,providerFetch}){
    await response.body?.cancel().catch(()=>{});
   }catch{batchListAccessible=false;}
  }
- return out(null,{...result,evidence:{state:"EXACT_BATCH_CAPABILITY_UNVERIFIED",modelMetadataState:model?.state??"UNVERIFIED",modelHttpStatus:model?.httpStatus??null,batchListHttpStatus,batchListAccessible}},200);
+ // The published model and endpoint support is documented; it does not prove
+ // account-specific entitlement. Require the separately verified capability
+ // evidence reference in the protected existing Edge configuration.
+ const evidence=env("ALPHA_AGENT_BATCH_CAPABILITY_EVIDENCE_SHA256");
+ result.batchEndpointSupported=result.modelVisible&&batchListAccessible&&/^[a-f0-9]{64}$/.test(evidence||"");
+ return out(null,{...result,evidence:{state:result.batchEndpointSupported?"DOCUMENTED_SUPPORT_AND_RECORDED_PROJECT_EVIDENCE":"EXACT_BATCH_CAPABILITY_UNVERIFIED",modelMetadataState:model?.state??"UNVERIFIED",modelHttpStatus:model?.httpStatus??null,batchListHttpStatus,batchListAccessible,capabilityEvidenceSha256:result.batchEndpointSupported?evidence:null}},200);
 }
 
 async function batchFind({p,client,out,env}){
@@ -156,4 +164,35 @@ async function batchResults({p,req,client,out,env,providerFetch}){
   if(settled.error||settled.data!=="REVIEW_REQUIRED")return out(null,{error:"BATCH_RECONCILIATION_UNVERIFIED"},503);
   return out(null,data,200);
  }catch{return out(null,{error:"BATCH_RESULTS_UNVERIFIED"},503);}
+}
+
+async function batchCreate({p,req,client,out,env,providerFetch}){
+ if(env("ALPHA_AGENT_BATCH_SUBMIT_ENABLED")!=="true"||env("ALPHA_AGENT_BATCH_RESULTS_ENABLED")!=="true"||env("ALPHA_AGENT_BATCH_RECOVERY_ENABLED")!=="true")return out(null,{error:"BATCH_SUBMISSION_DISABLED"},503);
+ const reason=illustrationReadiness(req,env,true);
+ if(reason)return out(null,{error:reason},503);
+ let input;
+ try{input=await buildBatchInput(p.items,p.inputDigest);}catch{return out(null,{error:"BATCH_INPUT_UNVERIFIED"},400);}
+ try{
+  const probe=await batchEligibilityReadback({p,req,env,providerFetch,out:(_origin,data)=>data});
+  if(probe.modelVisible!==true||probe.batchEndpointSupported!==true)return out(null,{error:"BATCH_ELIGIBILITY_REQUIRED"},503);
+  const reservation=await client.rpc("alpha_ask_batch_reserve",{p_input_digest:p.inputDigest,p_request_key:p.requestId,p_item_count:p.items.length});
+  if(reservation.error||!Array.isArray(reservation.data)||reservation.data.length!==1)return out(null,{error:"BATCH_COST_AUTHORITY_OR_METERING_HOLD"},503);
+  const row=reservation.data[0];
+  if(row?.is_replay===true){
+   if(["BOUND","SETTLED","REVIEW_REQUIRED"].includes(row.state)&&typeof row.provider_batch_id==="string"&&/^batch_[A-Za-z0-9_-]{4,120}$/.test(row.provider_batch_id))
+    return out(null,{schema:"alpha.agent-illustration-batch/v1-result",operation:"CREATE_BATCH",requestId:p.requestId,providerBatchId:row.provider_batch_id,isReplay:true,dispatchAuthorized:false},200);
+   return out(null,{error:"BATCH_SUBMISSION_UNRESOLVED"},409);
+  }
+  if(row?.state!=="RESERVED"||row.is_replay!==false||row.provider_batch_id!==null||!Number.isSafeInteger(row.max_cost_micro_usd)||row.max_cost_micro_usd<p.items.length*6600)return out(null,{error:"BATCH_COST_AUTHORITY_OR_METERING_HOLD"},503);
+  // From here any uncertain outcome stays reserved. Never blindly upload or submit again.
+  const headers={Authorization:"Bearer "+env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),"OpenAI-Project":env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),"OpenAI-Organization":env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID")};
+  const form=new FormData();form.set("purpose","batch");form.set("file",new Blob([input],{type:"application/jsonl"}),"alpha-"+p.inputDigest+".jsonl");
+  const file=await providerJson(await providerFetch("https://api.openai.com/v1/files",{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers,body:form}));
+  if(file.object!=="file"||file.purpose!=="batch"||typeof file.id!=="string"||!/^file-[A-Za-z0-9_-]{4,120}$/.test(file.id))throw Error("BATCH_FILE_UNVERIFIED");
+  const created=await providerJson(await providerFetch("https://api.openai.com/v1/batches",{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({input_file_id:file.id,endpoint:"/v1/images/generations",completion_window:"24h",metadata:{alpha_input_digest:p.inputDigest}})}));
+  if(created.object!=="batch"||typeof created.id!=="string"||!/^batch_[A-Za-z0-9_-]{4,120}$/.test(created.id)||created.input_file_id!==file.id||created.endpoint!=="/v1/images/generations"||created.metadata?.alpha_input_digest!==p.inputDigest)throw Error("BATCH_CREATE_UNVERIFIED");
+  const bound=await client.rpc("alpha_ask_batch_bind",{p_input_digest:p.inputDigest,p_request_key:p.requestId,p_provider_batch_id:created.id});
+  if(bound.error||bound.data!==true)throw Error("BATCH_BIND_UNVERIFIED");
+  return out(null,{schema:"alpha.agent-illustration-batch/v1-result",operation:"CREATE_BATCH",requestId:p.requestId,providerBatchId:created.id,isReplay:false,reservationCreated:true,release:"HELD",delivery:"NOT_SENT"},200);
+ }catch{return out(null,{error:"BATCH_SUBMISSION_UNRESOLVED"},503);}
 }

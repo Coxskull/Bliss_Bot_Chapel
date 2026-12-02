@@ -145,3 +145,24 @@ test("signed BATCH_RESULTS retrieves only exact owned files and settles unknown 
  assert.equal(r.status,200);assert.equal(r.data.items[0].artworkBase64,png.toString("base64"));assert.equal(r.data.ledgerState,"REVIEW_REQUIRED");assert.deepEqual(rpc,["alpha_ask_batch_lookup","alpha_ask_batch_settle"]);assert.equal(calls.length,3);
  const disabled=await executeAgentIllustration({req:req(payload),env:k=>settings[k],out,client,providerFetch});assert.equal(disabled.status,503);assert.equal(calls.length,3);
 });
+
+test("signed CREATE_BATCH requires exact authority, existing provider eligibility and binds once",async()=>{
+ const {createHash}=await import("node:crypto"),model="gpt-image-2.6-flare",quality="medium",prompt="Fictional artwork",items=[{customId:id,model,quality,prompt}];
+ const digest=createHash("sha256").update(JSON.stringify({model,quality,items:[{id,prompt}]})).digest("hex");
+ const payload={...batchProbe,operation:"CREATE_BATCH",inputDigest:digest,model,quality,items};
+ const config={...settings,ALPHA_AGENT_BATCH_PROBE_ENABLED:"true",ALPHA_AGENT_BATCH_RECOVERY_ENABLED:"true",ALPHA_AGENT_BATCH_RESULTS_ENABLED:"true",ALPHA_AGENT_BATCH_SUBMIT_ENABLED:"true",ALPHA_AGENT_BATCH_CAPABILITY_EVIDENCE_SHA256:"a".repeat(64)};
+ const env=k=>config[k],events=[];
+ const client={rpc:async(name,args)=>{events.push(name);if(name==="alpha_ask_batch_reserve"){assert.equal(args.p_input_digest,digest);return {data:[{state:"RESERVED",is_replay:false,provider_batch_id:null,max_cost_micro_usd:6600}]};}assert.equal(name,"alpha_ask_batch_bind");assert.equal(args.p_provider_batch_id,"batch_fixture");return {data:true};}};
+ const fetcher=async(url,opts)=>{events.push(opts.method+" "+url);
+  if(url.endsWith("/models/"+model))return new Response(JSON.stringify({id:model,object:"model"}));
+  if(url.endsWith("/batches?limit=1"))return new Response("{}");
+  if(url.endsWith("/files")){assert.equal(opts.body.get("purpose"),"batch");const line=JSON.parse((await opts.body.get("file").text()).trim());assert.equal(line.body.model,model);assert.equal(line.body.quality,quality);assert.equal(line.body.prompt,prompt);return new Response(JSON.stringify({object:"file",purpose:"batch",id:"file-fixture"}));}
+  const body=JSON.parse(opts.body);assert.equal(body.endpoint,"/v1/images/generations");assert.equal(body.metadata.alpha_input_digest,digest);return new Response(JSON.stringify({object:"batch",id:"batch_fixture",input_file_id:"file-fixture",endpoint:body.endpoint,metadata:body.metadata}));
+ };
+ const off=await executeAgentIllustration({req:req(payload),env:k=>settings[k],out,client,providerFetch:fetcher});assert.equal(off.status,503);assert.equal(events.length,0);
+ const bad=await executeAgentIllustration({req:req({...payload,inputDigest:"b".repeat(64)}),env,out,client,providerFetch:fetcher});assert.equal(bad.status,400);assert.equal(events.length,0);
+ const denied=await executeAgentIllustration({req:req(payload),env:k=>k==="ALPHA_AGENT_BATCH_CAPABILITY_EVIDENCE_SHA256"?undefined:env(k),out,client,providerFetch:fetcher});assert.equal(denied.status,503);assert.equal(events.length,2);events.length=0;
+ const noAuthority=await executeAgentIllustration({req:req(payload),env,out,client:{rpc:async()=>({error:{message:"no authority"}})},providerFetch:fetcher});assert.equal(noAuthority.status,503);assert.equal(events.length,2);events.length=0;
+ const ok=await executeAgentIllustration({req:req(payload),env,out,client,providerFetch:fetcher});assert.equal(ok.status,200);assert.equal(ok.data.providerBatchId,"batch_fixture");assert.deepEqual(events,["GET https://api.openai.com/v1/models/"+model,"GET https://api.openai.com/v1/batches?limit=1","alpha_ask_batch_reserve","POST https://api.openai.com/v1/files","POST https://api.openai.com/v1/batches","alpha_ask_batch_bind"]);events.length=0;
+ const replay=await executeAgentIllustration({req:req(payload),env,out,client:{rpc:async()=>({data:[{state:"BOUND",is_replay:true,provider_batch_id:"batch_fixture"}]})},providerFetch:fetcher});assert.equal(replay.status,200);assert.equal(replay.data.isReplay,true);assert.equal(events.length,2);
+});
