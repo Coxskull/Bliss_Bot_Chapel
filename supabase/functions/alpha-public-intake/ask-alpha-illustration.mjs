@@ -1,3 +1,4 @@
+import {academyPromptGuidance,selectAcademyReference,academySourceCommit} from "./academy-reference-guidance.mjs";
 import {containsSensitiveChatData} from "./ask-alpha.mjs";
 export const illustrationNotice="AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02";
 const model="gpt-image-2.5-flare";
@@ -52,7 +53,7 @@ export function buildIllustrationPrompt(p){
 // Prompt policy is a creative instruction, not OCR or proof of copy accuracy.
 export const premiumCopyPolicy="ALPHA_APPROVED_COPY_ONLY_V1";
 export function buildPremiumIllustrationPrompt(p){
- return buildIllustrationPrompt(p)+"\nMANDATORY COMMERCIAL COPY RULE: Use only the exact text explicitly requested for display in the brief. Do not add slogans, taglines, captions, filler, prices, discounts, calls to action, comparative or superiority claims, endorsements, contact details, extra brand names, or invented factual statements. If no exact display copy is supplied, render an entirely text-free image. Descriptions of mood, design and scene are not display copy. If a requested word cannot be rendered accurately, leave its space blank for the ALPHA compositor; never improvise a replacement. Preserve clear negative space, professional visual hierarchy and product fidelity. Internal concept, not approved advertising.";
+ return buildIllustrationPrompt(p)+academyPromptGuidance(p.subject)+"\nMANDATORY COMMERCIAL COPY RULE: Use only the exact text explicitly requested for display in the brief. Do not add slogans, taglines, captions, filler, prices, discounts, calls to action, comparative or superiority claims, endorsements, contact details, extra brand names, or invented factual statements. If no exact display copy is supplied, render an entirely text-free image. Descriptions of mood, design and scene are not display copy. If a requested word cannot be rendered accurately, leave its space blank for the ALPHA compositor; never improvise a replacement. Preserve clear negative space, professional visual hierarchy and product fidelity. Internal concept, not approved advertising.";
 }
 export async function handleIllustration({payload,req,client,origin,out,env=k=>Deno.env.get(k),providerFetch=fetch,internal=null}){
  const p=payload;
@@ -125,5 +126,5 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  if(state==="AUTH_REJECTED")return out(origin,{error:"ILLUSTRATION_AUTH_REJECTED",receipt_id:receipt.receipt_id},503);
  if(state==="PROVIDER_LIMIT_REJECTED")return out(origin,{error:"ILLUSTRATION_PROVIDER_LIMIT",receipt_id:receipt.receipt_id},429);
  if(state!=="SETTLED")return out(origin,{error:"ILLUSTRATION_RECONCILIATION_REQUIRED",receipt_id:receipt.receipt_id},503);
- return out(origin,{status:"ILLUSTRATED",receipt_id:receipt.receipt_id,model,...(internal?{quality,requesting_agent:internal.agent,actual_cost_usd:usd,provider_request_id:providerId,release:"HELD",delivery:"NOT_SENT",visual_qa:"HUMAN_REVIEW_PENDING"}:{}),image_base64:image,media_type:"image/png",width:Number(sizes[p.format].split("x")[0]),height:Number(sizes[p.format].split("x")[1])},200);
+ return out(origin,{status:"ILLUSTRATED",receipt_id:receipt.receipt_id,model,...(internal?{quality,requesting_agent:internal.agent,actual_cost_usd:usd,provider_request_id:providerId,release:"HELD",delivery:"NOT_SENT",visual_qa:"HUMAN_REVIEW_PENDING",academy_reference_id:selectAcademyReference(p.subject)?.referenceId??null,academy_source_commit:academySourceCommit,academy_reference_images_sent:false}:{}),image_base64:image,media_type:"image/png",width:Number(sizes[p.format].split("x")[0]),height:Number(sizes[p.format].split("x")[1])},200);
 }
