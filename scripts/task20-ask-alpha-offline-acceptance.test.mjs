@@ -256,7 +256,7 @@ test("stale billing and unresolved usage return a truthful guided fallback witho
  }
 });
 
-import {handleIllustration,illustrationCost,illustrationNotice,illustrationReadiness} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
+import {handleIllustration,illustrationCost,illustrationNotice,illustrationReadiness,buildIllustrationPrompt} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
 const imagePayload={action:"ask_alpha_illustration",notice_version:illustrationNotice,image_processing_consent:true,session_id:validId(1),request_key:validId(2),subject:"Fictional coffee product illustration",style:"Professional commercial",format:"Square"};
 const imageEnv={...enabled(),ALPHA_ASK_ALPHA_IMAGE_ENABLED:"true",ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL:"IMAGE_PILOT_V1",ALPHA_ASK_ALPHA_IMAGE_API_KEY:"synthetic-image-key",ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:"proj_example"};
 test("illustration cost and shared project and independent consent gates",async()=>{
@@ -314,4 +314,27 @@ test("an unreconciled illustration receipt stops provider dispatch with an actio
   assert.equal(result.status,503);
   assert.equal(result.body.error,"ILLUSTRATION_RECONCILIATION_REQUIRED");
   assert.equal(calls,0);
+});
+
+test("definite provider HTTP 401 preserves the request ID without a fabricated image or cost",async()=>{
+  const calls=[];const client={rpc:async(name,params)=>{calls.push({name,params});return name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]}:{data:true};}};
+  const result=await handleIllustration({...context(client,async()=>new Response("synthetic authentication failure",{status:401,headers:{"x-request-id":"req_synthetic_rejection"}}),imageEnv),payload:imagePayload});
+  assert.equal(result.status,503);
+  assert.equal(result.body.error,"ILLUSTRATION_AUTH_REJECTED");
+  assert.equal(calls[1].params.p_state,"AUTH_REJECTED");
+  assert.equal(calls[1].params.p_provider_id,"req_synthetic_rejection");
+  assert.equal(calls[1].params.p_actual_usd,null);
+  assert.equal(calls[1].params.p_output_hash,null);
+  assert.equal(result.body.image_base64,undefined);
+});
+
+test("ALPHA broadcast context disambiguates stream and applies 2/4/6 placement concepts",()=>{
+ const p={...imagePayload,subject:"create an ad of coffee shop that place in a stream",format:"Stream advertising placement"};
+ assert.match(buildIllustrationPrompt(p),/ONLINE VIDEO BROADCAST/);
+ assert.match(buildIllustrationPrompt(p),/not a river or creek/);
+ assert.match(buildIllustrationPrompt({...p,subject:"coffee shop in a 2-space livestream"}),/Two equal bottom/);
+ assert.match(buildIllustrationPrompt({...p,subject:"coffee shop in a 4-space livestream"}),/Four ad rectangles/);
+ assert.match(buildIllustrationPrompt({...p,subject:"coffee shop in a 6-space livestream"}),/full-height left and right side panels/);
+ assert.match(buildIllustrationPrompt(p),/conceptual preview/);
+ assert.doesNotMatch(buildIllustrationPrompt({...p,format:"Square",subject:"coffee shop beside a river"}),/ONLINE VIDEO BROADCAST/);
 });
