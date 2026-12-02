@@ -4,15 +4,16 @@
   const panel = el("panel"), query = el("factory-library-query"), results = el("factory-library-results");
   const search = el("factory-library-search"), next = el("factory-library-next"), status = el("factory-library-status");
   const preview = el("factory-library-preview"), image = el("factory-library-image"), download = el("factory-library-download");
-  const caption = el("factory-library-caption");
+  const caption = el("factory-library-caption"), receiptLink = el("factory-library-receipt");
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
   const hex = /^[a-f0-9]{64}$/;
   const endpoint = "/api/internal/factory-artwork";
-  let cursor = null, term = "", campaign = "", rights = "", epoch = 0, request = null, blobUrl = null;
+  let cursor = null, term = "", campaign = "", rights = "", epoch = 0, request = null, blobUrl = null, receiptUrl = null;
   function clearPreview() {
-    preview.hidden = true; image.removeAttribute("src"); download.removeAttribute("href");
+    preview.hidden = true; image.removeAttribute("src"); download.removeAttribute("href"); receiptLink.removeAttribute("href");
     if (blobUrl) URL.revokeObjectURL(blobUrl);
-    blobUrl = null; caption.textContent = "";
+    if (receiptUrl) URL.revokeObjectURL(receiptUrl);
+    blobUrl = null; receiptUrl = null; caption.textContent = "";
   }
   function reset() {
     epoch++; request?.abort(); request = null; clearPreview(); results.replaceChildren();
@@ -37,12 +38,18 @@
       if (b.size < 33 || b.size > 10*1024*1024) throw Error("Invalid image size.");
       const actual = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),x=>x.toString(16).padStart(2,"0")).join("");
       if (actual !== digest) throw Error("Image integrity verification failed.");
+      const bitmap = await createImageBitmap(b);
+      const width = bitmap.width, height = bitmap.height; bitmap.close();
+      if (width < 1 || height < 1 || width > 8192 || height > 8192) throw Error("Invalid image dimensions.");
       if (!active(current)) return;
       blobUrl = URL.createObjectURL(b); image.src = blobUrl; download.href = blobUrl;
       download.download = id+"-"+variant+".png";
-      caption.textContent = brand+" · "+variant+" · SHA-256 "+digest;
+      const evidence = {schema:"alpha.bliss.gallery-retrieval/v1",assetId:id,variant,sha256:digest,bytes:b.size,width,height,verifiedAt:new Date().toISOString(),verification:"BROWSER_DECODE_AND_SHA256",release:"HELD",delivery:"NOT_SENT"};
+      receiptUrl = URL.createObjectURL(new Blob([JSON.stringify(evidence,null,2)+"\n"],{type:"application/json"}));
+      receiptLink.href = receiptUrl; receiptLink.download = id+"-"+variant+"-verification.json";
+      caption.textContent = brand+" · "+variant+" · "+width+" × "+height+" · SHA-256 "+digest;
       preview.hidden = false; status.textContent = "Verified original-resolution PNG. Held for internal review.";
-    } catch(e) { if (active(current)) status.textContent = "Artwork unavailable or access expired. No regeneration was requested."; }
+    } catch(e) { if (active(current)) { clearPreview(); status.textContent = "Artwork unavailable or access expired. No regeneration was requested."; } }
   }
   async function list(append) {
     if (panel.hidden) return;
@@ -75,6 +82,7 @@
   }
   search.addEventListener("click",()=>list(false));next.addEventListener("click",()=>list(true));
   query.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();list(false);}});
-  new MutationObserver(()=>{if(panel.hidden)reset();}).observe(panel,{attributes:true,attributeFilter:["hidden"]});
+  new MutationObserver(()=>{if(panel.hidden)reset();else list(false);}).observe(panel,{attributes:true,attributeFilter:["hidden"]});
+  if (!panel.hidden) list(false);
   window.addEventListener("pagehide",reset);
 })();
