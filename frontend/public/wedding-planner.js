@@ -108,6 +108,17 @@ function wireAskAlphaIllustration() {
         body:JSON.stringify({action:"ask_alpha_illustration",notice_version:"AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02",image_processing_consent:true,session_id:askAlphaSessionId,request_key:crypto.randomUUID(),subject,style:field("illustration-style").value,format:field("illustration-format").value})});
       const data=await res.json();
       if(current!==epoch||!consent.checked){status.textContent="Consent or brief changed; result not displayed. The request may already have been processed.";return;}
+      if(!res.ok){
+        const messages={
+          ILLUSTRATION_CONSENT_REQUIRED:"Image-processing consent was not confirmed. No image was requested.",
+          INVALID_ILLUSTRATION_BRIEF:"Please review your illustration brief. No image was requested.",
+          ILLUSTRATION_NOT_ENABLED:"Image generation is temporarily disabled. Your brief remains available.",
+          ILLUSTRATION_NOT_CONFIGURED:"The image service configuration needs operator attention. No image was requested.",
+          ILLUSTRATION_INGRESS_UNVERIFIED:"The image service could not verify the network boundary. No image was requested.",
+          ILLUSTRATION_BUDGET_OR_METERING_HOLD:"The illustration pilot is at its limit or awaiting accounting review. No image was requested."
+        };
+        if(Object.hasOwn(messages,data?.error)){status.textContent=messages[data.error];return;}
+      }
       if(!res.ok||data.status!=="ILLUSTRATED"||data.media_type!=="image/png"||!/^[0-9a-f-]{36}$/i.test(data.receipt_id||"")||typeof data.image_base64!=="string"||data.image_base64.length>8*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data.image_base64))throw Error("Illustration or usage receipt not confirmed.");
       const bytes=Uint8Array.from(atob(data.image_base64),c=>c.charCodeAt(0)),blob=new Blob([bytes],{type:"image/png"});
       const bitmap=await createImageBitmap(blob);try{if(bitmap.width!==data.width||bitmap.height!==data.height)throw Error("Image dimensions could not be verified.");}finally{bitmap.close();}
