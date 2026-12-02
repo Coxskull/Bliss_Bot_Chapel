@@ -132,5 +132,94 @@
     drawWrapped(ctx,"FICTIONAL DEMO • NOT SENT",pad,height-24,max,{fontWeight:700,initialSize:vertical?12:15,minSize:10,maxLines:1,color:"#FFFFFF"});
     return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob&&blob.size?resolve(blob):reject(Error("Slot PNG unavailable.")),"image/png"));
   }
-  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot });
+  // Artwork-based advertising mode: require a decoded approved product image.
+  // Exact native output; contain the entire source, never stretch or crop product details.
+  function professionalArtworkBounds(width,height){
+    const vertical=width<height,pad=vertical?18:24,x=vertical?pad:Math.round(width*.56),y=pad;
+    return {x,y,width:width-x-pad,height:vertical?365:height-2*pad};
+  }
+  // Motion stays entirely inside the artwork well. Copy and CTA never move,
+  // and the entire original product image remains visible throughout.
+  function paintProfessionalMotion(ctx,image,x,y,seconds){
+    if(!Number.isFinite(seconds))throw Error("Invalid animation clock.");
+    const a=professionalArtworkBounds(image.width,image.height);
+    const phase=((seconds%8)+8)%8/8;
+    const scale=0.94+0.06*(0.5-0.5*Math.cos(phase*Math.PI*2));
+    const w=a.width*scale,h=a.height*scale;
+    ctx.save();ctx.beginPath();ctx.rect(x+a.x,y+a.y,a.width,a.height);ctx.clip();
+    ctx.fillStyle="#101629";ctx.fillRect(x+a.x,y+a.y,a.width,a.height);
+    ctx.drawImage(image,a.x,a.y,a.width,a.height,x+a.x+(a.width-w)/2,y+a.y+(a.height-h)/2,w,h);
+    // A restrained accent along the artwork edge, never over product or copy.
+    const edge=ctx.createLinearGradient(x+a.x,y+a.y,x+a.x+a.width,y+a.y);
+    edge.addColorStop(0,"rgba(247,215,157,0)");
+    edge.addColorStop(0.5,"rgba(247,215,157,0.55)");
+    edge.addColorStop(1,"rgba(247,215,157,0)");
+    ctx.fillStyle=edge;ctx.fillRect(x+a.x,y+a.y+a.height-2,a.width,2);
+    ctx.restore();
+  }
+  function renderProfessionalSlot(input) {
+    const {width,height,artwork}=input||{};
+    if(![[960,270],[960,180],[270,720]].some(([w,h])=>width===w&&height===h))
+      throw Error("Unsupported professional slot size.");
+    if(!artwork||!Number.isInteger(artwork.width)||!Number.isInteger(artwork.height)||
+      artwork.width<256||artwork.height<256||artwork.width>4096||artwork.height>4096)
+      throw Error("Professional placement requires bounded product artwork.");
+    const brand=clean(input.brandName,120),headline=clean(input.headline,160),cta=clean(input.cta,80);
+    if(!brand||!headline||!cta)throw Error("Approved brand, headline and CTA required.");
+    const canvas=document.createElement("canvas");canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)throw Error("Canvas unavailable.");
+    const [base,accent]=colors(input.colors),vertical=width<height;
+    const pad=vertical?18:24;
+    const {x:artX,y:artY,width:artW,height:artH}=professionalArtworkBounds(width,height);
+    ctx.fillStyle="#101629";ctx.fillRect(0,0,width,height);
+    roundRect(ctx,artX,artY,artW,artH,12,base);
+    const scale=Math.min(artW/artwork.width,artH/artwork.height);
+    const iw=artwork.width*scale,ih=artwork.height*scale;
+    ctx.drawImage(artwork,artX+(artW-iw)/2,artY+(artH-ih)/2,iw,ih);
+    const textW=vertical?width-pad*2:artX-pad*2;
+    const brandY=vertical?430:height===180?49:73;
+    drawWrapped(ctx,brand,pad,brandY,textW,{fontWeight:800,initialSize:vertical?30:36,minSize:20,maxLines:1,color:"#FFFFFF"});
+    drawWrapped(ctx,headline,pad,vertical?482:height===180?84:119,textW,
+      {fontWeight:600,initialSize:vertical?23:25,minSize:16,maxLines:vertical?3:1,color:"#FFF2D9"});
+    const ctaY=vertical?592:height-76;
+    roundRect(ctx,pad,ctaY,textW,vertical?48:36,8,"#F7D79D");
+    drawWrapped(ctx,cta,pad+12,ctaY+(vertical?31:24),textW-24,{initialSize:vertical?18:20,minSize:12,maxLines:1,color:"#101629"});
+    drawWrapped(ctx,input.privatePreview===true?"PRIVATE PREVIEW • NOT SENT":"FICTIONAL DEMO • NOT SENT",pad,height-18,textW,{initialSize:vertical?12:14,minSize:10,maxLines:1,color:"#FFFFFF"});
+    return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob&&blob.size?resolve(blob):reject(Error("Professional slot PNG unavailable.")),"image/png"));
+  }
+  // Private native-slot preview: browser-only, no upload or provider requests.
+  async function recordProfessionalSlot(png){
+    if(!(png instanceof Blob)||png.type!=="image/png"||typeof MediaRecorder!=="function")
+      throw Error("A local PNG and supported video recorder are required.");
+    const image=await createImageBitmap(png);
+    let stream,recorder,frame=0,timer=0,hidden;
+    try{
+      const canvas=document.createElement("canvas");canvas.width=image.width;canvas.height=image.height;
+      if(![[960,270],[960,180],[270,720]].some(([w,h])=>w===image.width&&h===image.height)||
+         typeof canvas.captureStream!=="function"||document.hidden)throw Error("Open a supported, visible native-slot preview.");
+      const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)throw Error("Canvas unavailable.");
+      const start=performance.now();
+      const paint=()=>{ctx.drawImage(image,0,0);paintProfessionalMotion(ctx,image,0,0,(performance.now()-start)/1000);frame=requestAnimationFrame(paint);};
+      paint();
+      stream=canvas.captureStream(24);
+      const type=["video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"].find(t=>MediaRecorder.isTypeSupported(t));
+      if(!type)throw Error("WebM recording is unavailable.");
+      recorder=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:2000000});
+      return await new Promise((resolve,reject)=>{
+        const parts=[];
+        hidden=()=>{if(document.hidden)reject(Error("Keep the private preview visible while recording."));};
+        document.addEventListener("visibilitychange",hidden);
+        recorder.ondataavailable=e=>{if(e.data.size)parts.push(e.data);};
+        recorder.onerror=e=>reject(e.error||Error("Video recording failed."));
+        recorder.onstop=()=>{const output=new Blob(parts,{type:"video/webm"});output.size?resolve(output):reject(Error("Empty video preview."));};
+        recorder.start();
+        timer=setTimeout(()=>{if(recorder.state!=="inactive")recorder.stop();},8000);
+      });
+    }finally{
+      clearTimeout(timer);cancelAnimationFrame(frame);if(hidden)document.removeEventListener("visibilitychange",hidden);
+      if(recorder&&recorder.state!=="inactive")try{recorder.stop();}catch{}
+      stream?.getTracks().forEach(t=>t.stop());image.close();
+    }
+  }
+  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot,renderProfessionalSlot,paintProfessionalMotion,recordProfessionalSlot });
 })();

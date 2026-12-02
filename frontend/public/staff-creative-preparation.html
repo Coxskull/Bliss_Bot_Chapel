@@ -68,7 +68,7 @@
 <p>Preview the verified source artwork within the existing 2, 4 or 6-slot geometry. Letterboxing may be needed. This is a local mockup, not approved placement artwork or creator consent.</p>
 <label for="placement-layout">Advertising layout</label><select id="placement-layout"><option value="2">2 advertisements</option><option value="4">4 advertisements</option><option value="6">6 advertisements</option></select>
 <label for="placement-slot">Advertising slot</label><select id="placement-slot"></select>
-<button type="button" id="placement-preview" disabled>Preview private placement</button>
+<button type="button" id="placement-preview" disabled>Preview private placement</button><button type="button" id="placement-professional" disabled>Compose reviewed professional ad</button><button type="button" id="placement-video" disabled>Record 8-second professional ad</button><p id="placement-professional-status" role="status"></p><img id="placement-professional-image" hidden alt="Private professional native advertising template" style="max-width:100%;height:auto"><video id="placement-professional-player" hidden controls playsinline preload="metadata" style="max-width:100%;height:auto" aria-label="Private professional advertising video"></video><a id="placement-professional-download" hidden>Save private WebM preview</a>
 <canvas id="placement-canvas" hidden width="1920" height="1080" style="max-width:100%;height:auto" aria-label="Unapproved placement mockup"></canvas>
 <p id="placement-status" role="status"></p></section>
 <section id="advertiser-revision-feedback" hidden aria-live="polite"></section>
@@ -91,4 +91,4 @@
 <label><input type="checkbox" id="release-scope"> Approved paid service scope and artwork complete.</label>
 <button type="button" id="release-artwork" disabled>Authorize private artwork download</button><button type="button" id="delivery-readback" disabled>Check customer receipt (read only)</button></section></section>
 <section aria-live="polite"><h2>Preparation result</h2><p id="result">No preparation requested.</p></section>
-</section><script src="/real-estate-showcase.js" defer></script><script src="/staff-creative-preparation.js" defer></script></main></body></html>
+</section><script src="/ad-composer.js" defer></script><script src="/real-estate-showcase.js" defer></script><script src="/staff-creative-preparation.js" defer></script></main></body></html>

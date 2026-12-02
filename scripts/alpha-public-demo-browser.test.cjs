@@ -61,6 +61,48 @@ async function go(){
   });
   assert.deepEqual(native.report,[[960,270,"image/png"],[960,180,"image/png"],[270,720,"image/png"]]);
   assert.equal(native.rejected,true);
+  const professional=await page.evaluate(async()=>{
+    const api=window.AlphaAdvertisingRealEstate;
+    const briefs=api.professionalBriefs();
+    const source=document.createElement("canvas");source.width=512;source.height=512;
+    const ctx=source.getContext("2d");ctx.fillStyle="#17384B";ctx.fillRect(0,0,512,512);
+    ctx.fillStyle="#E8C674";ctx.fillRect(160,80,192,352);
+    const blob=await new Promise(resolve=>source.toBlob(resolve,"image/png"));
+    const files=briefs.map(b=>new File([blob],b.filename,{type:"image/png"}));
+    let missingBlocked=false,duplicateBlocked=false;
+    try{await api.prepareProfessional(files.slice(1));}catch{missingBlocked=true;}
+    try{await api.prepareProfessional([...files,files[0]]);}catch{duplicateBlocked=true;}
+    const result=await api.prepareProfessional(files);
+    const dimensions=Object.fromEntries(Object.entries(result).map(([name,img])=>[name,[img.width,img.height]]));
+    const image=result.NovaFizz;
+    const sample=document.createElement("canvas");sample.width=image.width;sample.height=image.height;
+    const sc=sample.getContext("2d");
+    function snapshot(time){
+      sc.drawImage(image,0,0);
+      window.AlphaTemplateComposer.paintProfessionalMotion(sc,image,0,0,time);
+      return sc.getImageData(0,0,sample.width,sample.height).data;
+    }
+    const first=snapshot(0),middle=snapshot(4);
+    let changed=0,outside=0;
+    for(let y=0;y<sample.height;y++)for(let x=0;x<sample.width;x++){
+      const i=(y*sample.width+x)*4;
+      if(first[i]!==middle[i]||first[i+1]!==middle[i+1]||first[i+2]!==middle[i+2]){
+        changed++;
+        if(x<Math.round(sample.width*.56)||x>=sample.width-24||y<24||y>=sample.height-24)outside++;
+      }
+    }
+    Object.values(result).forEach(img=>img.close());
+    const encoded=await new Promise(resolve=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result.split(",")[1]);reader.readAsDataURL(blob);});
+    return {dimensions,missingBlocked,duplicateBlocked,briefCount:briefs.length,changed,outside,encoded,filenames:briefs.map(b=>b.filename)};
+  });
+  assert.equal(professional.briefCount,12);
+  assert.equal(professional.missingBlocked,true);
+  assert.equal(professional.duplicateBlocked,true);
+  assert(professional.changed>0,"Professional motion changes product-region pixels");
+  assert.equal(professional.outside,0,"Brand, copy, CTA and outside artwork are unchanged");
+  for(const layout of Object.values(inv))for(const slot of layout.slots)
+    assert.deepEqual(professional.dimensions[slot.advertiser],[slot.width,slot.height]);
+  console.log("ALPHA_PROFESSIONAL_ARTWORK_IMPORT_PASS",JSON.stringify({assets:professional.briefCount,exactDimensions:true,syntheticTestInput:true,providerCalls:0}));
   const nativeImages=await page.evaluate(async()=>{
    const images=await window.AlphaAdvertisingRealEstate.prepare();
    try{return Object.fromEntries(Object.entries(images).map(([brand,img])=>[brand,[img.width,img.height]]));}
@@ -109,6 +151,40 @@ async function go(){
   assert.deepEqual(errors,[]);
   assert.deepEqual(blocked,[]);
   console.log("ALPHA_FICTIONAL_VIDEO_PASS",JSON.stringify({bytes:webm.length,sha256:createHash("sha256").update(webm).digest("hex"),aiCalls:0,externalCalls:blocked.length,delivery:"NOT_SENT"}));
+  await page.locator("#artwork-files").setInputFiles(professional.filenames.map(name=>({name,mimeType:"image/png",buffer:Buffer.from(professional.encoded,"base64")})));
+  await page.locator("#artwork-apply").click();
+  await page.waitForFunction(()=>document.querySelector("#stage").dataset.artworkMode==="professional");
+  await page.locator("#layout").selectOption("6");
+  await page.waitForFunction(()=>document.querySelector("#stage").dataset.configuration==="6");
+  assert.equal(await page.locator("#webm").textContent(),"Record professional 8-second WebM");
+  const professionalDownload=page.waitForEvent("download",{timeout:25000});
+  await page.locator("#webm").click();
+  const professionalFile=path.join(output,"ALPHA-PROFESSIONAL-8S-FIXTURE.webm");
+  await (await professionalDownload).saveAs(professionalFile);
+  const professionalVideo=await fs.readFile(professionalFile);
+  assert.equal(professionalVideo.subarray(0,4).toString("hex"),"1a45dfa3");
+  assert(professionalVideo.length>5000);
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("NOT_SENT"));
+  assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);
+  console.log("ALPHA_PROFESSIONAL_MOTION_VIDEO_FIXTURE_PASS",JSON.stringify({changedArtworkPixels:professional.changed,changedOutsideArtworkPixels:professional.outside,bytes:professionalVideo.length,sha256:createHash("sha256").update(professionalVideo).digest("hex"),syntheticInput:true,providerCalls:0,delivery:"NOT_SENT"}));
+  const privateRecording=await page.evaluate(async()=>{
+    const source=document.createElement("canvas");source.width=512;source.height=512;
+    const ctx=source.getContext("2d");ctx.fillStyle="#123047";ctx.fillRect(0,0,512,512);
+    ctx.fillStyle="#D7BC7D";ctx.fillRect(150,70,212,372);
+    const png=await window.AlphaTemplateComposer.renderProfessionalSlot({width:960,height:180,artwork:source,brandName:"Fictional product",headline:"Private video fixture",cta:"Discover more",privatePreview:true});
+    const output=await window.AlphaTemplateComposer.recordProfessionalSlot(png);
+    const url=URL.createObjectURL(output),video=document.createElement("video");video.preload="metadata";
+    try{
+      await new Promise((resolve,reject)=>{
+        video.onloadedmetadata=resolve;video.onerror=()=>reject(Error("Private fixture video cannot be decoded"));video.src=url;
+      });
+      return {width:video.videoWidth,height:video.videoHeight,bytes:output.size};
+    }finally{video.removeAttribute("src");video.load();URL.revokeObjectURL(url);}
+  });
+  assert.equal(privateRecording.width,960);
+  assert.equal(privateRecording.height,180);
+  assert(privateRecording.bytes>1000);
+  console.log("ALPHA_PRIVATE_SLOT_VIDEO_FIXTURE_PASS",JSON.stringify({...privateRecording,syntheticInput:true,providerCalls:0,delivery:"NOT_SENT"}));
   await context.close();
  }finally{
   if(browser)await browser.close();
