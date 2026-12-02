@@ -1,0 +1,23 @@
+name: Private Factory gallery browser contract
+on:
+  pull_request:
+    paths:
+      - 'frontend/public/staff-factory-artwork.js'
+      - 'frontend/public/staff-creative-preparation.html'
+      - 'scripts/staff-factory-artwork.test.mjs'
+      - '.github/workflows/staff-factory-artwork.yml'
+permissions:
+  contents: read
+jobs:
+  gallery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check frontend/public/staff-factory-artwork.js
+      - run: node --test scripts/staff-factory-artwork.test.mjs
