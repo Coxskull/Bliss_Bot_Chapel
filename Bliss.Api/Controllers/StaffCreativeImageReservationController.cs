@@ -1,3 +1,4 @@
+using System.Data;
 using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
@@ -25,9 +26,13 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         if (!auth.StaffCreativePreparationRequested || !auth.AdvertiserCreativeProviderConsentRequested
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
         if (request.CampaignId == Guid.Empty || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty
-            || request.BriefSha256 is not { Length: 64 } || request.Action is not ("REVIEW" or "RESERVE")
+            || request.BriefSha256 is not { Length: 64 } || request.Action is not ("REVIEW" or "RESERVE" or "REVIEW_PAID_STARTER")
             || (request.Action == "RESERVE" && (request.ConsentReceiptId is null || request.ConsentReceiptId == Guid.Empty
                 || !request.OperatorBudgetApproved))) return BadRequest();
+        if (request.Action == "REVIEW_PAID_STARTER")
+            return await ReviewPaidStarter(request, ct);
+        if (request.OfferId.HasValue || request.ReconciliationId.HasValue || request.OutputId is not null)
+            return BadRequest(new { error = "Paid Starter references require the dedicated read-only review action." });
         var grant = await CampaignImageAuthorization.Current(db, request.WorkspaceId, request.BriefId, ct);
         if (grant is null || grant.CampaignId != request.CampaignId || grant.CampaignDigest != request.BriefSha256)
             return Conflict(new { error = "Current campaign recipe and active advertiser provider consent required." });
@@ -65,9 +70,68 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         catch (WeddingPlannerConflictException) { return Conflict(new { error = "Campaign or reservation changed. Review before retry." }); }
         catch (InvalidOperationException) { return Conflict(new { error = "Image reservation prerequisites not satisfied." }); }
     }
+    // Read-only server binding for the future paid-order Sunburst lane. The existing
+    // historical webhook receipt is NOT a current Stripe or provider budget check.
+    public static bool ValidPaidStarterReview(StaffImageReservationRequest request) =>
+        request.Action == "REVIEW_PAID_STARTER" && request.OfferId is Guid offer && offer != Guid.Empty
+        && request.ReconciliationId is Guid payment && payment != Guid.Empty
+        && request.OutputId is ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
+        && request.ConsentReceiptId is Guid receipt && receipt != Guid.Empty && !request.OperatorBudgetApproved;
+
+    public static string PaidStarterPreparationKey(Guid offer, Guid reconciliation, string output) =>
+        ControlledAiService.Hash($"starter-paid-artwork-preparation/v1\\n{offer:N}\\n{reconciliation:N}\\n{output}\\n0");
+
+    private async Task<IActionResult> ReviewPaidStarter(StaffImageReservationRequest request, CancellationToken ct)
+    {
+        if (!auth.StarterServiceOfferRequested || !auth.StarterPaymentReconciliationRequested) return StatusCode(403);
+        if (!ValidPaidStarterReview(request)) return BadRequest();
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var grant = await CampaignImageAuthorization.Current(db, request.WorkspaceId, request.BriefId, ct);
+            if (grant is null || grant.CampaignId != request.CampaignId || grant.CampaignDigest != request.BriefSha256
+                || grant.ReceiptId != request.ConsentReceiptId)
+                return Conflict(new { error = "Current recipe and exact active provider consent required." });
+            var accepted = await StarterServiceOffer.CurrentAccepted(db, request.CampaignId, request.OfferId!.Value, ct);
+            if (accepted is null || accepted.WorkspaceId != request.WorkspaceId)
+                return Conflict(new { error = "Current accepted Starter order required in this workspace." });
+            var offer = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x => x.Id == accepted.VersionId, ct);
+            var terms = StarterServiceOffer.Parse(offer.Detail);
+            if (terms is null || StarterServiceOffer.Package(terms) is null || terms.CampaignDigest != grant.CampaignDigest)
+                return Conflict(new { error = "Current versioned package and exact accepted brief required." });
+            var progress = await StarterServiceOffer.OrderProgressReference(db, accepted, request.CampaignId, ct);
+            if (progress.ReconciliationId != request.ReconciliationId
+                || await StarterArtworkDelivery.Reconciliation(db, accepted.AdvertiserId, accepted.WorkspaceId,
+                    request.CampaignId, request.ReconciliationId!.Value, ct) is null)
+                return Conflict(new { error = "Matching signed payment reconciliation required." });
+            // Any prior package or revision evidence is held for separate review, even if malformed.
+            var originalId = StarterPackageEvidence.Id(accepted.VersionId);
+            var revisionId = StarterPackageEvidence.RevisionId(accepted.VersionId);
+            var revisedId = StarterPackageEvidence.RevisedId(accepted.VersionId);
+            if (await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x => x.Id == originalId || x.Id == revisionId || x.Id == revisedId, ct))
+                return Conflict(new { error = "Prior package or revision evidence exists; review existing outputs instead." });
+            var runKey = CampaignImageAuthorization.RunKey(request.BriefId);
+            if (await db.ControlledAiRuns.AsNoTracking().AnyAsync(x => x.WorkspaceId == request.WorkspaceId && x.IdempotencyKey == runKey, ct))
+                return Conflict(new { error = "Existing image run requires duplicate review; no new preparation." });
+            await tx.CommitAsync(ct);
+            return Ok(new { campaignId = request.CampaignId, offerId = accepted.VersionId, workspaceId = accepted.WorkspaceId,
+                briefId = request.BriefId, briefSha256 = grant.CampaignDigest, recipeSha256 = grant.RecipeDigest,
+                consentReceiptId = grant.ReceiptId, reconciliationId = request.ReconciliationId,
+                outputId = request.OutputId, revisionRound = 0,
+                preparationKey = PaidStarterPreparationKey(accepted.VersionId, request.ReconciliationId.Value, request.OutputId!),
+                model = "gpt-image-2.6-sunburst", quality = "high", execution = "STANDARD",
+                status = "CURRENT_ORDER_AND_SIGNED_RECEIPT_BOUND",
+                currentStripeStatusVerified = false, completeIntakeIndependentlyVerified = false,
+                budgetReserved = false, providerEligibilityVerified = false,
+                dispatchAuthorized = false, release = "HELD", delivery = "NOT_SENT" });
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
     private static object Receipt(Guid runId, Guid workspaceId, Guid briefId, string inputSha256, decimal reservedUsd,
         string status, Guid consentReceiptId) => new { runId, workspaceId, briefId, inputSha256, reservedUsd, status,
             consentReceiptId, dispatchAuthorized = false, release = "HELD", delivery = "NOT_SENT" };
 }
 public sealed record StaffImageReservationRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId,
-    Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved);
+    Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved,
+    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null);
