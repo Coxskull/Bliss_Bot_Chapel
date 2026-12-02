@@ -83,6 +83,7 @@
       source:"Existing controlled OpenAI Images workflow; operator-approved generation and rights review required."
     })));
   }
+  const professionalSets=new WeakSet();
   async function prepareProfessional(files) {
     const supplied=new Map(), images={};
     const briefs=professionalBriefs();
@@ -105,6 +106,7 @@
           images[slot[6]]=rendered;
         }finally{artwork.close();}
       }
+      professionalSets.add(images);
       return images;
     }catch(e){Object.values(images).forEach(image=>image.close());throw e;}
   }
@@ -153,6 +155,7 @@
       const img=images[brand];
       if(!img||img.width!==w||img.height!==h)throw Error("Exact slot artwork required.");
       ctx.drawImage(img,x,y);
+      if(professionalSets.has(images))window.AlphaTemplateComposer.paintProfessionalMotion(ctx,img,x,y,seconds);
       ctx.restore();
     });
     // A single divider is painted on each shared advertiser boundary, never in the protected program.
@@ -181,6 +184,7 @@
       const id=fixed??keys[Math.floor(sec/3)%3];
       draw(ctx,id,images,sec);
       canvas.dataset.configuration=id;
+      canvas.dataset.artworkMode=professionalSets.has(images)?"professional":"geometry-fixture";
       timer=requestAnimationFrame(frame);
     }
     frame();
@@ -192,7 +196,8 @@
         if(!enabled||recording)throw Error("Resume playback before recording; only one recording at a time");
         if(typeof MediaRecorder!=="function"||typeof canvas.captureStream!=="function")throw Error("WebM capture unsupported by this browser");
         const prior=fixed;let stream,recorder,timeout;
-        recording=true;fixed=null;startTime=performance.now();
+        const professional=professionalSets.has(images);
+        recording=true;fixed=professional?(prior??"6"):null;startTime=performance.now();
         try {
           stream=canvas.captureStream(15);
           const type=MediaRecorder.isTypeSupported("video/webm;codecs=vp9")?"video/webm;codecs=vp9":"video/webm";
@@ -201,7 +206,7 @@
             recorder.ondataavailable=e=>{if(e.data.size)parts.push(e.data);};
             recorder.onerror=e=>reject(e.error||Error("Recording failed"));
             recorder.onstop=()=>{const blob=new Blob(parts,{type});blob.size?resolve(blob):reject(Error("Empty recording"));};
-            recorder.start();timeout=setTimeout(()=>{if(recorder.state!=="inactive")recorder.stop();},Math.min(Math.max(milliseconds,500),15000));
+            recorder.start();timeout=setTimeout(()=>{if(recorder.state!=="inactive")recorder.stop();},professional?8000:Math.min(Math.max(milliseconds,500),15000));
           });
         } finally {
           clearTimeout(timeout);
