@@ -27,6 +27,9 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
     private void NoStore() { Response.Headers.CacheControl = "private, no-store"; Response.Headers["X-Content-Type-Options"] = "nosniff"; }
     private async Task<JsonDocument> Read(string path, int maximum, CancellationToken ct)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        ct = deadline.Token;
         using var req = new HttpRequestMessage(HttpMethod.Get, path);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
         using var res = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -43,16 +46,19 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         return JsonDocument.Parse(data.ToArray());
     }
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] string? q, [FromQuery] Guid? cursor, CancellationToken ct)
+    public async Task<IActionResult> List([FromQuery] string? q, [FromQuery] Guid? cursor, CancellationToken ct, [FromQuery] string? campaign = null, [FromQuery] string? rights = null)
     {
         NoStore();
         if (!Allowed()) return StatusCode(403);
         if (Token is not { } token || !Hex.IsMatch(token)) return StatusCode(503, new { error = "Private gallery not configured." });
-        if (q?.Length > 120 || cursor == Guid.Empty) return BadRequest();
+        if (q?.Length > 120 || cursor == Guid.Empty || campaign?.Length > 60 ||
+            (rights is not null && rights is not ("UNREVIEWED" or "INTERNAL_ONLY" or "CLEARED_FOR_CLIENT" or "RESTRICTED"))) return BadRequest();
         try
         {
             using var doc = await Read("owner/ad-jobs?limit=12&q=" + Uri.EscapeDataString(q ?? "") +
-                (cursor.HasValue ? "&cursor=" + cursor.Value.ToString("D") : ""), 256 * 1024, ct);
+                (cursor.HasValue ? "&cursor=" + cursor.Value.ToString("D") : "") +
+                (string.IsNullOrEmpty(campaign) ? "" : "&campaign=" + Uri.EscapeDataString(campaign)) +
+                (rights is null ? "" : "&rights=" + Uri.EscapeDataString(rights)), 256 * 1024, ct);
             var root = doc.RootElement;
             var rows = root.GetProperty("jobs");
             if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > 12) return StatusCode(503);
@@ -62,7 +68,10 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
                 if (Field(row, "tenant") != "ALPHA_INTERNAL" || !InternalHeld(row)
                     || !Guid.TryParseExact(Field(row, "assetId"), "D", out var id) || id == Guid.Empty
                     || Field(row, "assetId") != Field(row, "jobId")) return StatusCode(503);
+                var asset = row.TryGetProperty("asset", out var metadata) ? metadata : default;
+                int? version = asset.ValueKind == JsonValueKind.Object && asset.TryGetProperty("version", out var v) && v.TryGetInt32(out var num) ? num : null;
                 assets.Add(new { assetId = id, brand = Field(row, "brand"), headline = Field(row, "headline"),
+                    campaign = Field(asset, "campaign"), version,
                     createdAt = Field(row, "createdAt"), rights = Field(row, "rights"), release = "HELD", delivery = "NOT_SENT" });
             }
             var next = Field(root, "nextCursor");
