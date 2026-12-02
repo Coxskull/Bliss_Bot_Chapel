@@ -256,7 +256,7 @@ test("stale billing and unresolved usage return a truthful guided fallback witho
  }
 });
 
-import {handleIllustration,illustrationCost,illustrationNotice} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
+import {handleIllustration,illustrationCost,illustrationNotice,illustrationReadiness} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
 const imagePayload={action:"ask_alpha_illustration",notice_version:illustrationNotice,image_processing_consent:true,session_id:validId(1),request_key:validId(2),subject:"Fictional coffee product illustration",style:"Professional commercial",format:"Square"};
 const imageEnv={...enabled(),ALPHA_ASK_ALPHA_IMAGE_ENABLED:"true",ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL:"IMAGE_PILOT_V1",ALPHA_ASK_ALPHA_IMAGE_API_KEY:"synthetic-image-key",ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:"proj_image_example"};
 test("illustration cost and independent project and consent gates",async()=>{
@@ -298,4 +298,11 @@ test("illustration success returns exact PNG only after the usage receipt commit
   const held={rpc:async(name)=>name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]}:{error:{code:"PGRST500"}}};
   const failed=await handleIllustration({...context(held,provider,imageEnv),payload:imagePayload});
   assert.equal(failed.status,503);assert.equal(failed.body.image_base64,undefined);
+});
+
+test("illustration readiness is read-only and uses the exact generation gates",()=>{
+  assert.equal(illustrationReadiness(request(),environment(imageEnv)),null);
+  assert.equal(illustrationReadiness(request(),environment({...imageEnv,ALPHA_ASK_ALPHA_IMAGE_ENABLED:"false"})),"ILLUSTRATION_NOT_ENABLED");
+  assert.equal(illustrationReadiness(request(),environment({...imageEnv,ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:imageEnv.ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID})),"ILLUSTRATION_NOT_CONFIGURED");
+  assert.equal(illustrationReadiness(request(null),environment(imageEnv)),"ILLUSTRATION_INGRESS_UNVERIFIED");
 });
