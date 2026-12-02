@@ -98,6 +98,24 @@ function wireAskAlphaIllustration() {
   function sync(){generate.disabled=generating||!consent.checked||!askAlphaSessionId;}
   if(panel.dataset.imageEnabled==="true"&&askAlphaSessionId){live.hidden=false;sync();}
   consent.addEventListener("change",()=>{if(!consent.checked){epoch++;clearImage();}sync();});
+  // This probe deliberately withholds image consent. It cannot reserve money or
+  // call OpenAI, but uses the exact same browser request path as generation.
+  const connection=field("illustration-connection-check");
+  const connectionStatus=field("illustration-connection-status");
+  if(connection&&connectionStatus)connection.addEventListener("click",async()=>{
+    if(generating||connection.disabled)return;
+    connection.disabled=true;
+    connectionStatus.textContent="Checking the image connection without generating an image…";
+    try{
+      const response=await fetch("https://bkutbglzivfdnoerigyb.supabase.co/functions/v1/alpha-public-intake?lane=illustration-connection",{method:"POST",mode:"cors",credentials:"omit",cache:"no-store",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(12000),
+        body:JSON.stringify({action:"ask_alpha_illustration",notice_version:"AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02",image_processing_consent:false})});
+      const result=await response.json();
+      connectionStatus.textContent=response.status===403&&result.error==="ILLUSTRATION_CONSENT_REQUIRED"
+        ?"Connection confirmed. Consent protection is working. No image or charge was created."
+        :"Connection not confirmed (HTTP "+response.status+"). No generation was authorized.";
+    }catch{connectionStatus.textContent="Browser connection blocked or unavailable. No image was authorized.";}
+    finally{connection.disabled=false;}
+  });
   generate.addEventListener("click",async()=>{
     if(generating||!consent.checked||panel.dataset.imageEnabled!=="true"||!form.reportValidity())return;
     const subject=field("illustration-subject").value.trim();
