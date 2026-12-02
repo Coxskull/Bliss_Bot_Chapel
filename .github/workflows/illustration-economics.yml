@@ -1,0 +1,23 @@
+name: Illustration economics simulator
+on:
+  pull_request:
+    paths:
+      - 'frontend/public/staff-illustration-economics.js'
+      - 'frontend/public/staff-creative-preparation.html'
+      - 'scripts/staff-illustration-economics.test.mjs'
+      - '.github/workflows/illustration-economics.yml'
+permissions:
+  contents: read
+jobs:
+  economics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check frontend/public/staff-illustration-economics.js
+      - run: node --test scripts/staff-illustration-economics.test.mjs

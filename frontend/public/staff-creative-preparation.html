@@ -7,6 +7,19 @@
 <p><a href="/api/auth/login?returnUrl=%2Fstaff-creative-preparation.html">Operator sign-in</a> · <a href="/advertiser-operator-review.html">Advertiser review</a></p>
 <p id="status" role="status" aria-live="polite">Checking staff access…</p>
 <section id="panel" hidden>
+<details id="economics-panel"><summary>Illustration cost and unit economics simulator</summary>
+<p>Planning estimates only. This is a separate implementation of the visible owner blueprint requirements, not a replacement for the original Gemini simulator, a provider quote, a billing receipt, or spending authorization.</p>
+<label for="economics-volume">Monthly advertising output volume: <output id="economics-volume-value">10,000</output></label><input type="range" id="economics-volume" min="1000" max="50000" step="1000" value="10000">
+<label for="economics-reuse">Compositor variant / reuse percentage: <output id="economics-reuse-value">85%</output></label><input type="range" id="economics-reuse" min="0" max="100" value="85">
+<label for="economics-drafts">Prospect draft proportion: <output id="economics-drafts-value">90%</output></label><input type="range" id="economics-drafts" min="0" max="100" value="90">
+<label for="economics-model">Default primary model (estimated draft lane)</label><select id="economics-model"></select>
+<label for="economics-draft-price">Assumed primary cost per new master (USD)</label><input id="economics-draft-price" inputmode="decimal" value="0.0065">
+<label for="economics-high-price">Assumed high-quality master cost (USD)</label><input id="economics-high-price" inputmode="decimal" value="0.055">
+<label for="economics-compose-price">Assumed compositor cost per output (USD)</label><input id="economics-compose-price" inputmode="decimal" value="0">
+<dl aria-live="polite"><dt>Baseline monthly cost ($0.055 per output)</dt><dd id="economics-baseline">—</dd><dt>Estimated provider cost</dt><dd id="economics-provider">—</dd><dt>Optimized provider + compositor cost</dt><dd id="economics-total">—</dd><dt>Monthly savings</dt><dd id="economics-savings">—</dd><dt>Effective unit cost</dt><dd id="economics-unit">—</dd><dt>Cost reduction</dt><dd id="economics-reduction">—</dd><dt>Required new master images</dt><dd id="economics-masters">—</dd><dt>Modeled 30-day master admission ceiling</dt><dd id="economics-capacity">—</dd></dl>
+<p role="status" id="economics-status"></p><svg id="economics-chart" viewBox="0 0 500 210" role="img" aria-label="Estimated baseline versus optimized monthly cost across advertising volumes" style="width:100%;height:auto"></svg>
+<p>Pink: baseline. Green: optimized provider plus compositor. Horizontal axis: output volume. Vertical axis: relative USD cost.</p>
+<p>Original blueprint figures retained for reconciliation: $0.055 baseline, $0.003–$0.015 blended target, $45–$130 monthly target, $16.38 simulator example at 10,000 outputs, approximately 97.3% multi-variant savings, and 99.9% gross-margin claim for the $149 package. These figures are not verified financial results. This separate scenario model uses explicit integer counts and editable unit assumptions; it is not claimed to reproduce the unavailable original formula. One master plus ten variants remains the production target, not an entitlement to extra paid calls. Full COGS includes other labor, infrastructure, research, fulfillment and fees.</p></details>
 <section id="factory-library" aria-labelledby="factory-library-title"><h2 id="factory-library-title">Private Factory artwork library</h2>
 <p>Internal review only. Browse original and branded PNGs of record without generating or sending anything. Access is restricted to authorized staff.</p>
 <label for="factory-library-query">Search brand, headline or asset ID</label><input id="factory-library-query" maxlength="120" type="search">
@@ -100,4 +113,4 @@
 <label><input type="checkbox" id="release-scope"> Approved paid service scope and artwork complete.</label>
 <button type="button" id="release-artwork" disabled>Authorize private artwork download</button><button type="button" id="delivery-readback" disabled>Check customer receipt (read only)</button></section></section>
 <section aria-live="polite"><h2>Preparation result</h2><p id="result">No preparation requested.</p></section>
-</section><script src="/ad-composer.js" defer></script><script src="/real-estate-showcase.js" defer></script><script src="/staff-creative-preparation.js" defer></script><script src="/staff-factory-artwork.js" defer></script></main></body></html>
+</section><script src="/ad-composer.js" defer></script><script src="/real-estate-showcase.js" defer></script><script src="/staff-creative-preparation.js" defer></script><script src="/staff-factory-artwork.js" defer></script><script src="/staff-illustration-economics.js" defer></script></main></body></html>
