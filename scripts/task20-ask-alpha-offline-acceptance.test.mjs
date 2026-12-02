@@ -261,7 +261,7 @@ const imagePayload={action:"ask_alpha_illustration",notice_version:illustrationN
 const imageEnv={...enabled(),ALPHA_ASK_ALPHA_IMAGE_ENABLED:"true",ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL:"IMAGE_PILOT_V1",ALPHA_ASK_ALPHA_IMAGE_API_KEY:"synthetic-image-key",ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:"proj_example"};
 test("illustration cost and shared project and independent consent gates",async()=>{
   assert.equal(illustrationCost({input_tokens:20,input_tokens_details:{text_tokens:20,image_tokens:0},output_tokens:200}),.0061);
-  assert.throws(()=>illustrationCost({input_tokens:20,input_tokens_details:{text_tokens:20,image_tokens:0},output_tokens:100000}));
+  assert.equal(illustrationCost({input_tokens:20,input_tokens_details:{text_tokens:20,image_tokens:0},output_tokens:100000}),3.0001);
   let called=0;const denied=async()=>{called++;throw Error("Unexpected network");};
   const ctx={...context({rpc:denied},denied,imageEnv),payload:imagePayload};
   assert.equal((await handleIllustration({...ctx,payload:{...imagePayload,image_processing_consent:false}})).status,403);
@@ -337,4 +337,15 @@ test("ALPHA broadcast context disambiguates stream and applies 2/4/6 placement c
  assert.match(buildIllustrationPrompt({...p,subject:"coffee shop in a 6-space livestream"}),/full-height left and right side panels/);
  assert.match(buildIllustrationPrompt(p),/conceptual preview/);
  assert.doesNotMatch(buildIllustrationPrompt({...p,format:"Square",subject:"coffee shop beside a river"}),/ONLINE VIDEO BROADCAST/);
+});
+
+test("provider spend-limit response preserves request ID without reporting success",async()=>{
+ const calls=[];const client={rpc:async(name,params)=>{calls.push({name,params});return name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]}:{data:true};}};
+ const result=await handleIllustration({...context(client,async()=>new Response(JSON.stringify({error:{code:"project_spend_limit_exceeded"}}),{status:429,headers:{"x-request-id":"req_spend_limit_fixture"}}),imageEnv),payload:imagePayload});
+ assert.equal(result.status,429);
+ assert.equal(result.body.error,"ILLUSTRATION_PROVIDER_LIMIT");
+ assert.equal(result.body.image_base64,undefined);
+ assert.equal(calls[1].params.p_state,"PROVIDER_LIMIT_REJECTED");
+ assert.equal(calls[1].params.p_actual_usd,null);
+ assert.equal(calls[1].params.p_provider_id,"req_spend_limit_fixture");
 });

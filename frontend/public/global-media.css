@@ -114,3 +114,9 @@ figure{transform:none;border-color:var(--agm-line);border-radius:18px;background
 #ask-alpha-illustration #illustration-image{border-radius:10px;width:100%;height:auto}
 #ask-alpha-illustration #illustration-save{display:inline-block;justify-self:start;font-weight:700}
 #ask-alpha-illustration #illustration-status{line-height:1.5;overflow-wrap:anywhere}
+
+/* Convert a preview into a voluntary commercial inquiry, not an order. */
+.illustration-commercial-next{display:grid;gap:.65rem;margin-top:1rem;padding:1rem;border:1px solid #d3dce6;border-radius:10px;background:#f5f7fa}
+.illustration-commercial-next strong{color:#142a49}
+.illustration-commercial-next p,.illustration-commercial-next small{margin:0;line-height:1.55}
+.illustration-commercial-next .ask-alpha-action:first-of-type{background:#142a49;color:white;border-color:#142a49}
