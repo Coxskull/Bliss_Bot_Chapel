@@ -73,6 +73,41 @@
       return images;
     }catch(error){Object.values(images).forEach(image=>image.close());throw error;}
   }
+  // The existing controlled OpenAI image workflow can consume these fictional
+  // briefs. Exporting a brief never calls a provider or asserts usage approval.
+  function professionalBriefs() {
+    return Object.values(fixtures).flatMap(layout=>layout.slots.map(slot=>({
+      filename:slot[6]+".png",brand:slot[6],outputWidth:slot[3],outputHeight:slot[4],
+      prompt:"Original fictional "+slot[8].toLowerCase()+" product advertising photography for "+slot[6]+
+        ". One clearly recognizable hero product or category-specific still life, premium studio lighting, clean commercial styling, deliberate composition, strong contrast, complete product visible with generous safe margins. No extra headline, CTA, fake prices, certifications, claims, people, QR codes or real brands. The compositor adds reviewed brand copy separately. Fictional private review only.",
+      source:"Existing controlled OpenAI Images workflow; operator-approved generation and rights review required."
+    })));
+  }
+  async function prepareProfessional(files) {
+    const supplied=new Map(), images={};
+    const briefs=professionalBriefs();
+    for(const file of files) {
+      if(supplied.has(file.name)||file.type!=="image/png"||file.size<24||file.size>8*1024*1024||
+          !briefs.some(brief=>brief.filename===file.name))throw Error("Unexpected, duplicate or oversized fictional PNG.");
+      supplied.set(file.name,file);
+    }
+    if(supplied.size!==briefs.length)throw Error("All "+briefs.length+" fictional artwork files are required; export the brief manifest for filenames.");
+    try {
+      for(const layout of Object.values(fixtures))for(const slot of layout.slots){
+        const artwork=await createImageBitmap(supplied.get(slot[6]+".png"));
+        try {
+          const blob=await window.AlphaTemplateComposer.renderProfessionalSlot({
+            width:slot[3],height:slot[4],brandName:slot[6],headline:slot[7],cta:"Discover more",
+            colors:slot[5]+" #F7D79D",artwork
+          });
+          const rendered=await createImageBitmap(blob);
+          if(rendered.width!==slot[3]||rendered.height!==slot[4]){rendered.close();throw Error("Professional artwork dimensions mismatch.");}
+          images[slot[6]]=rendered;
+        }finally{artwork.close();}
+      }
+      return images;
+    }catch(e){Object.values(images).forEach(image=>image.close());throw e;}
+  }
   function fitText(ctx,value,x,y,maxWidth,weight,initial,minimum) {
     for(let size=initial;size>=minimum;size--){
       ctx.font=weight+" "+size+"px system-ui,sans-serif";
@@ -176,5 +211,5 @@
       }
     };
   }
-  window.AlphaAdvertisingRealEstate=Object.freeze({inventory,prepare,start,validate:()=>Object.values(fixtures).every(check)});
+  window.AlphaAdvertisingRealEstate=Object.freeze({inventory,prepare,prepareProfessional,professionalBriefs,start,validate:()=>Object.values(fixtures).every(check)});
 })();
