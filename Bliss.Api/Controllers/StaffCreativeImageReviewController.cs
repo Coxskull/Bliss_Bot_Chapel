@@ -153,7 +153,7 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                     release = "HELD", delivery = "NOT_SENT", dispatchAuthorized = false });
             }
             var latestReview=candidate is null?null:await db.AcademyProductionReviews.AsNoTracking().Where(x=>x.CandidateId==candidate.Id)
-                .OrderByDescending(x=>x.Version).Select(x=>new{x.Id,x.Version,x.Decision}).FirstOrDefaultAsync(ct);
+                .OrderByDescending(x=>x.Version).Select(x=>new{x.Id,x.Version,x.Decision,x.CriticalDefect,x.Customization,x.QualityParity,x.Originality,x.GeographicAuthenticity}).FirstOrDefaultAsync(ct);
             var latestApproval = candidate is null || latestReview is null ? null :
                 await db.CandidateApprovalDecisions.AsNoTracking().Where(x => x.CandidateId == candidate.Id
                     && x.ScopeKey == "ADVERTISER").OrderByDescending(x => x.Version)
@@ -164,12 +164,33 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                 && latestApproval.Decision == "WITHHOLD" && latestApproval.ActorSubject != subject
                 && !string.IsNullOrWhiteSpace(latestApproval.Rationale)
                 && latestApproval.Rationale.Length <= 2000;
+            // Professional preview metadata comes only from the saved brief and current reviewed image.
+            // STATUS is read-only; do not expose a draft recipe or enable dispatch.
+            object? professionalPreview = null;
+            if (request.Action == "STATUS" && candidate is not null && latestReview is not null
+                && latestReview.Decision == "PASS" && !latestReview.CriticalDefect
+                && new[] { latestReview.Customization,latestReview.QualityParity,latestReview.Originality,latestReview.GeographicAuthenticity }.All(x=>x=="PASS"))
+            {
+                var currentCandidate = await db.AcademyProductionCandidates.AsNoTracking().Where(x=>x.BriefId==request.BriefId)
+                    .OrderByDescending(x=>x.Version).Select(x=>x.Id).FirstOrDefaultAsync(ct);
+                var savedBrief = await db.AcademyProductionBriefs.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.BriefId && x.WorkspaceId==request.WorkspaceId,ct);
+                if(currentCandidate==candidate.Id && savedBrief is not null)
+                {
+                    using var snapshot=System.Text.Json.JsonDocument.Parse(savedBrief.BrandSnapshotJson);
+                    var root=snapshot.RootElement;
+                    if(root.TryGetProperty("brandName",out var name)&&name.ValueKind==System.Text.Json.JsonValueKind.String)
+                    {
+                        var colors=root.TryGetProperty("colors",out var palette)&&palette.ValueKind==System.Text.Json.JsonValueKind.String?palette.GetString():null;
+                        professionalPreview=new { brandName=name.GetString(),headline=savedBrief.Headline,cta=savedBrief.Cta,colors,reviewId=latestReview.Id };
+                    }
+                }
+            }
             return Ok(new { runId = run.Id, candidateId = candidate?.Id, imageSha256 = run.OutputSha256,
                 advertiserRevisionRequest = revisionRequested && latestApproval is not null
                     ? new { decisionId = latestApproval.Id, reviewId = latestApproval.ReviewId,
                         version = latestApproval.Version, rationale = latestApproval.Rationale,
                         recordedAt = latestApproval.CreatedAt } : null,
-                candidateVersion = candidate?.Version, reviewVersion=latestReview?.Version??0,reviewId=latestReview?.Id,decision=latestReview?.Decision,actualUsd = run.ActualUsd,
+                professionalPreview, candidateVersion = candidate?.Version, reviewVersion=latestReview?.Version??0,reviewId=latestReview?.Id,decision=latestReview?.Decision,actualUsd = run.ActualUsd,
                 release = "HELD", delivery = "NOT_SENT", dispatchAuthorized = false });
         }
         catch (WeddingPlannerNotFoundException) { return NotFound(); }
