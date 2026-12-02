@@ -231,6 +231,9 @@ jobs:
       - name: Verify starter order contribution preview without payment or ledger access
         run: node scripts/alpha-starter-cost-preview.test.mjs
 
+      - name: Verify all six private package files before upload
+        run: node scripts/alpha-private-package-preflight.test.mjs
+
       - name: Restore solution
         run: dotnet restore BlissBotChapel.sln
 
