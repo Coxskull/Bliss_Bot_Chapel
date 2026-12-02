@@ -104,3 +104,11 @@ assert.ok(script.includes("Generating your illustration now"));
 assert.ok(script.includes("Rendering your illustration preview"));
 assert.ok(script.includes("Your illustration draft is ready"));
 assert.ok(script.includes("ILLUSTRATION_RECONCILIATION_REQUIRED"));
+
+for(const html of [page,read("frontend/public/index.html")]){
+ const next=html.slice(html.indexOf('id="illustration-commercial-next"'),html.indexOf('</section>',html.indexOf('id="illustration-commercial-next"')));
+ for(const service of ["starter","planning","illustration"])assert.ok(next.includes('href="/join-advertiser.html?service='+service+'"'));
+ assert.ok(next.includes("$149 USD"));
+ assert.ok(next.includes("No image, chat prompt, payment or order is submitted"));
+ assert.ok(!next.includes("checkout.stripe.com"));
+}
