@@ -349,3 +349,22 @@ test("provider spend-limit response preserves request ID without reporting succe
  assert.equal(calls[1].params.p_actual_usd,null);
  assert.equal(calls[1].params.p_provider_id,"req_spend_limit_fixture");
 });
+
+import {executeAgentIllustration} from "../supabase/functions/alpha-public-intake/agent-illustration.mjs";
+import {createHmac} from "node:crypto";
+test("signed agent requests use high quality on shared metered provider and refuse unsigned or replayed requests",async()=>{
+ const secret="a".repeat(64),env=environment({...imageEnv,ALPHA_AGENT_ILLUSTRATION_ENABLED:"true",ALPHA_AGENT_ILLUSTRATION_HMAC_KEY:secret});
+ const body=JSON.stringify({schema:"alpha.agent-illustration/v1",agent:"codex",tenant:"ALPHA_INTERNAL",purpose:"INTERNAL_SAMPLE",job_id:validId(42),subject:"Fictional coffee brand campaign artwork",style:"Professional commercial",format:"Square"});
+ const ts=String(Math.floor(Date.now()/1000)),sig=createHmac("sha256",Buffer.from(secret,"hex")).update("alpha-agent-illustration-v1\n"+ts+"\n"+body).digest("hex");
+ const req=(signature=sig,origin=false)=>new Request("https://example.invalid/?lane=agent-illustration",{method:"POST",headers:{"content-type":"application/json","x-alpha-timestamp":ts,"x-alpha-signature":signature,...(origin?{origin:"https://alphacreativecontent.com"}:{})},body});
+ let calls=0,providers=0,settled=false;
+ const client={rpc:async(name)=>{calls++;return name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:settled}]}:{data:(settled=true)};}};
+ const providerFetch=async(url,opts)=>{providers++;assert.equal(JSON.parse(opts.body).quality,"high");assert.equal(JSON.parse(opts.body).model,"gpt-image-2.5-flare");return new Response("synthetic failure",{status:503,headers:{"x-request-id":"req_synthetic_agent"}});};
+ assert.equal((await executeAgentIllustration({req:req("b".repeat(64)),client,out,env,providerFetch})).status,403);
+ assert.equal((await executeAgentIllustration({req:req(sig,true),client,out,env,providerFetch})).status,403);
+ assert.equal(calls,0);
+ assert.equal((await executeAgentIllustration({req:req(),client,out,env,providerFetch})).status,503);
+ assert.equal(providers,1);assert.equal(calls,2);
+ assert.equal((await executeAgentIllustration({req:req(),client,out,env,providerFetch})).status,409);
+ assert.equal(providers,1);
+});
