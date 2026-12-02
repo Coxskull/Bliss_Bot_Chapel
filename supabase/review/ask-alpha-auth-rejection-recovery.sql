@@ -40,14 +40,10 @@ returns boolean language plpgsql security invoker set search_path='' as $$
 begin
  if p_state not in ('SETTLED','UNKNOWN','AUTH_REJECTED') then return false;end if;
  if p_state='SETTLED' and (p_actual_usd is null or p_actual_usd<0 or p_actual_usd>.10 or p_provider_id is null or length(p_provider_id) not between 1 and 180 or p_output_hash is null or p_output_hash !~ '^[0-9a-f]{64}$' or p_input_tokens is null or p_input_tokens<0 or p_output_tokens is null or p_output_tokens<=0) then return false;end if;
- if p_state='AUTH_REJECTED' and (p_actual_usd is not null or p_provider_id is null or p_provider_id !~ '^req_[A-Za-z0-9_-]+,provider_id=p_provider_id,output_hash=p_output_hash,input_tokens=p_input_tokens,output_tokens=p_output_tokens,settled_at=now(),review_note=case when p_state='AUTH_REJECTED' then 'Provider HTTP 401; authentication rejected before generation; actual charge not independently verified' else null end
+ if p_state='AUTH_REJECTED' and (p_actual_usd is not null or p_provider_id is null or p_provider_id !~ '^req_[A-Za-z0-9_-]+$' or p_output_hash is not null or p_input_tokens is not null or p_output_tokens is not null) then return false;end if;
+ update public.alpha_ask_illustration_receipts set state=p_state,actual_usd=case when p_state='SETTLED' then p_actual_usd end,provider_id=p_provider_id,output_hash=p_output_hash,input_tokens=p_input_tokens,output_tokens=p_output_tokens,settled_at=now(),
+ review_note=case when p_state='AUTH_REJECTED' then 'Provider HTTP 401; authentication rejected before generation; actual charge not independently verified' else null end
  where receipt_id=p_receipt_id and state='RESERVED';
  return found;
 end;$$;
- or p_output_hash is not null or p_input_tokens is not null or p_output_tokens is not null) then return false;end if;
- update public.alpha_ask_illustration_receipts set state=p_state,actual_usd=case when p_state='SETTLED' then p_actual_usd end,provider_id=p_provider_id,output_hash=p_output_hash,input_tokens=p_input_tokens,output_tokens=p_output_tokens,settled_at=now()
- where receipt_id=p_receipt_id and state='RESERVED';
- return found;
-end;$$;
-
 commit;
