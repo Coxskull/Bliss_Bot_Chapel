@@ -167,6 +167,24 @@ async function go(){
   await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("NOT_SENT"));
   assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);
   console.log("ALPHA_PROFESSIONAL_MOTION_VIDEO_FIXTURE_PASS",JSON.stringify({changedArtworkPixels:professional.changed,changedOutsideArtworkPixels:professional.outside,bytes:professionalVideo.length,sha256:createHash("sha256").update(professionalVideo).digest("hex"),syntheticInput:true,providerCalls:0,delivery:"NOT_SENT"}));
+  const privateRecording=await page.evaluate(async()=>{
+    const source=document.createElement("canvas");source.width=512;source.height=512;
+    const ctx=source.getContext("2d");ctx.fillStyle="#123047";ctx.fillRect(0,0,512,512);
+    ctx.fillStyle="#D7BC7D";ctx.fillRect(150,70,212,372);
+    const png=await window.AlphaTemplateComposer.renderProfessionalSlot({width:960,height:180,artwork:source,brandName:"Fictional product",headline:"Private video fixture",cta:"Discover more",privatePreview:true});
+    const output=await window.AlphaTemplateComposer.recordProfessionalSlot(png);
+    const url=URL.createObjectURL(output),video=document.createElement("video");video.preload="metadata";
+    try{
+      await new Promise((resolve,reject)=>{
+        video.onloadedmetadata=resolve;video.onerror=()=>reject(Error("Private fixture video cannot be decoded"));video.src=url;
+      });
+      return {width:video.videoWidth,height:video.videoHeight,bytes:output.size};
+    }finally{video.removeAttribute("src");video.load();URL.revokeObjectURL(url);}
+  });
+  assert.equal(privateRecording.width,960);
+  assert.equal(privateRecording.height,180);
+  assert(privateRecording.bytes>1000);
+  console.log("ALPHA_PRIVATE_SLOT_VIDEO_FIXTURE_PASS",JSON.stringify({...privateRecording,syntheticInput:true,providerCalls:0,delivery:"NOT_SENT"}));
   await context.close();
  }finally{
   if(browser)await browser.close();
