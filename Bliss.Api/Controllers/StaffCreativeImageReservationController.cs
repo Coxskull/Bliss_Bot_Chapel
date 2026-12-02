@@ -100,9 +100,14 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             if (terms is null || StarterServiceOffer.Package(terms) is null || terms.CampaignDigest != grant.CampaignDigest)
                 return Conflict(new { error = "Current versioned package and exact accepted brief required." });
             var progress = await StarterServiceOffer.OrderProgressReference(db, accepted, request.CampaignId, ct);
-            if (progress.ReconciliationId != request.ReconciliationId
-                || await StarterArtworkDelivery.Reconciliation(db, accepted.AdvertiserId, accepted.WorkspaceId,
-                    request.CampaignId, request.ReconciliationId!.Value, ct) is null)
+            if (progress.ReconciliationId != request.ReconciliationId)
+                return Conflict(new { error = "Matching signed payment reconciliation required." });
+            var reconciliation = await StarterArtworkDelivery.Reconciliation(db, accepted.AdvertiserId, accepted.WorkspaceId,
+                request.CampaignId, request.ReconciliationId!.Value, ct);
+            if (reconciliation is null || string.IsNullOrWhiteSpace(reconciliation.RequestId))
+                return Conflict(new { error = "Matching signed payment reconciliation required." });
+            var signedReceipt = await StarterArtworkDelivery.FindSignedReceipt(db, reconciliation.RequestId, ct);
+            if (signedReceipt is null || !StarterArtworkDelivery.MatchesSignedReceipt(reconciliation, accepted.VersionId, request.CampaignId, signedReceipt))
                 return Conflict(new { error = "Matching signed payment reconciliation required." });
             // Any prior package or revision evidence is held for separate review, even if malformed.
             var originalId = StarterPackageEvidence.Id(accepted.VersionId);
@@ -114,6 +119,9 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             if (await db.ControlledAiRuns.AsNoTracking().AnyAsync(x => x.WorkspaceId == request.WorkspaceId && x.IdempotencyKey == runKey, ct))
                 return Conflict(new { error = "Existing image run requires duplicate review; no new preparation." });
             await tx.CommitAsync(ct);
+            // Never keep a database transaction open across remote network reads.
+            // This is a point-in-time readback, not a durable dispatch grant.
+            var payment = await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(signedReceipt, ct);
             return Ok(new { campaignId = request.CampaignId, offerId = accepted.VersionId, workspaceId = accepted.WorkspaceId,
                 briefId = request.BriefId, briefSha256 = grant.CampaignDigest, recipeSha256 = grant.RecipeDigest,
                 consentReceiptId = grant.ReceiptId, reconciliationId = request.ReconciliationId,
@@ -121,7 +129,9 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
                 preparationKey = PaidStarterPreparationKey(accepted.VersionId, request.ReconciliationId.Value, request.OutputId!),
                 model = "gpt-image-2.6-sunburst", quality = "high", execution = "STANDARD",
                 status = "CURRENT_ORDER_AND_SIGNED_RECEIPT_BOUND",
-                currentStripeStatusVerified = false, completeIntakeIndependentlyVerified = false,
+                currentStripeStatusVerified = payment.Verified, currentStripeStatus = payment.Status,
+                stripeVerifiedAt = payment.VerifiedAt, currentPayerIdentityVerified = false,
+                completeIntakeIndependentlyVerified = false,
                 budgetReserved = false, providerEligibilityVerified = false,
                 dispatchAuthorized = false, release = "HELD", delivery = "NOT_SENT" });
         }
