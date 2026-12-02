@@ -45,6 +45,11 @@ if (process.env.ALPHA_ASK_ALPHA_FRONTEND_ENABLED === 'true') {
 }
 
 await mkdir(resolve(output, 'assets'), { recursive: true });
+if(process.env.ALPHA_ASK_ALPHA_IMAGE_FRONTEND_ENABLED==="true"){
+  if(!html.includes('data-image-enabled="false"')||!html.includes('id="illustration-consent" type="checkbox"')||!html.includes('id="illustration-live" hidden'))
+    throw Error("Illustration consent/release controls missing");
+  html=html.replace('data-image-enabled="false"','data-image-enabled="true"');
+}
 await writeFile(resolve(output, 'index.html'), html);
 await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-media.css'));
 await copyFile(resolve(source, 'alpha-brand-system.css'), resolve(output, 'alpha-brand-system.css'));
