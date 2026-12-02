@@ -12,6 +12,8 @@ on:
       - 'scripts/task20-shared-project-budget-acceptance.sql'
       - 'supabase/review/ask-alpha-auth-rejection-recovery.sql'
       - 'scripts/task20-auth-rejection-recovery-acceptance.sql'
+      - 'supabase/review/ask-alpha-generation-count-removal.sql'
+      - 'scripts/task20-generation-count-removal-acceptance.sql'
       - 'supabase/functions/alpha-public-intake/**'
       - 'frontend/public/wedding-planner.js'
       - '.github/workflows/task20-main-public-ai-notice-release.yml'
@@ -73,3 +75,4 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f scripts/task20-illustration-metering-acceptance.sql
           psql -v ON_ERROR_STOP=1 -f scripts/task20-shared-project-budget-acceptance.sql
           psql -v ON_ERROR_STOP=1 -f scripts/task20-auth-rejection-recovery-acceptance.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/task20-generation-count-removal-acceptance.sql
