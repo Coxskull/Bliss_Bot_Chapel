@@ -117,5 +117,15 @@ begin
 end;$$;
 revoke all on function public.alpha_ask_batch_settle(text,text,text,integer,text,bigint,text) from public,anon,authenticated,service_role;
 grant execute on function public.alpha_ask_batch_settle(text,text,text,integer,text,bigint,text) to service_role;
+-- Status lookup only for an immutable Batch ID owned by this ledger.
+create function public.alpha_ask_batch_lookup(p_provider_batch_id text)
+returns table(input_digest text,provider_batch_id text,state text,item_count integer)
+language sql stable security definer set search_path='' as $$
+ select b.input_digest,b.provider_batch_id,b.state,b.item_count
+ from public.alpha_ask_illustration_batches b
+ where b.provider_batch_id=p_provider_batch_id and b.state in ('BOUND','SETTLED','REVIEW_REQUIRED');
+$$;
+revoke all on function public.alpha_ask_batch_lookup(text) from public,anon,authenticated,service_role;
+grant execute on function public.alpha_ask_batch_lookup(text) to service_role;
 -- Unknown/over-ceiling expenses remain held for separate owner reconciliation.
 commit;

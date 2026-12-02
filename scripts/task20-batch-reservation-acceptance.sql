@@ -39,6 +39,9 @@ begin
  if public.alpha_ask_batch_settle(repeat('a',64),'batch_fixture','COMPLETED',2,repeat('f',64),13000,'PROVIDER_REPORTED') is not null then raise exception 'SETTLEMENT_MUTATED';end if;
  select * into r from public.alpha_ask_batch_find(repeat('a',64));
  if r.state<>'SETTLED' or r.provider_batch_id<>'batch_fixture' then raise exception 'SETTLED_RECOVERY_FAILED';end if;
+ select * into r from public.alpha_ask_batch_lookup('batch_fixture');
+ if r.input_digest<>repeat('a',64) or r.state<>'SETTLED' or r.item_count<>2 then raise exception 'BATCH_LOOKUP_FAILED';end if;
+ if exists(select 1 from public.alpha_ask_batch_lookup('batch_other')) then raise exception 'UNBOUND_BATCH_LOOKUP';end if;
  k:=gen_random_uuid();
  select * into r from public.alpha_ask_batch_reserve(repeat('b',64),k,1);
  if r.state<>'RESERVED' or r.is_replay then raise exception 'KNOWN_SETTLEMENT_DID_NOT_RELEASE_HOLD';end if;
@@ -49,6 +52,6 @@ begin
 end$$;
 reset role;
 do $$begin
- if has_function_privilege('anon','public.alpha_ask_batch_reserve(text,uuid,integer)','EXECUTE') or has_function_privilege('authenticated','public.alpha_ask_batch_find(text)','EXECUTE') or has_function_privilege('anon','public.alpha_ask_batch_settle(text,text,text,integer,text,bigint,text)','EXECUTE') then raise exception 'PUBLIC_BATCH_ACCESS';end if;
+ if has_function_privilege('anon','public.alpha_ask_batch_reserve(text,uuid,integer)','EXECUTE') or has_function_privilege('authenticated','public.alpha_ask_batch_find(text)','EXECUTE') or has_function_privilege('anon','public.alpha_ask_batch_settle(text,text,text,integer,text,bigint,text)','EXECUTE') or has_function_privilege('authenticated','public.alpha_ask_batch_lookup(text)','EXECUTE') then raise exception 'PUBLIC_BATCH_ACCESS';end if;
 end$$;
 select 'ASK_ALPHA_BATCH_RESERVATION_PASS' as result;
