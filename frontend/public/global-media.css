@@ -102,3 +102,15 @@ figure{transform:none;border-color:var(--agm-line);border-radius:18px;background
 /* Local Ask Alpha illustration brief; never a provider or checkout form. */
 #ask-alpha-illustration:not([hidden]){display:grid;gap:.75rem;padding:1rem;border:1px solid #82749d;border-radius:12px;margin:.8rem 0}
 #ask-alpha-illustration form{display:grid;gap:.55rem}#ask-alpha-illustration textarea,#ask-alpha-illustration select{width:100%;box-sizing:border-box;font:inherit;padding:.65rem;border:1px solid #82749d;border-radius:8px;background:#fff;color:#172034}#ask-alpha-illustration button{justify-self:start;padding:.65rem 1rem;cursor:pointer}#ask-alpha-illustration [hidden]{display:none!important}
+
+/* Instant illustration is the primary action; the help and inquiry paths are secondary. */
+#illustration-live:not([hidden]){display:grid;gap:.85rem;min-width:0}
+#illustration-live>label{display:flex;align-items:flex-start;gap:.55rem;line-height:1.55}
+#illustration-live>label input{flex:0 0 auto;margin-top:.3em}
+#ask-alpha-illustration .illustration-primary{display:block;width:100%;border:1px solid #213653;border-radius:9px;background:#142a49;color:#fff;font:inherit;font-weight:700;padding:.85rem 1rem}
+#ask-alpha-illustration .illustration-primary:disabled{opacity:.55;cursor:not-allowed}
+#ask-alpha-illustration .illustration-troubleshoot{font-size:.85rem;color:#344663}
+#ask-alpha-illustration .illustration-troubleshoot summary{cursor:pointer}
+#ask-alpha-illustration #illustration-image{border-radius:10px;width:100%;height:auto}
+#ask-alpha-illustration #illustration-save{display:inline-block;justify-self:start;font-weight:700}
+#ask-alpha-illustration #illustration-status{line-height:1.5;overflow-wrap:anywhere}
