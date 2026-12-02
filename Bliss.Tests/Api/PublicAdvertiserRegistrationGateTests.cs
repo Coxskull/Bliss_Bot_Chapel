@@ -102,6 +102,18 @@ public sealed class PublicAdvertiserRegistrationGateTests
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method,
             new PathString(path), creatorRegistrationEnabled: true));
 
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("HEAD")]
+    public void Staff_brand_stylesheet_requires_staff_preparation_release(string method)
+    {
+        var path = new PathString("/alpha-brand-system.css");
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, path));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, path, staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", path, staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString("/alpha-brand-system.css/other"), staffCreativePreparationEnabled: true));
+    }
+
     [Fact]
     public async Task Denied_request_returns_503_without_dispatching_pipeline()
     {

@@ -12,6 +12,10 @@ export async function reconcile(input,events,sessionId,read) {
   const quote=estimateQuote(input);
   const order=replayOrder(quote,events,deliverables);
   if(quote.packageKind!=="starter"||quote.total!==14900||order.status!=="AWAITING_PAYMENT")throw Error("Accepted $149 Starter Package order required");
+  return readStarterPayment(input,quote,sessionId,read);
+}
+// Reuse the same merchant, payer, product and current refund/dispute checks.
+async function readStarterPayment(input,quote,sessionId,read){
   if(!id(sessionId,"cs_live_"))throw Error("Live Checkout Session required");
   // Email must be verified from the accepted order by the operator, not inferred from a quote reference.
   const email=typeof input.acceptedCustomerEmail==="string"?input.acceptedCustomerEmail.trim().toLowerCase():"";
@@ -29,6 +33,18 @@ export async function reconcile(input,events,sessionId,read) {
   if(charge.id!==intent.latest_charge||charge.livemode!==true||charge.payment_intent!==intent.id||charge.currency!=="usd"||charge.amount!==14900||charge.amount_captured!==14900||charge.status!=="succeeded"||charge.paid!==true||charge.captured!==true||charge.refunded!==false||charge.amount_refunded!==0||charge.disputed!==false)throw Error("Charge unsettled, refunded, or disputed");
   return {schema:"alpha-starter-merchant-evidence/v1",merchantAccountId:merchant,merchantMatched:true,verifiedAt:new Date().toISOString(),quoteId:quote.quoteId,checkoutSessionId:sessionId,paymentIntentId:intent.id,chargeId:charge.id,paymentLinkId:link,priceId:price,productId:product,amountCents:14900,currency:"USD",livemode:true,customerMatched:true,status:"MERCHANT_PAYMENT_VERIFIED_AT_READ_TIME",fulfillmentAuthorized:false,revenueRecognized:false,requiresPrivateOrderAndDuplicateReview:true};
 }
+
+// Recheck a recorded paid order before preparing either included static creative.
+// The manual ledger is operator-reported, not an authoritative server grant.
+// No historical payment receipt alone can authorize Sunburst.
+export async function reverifyPaidStarterArtwork(input,events,output,read){
+ const quote=estimateQuote(input),order=replayOrder(quote,events,deliverables);
+ if(quote.packageKind!=="starter"||quote.fulfillmentVersion!=="starter-2026-12-01"||quote.total!==14900||!["PAID_REPORTED","IN_PRODUCTION"].includes(order.status)||order.intakeStatus!=="APPROVED_REPORTED"||!order.approvedBrief||!order.deliveryTarget||order.revisionRoundsUsed!==0||!["static_or_carousel_creative_1","static_or_carousel_creative_2"].includes(output)||!["UNASSIGNED","ASSIGNED"].includes(order.assignments[output]?.status)||order.paymentCents!==14900||!order.paymentReceipt)throw Error("Current paid Starter artwork preparation required");
+ const payment=await readStarterPayment(input,quote,order.paymentReceipt.checkoutSessionId,read);
+ if(payment.paymentIntentId!==order.paymentReceipt.paymentIntentId||payment.checkoutSessionId!==order.paymentReceipt.checkoutSessionId)throw Error("Recorded payment does not match current live payment");
+ return {schema:"alpha-starter-artwork-payment-readback/v1",quoteId:quote.quoteId,output,briefReference:order.approvedBrief.briefReference,briefEvidenceRef:order.approvedBrief.evidenceRef,verifiedAt:payment.verifiedAt,payment,requestedTier:{provider:"openai",model:"gpt-image-2.6-sunburst",quality:"high",execution:"STANDARD"},orderEvidenceStatus:order.evidenceStatus,renderAuthorized:false,requiresAuthoritativeOrderAndBriefBinding:true,requiresDuplicateAndBudgetReview:true,providerCalls:0,release:"HELD",delivery:"NOT_SENT"};
+}
+
 export function stripeReader(key, fetcher=fetch) {
   if(typeof key!=="string"||!key.startsWith("rk_live_")||key.length<20)throw Error("Restricted live read-only Stripe key required");
   return async path=>{
@@ -40,9 +56,9 @@ export function stripeReader(key, fetcher=fetch) {
 }
 async function main(){
  const args=process.argv.slice(2);
- if(args.length!==4)throw Error("Usage: node scripts/alpha346-stripe-reconcile.mjs QUOTE_INPUT.json EVENTS.json cs_live_ID NEW_EVIDENCE.json");
- const input=JSON.parse(await readFile(args[0],"utf8")),events=JSON.parse(await readFile(args[1],"utf8"));
- const result=await reconcile(input,events,args[2],stripeReader(process.env.ALPHA_STRIPE_RESTRICTED_READ_KEY));
+ if(args.length!==4)throw Error("Usage: node scripts/alpha346-stripe-reconcile.mjs QUOTE_INPUT.json EVENTS.json cs_live_ID|static_or_carousel_creative_1|static_or_carousel_creative_2 NEW_EVIDENCE.json");
+ const input=JSON.parse(await readFile(args[0],"utf8")),events=JSON.parse(await readFile(args[1],"utf8")),read=stripeReader(process.env.ALPHA_STRIPE_RESTRICTED_READ_KEY);
+ const result=args[2].startsWith("static_or_carousel_creative_")?await reverifyPaidStarterArtwork(input,events,args[2],read):await reconcile(input,events,args[2],read);
  await writeFile(args[3],JSON.stringify(result,null,2)+"\n",{flag:"wx",mode:0o600});
  console.log("ALPHA_STARTER_MERCHANT_PAYMENT_VERIFIED=PASS; fulfillment still requires authorized operator review");
 }

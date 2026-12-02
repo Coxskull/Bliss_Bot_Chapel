@@ -1,7 +1,14 @@
 import {academyPromptGuidance,selectAcademyReference,academySourceCommit} from "./academy-reference-guidance.mjs";
 import {containsSensitiveChatData} from "./ask-alpha.mjs";
 export const illustrationNotice="AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02";
-const model="gpt-image-2.5-flare";
+const legacyModel="gpt-image-2.5-flare";
+// Disabled by default, separate signed prospect-only lane. A caller-provided
+// paid-order string is never commercial payment authority.
+export function selectIllustrationTier(internal,env){
+ if(!internal?.tier)return {model:legacyModel,quality:internal?"high":"low",version:"legacy"};
+ if(internal.tier!=="PROSPECT_DRAFT"||env("ALPHA_AGENT_PROSPECT_26_ENABLED")!=="true")return null;
+ return {model:"gpt-image-2.6-flare",quality:"low",version:"prospect-v2"};
+}
 const sizes={Square:"1024x1024",Portrait:"1024x1536",Landscape:"1536x1024","Stream advertising placement":"1536x1024"};
 const styles=["Professional commercial","Photorealistic product","Editorial illustration","Flat vector","Watercolor","3D illustration","Choose for me"];
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
@@ -71,8 +78,12 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  if(reason)return out(origin,{error:reason},503);
  const apiKey=env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),project=env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),org=env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID"),salt=env("ALPHA_ASK_ALPHA_HASH_SECRET");
  const ip=internal?"agent:"+internal.agent:req.headers.get("cf-connecting-ip").trim();
- const quality=internal?"high":"low";
- const input=JSON.stringify(internal?[p.subject,p.style,p.format,quality,internal.agent]:[p.subject,p.style,p.format]);
+ const selected=selectIllustrationTier(internal,env);
+ if(!selected)return out(origin,{error:"ILLUSTRATION_TIER_NOT_ENABLED"},503);
+ const {model,quality,version}=selected;
+ // Preserve historical reservation identity exactly. New tier binds model,
+ // quality and purpose into the existing input hash, not a second ledger.
+ const input=JSON.stringify(internal?(version==="legacy"?[p.subject,p.style,p.format,quality,internal.agent]:[p.subject,p.style,p.format,quality,internal.agent,model,version]):[p.subject,p.style,p.format]);
  let receipt;
  try{
  const result=await client.rpc("alpha_ask_illustration_reserve",{p_request_key:p.request_key,p_session_hash:await hash(salt,"image-session:"+p.session_id),p_ip_hash:await hash(salt,"image-ip:"+ip),p_input_hash:await hash(salt,"image-input:"+input)});
