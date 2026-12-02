@@ -52,6 +52,7 @@ if(process.env.ALPHA_ASK_ALPHA_IMAGE_FRONTEND_ENABLED==="true"){
 }
 await writeFile(resolve(output, 'index.html'), html);
 await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-media.css'));
+for (const filename of ['robots.txt','sitemap.xml']) await copyFile(resolve(source, filename), resolve(output, filename));
 await copyFile(resolve(source, 'alpha-brand-system.css'), resolve(output, 'alpha-brand-system.css'));
 await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
@@ -135,4 +136,5 @@ await import('./alpha-corporate-ui-smoke.mjs');
 await import('./task21-public-manual-support-smoke.mjs');
 await import('./task21-production-operator-browser-safety.mjs');
 await import('./alpha-public-demo-safety.test.mjs');
+await import('./alpha-commercial-discovery.test.mjs');
 console.log('Built Vercel workspace portal. Application origin is public configuration, not a credential.');
