@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import { deliverToGhl } from "./ghl-sync.mjs";
 import { handleAskAlpha } from "./ask-alpha.mjs";
+import { handleIllustration } from "./ask-alpha-illustration.mjs";
 import { BUDGET_NOTICE, normalizeStructuredAdvertiser } from "./marketplace-intake.mjs";
 
 // Public interest requests are not account enrollment, advertiser purchases,
@@ -73,14 +74,16 @@ Deno.serve(async (req: Request) => {
 
   // Task #20 is a separately consent-gated action within this EXISTING intake
   // function. It cannot request a CRM contact, protected role or campaign action.
-  if (payload.action === "ask_alpha") {
+  if (payload.action === "ask_alpha" || payload.action === "ask_alpha_illustration") {
     const dbUrl = Deno.env.get("SUPABASE_URL");
     const secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     if (!dbUrl || !secret) return out(origin, { error: "AI_SERVICE_NOT_CONFIGURED" }, 503);
     const client = createClient(dbUrl, secret, {
       auth: { autoRefreshToken: false, persistSession: false }
     });
-    return await handleAskAlpha({ payload, req, client, origin, out });
+    return payload.action === "ask_alpha_illustration"
+      ? await handleIllustration({ payload, req, client, origin, out })
+      : await handleAskAlpha({ payload, req, client, origin, out });
   }
 
   // Honeypot: no submission or personal-data write for automated fills.
