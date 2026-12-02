@@ -1,6 +1,6 @@
 import {containsSensitiveChatData} from "./ask-alpha.mjs";
 export const illustrationNotice="AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02";
-const model="gpt-image-2.5-flare", reserve=.10;
+const model="gpt-image-2.5-flare";
 const sizes={Square:"1024x1024",Portrait:"1024x1536",Landscape:"1536x1024","Stream advertising placement":"1536x1024"};
 const styles=["Professional commercial","Photorealistic product","Editorial illustration","Flat vector","Watercolor","3D illustration","Choose for me"];
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
@@ -12,7 +12,7 @@ export function illustrationCost(u){
  const t=u?.input_tokens_details?.text_tokens,i=u?.input_tokens_details?.image_tokens,o=u?.output_tokens;
  if(![t,i,o,u?.input_tokens].every(n=>Number.isSafeInteger(n)&&n>=0)||i!==0||t+i!==u.input_tokens||o===0)throw Error("USAGE");
  const cost=Math.ceil((t*5+i*8+o*30)*100)/100000000;
- if(cost>reserve)throw Error("COST");
+ if(!Number.isFinite(cost)||cost<0||cost>=10000)throw Error("COST_ENCODING");
  return cost;
 }
 async function boundedJson(response,signal){
@@ -28,7 +28,7 @@ async function boundedJson(response,signal){
 export function illustrationReadiness(req,env=k=>Deno.env.get(k)){
  if(env("ALPHA_ASK_ALPHA_IMAGE_ENABLED")!=="true"||env("ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL")!=="IMAGE_PILOT_V1")return "ILLUSTRATION_NOT_ENABLED";
  // Owner-approved existing project: a dedicated image key is permitted within it.
- // The shared SQL spending guard counts both text and image reservations.
+ // Owner-confirmed provider hard spend ceiling governs this image lane.
  const apiKey=env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),project=env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),org=env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID"),salt=env("ALPHA_ASK_ALPHA_HASH_SECRET");
  if(!apiKey||!salt||salt.length<32||!/^proj_[A-Za-z0-9_-]{4,96}$/.test(project||"")||project!==env("ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID")||!/^org-[A-Za-z0-9_-]{4,96}$/.test(org||""))return "ILLUSTRATION_NOT_CONFIGURED";
  const ingress=env("ALPHA_ASK_ALPHA_INGRESS_VERIFIED"),ip=req.headers.get("cf-connecting-ip")?.trim();
@@ -64,13 +64,15 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  if(result.error){
   const code=result.error.message;
   if(code==="UNRECONCILED_IMAGE_USAGE")return out(origin,{error:"ILLUSTRATION_RECONCILIATION_REQUIRED"},503);
+  if(code==="IMAGE_PROVIDER_LIMIT_COOLDOWN")return out(origin,{error:"ILLUSTRATION_PROVIDER_LIMIT"},429);
+  if(code==="IMAGE_AUTH_REPAIR_REQUIRED")return out(origin,{error:"ILLUSTRATION_AUTH_REJECTED"},503);
   return out(origin,{error:"ILLUSTRATION_BUDGET_OR_METERING_HOLD"},503);
  }
  receipt=Array.isArray(result.data)?result.data[0]:result.data;
  if(!uuid(receipt?.receipt_id)||receipt.state!=="RESERVED"||receipt.is_replay!==false)return out(origin,{error:"ILLUSTRATION_ALREADY_RESERVED"},409);
  }catch{return out(origin,{error:"ILLUSTRATION_METERING_UNAVAILABLE"},503);}
  let state="UNKNOWN",image=null,usd=null,providerId=null,outputHash=null,usage=null;
- let failure="NETWORK",providerStatus=0;
+ let failure="NETWORK",providerStatus=0,providerLimitRejected=false;
  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),55000);
  try{
  const response=await providerFetch("https://api.openai.com/v1/images/generations",{method:"POST",redirect:"error",signal:abort.signal,headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","OpenAI-Project":project,"OpenAI-Organization":org,"Idempotency-Key":p.request_key},
@@ -79,7 +81,14 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  const candidateId=response.headers.get("x-request-id");
  if(candidateId&&/^[A-Za-z0-9_-]{1,180}$/.test(candidateId))providerId=candidateId;
  failure="PROVIDER_HTTP";
- if(!response.ok)throw Error("PROVIDER");
+ if(!response.ok){
+  if([429,402,403].includes(providerStatus)&&/^req_[A-Za-z0-9_-]+$/.test(providerId||"")){
+   // Read only the error code, never expose the response body.
+   const rejected=await boundedJson(response,abort.signal);
+   providerLimitRejected=["project_spend_limit_exceeded","organization_spend_limit_exceeded","organization_usage_limit_exceeded","credit_balance_exhausted","insufficient_quota"].includes(rejected?.error?.code);
+  }
+  throw Error("PROVIDER");
+ }
  failure="PROVIDER_BODY";
  const data=await boundedJson(response,abort.signal);
  failure="OUTPUT_VALIDATION";
@@ -98,6 +107,7 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
   image=null;state="UNKNOWN";
   if(abort.signal.aborted)failure="TIMEOUT";
   if(failure==="PROVIDER_HTTP"&&providerStatus===401&&/^req_[A-Za-z0-9_-]+$/.test(providerId||""))state="AUTH_REJECTED";
+  if(failure==="PROVIDER_HTTP"&&providerLimitRejected&&!abort.signal.aborted)state="PROVIDER_LIMIT_REJECTED";
   // Only fixed categories and HTTP status; no prompt, credentials or provider body.
   console.warn("ASK_ALPHA_ILLUSTRATION_FAILURE",failure,providerStatus);
  }finally{clearTimeout(timer);}
@@ -106,6 +116,7 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  if(result.error||result.data!==true)return out(origin,{error:"ILLUSTRATION_RECEIPT_UNVERIFIED"},503);
  }catch{return out(origin,{error:"ILLUSTRATION_RECEIPT_UNVERIFIED"},503);}
  if(state==="AUTH_REJECTED")return out(origin,{error:"ILLUSTRATION_AUTH_REJECTED",receipt_id:receipt.receipt_id},503);
+ if(state==="PROVIDER_LIMIT_REJECTED")return out(origin,{error:"ILLUSTRATION_PROVIDER_LIMIT",receipt_id:receipt.receipt_id},429);
  if(state!=="SETTLED")return out(origin,{error:"ILLUSTRATION_RECONCILIATION_REQUIRED",receipt_id:receipt.receipt_id},503);
  return out(origin,{status:"ILLUSTRATED",receipt_id:receipt.receipt_id,model,image_base64:image,media_type:"image/png",width:Number(sizes[p.format].split("x")[0]),height:Number(sizes[p.format].split("x")[1])},200);
 }
