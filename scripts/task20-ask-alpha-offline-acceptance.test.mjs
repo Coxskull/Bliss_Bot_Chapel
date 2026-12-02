@@ -279,3 +279,23 @@ test("illustration reservation precedes dispatch and failed provider retains UNK
   assert.equal(result.status,503);assert.equal(calls[1].name,"alpha_ask_illustration_settle");assert.equal(calls[1].params.p_state,"UNKNOWN");
   assert.equal(result.body.image_base64,undefined);
 });
+
+test("illustration success returns exact PNG only after the usage receipt commits",async()=>{
+  const {deflateSync,crc32}=await import("node:zlib");
+  function chunk(type,data){
+    const tag=Buffer.from(type),size=Buffer.alloc(4),crc=Buffer.alloc(4);
+    size.writeUInt32BE(data.length);crc.writeUInt32BE(crc32(Buffer.concat([tag,data])));
+    return Buffer.concat([size,tag,data,crc]);
+  }
+  const header=Buffer.alloc(13);header.writeUInt32BE(1024,0);header.writeUInt32BE(1024,4);header[8]=8;header[9]=2;
+  const png=Buffer.concat([Buffer.from("89504e470d0a1a0a","hex"),chunk("IHDR",header),chunk("IDAT",deflateSync(Buffer.alloc((1024*3+1)*1024))),chunk("IEND",Buffer.alloc(0))]).toString("base64");
+  const provider=async()=>new Response(JSON.stringify({data:[{b64_json:png}],usage:{input_tokens:20,input_tokens_details:{text_tokens:20,image_tokens:0},output_tokens:200}}),{status:200,headers:{"x-request-id":"req_synthetic_image"}});
+  const calls=[];
+  const client={rpc:async(name,params)=>{calls.push({name,params});return name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]}:{data:true};}};
+  const result=await handleIllustration({...context(client,provider,imageEnv),payload:imagePayload});
+  assert.equal(result.status,200);assert.equal(result.body.status,"ILLUSTRATED");assert.equal(result.body.image_base64,png);
+  assert.equal(calls[1].params.p_state,"SETTLED");assert.equal(calls[1].params.p_actual_usd,.0061);assert.equal(calls[1].params.p_output_hash.length,64);
+  const held={rpc:async(name)=>name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]}:{error:{code:"PGRST500"}}};
+  const failed=await handleIllustration({...context(held,provider,imageEnv),payload:imagePayload});
+  assert.equal(failed.status,503);assert.equal(failed.body.image_base64,undefined);
+});
