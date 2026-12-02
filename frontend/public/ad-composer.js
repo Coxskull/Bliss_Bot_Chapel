@@ -187,5 +187,39 @@
     drawWrapped(ctx,input.privatePreview===true?"PRIVATE PREVIEW • NOT SENT":"FICTIONAL DEMO • NOT SENT",pad,height-18,textW,{initialSize:vertical?12:14,minSize:10,maxLines:1,color:"#FFFFFF"});
     return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob&&blob.size?resolve(blob):reject(Error("Professional slot PNG unavailable.")),"image/png"));
   }
-  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot,renderProfessionalSlot,paintProfessionalMotion });
+  // Private native-slot preview: browser-only, no upload or provider requests.
+  async function recordProfessionalSlot(png){
+    if(!(png instanceof Blob)||png.type!=="image/png"||typeof MediaRecorder!=="function")
+      throw Error("A local PNG and supported video recorder are required.");
+    const image=await createImageBitmap(png);
+    let stream,recorder,frame=0,timer=0,hidden;
+    try{
+      const canvas=document.createElement("canvas");canvas.width=image.width;canvas.height=image.height;
+      if(![[960,270],[960,180],[270,720]].some(([w,h])=>w===image.width&&h===image.height)||
+         typeof canvas.captureStream!=="function"||document.hidden)throw Error("Open a supported, visible native-slot preview.");
+      const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)throw Error("Canvas unavailable.");
+      const start=performance.now();
+      const paint=()=>{ctx.drawImage(image,0,0);paintProfessionalMotion(ctx,image,0,0,(performance.now()-start)/1000);frame=requestAnimationFrame(paint);};
+      paint();
+      stream=canvas.captureStream(24);
+      const type=["video/webm;codecs=vp9","video/webm;codecs=vp8","video/webm"].find(t=>MediaRecorder.isTypeSupported(t));
+      if(!type)throw Error("WebM recording is unavailable.");
+      recorder=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:2000000});
+      return await new Promise((resolve,reject)=>{
+        const parts=[];
+        hidden=()=>{if(document.hidden)reject(Error("Keep the private preview visible while recording."));};
+        document.addEventListener("visibilitychange",hidden);
+        recorder.ondataavailable=e=>{if(e.data.size)parts.push(e.data);};
+        recorder.onerror=e=>reject(e.error||Error("Video recording failed."));
+        recorder.onstop=()=>{const output=new Blob(parts,{type:"video/webm"});output.size?resolve(output):reject(Error("Empty video preview."));};
+        recorder.start();
+        timer=setTimeout(()=>{if(recorder.state!=="inactive")recorder.stop();},8000);
+      });
+    }finally{
+      clearTimeout(timer);cancelAnimationFrame(frame);if(hidden)document.removeEventListener("visibilitychange",hidden);
+      if(recorder&&recorder.state!=="inactive")try{recorder.stop();}catch{}
+      stream?.getTracks().forEach(t=>t.stop());image.close();
+    }
+  }
+  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot,renderProfessionalSlot,paintProfessionalMotion,recordProfessionalSlot });
 })();
