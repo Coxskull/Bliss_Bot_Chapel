@@ -98,3 +98,7 @@ figure{transform:none;border-color:var(--agm-line);border-radius:18px;background
 #workspaces .cards{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(max-width:700px){.corporate-markets ul{grid-template-columns:repeat(2,minmax(0,1fr))}#workspaces .cards{grid-template-columns:1fr}}
 @media(max-width:350px){.visual-path{grid-template-columns:1fr}}
+
+/* Local Ask Alpha illustration brief; never a provider or checkout form. */
+#ask-alpha-illustration:not([hidden]){display:grid;gap:.75rem;padding:1rem;border:1px solid #82749d;border-radius:12px;margin:.8rem 0}
+#ask-alpha-illustration form{display:grid;gap:.55rem}#ask-alpha-illustration textarea,#ask-alpha-illustration select{width:100%;box-sizing:border-box;font:inherit;padding:.65rem;border:1px solid #82749d;border-radius:8px;background:#fff;color:#172034}#ask-alpha-illustration button{justify-self:start;padding:.65rem 1rem;cursor:pointer}#ask-alpha-illustration [hidden]{display:none!important}

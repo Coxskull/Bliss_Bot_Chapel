@@ -69,3 +69,20 @@ assert.ok(script.includes('live ? "Ask AI" : "Ask Alpha"'));
 assert.ok(script.includes('askAlphaAiConsent.addEventListener("change", syncAskAlphaMode)'));
 assert.ok(script.indexOf('if (has("refund", "dispute", "complaint"') < script.indexOf('if (has("price", "pricing"'));
 assert.ok(script.includes("Ask Alpha cannot approve refunds, cancel orders or create a support case."));
+
+assert.ok(page.includes('id="ask-alpha-illustration" data-image-enabled="false" hidden'));
+assert.ok(page.includes('id="illustration-subject"'));
+assert.ok(page.includes('id="illustration-style"'));
+assert.ok(page.includes('id="illustration-format"'));
+assert.ok(script.indexOf("if (isAskAlphaIllustrationRequest(cleaned))") < script.indexOf('action:"ask_alpha"'));
+assert.ok(script.includes("Illustration brief mode — no AI provider request sent."));
+assert.ok(script.includes('href:"/join-advertiser.html?service=illustration"'));
+assert.ok(read("frontend/public/alpha-intake.js").includes('requestedService === "illustration"'));
+console.log("ASK_ALPHA_ILLUSTRATION_REQUEST_CONTRACT_PASS: local brief, explicit inquiry, no image dispatch");
+
+assert.ok(page.includes('id="illustration-consent" type="checkbox"'));
+assert.ok(!page.includes('id="illustration-consent" type="checkbox" checked'));
+assert.ok(build.includes('ALPHA_ASK_ALPHA_IMAGE_FRONTEND_ENABLED'));
+assert.ok(script.includes('action:"ask_alpha_illustration"'));
+assert.ok(script.includes('data.status!=="ILLUSTRATED"'));
+assert.ok(policy.includes('AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02'));

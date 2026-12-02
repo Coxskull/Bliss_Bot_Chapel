@@ -52,11 +52,74 @@ if (askAlphaLive && askAlphaAiPanel && askAlphaAiConsent) {
 
 const askAlphaActions = Object.freeze({
   advertiser: Object.freeze({label:"Open advertiser inquiry form",href:"/join-advertiser.html"}),
+  illustration: Object.freeze({label:"Submit illustration request for review",href:"/join-advertiser.html?service=illustration"}),
   creator: Object.freeze({label:"Open creator inquiry form",href:"/join-creator.html"}),
   contact: Object.freeze({label:"View contact options",href:"/contact.html"}),
   privacy: Object.freeze({label:"Read the Privacy Notice",href:"/alpha-privacy.html"}),
   privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"})
 });
+// Explicit visual creation intent is handled locally before the paid text lane.
+function isAskAlphaIllustrationRequest(question) {
+  const q=String(question||"").toLowerCase();
+  return /\b(?:illustrat(?:e|ion|ions)|draw|sketch)\b/.test(q) ||
+    /\b(?:create|make|generate|design|request|produce|render)\b.{0,110}\b(?:image|artwork|poster|logo|banner|infographic|graphic|picture|drawing|visual|illustration)s?\b/.test(q) ||
+    /\b(?:gumawa|gumuhit|ilustrasyon|larawan|ilustraci[oó]n|dibuja|desenha|ilustra[cç][aã]o)\b/.test(q);
+}
+function openAskAlphaIllustration(question) {
+  const panel=document.querySelector("#ask-alpha-illustration");
+  if(!panel)return;
+  const subject=panel.querySelector("#illustration-subject");
+  if(question&&!subject.value)subject.value=question.slice(0,400);
+  panel.hidden=false;subject.focus();
+}
+function wireAskAlphaIllustration() {
+  const panel=document.querySelector("#ask-alpha-illustration");
+  if(!panel)return;
+  const form=panel.querySelector("form"),output=panel.querySelector("#illustration-brief"),copy=panel.querySelector("#illustration-copy"),status=panel.querySelector("#illustration-status");
+  const field=id=>panel.querySelector("#"+id);
+  form.addEventListener("submit",event=>{
+    event.preventDefault();
+    const subject=field("illustration-subject").value.trim();
+    if(!subject||subject.includes("@")||/(?:\+?\d[ -]?){8,}/.test(subject)||/\b(?:password|passcode|otp|cvv|cvc|secret(?: key)?|api[- ]?key)\s*[:=]\s*\S{2,}/i.test(subject)){
+      status.textContent="Use a non-confidential visual description without contact or payment details.";return;
+    }
+    const style=field("illustration-style").value,format=field("illustration-format").value;
+    output.value="ILLUSTRATION REQUEST\nSubject: "+subject+"\nStyle: "+style+"\nFormat: "+format+"\nPurpose: request a creative proposal; no generation or payment authorized.";
+    output.hidden=false;copy.hidden=false;
+    status.textContent="Local brief prepared. Copy it into the illustration inquiry message and submit that form to receive a request receipt. No image has been generated.";
+  });
+  copy.addEventListener("click",async()=>{
+    try{await navigator.clipboard.writeText(output.value);status.textContent="Brief copied. Paste into the illustration inquiry message before submitting.";}
+    catch{output.focus();output.select();status.textContent="Select and copy the brief manually.";}
+  });
+  const generate=field("illustration-generate"),consent=field("illustration-consent"),live=field("illustration-live"),preview=field("illustration-image"),save=field("illustration-save");
+  let imageUrl=null,generating=false,epoch=0;
+  function clearImage(){if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=null;preview.removeAttribute("src");preview.hidden=true;save.removeAttribute("href");save.hidden=true;}
+  function sync(){generate.disabled=generating||!consent.checked||!askAlphaSessionId;}
+  if(panel.dataset.imageEnabled==="true"&&askAlphaSessionId){live.hidden=false;sync();}
+  consent.addEventListener("change",()=>{if(!consent.checked){epoch++;clearImage();}sync();});
+  generate.addEventListener("click",async()=>{
+    if(generating||!consent.checked||panel.dataset.imageEnabled!=="true"||!form.reportValidity())return;
+    const subject=field("illustration-subject").value.trim();
+    if(!subject||subject.includes("@")||/(?:\+?\d[ -]?){8,}/.test(subject)||/\b(?:password|passcode|otp|cvv|cvc|secret(?: key)?|api[- ]?key)\s*[:=]\s*\S{2,}/i.test(subject)){status.textContent="Use a non-confidential visual description.";return;}
+    const current=++epoch;generating=true;sync();clearImage();status.textContent="Requesting one AI illustration…";
+    try{
+      const res=await fetch("https://bkutbglzivfdnoerigyb.supabase.co/functions/v1/alpha-public-intake",{method:"POST",mode:"cors",credentials:"omit",cache:"no-store",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(65000),
+        body:JSON.stringify({action:"ask_alpha_illustration",notice_version:"AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02",image_processing_consent:true,session_id:askAlphaSessionId,request_key:crypto.randomUUID(),subject,style:field("illustration-style").value,format:field("illustration-format").value})});
+      const data=await res.json();
+      if(current!==epoch||!consent.checked){status.textContent="Consent or brief changed; result not displayed. The request may already have been processed.";return;}
+      if(!res.ok||data.status!=="ILLUSTRATED"||data.media_type!=="image/png"||!/^[0-9a-f-]{36}$/i.test(data.receipt_id||"")||typeof data.image_base64!=="string"||data.image_base64.length>8*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data.image_base64))throw Error("Illustration or usage receipt not confirmed.");
+      const bytes=Uint8Array.from(atob(data.image_base64),c=>c.charCodeAt(0)),blob=new Blob([bytes],{type:"image/png"});
+      const bitmap=await createImageBitmap(blob);try{if(bitmap.width!==data.width||bitmap.height!==data.height)throw Error("Image dimensions could not be verified.");}finally{bitmap.close();}
+      if(current!==epoch||!consent.checked)return;
+      imageUrl=URL.createObjectURL(blob);preview.src=imageUrl;preview.hidden=false;save.href=imageUrl;save.download="ask-alpha-illustration.png";save.hidden=false;
+      status.textContent="AI illustration draft · receipt "+data.receipt_id+". Review before commercial use. No campaign created.";
+    }catch{status.textContent="Image request or receipt not confirmed. No automatic retry was made; the brief remains available.";}
+    finally{generating=false;sync();}
+  });
+  window.addEventListener("pagehide",clearImage);
+  form.addEventListener("input",()=>{epoch++;clearImage();output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
+}
 function askAlphaGuideActions(question) {
   const q = question.toLowerCase();
   if (/privacy|personal|store|save|data|record|transcript/.test(q))
@@ -140,7 +203,11 @@ async function sendAskAlpha(question) {
   appendAskAlphaMessage("visitor",cleaned);
   askAlphaInput.value = "";
   askAlphaTurns++;
-  if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId) {
+  if (isAskAlphaIllustrationRequest(cleaned)) {
+    appendAskAlphaMessage("guide","I can prepare an illustration request. Choose your subject, style and image format below, then submit the brief for creative review. No image has been generated or paid API request made.",[askAlphaActions.illustration]);
+    openAskAlphaIllustration(cleaned);
+    if(askAlphaAiStatus)askAlphaAiStatus.textContent="Illustration brief mode — no AI provider request sent.";
+  } else if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId) {
     appendAskAlphaMessage("guide",askAlphaAnswer(cleaned),askAlphaGuideActions(cleaned));
     if (askAlphaLive && askAlphaAiStatus) {
       askAlphaAiStatus.textContent = "No AI request made. You can use guided help without agreeing to AI processing.";
@@ -211,6 +278,7 @@ async function sendAskAlpha(question) {
   }
 }
 
+wireAskAlphaIllustration();
 if (askAlphaInput && askAlphaSend && askAlphaThread) {
   askAlphaSend.addEventListener("click", () => sendAskAlpha(askAlphaInput.value));
   askAlphaInput.addEventListener("keydown", event => {
