@@ -112,6 +112,7 @@ public static class PublicAdvertiserRegistrationGate
             && (string.Equals(value, "/staff-creative-preparation.html", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "/staff-creative-preparation.js", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "/staff-factory-artwork.js", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "/alpha-brand-system.css", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "/ad-composer.js", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "/real-estate-showcase.js", StringComparison.OrdinalIgnoreCase))) return true;
         if (creatorRegistrationEnabled)
