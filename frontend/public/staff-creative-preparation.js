@@ -16,6 +16,28 @@
   let restoredOrder=null;
   const packageIds=["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"];
   const packageFiles=packageIds.map((_,i)=>el("package-file-"+i));
+  // Validate all selected copies locally before any upload. Server validation remains authoritative.
+  function validPrivatePackageMedia(index,bytes){
+    if(bytes.length<1||bytes.length>8*1024*1024)return false;
+    if(index===0||index===1)return bytes.length>=24&&[137,80,78,71,13,10,26,10].every((n,i)=>bytes[i]===n);
+    if(index===2)return bytes.length>=12&&[102,116,121,112].every((n,i)=>bytes[i+4]===n);
+    if(index<3||index>5||bytes.length>128*1024)return false;
+    try{const value=new TextDecoder("utf-8",{fatal:true}).decode(bytes);return !!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value);}
+    catch{return false;}
+  }
+  async function preflightPrivatePackage(files,expected,stillCurrent){
+    if(files.length!==6||expected.length!==6||files.some(f=>!f||f.size<1||f.size>8*1024*1024))throw Error("Choose six files up to 8 MB each.");
+    const checked=[];
+    for(let i=0;i<6;i++){
+      if(!stillCurrent())return null;
+      const bytes=new Uint8Array(await files[i].arrayBuffer());
+      if(!validPrivatePackageMedia(i,bytes))throw Error("File "+(i+1)+" does not match the required PNG, MP4 or UTF-8 TXT format and size.");
+      const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+      if(sha!==expected[i].sha256)throw Error("File "+(i+1)+" does not match the recorded package.");
+      checked.push({bytes,sha});
+    }
+    return stillCurrent()?checked:null;
+  }
   const closureKeys=["acquisition","labor","creative","third-party","other","processor","refund"];
   const closureFields=closureKeys.map(k=>el("closure-"+k));
   const closureChecks=["closure-costs","closure-payment","closure-clear","closure-territory"].map(el);
@@ -653,13 +675,13 @@
     const current=epoch,order=restoredOrder,ev=order.packageEvidence,campaign=manifest.campaignId,files=packageFiles.map(f=>f.files[0]);
     busy=true;sync();let stored=0;
     try{
-      if(files.some(f=>!f||f.size<1||f.size>8*1024*1024))throw Error("Choose six files up to 8 MB each.");
+      el("package-copy-status").textContent="Checking all six exact files locally before upload…";
+      const checked=await preflightPrivatePackage(files,ev.outputs,()=>current===epoch&&order===restoredOrder);
+      if(!checked)return;
       const csrf=await session();
-      for(let i=0;i<files.length;i++){
+      for(let i=0;i<checked.length;i++){
         if(current!==epoch||order!==restoredOrder)return;
-        const bytes=new Uint8Array(await files[i].arrayBuffer());
-        const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
-        if(sha!==ev.outputs[i].sha256)throw Error("File "+(i+1)+" does not match the recorded package.");
+        const {bytes,sha}=checked[i];
         let binary="";for(let j=0;j<bytes.length;j+=8192)binary+=String.fromCharCode(...bytes.subarray(j,j+8192));
         if(current!==epoch||order!==restoredOrder)return;
         const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",
