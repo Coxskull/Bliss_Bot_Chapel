@@ -6,6 +6,7 @@ on:
       - 'frontend/public/global-media.html'
       - 'scripts/task20-main-public-ai-notice-release.test.mjs'
       - 'scripts/task20-ask-alpha-offline-acceptance.test.mjs'
+      - 'scripts/illustration-prospect-tier.test.mjs'
       - 'scripts/task20-illustration-metering-acceptance.sql'
       - 'supabase/review/ask-alpha-illustration-metering.sql'
       - 'supabase/review/ask-alpha-shared-project-budget.sql'
@@ -63,7 +64,7 @@ jobs:
         with:
           node-version: '22'
       - name: Existing text and new image handler with offline provider
-        run: node --test scripts/task20-ask-alpha-offline-acceptance.test.mjs
+        run: node --test scripts/task20-ask-alpha-offline-acceptance.test.mjs scripts/illustration-prospect-tier.test.mjs
       - name: Disposable PostgreSQL ledger acceptance
         env:
           PGHOST: 127.0.0.1
