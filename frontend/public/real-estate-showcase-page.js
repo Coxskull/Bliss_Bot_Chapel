@@ -16,14 +16,15 @@ document.addEventListener("DOMContentLoaded", async () => {
         controller.stop();Object.values(images).forEach(image=>image.close());images=next;
         controller=window.AlphaAdvertisingRealEstate.start(canvas,images,$("layout").value);
         paused=false;$("play").textContent="Pause";
-        $("artwork-status").textContent="Professional fictional artwork composed. Local preview only; source rights and review remain operator responsibilities.";
+        $("artwork-status").textContent="Professional fictional artwork composed with gentle product motion. Local preview only; source rights and review remain operator responsibilities.";
+        $("webm").textContent="Record professional 8-second WebM";
       }catch(e){$("artwork-status").textContent="Professional preview blocked: "+e.message;}
       finally{$("artwork-apply").disabled=!$("artwork-files").files.length;$("artwork-files").disabled=false;$("webm").disabled=paused;$("play").disabled=false;$("layout").disabled=false;$("png").disabled=false;}
     };
     $("layout").onchange=()=>controller.choose($("layout").value);
     $("play").onclick=()=>{if(paused){controller=window.AlphaAdvertisingRealEstate.start(canvas,images,$("layout").value);paused=false;}else{controller.stop();paused=true;}$("play").textContent=paused?"Play":"Pause";$("webm").disabled=paused;};
     $("png").onclick=async()=>download(await controller.capture(),`ALPHA-ARE-${canvas.dataset.configuration}-FICTIONAL.png`);
-    $("webm").onclick=async()=>{status.textContent="Recording three fictional configurations on this device only…";$("webm").disabled=true;$("play").disabled=true;$("layout").disabled=true;$("artwork-apply").disabled=true;$("artwork-files").disabled=true;try{download(await controller.record(9400),"ALPHA-ARE-2-4-6-FICTIONAL.webm");status.textContent="Offline WebM produced. NOT_SENT.";}catch(e){status.textContent=e.message;}finally{$("webm").disabled=paused;$("play").disabled=false;$("layout").disabled=false;$("artwork-files").disabled=false;$("artwork-apply").disabled=!$("artwork-files").files.length;}};
+    $("webm").onclick=async()=>{const professional=canvas.dataset.artworkMode==="professional";status.textContent=professional?"Recording eight seconds of animated professional artwork on this device only…":"Recording three fictional configurations on this device only…";$("webm").disabled=true;$("play").disabled=true;$("layout").disabled=true;$("artwork-apply").disabled=true;$("artwork-files").disabled=true;try{download(await controller.record(9400),professional?"ALPHA-PROFESSIONAL-8S-FICTIONAL.webm":"ALPHA-ARE-2-4-6-FICTIONAL.webm");status.textContent="Offline WebM produced. NOT_SENT.";}catch(e){status.textContent=e.message;}finally{$("webm").disabled=paused;$("play").disabled=false;$("layout").disabled=false;$("artwork-files").disabled=false;$("artwork-apply").disabled=!$("artwork-files").files.length;}};
     ["play","png","webm"].forEach(id=>$(id).disabled=false);
     $("inventory").textContent=JSON.stringify(window.AlphaAdvertisingRealEstate.inventory,null,2);
     status.textContent="Existing ALPHA composer loaded: 2, 4 and 6 placements validated. No external API, no price, no consent, no campaign.";
