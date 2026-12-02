@@ -84,6 +84,7 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  }catch{
   image=null;state="UNKNOWN";
   if(abort.signal.aborted)failure="TIMEOUT";
+  if(failure==="PROVIDER_HTTP"&&providerStatus===401&&/^req_[A-Za-z0-9_-]+$/.test(providerId||""))state="AUTH_REJECTED";
   // Only fixed categories and HTTP status; no prompt, credentials or provider body.
   console.warn("ASK_ALPHA_ILLUSTRATION_FAILURE",failure,providerStatus);
  }finally{clearTimeout(timer);}
@@ -91,6 +92,7 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  const result=await client.rpc("alpha_ask_illustration_settle",{p_receipt_id:receipt.receipt_id,p_state:state,p_actual_usd:usd,p_provider_id:providerId,p_output_hash:outputHash,p_input_tokens:usage?.input_tokens??null,p_output_tokens:usage?.output_tokens??null});
  if(result.error||result.data!==true)return out(origin,{error:"ILLUSTRATION_RECEIPT_UNVERIFIED"},503);
  }catch{return out(origin,{error:"ILLUSTRATION_RECEIPT_UNVERIFIED"},503);}
+ if(state==="AUTH_REJECTED")return out(origin,{error:"ILLUSTRATION_AUTH_REJECTED",receipt_id:receipt.receipt_id},503);
  if(state!=="SETTLED")return out(origin,{error:"ILLUSTRATION_RECONCILIATION_REQUIRED",receipt_id:receipt.receipt_id},503);
  return out(origin,{status:"ILLUSTRATED",receipt_id:receipt.receipt_id,model,image_base64:image,media_type:"image/png",width:Number(sizes[p.format].split("x")[0]),height:Number(sizes[p.format].split("x")[1])},200);
 }
