@@ -18,6 +18,11 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
  if(!await crypto.subtle.verify("HMAC",key,fromHex(sig),message))return null;
  try{
   const p=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+  if(p?.schema==="alpha.agent-illustration-batch/v1"){
+   // Only the read-only phase is enabled here. Do not admit submission,
+   // recovery or result operations before the durable metering contract exists.
+   return Object.keys(p).sort().join(",")==="operation,requestId,schema,tenant"&&p.tenant==="ALPHA_INTERNAL"&&p.operation==="PROBE_ELIGIBILITY"&&uuid(p.requestId)?p:null;
+  }
   if(p?.schema==="alpha.agent-model-readback/v1"){
    return Object.keys(p).sort().join(",")==="agent,job_id,purpose,schema,tenant"&&p.tenant==="ALPHA_INTERNAL"&&p.purpose==="MODEL_METADATA_ONLY"&&agents.has(p.agent)&&uuid(p.job_id)?p:null;
   }
@@ -28,16 +33,17 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
 export async function executeAgentIllustration({req,client,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
  const p=await authenticateAgentIllustration(req,env);
  if(!p)return out(null,{error:"AGENT_ILLUSTRATION_AUTH_REQUIRED"},403);
+ if(p.schema==="alpha.agent-illustration-batch/v1")return batchEligibilityReadback({p,req,out,env,providerFetch});
  if(p.schema==="alpha.agent-model-readback/v1")return modelReadback({p,req,out,env,providerFetch});
  return handleIllustration({payload:{subject:p.subject,style:p.style,format:p.format,session_id:p.job_id,request_key:p.job_id},req,client,origin:null,out,env,providerFetch,internal:{agent:p.agent,...(p.schema==="alpha.agent-illustration/v2"?{tier:"PROSPECT_DRAFT"}:{})}});
 }
 
 // Provider model metadata only. Never sends creative text, generates an image,
 // reserves funds or implies that a visible model may actually be used.
-export async function modelReadback({p,req,out,env,providerFetch}){
+export async function modelReadback({p,req,out,env,providerFetch,models=["gpt-image-2.6-flare","gpt-image-2.6-sunburst"]}){
  const reason=illustrationReadiness(req,env,true);
  if(reason)return out(null,{error:reason},503);
- const models=["gpt-image-2.6-flare","gpt-image-2.6-sunburst"],results=[];
+ const results=[];
  for(const model of models){
   let state="UNVERIFIED",status=null;
   try{
@@ -57,4 +63,29 @@ export async function modelReadback({p,req,out,env,providerFetch}){
   results.push({model,state,httpStatus:status});
  }
  return out(null,{schema:"alpha.agent-model-readback-result/v1",requestId:p.job_id,models:results,generationEligibilityVerified:false,batchEligibilityVerified:false,paidGenerationCalls:0,reservationCreated:false,dispatchAuthorized:false},200);
+}
+
+const batchModel="gpt-image-2.6-flare";
+// Devin's Factory transport expects the exact pinned model and explicit booleans.
+// Model visibility and Batch list access do not establish support for the exact
+// image generation endpoint, model, medium quality or commercial price.
+async function batchEligibilityReadback({p,req,out,env,providerFetch}){
+ const result={schema:"alpha.agent-illustration-batch/v1-result",operation:"PROBE_ELIGIBILITY",requestId:p.requestId,model:batchModel,quality:"medium",modelVisible:false,batchEndpointSupported:false,paidGenerationCalls:0,reservationCreated:false,dispatchAuthorized:false};
+ if(env("ALPHA_AGENT_BATCH_PROBE_ENABLED")!=="true")return out(null,{...result,evidence:{state:"PROBE_DISABLED"}},200);
+ const reason=illustrationReadiness(req,env,true);
+ if(reason)return out(null,{...result,evidence:{state:reason}},200);
+ const metadata=await modelReadback({p:{job_id:p.requestId},req,out:(_origin,data)=>data,env,providerFetch,models:[batchModel]});
+ const model=metadata.models?.[0];
+ result.modelVisible=model?.model===batchModel&&model.state==="VISIBLE";
+ let batchListHttpStatus=null,batchListAccessible=false;
+ if(result.modelVisible){
+  try{
+   const response=await providerFetch("https://api.openai.com/v1/batches?limit=1",{method:"GET",redirect:"error",signal:AbortSignal.timeout(10000),headers:{Authorization:"Bearer "+env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),"OpenAI-Project":env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),"OpenAI-Organization":env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID")}});
+   batchListHttpStatus=response.status;
+   // Do not expose or retain other jobs, identifiers, prompts or response bodies.
+   batchListAccessible=response.ok;
+   await response.body?.cancel().catch(()=>{});
+  }catch{batchListAccessible=false;}
+ }
+ return out(null,{...result,evidence:{state:"EXACT_BATCH_CAPABILITY_UNVERIFIED",modelMetadataState:model?.state??"UNVERIFIED",modelHttpStatus:model?.httpStatus??null,batchListHttpStatus,batchListAccessible}},200);
 }
