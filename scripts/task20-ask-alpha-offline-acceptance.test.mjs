@@ -391,3 +391,15 @@ test("premium illustration applies original craft notes for selected niche witho
  assert.equal(academyPromptGuidance("abstract geometric illustration"),"");
  const p={...imagePayload,subject};assert.match(buildPremiumIllustrationPrompt(p),/ALPHA ACADEMY CRAFT GUIDANCE/);assert.doesNotMatch(buildIllustrationPrompt(p),/ALPHA ACADEMY CRAFT GUIDANCE/);
 });
+
+test("primary industry stays distinct from creator audience and tourism context",()=>{
+ for(const [subject,id] of [
+ ["Industry: retail. Original products for a travel creator","ACA-036-V1"],
+ ["Industry: hotel. Luxury property for tourism promotion","ACA-018-V1"],
+ ["Industry: new-car. Original showroom and automotive lifestyle","ACA-004-V1"],
+ ["Original retail advertisement suitable for travel and tourism creators","ACA-036-V1"],
+ ["Luxury hotel and tourism promotion","ACA-018-V1"],
+ ["Industry: pizza. Original restaurant food","ACA-014-V1"]
+ ])assert.equal(selectAcademyReference(subject)?.referenceId,id);
+ assert.equal(selectAcademyReference("Industry: unknown. Travel promotion"),null);
+});
