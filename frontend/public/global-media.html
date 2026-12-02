@@ -88,7 +88,14 @@
   <button id="illustration-copy" type="button" hidden>Copy brief</button>
   <div id="illustration-live" hidden><p>Optional AI image generation sends only the subject, style and format to OpenAI. No chat history or reference upload is sent. Read the <a href="/alpha-privacy.html#ask-alpha-illustration-notice">illustration notice</a>.</p><label><input id="illustration-consent" type="checkbox"> I consent to sending this brief to OpenAI to generate one draft image.</label><button id="illustration-generate" class="illustration-primary" type="button" disabled>Generate illustration</button><details class="illustration-troubleshoot"><summary>Connection help</summary><button id="illustration-connection-check" type="button">Check image connection (free)</button><p id="illustration-connection-status" role="status"></p></details><img id="illustration-image" alt="Generated illustration draft" hidden style="max-width:100%;height:auto"><a id="illustration-save" hidden>Save PNG</a></div>
   <p id="illustration-status" role="status"></p>
-  <a class="ask-alpha-action" href="/join-advertiser.html?service=illustration">Need full commercial artwork? Contact our creative team</a>
+  <div id="illustration-commercial-next" class="illustration-commercial-next" aria-label="Commercial next steps">
+    <strong>Turn your concept into a campaign-ready creative package</strong>
+    <p>Need finished advertising materials? Request a Digital Advertising Starter Package proposal: two static or carousel creatives, one short social ad video and three ad copy sets, one language and one revision. Proposed one-time price: $149 USD. Scope, rights and availability are reviewed before an order.</p>
+    <a class="ask-alpha-action" href="/join-advertiser.html?service=starter">Request Starter Package proposal</a>
+    <a class="ask-alpha-action" href="/join-advertiser.html?service=planning">Request campaign planning proposal</a>
+    <a class="ask-alpha-action" href="/join-advertiser.html?service=illustration">Ask about custom commercial artwork</a>
+    <small>Inquiries are free. No image, chat prompt, payment or order is submitted by opening these links. Save your draft PNG if you want to discuss it with our team. Creator placements and campaign publication require separate agreement.</small>
+  </div>
 </section>
         <div id="ask-alpha-ai-consent-panel" hidden>
           <p class="ask-alpha-disclosure"><strong>Optional AI response.</strong> If enabled and you explicitly agree, your message and up to four recent chat turns are sent through ALPHA's hosted Supabase service to OpenAI. ALPHA records a pseudonymous technical receipt and usage; AI responses may be inaccurate. Chat cannot create an account, payment, campaign, or support ticket. Please do not enter personal or confidential details. Read the <a href="/alpha-privacy.html#ask-alpha-ai">Ask Alpha AI processing notice</a>.</p>
@@ -96,7 +103,7 @@
           <label class="ask-alpha-disclosure"><input id="ask-alpha-marketing-consent" type="checkbox"> Optional marketing permission (not required for AI and not a contact-submission form).</label>
         </div>
         <p id="ask-alpha-ai-status" class="ask-alpha-disclosure" role="status" aria-live="polite"></p>
-        <p class="ask-alpha-disclosure">12 questions per session. Messages are only shown in this tab and are never submitted or stored.</p>
+        <p class="ask-alpha-disclosure">12 guided or AI questions per session. Illustration generation is separate. Guided answers stay in this tab; optional AI processing requires the separate consent described above.</p>
         <div class="ask-alpha-suggestions" aria-label="Suggested questions">
           <button type="button" data-ask-alpha-prompt="I would like to request an illustration">Request an illustration</button>
           <button type="button" data-ask-alpha-prompt="How does advertising with Alpha work?">For advertisers</button>
