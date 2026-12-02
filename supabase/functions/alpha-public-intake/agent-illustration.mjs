@@ -19,9 +19,12 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
  try{
   const p=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
   if(p?.schema==="alpha.agent-illustration-batch/v1"){
-   // Only the read-only phase is enabled here. Do not admit submission,
-   // recovery or result operations before the durable metering contract exists.
-   return Object.keys(p).sort().join(",")==="operation,requestId,schema,tenant"&&p.tenant==="ALPHA_INTERNAL"&&p.operation==="PROBE_ELIGIBILITY"&&uuid(p.requestId)?p:null;
+   // Read-only operations only. Never interpret an unresolved reservation as no submission.
+   if(p.tenant!=="ALPHA_INTERNAL"||!uuid(p.requestId))return null;
+   const keys=Object.keys(p).sort().join(",");
+   if(p.operation==="PROBE_ELIGIBILITY")return keys==="operation,requestId,schema,tenant"?p:null;
+   if(p.operation==="FIND_BATCH")return keys==="inputDigest,operation,requestId,schema,tenant"&&typeof p.inputDigest==="string"&&/^[a-f0-9]{64}$/.test(p.inputDigest)?p:null;
+   return null;
   }
   if(p?.schema==="alpha.agent-model-readback/v1"){
    return Object.keys(p).sort().join(",")==="agent,job_id,purpose,schema,tenant"&&p.tenant==="ALPHA_INTERNAL"&&p.purpose==="MODEL_METADATA_ONLY"&&agents.has(p.agent)&&uuid(p.job_id)?p:null;
@@ -33,7 +36,7 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
 export async function executeAgentIllustration({req,client,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
  const p=await authenticateAgentIllustration(req,env);
  if(!p)return out(null,{error:"AGENT_ILLUSTRATION_AUTH_REQUIRED"},403);
- if(p.schema==="alpha.agent-illustration-batch/v1")return batchEligibilityReadback({p,req,out,env,providerFetch});
+ if(p.schema==="alpha.agent-illustration-batch/v1")return p.operation==="FIND_BATCH"?batchFind({p,client,out,env}):batchEligibilityReadback({p,req,out,env,providerFetch});
  if(p.schema==="alpha.agent-model-readback/v1")return modelReadback({p,req,out,env,providerFetch});
  return handleIllustration({payload:{subject:p.subject,style:p.style,format:p.format,session_id:p.job_id,request_key:p.job_id},req,client,origin:null,out,env,providerFetch,internal:{agent:p.agent,...(p.schema==="alpha.agent-illustration/v2"?{tier:"PROSPECT_DRAFT"}:{})}});
 }
@@ -88,4 +91,16 @@ async function batchEligibilityReadback({p,req,out,env,providerFetch}){
   }catch{batchListAccessible=false;}
  }
  return out(null,{...result,evidence:{state:"EXACT_BATCH_CAPABILITY_UNVERIFIED",modelMetadataState:model?.state??"UNVERIFIED",modelHttpStatus:model?.httpStatus??null,batchListHttpStatus,batchListAccessible}},200);
+}
+
+async function batchFind({p,client,out,env}){
+ if(env("ALPHA_AGENT_BATCH_RECOVERY_ENABLED")!=="true")return out(null,{error:"BATCH_RECOVERY_DISABLED"},503);
+ try{
+  const {data,error}=await client.rpc("alpha_ask_batch_find",{p_input_digest:p.inputDigest});
+  if(error||!Array.isArray(data)||data.length!==1)return out(null,{error:"BATCH_RECOVERY_UNVERIFIED"},503);
+  const row=data[0];
+  if(!row||!["BOUND","SETTLED","REVIEW_REQUIRED"].includes(row.state)||typeof row.provider_batch_id!=="string"||!/^batch_[A-Za-z0-9_-]{4,120}$/.test(row.provider_batch_id))
+   return out(null,{error:"BATCH_RECOVERY_UNRESOLVED"},409);
+  return out(null,{schema:"alpha.agent-illustration-batch/v1-result",operation:"FIND_BATCH",requestId:p.requestId,providerBatchId:row.provider_batch_id,ledgerState:row.state,paidGenerationCalls:0,reservationCreated:false,dispatchAuthorized:false},200);
+ }catch{return out(null,{error:"BATCH_RECOVERY_UNVERIFIED"},503);}
 }

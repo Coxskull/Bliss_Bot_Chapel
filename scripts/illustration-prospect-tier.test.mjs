@@ -74,3 +74,22 @@ test("unavailable model skips Batch list and remains held",async()=>{
  const r=await executeAgentIllustration({req:req(batchProbe),env,out,client:{rpc:()=>{throw Error("unexpected reservation");}},providerFetch:async()=>{calls++;return new Response("not accessible",{status:404});}});
  assert.equal(calls,1);assert.equal(r.data.modelVisible,false);assert.equal(r.data.batchEndpointSupported,false);assert.equal(r.data.evidence.batchListHttpStatus,null);
 });
+
+test("signed FIND_BATCH retrieves only an immutable bound ledger ID, never a false negative",async()=>{
+ const payload={...batchProbe,operation:"FIND_BATCH",inputDigest:"c".repeat(64)},env=k=>({...settings,ALPHA_AGENT_BATCH_RECOVERY_ENABLED:"true"})[k];
+ let calls=0;
+ const none=()=>{throw Error("unexpected provider call");};
+ const disabled=await executeAgentIllustration({req:req(payload),env:k=>settings[k],out,client:{rpc:none},providerFetch:none});
+ assert.equal(disabled.status,503);
+ for(const state of ["BOUND","SETTLED","REVIEW_REQUIRED"]){
+  const r=await executeAgentIllustration({req:req(payload),env,out,client:{rpc:async(name,args)=>{calls++;assert.equal(name,"alpha_ask_batch_find");assert.deepEqual(args,{p_input_digest:payload.inputDigest});return {data:[{state,provider_batch_id:"batch_fixture"}]};}},providerFetch:none});
+  assert.equal(r.status,200);assert.equal(r.data.operation,"FIND_BATCH");assert.equal(r.data.providerBatchId,"batch_fixture");assert.equal(r.data.dispatchAuthorized,false);
+ }
+ for(const data of [[],[{state:"RESERVED",provider_batch_id:null}],[{state:"BOUND",provider_batch_id:"invalid"}]]){
+  const r=await executeAgentIllustration({req:req(payload),env,out,client:{rpc:async()=>({data})},providerFetch:none});
+  assert.ok([409,503].includes(r.status));assert.equal(Object.hasOwn(r.data,"providerBatchId"),false);
+ }
+ assert.equal(await authenticateAgentIllustration(req({...payload,inputDigest:"invalid"}),env),null);
+ assert.equal(await authenticateAgentIllustration(req({...payload,prompt:"unapproved"}),env),null);
+ assert.equal(calls,3);
+});
