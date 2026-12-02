@@ -89,16 +89,34 @@
           </div>
           <div id="ask-alpha-thread" class="ask-alpha-thread" role="log" aria-label="Ask Alpha guided conversation" aria-live="polite" aria-relevant="additions"></div>
           <div class="message-composer ask-alpha-composer" id="ask-alpha-composer">
-            <input id="ask-alpha-input" maxlength="400" autocomplete="off" aria-label="Ask Alpha a general question" placeholder="Ask about advertisers, creators or pricing">
+            <input id="ask-alpha-input" maxlength="400" autocomplete="off" aria-label="Ask Alpha a general question" placeholder="Ask a question or request an illustration">
             <button class="send" id="ask-alpha-send" type="button" aria-label="Send question to guided Ask Alpha">Send</button>
           </div>
+<section id="ask-alpha-illustration" hidden aria-labelledby="illustration-title">
+  <h3 id="illustration-title">Request an illustration</h3>
+  <p>Prepare a creative brief for review. No image is generated and no paid API call is made here.</p>
+  <form id="illustration-brief-form">
+    <label for="illustration-subject">What would you like to illustrate?</label>
+    <textarea id="illustration-subject" rows="3" maxlength="400" required placeholder="Describe the product, scene or concept. Do not include private or contact details."></textarea>
+    <label for="illustration-style">Visual style</label>
+    <select id="illustration-style"><option>Professional commercial</option><option>Photorealistic product</option><option>Editorial illustration</option><option>Flat vector</option><option>Watercolor</option><option>3D illustration</option><option>Choose for me</option></select>
+    <label for="illustration-format">Image format</label>
+    <select id="illustration-format"><option>Square</option><option>Portrait</option><option>Landscape</option><option>Stream advertising placement</option></select>
+    <button type="submit">Prepare illustration brief</button>
+  </form>
+  <textarea id="illustration-brief" readonly rows="6" hidden aria-label="Prepared illustration brief"></textarea>
+  <button id="illustration-copy" type="button" hidden>Copy brief</button>
+  <p id="illustration-status" role="status"></p>
+  <a class="ask-alpha-action" href="/join-advertiser.html?service=illustration">Open illustration inquiry</a>
+</section>
           <small class="privacy-note">Guided answers only · No live AI · Messages stay in this tab and are not submitted.</small>
         </section>
 
         <aside class="suggestions">
           <section>
             <h3><span>💡</span> Try These Examples</h3>
-            <button type="button" data-ask-alpha-prompt="How does advertising with Alpha work?">How advertising works <b>›</b></button>
+            <button type="button" data-ask-alpha-prompt="I would like to request an illustration">Request an illustration</button>
+          <button type="button" data-ask-alpha-prompt="How does advertising with Alpha work?">How advertising works <b>›</b></button>
             <button type="button" data-ask-alpha-prompt="How do creators join Alpha?">For content creators <b>›</b></button>
             <button type="button" data-ask-alpha-prompt="How much does an ad cost?">Pricing and quotes <b>›</b></button>
             <button type="button" data-ask-alpha-prompt="Can Alpha guarantee results?">Campaign expectations <b>›</b></button>
