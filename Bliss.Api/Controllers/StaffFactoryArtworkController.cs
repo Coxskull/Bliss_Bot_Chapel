@@ -19,7 +19,7 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
     { BaseAddress = new Uri("https://alpha-hf-factory-engine-staging.up.railway.app/"), Timeout = TimeSpan.FromSeconds(30) };
     private static readonly Regex Hex = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
     private const int MaxPng = 10 * 1024 * 1024;
-    private bool Allowed() => StaffCreativeReadinessController.IsStaff(User, auth);
+    private bool Allowed() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private string? Token => configuration["FactoryOwnerGallery:ReadToken"];
     private static string? Field(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
