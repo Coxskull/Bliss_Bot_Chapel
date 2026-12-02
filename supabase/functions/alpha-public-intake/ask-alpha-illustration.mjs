@@ -35,10 +35,23 @@ export function illustrationReadiness(req,env=k=>Deno.env.get(k)){
  if(!["CF_IP_OVERWRITE_PROBE_PASS_V1","CF_IP_SPOOF_DENIED_AT_EDGE_V1"].includes(ingress)||!ip||ip.length>45||!/^[a-fA-F0-9.:]+$/.test(ip))return "ILLUSTRATION_INGRESS_UNVERIFIED";
  return null;
 }
+// Grounded in ALPHA-VIDEO-GEOMETRY-QUALITY-357-RECEIPT.md.
+// These are concept instructions, not pixel-accurate production compositions.
+export function buildIllustrationPrompt(p){
+ const subject=p.subject.trim();
+ const broadcast=p.format==="Stream advertising placement"||/\b(?:live[ -]?stream|broadcast|podcast|ad(?:vertising)? placement in (?:a )?stream)\b/i.test(subject);
+ let guidance="";
+ if(broadcast){
+  const count=subject.match(/\b([246])\s*[- ]?\s*(?:spaces?|slots?|panels?|ads?|rectangles?)\b/i)?.[1];
+  const layout=count==="6"?"Six ad rectangles: two equal top banners, two equal bottom banners, full-height left and right side panels between the bands; one uninterrupted central creator region.":count==="4"?"Four ad rectangles: two equal top banners and two equal bottom banners, one uninterrupted center video.":count==="2"?"Two equal bottom advertising rectangles, with one uninterrupted creator region above.":"Show one continuous fictional creator livestream and a clearly separated sponsor banner or side panel; keep the host and main content visible.";
+  guidance=" The word stream means an ONLINE VIDEO BROADCAST, not a river or creek. Render a complete fictional broadcast screen mockup with real-looking hosts or creator content, a LIVE indicator, and the requested business's advertisement integrated in the screen. "+layout+" Maintain clear hierarchy, readable text, original brand identity and no overlapping ads. Treat this as a conceptual preview, not exact ALPHA 1920x1080 production geometry, live inventory, approved placement or delivered campaign.";
+ }else guidance=" Create the requested original commercial artwork with legible brand messaging, appropriate visual hierarchy and no imitation of another brand.";
+ return "Create an original professional illustration. Visual style: "+p.style+". Subject (creative brief): "+subject+"."+guidance+" No invented contact details, prices, certifications, endorsements or guaranteed results.";
+}
 export async function handleIllustration({payload,req,client,origin,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
  const p=payload;
  if(p.notice_version!==illustrationNotice||p.image_processing_consent!==true)return out(origin,{error:"ILLUSTRATION_CONSENT_REQUIRED"},403);
- if(!uuid(p.session_id)||!uuid(p.request_key)||typeof p.subject!=="string"||!p.subject.trim()||p.subject.length>400||
+ if(!uuid(p.session_id)||!uuid(p.request_key)||typeof p.subject!=="string"||!p.subject.trim()||p.subject.length>1200||
  containsSensitiveChatData(p.subject)||!styles.includes(p.style)||!Object.hasOwn(sizes,p.format))return out(origin,{error:"INVALID_ILLUSTRATION_BRIEF"},422);
  const reason=illustrationReadiness(req,env);
  if(reason)return out(origin,{error:reason},503);
@@ -61,7 +74,7 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),55000);
  try{
  const response=await providerFetch("https://api.openai.com/v1/images/generations",{method:"POST",redirect:"error",signal:abort.signal,headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","OpenAI-Project":project,"OpenAI-Organization":org,"Idempotency-Key":p.request_key},
- body:JSON.stringify({model,n:1,quality:"low",size:sizes[p.format],output_format:"png",prompt:"Create an original, professional illustration. Visual style: "+p.style+". Subject: "+p.subject.trim()+". No invented contact details, prices, certifications or endorsements."})});
+ body:JSON.stringify({model,n:1,quality:"low",size:sizes[p.format],output_format:"png",prompt:buildIllustrationPrompt(p)})});
  providerStatus=response.status;
  const candidateId=response.headers.get("x-request-id");
  if(candidateId&&/^[A-Za-z0-9_-]{1,180}$/.test(candidateId))providerId=candidateId;
