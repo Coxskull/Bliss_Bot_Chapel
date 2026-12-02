@@ -5,9 +5,7 @@
 -- but an independent two-attempt-per-day rejection ceiling prevents a retry loop.
 begin;
 alter table public.alpha_ask_illustration_receipts
- add column review_note text,
- add column auth_probe_at timestamptz,
- add column auth_probe_status integer;
+ add column review_note text;
 alter table public.alpha_ask_illustration_receipts drop constraint alpha_ask_illustration_receipts_state_check;
 alter table public.alpha_ask_illustration_receipts add constraint alpha_ask_illustration_receipts_state_check
  check(state in ('RESERVED','SETTLED','UNKNOWN','AUTH_REJECTED','FAILED_REVIEWED'));
