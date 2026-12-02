@@ -34,7 +34,42 @@ async function action(run) {
 }
 function text(parent, tag, value, className) { const node = document.createElement(tag); node.textContent = value; if (className) node.className = className; parent.append(node); return node; }
 function referenceNote() { const ref = references.find(x => x.nicheKey === $("#family").value); $("#reference-note").textContent = ref ? `Reference ${ref.referenceId}. Learn: ${ref.learn}. Do not copy: ${ref.doNotCopy}.` : "No eligible reference is available."; }
+let streamPreviewUrl=null;
+function closeStreamPreview(){
+  if(streamPreviewUrl)URL.revokeObjectURL(streamPreviewUrl);
+  streamPreviewUrl=null;$("#stream-preview-image").removeAttribute("src");$("#stream-preview").hidden=true;
+}
+$("#stream-preview-close").addEventListener("click",closeStreamPreview);
+function passedStreamReview(review){
+  return review?.decision==="PASS"&&!review.criticalDefect&&
+    [review.customization,review.qualityParity,review.originality,review.geographicAuthenticity].every(value=>value==="PASS");
+}
+async function composeReviewedStream(id,candidateId,reviewId,size){
+  closeStreamPreview();
+  const current=await api(`${path()}/briefs/${id}`);
+  const candidate=current.candidates.at(-1);
+  const review=current.reviews.filter(x=>x.candidateId===candidate?.id).sort((a,b)=>a.version-b.version).at(-1);
+  if(candidate?.id!==candidateId||review?.id!==reviewId||!passedStreamReview(review))
+    throw Error("The current candidate or assessment changed. Refresh the saved brief.");
+  const brief=current.brief,dna=JSON.parse(brief.brandSnapshotJson);
+  const [width,height]=size.split("x").map(Number);
+  const response=await fetch(`${path()}/briefs/${id}/candidates/${candidateId}/image`,{credentials:"same-origin",cache:"no-store",headers:{Accept:"image/png"}});
+  if(!response.ok||response.headers.get("Content-Type")?.split(";")[0]!=="image/png")throw Error("Private candidate image unavailable.");
+  const blob=await response.blob();
+  if(blob.size<24||blob.size>8*1024*1024)throw Error("Candidate size unavailable or exceeds preview limits.");
+  const digest=[...new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer()))].map(x=>x.toString(16).padStart(2,"0")).join("");
+  if(digest!==candidate.imageSha256?.toLowerCase())throw Error("Candidate image integrity mismatch.");
+  const artwork=await createImageBitmap(blob);
+  try{
+    const rendered=await window.AlphaTemplateComposer.renderProfessionalSlot({width,height,artwork,brandName:dna.brandName,headline:brief.headline,cta:brief.callToAction,colors:dna.colors,privatePreview:true});
+    streamPreviewUrl=URL.createObjectURL(rendered);
+    $("#stream-preview-image").src=streamPreviewUrl;
+    $("#stream-preview-status").textContent=`${width} × ${height} · current reviewed source SHA-256 verified · private preview only`;
+    $("#stream-preview").hidden=false;
+  }finally{artwork.close();}
+}
 async function loadBrief(id) {
+  closeStreamPreview();
   const loaded = await api(`${path()}/briefs/${id}`); history = loaded;
   const brief = history.brief, dna = JSON.parse(brief.brandSnapshotJson), production = JSON.parse(brief.productionBriefJson), reference = JSON.parse(brief.referenceSnapshotJson);
   const panel = $("#brief-details"); panel.replaceChildren();
@@ -55,6 +90,16 @@ async function loadBrief(id) {
     text(article, "p", `Image SHA-256: ${candidate.imageSha256}`);
     const reviews = history.reviews.filter(x => x.candidateId === candidate.id).sort((a, b) => a.version - b.version);
     if (!reviews.length) text(article, "p", "Awaiting human instructor assessment.");
+    const latestReview=reviews.at(-1);
+    if(candidate.id===history.candidates.at(-1)?.id&&passedStreamReview(latestReview)){
+      const label=text(article,"label","Professional stream placement ");
+      const sizes=document.createElement("select");label.append(sizes);
+      for(const [value,name] of [["960x180","Horizontal banner · 960 × 180"],["960x270","Bottom banner · 960 × 270"],["270x720","Vertical sidebar · 270 × 720"]]){
+        const option=document.createElement("option");option.value=value;option.textContent=name;sizes.append(option);
+      }
+      const compose=text(article,"button","Preview reviewed artwork in stream template");compose.type="button";
+      compose.addEventListener("click",()=>action(async()=>{await composeReviewedStream(id,candidate.id,latestReview.id,sizes.value);tell("Private professional placement prepared from the current reviewed image. Not sent.");}));
+    }
     for (const review of reviews) {
       const box = document.createElement("div"); box.className = "review"; article.append(box);
       text(box, "strong", `Assessment ${review.version} · ${review.decision} · ${review.actorLabel}`);
@@ -78,7 +123,7 @@ async function refresh(preferred) {
   stale = false;
 }
 $("#open").addEventListener("click", () => action(async () => {
-  workspace = $("#workspace").value; history = null; brand = null; stale = false;
+  closeStreamPreview(); workspace = $("#workspace").value; history = null; brand = null; stale = false;
   $("#brief").replaceChildren(); $("#brief-details").replaceChildren(); $("#history").replaceChildren();
   references = await api(`${path()}/references`); $("#family").replaceChildren();
   for (const reference of references) { const option = document.createElement("option"); option.value = reference.nicheKey; option.textContent = `${reference.nicheName} · ${reference.referenceId}`; $("#family").append(option); }
