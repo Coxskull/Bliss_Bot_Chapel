@@ -69,7 +69,7 @@ function openAskAlphaIllustration(question) {
   const panel=document.querySelector("#ask-alpha-illustration");
   if(!panel)return;
   const subject=panel.querySelector("#illustration-subject");
-  if(question){subject.value=question==="I would like to request an illustration"?"":question.slice(0,400);subject.dispatchEvent(new Event("input",{bubbles:true}));}
+  if(question){subject.value=question==="I would like to request an illustration"?"":question.slice(0,1200);if(/\b(?:live[ -]?stream|podcast|broadcast|ad(?:vertising)? placement in (?:a )?stream|ad(?:vertisement)?s?\b.{0,70}\bstream)\b/i.test(question))panel.querySelector("#illustration-format").value="Stream advertising placement";subject.dispatchEvent(new Event("input",{bubbles:true}));}
   panel.hidden=false;subject.focus();
 }
 function wireAskAlphaIllustration() {
@@ -179,6 +179,12 @@ function askAlphaAnswer(question) {
   if (has("refund", "dispute", "complaint", "cancel", "failed delivery", "charged twice")) {
     return "For a cancellation, refund, dispute or delivery complaint, use the Contact page to request human support. Your accepted order and applicable terms must be reviewed before a decision. Ask Alpha cannot approve refunds, cancel orders or create a support case. Do not enter payment details here.";
   }
+  if (has("starter package","149 usd","digital advertising starter")) return "The proposed Digital Advertising Starter Package is $149 USD: two static or carousel creatives, one short social advertising video and three ad copy sets, one language and one revision. Target delivery is 48–72 hours after confirmed payment and an approved brief. A written order and capacity review are required; no public checkout or creator booking is included.";
+  if (has("fishing fleet")) return "Fishing Fleet supports controlled market research and prospect evaluation for advertising planning. Research access and authorization are separate; this chat does not run scraping or outreach.";
+  if (has("wedding planner")) return "The Wedding Planner helps define your brand story, visual direction, audience and campaign goals before commissioning creative work.";
+  if (has("creative academy","bliss bot")) return "Bliss Bot Chapel supports brand–creator fit and Creative Academy supports original creative briefs, revisions and human review. Finished production requires an agreed scope and availability.";
+  if (has("advertising real estate","ad placement","stream advertising","livestream advertising","podcast advertising","2-space","4-space","6-space")) return "ALPHA Advertising Real Estate integrates ads around a creator's online video broadcast. Two-space concepts use bottom panels; four-space concepts use top and bottom panels; six-space concepts add full-height side panels. The creator remains visible. Ask for an illustration to preview a fictional layout. Availability, exact geometry, pricing and real placements require separate review.";
+  if (has("campaign planning","planning and coordination","planning & coordination")) return "Campaign Planning & Coordination covers discovery, creator suitability, creative direction, coordination schedule and final planning summary. This is planning-only; finished media, creator booking and publication require separate agreements.";
   if (has("price", "pricing", "cost", "quote", "budget", "fee", "payment")) {
     return "Start with your total campaign budget. Creator and media costs, creative scope and Alpha's disclosed fee must fit an accepted human-reviewed quote. A smaller scope or alternative inventory may be considered. Ask Alpha cannot invent prices or collect payment; use the advertiser inquiry form.";
   }
@@ -226,7 +232,7 @@ function appendAskAlphaMessage(who, body, actions = []) {
 
 async function sendAskAlpha(question) {
   const cleaned = String(question || "").trim().slice(0,400);
-  if (!cleaned || askAlphaTurns >= 12 || askAlphaPending) return;
+  if (!cleaned || (askAlphaTurns >= 12 && !isAskAlphaIllustrationRequest(cleaned)) || askAlphaPending) return;
   // Never send contact data into an informal chat: public forms handle it.
   if (cleaned.includes("@") || /(?:\+?\d[ -]?){8,}/.test(cleaned) ||
       /\b(?:password|passcode|one[- ]?time(?: code| password)?|otp|cvv|cvc|pin|secret(?: key)?|api[- ]?key)\s*[:=]\s*\S{2,}/i.test(cleaned)) {
@@ -237,7 +243,7 @@ async function sendAskAlpha(question) {
   }
   appendAskAlphaMessage("visitor",cleaned);
   askAlphaInput.value = "";
-  askAlphaTurns++;
+  if (!isAskAlphaIllustrationRequest(cleaned)) askAlphaTurns++;
   if (isAskAlphaIllustrationRequest(cleaned)) {
     const imagePanel=document.querySelector("#ask-alpha-illustration");
     const instant=imagePanel?.dataset.imageEnabled==="true"&&Boolean(askAlphaSessionId);
