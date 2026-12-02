@@ -54,7 +54,11 @@ Deno.serve(async (req: Request) => {
     return out(origin, { status: reason ? "UNAVAILABLE" : "CONFIGURED", reason,
       provider_called: false, reservation_created: false }, 200);
   }
-  if (!origin || !allowed.has(origin)) return out(null, { error: "This form is available from ALPHA's official website only." }, 403);
+  const connectionProbe = new URL(req.url).searchParams.get("lane") === "illustration-connection";
+  if (!origin || !allowed.has(origin)) {
+    if (connectionProbe) console.info("ASK_ALPHA_IMAGE_CONNECTION_ORIGIN_REJECTED", origin ? "unapproved" : "missing");
+    return out(null, { error: "This form is available from ALPHA's official website only." }, 403);
+  }
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: {
       "Access-Control-Allow-Origin": origin,
@@ -78,6 +82,14 @@ Deno.serve(async (req: Request) => {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw Error("Invalid body");
     payload = parsed;
   } catch { return out(origin, { error: "Invalid submission" }, 400); }
+
+  // Diagnostic route never calls a provider, even if a client supplies consent.
+  if (connectionProbe) {
+    if (payload.action !== "ask_alpha_illustration" || payload.image_processing_consent !== false)
+      return out(origin, { error: "INVALID_CONNECTION_PROBE" }, 400);
+    console.info("ASK_ALPHA_IMAGE_CONNECTION_ORIGIN_ACCEPTED");
+    return out(origin, { error: "ILLUSTRATION_CONSENT_REQUIRED" }, 403);
+  }
 
   // Task #20 is a separately consent-gated action within this EXISTING intake
   // function. It cannot request a CRM contact, protected role or campaign action.

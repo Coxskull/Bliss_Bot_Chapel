@@ -86,3 +86,13 @@ assert.ok(build.includes('ALPHA_ASK_ALPHA_IMAGE_FRONTEND_ENABLED'));
 assert.ok(script.includes('action:"ask_alpha_illustration"'));
 assert.ok(script.includes('data.status!=="ILLUSTRATED"'));
 assert.ok(policy.includes('AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02'));
+
+const connectionProbe=read("supabase/functions/alpha-public-intake/index.ts");
+assert.ok(page.includes('id="illustration-connection-check"'));
+assert.ok(script.includes("image_processing_consent:false"));
+assert.ok(script.includes("?lane=illustration-connection"));
+assert.ok(script.includes('response.status===403&&result.error==="ILLUSTRATION_CONSENT_REQUIRED"'));
+assert.ok(connectionProbe.indexOf("if (connectionProbe) {")<connectionProbe.indexOf('if (payload.action === "ask_alpha" ||'));
+assert.ok(connectionProbe.includes('payload.image_processing_consent !== false'));
+assert.ok(connectionProbe.includes("ASK_ALPHA_IMAGE_CONNECTION_ORIGIN_ACCEPTED"));
+assert.ok(connectionProbe.includes("ASK_ALPHA_IMAGE_CONNECTION_ORIGIN_REJECTED"));
