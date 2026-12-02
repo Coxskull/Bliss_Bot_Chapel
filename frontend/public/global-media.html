@@ -72,9 +72,9 @@
           <input id="ask-alpha-input" maxlength="400" autocomplete="off" aria-label="Ask Alpha a question" placeholder="Ask a question or request an illustration..." />
           <button id="ask-alpha-send" type="button" aria-label="Send question to guided Ask Alpha">Ask</button>
         </div>
-<section id="ask-alpha-illustration" hidden aria-labelledby="illustration-title">
+<section id="ask-alpha-illustration" data-image-enabled="false" hidden aria-labelledby="illustration-title">
   <h3 id="illustration-title">Request an illustration</h3>
-  <p>Prepare a creative brief for review. No image is generated and no paid API call is made here.</p>
+  <p>Prepare a creative brief for review. Preparing a brief alone makes no paid API call.</p>
   <form id="illustration-brief-form">
     <label for="illustration-subject">What would you like to illustrate?</label>
     <textarea id="illustration-subject" rows="3" maxlength="400" required placeholder="Describe the product, scene or concept. Do not include private or contact details."></textarea>
@@ -86,6 +86,7 @@
   </form>
   <textarea id="illustration-brief" readonly rows="6" hidden aria-label="Prepared illustration brief"></textarea>
   <button id="illustration-copy" type="button" hidden>Copy brief</button>
+  <div id="illustration-live" hidden><p>Optional AI image generation sends only the subject, style and format to OpenAI. No chat history or reference upload is sent. Read the <a href="/alpha-privacy.html#ask-alpha-illustration-notice">illustration notice</a>.</p><label><input id="illustration-consent" type="checkbox"> I consent to sending this brief to OpenAI to generate one draft image.</label><button id="illustration-generate" type="button" disabled>Generate illustration</button><img id="illustration-image" alt="Generated illustration draft" hidden style="max-width:100%;height:auto"><a id="illustration-save" hidden>Save PNG</a></div>
   <p id="illustration-status" role="status"></p>
   <a class="ask-alpha-action" href="/join-advertiser.html?service=illustration">Open illustration inquiry</a>
 </section>
