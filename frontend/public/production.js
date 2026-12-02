@@ -34,17 +34,19 @@ async function action(run) {
 }
 function text(parent, tag, value, className) { const node = document.createElement(tag); node.textContent = value; if (className) node.className = className; parent.append(node); return node; }
 function referenceNote() { const ref = references.find(x => x.nicheKey === $("#family").value); $("#reference-note").textContent = ref ? `Reference ${ref.referenceId}. Learn: ${ref.learn}. Do not copy: ${ref.doNotCopy}.` : "No eligible reference is available."; }
-let streamPreviewUrl=null;
+let streamPreviewUrl=null,streamVideoUrl=null;
 function closeStreamPreview(){
   if(streamPreviewUrl)URL.revokeObjectURL(streamPreviewUrl);
-  streamPreviewUrl=null;$("#stream-preview-image").removeAttribute("src");$("#stream-preview").hidden=true;
+  streamPreviewUrl=null;$("#stream-preview-image").removeAttribute("src");
+  const video=$("#stream-preview-video");video.pause();video.removeAttribute("src");video.load();video.hidden=true;
+  if(streamVideoUrl)URL.revokeObjectURL(streamVideoUrl);streamVideoUrl=null;$("#stream-preview").hidden=true;
 }
 $("#stream-preview-close").addEventListener("click",closeStreamPreview);
 function passedStreamReview(review){
   return review?.decision==="PASS"&&!review.criticalDefect&&
     [review.customization,review.qualityParity,review.originality,review.geographicAuthenticity].every(value=>value==="PASS");
 }
-async function composeReviewedStream(id,candidateId,reviewId,size){
+async function composeReviewedStream(id,candidateId,reviewId,size,recordVideo=false){
   closeStreamPreview();
   const current=await api(`${path()}/briefs/${id}`);
   const candidate=current.candidates.at(-1);
@@ -62,7 +64,18 @@ async function composeReviewedStream(id,candidateId,reviewId,size){
   const artwork=await createImageBitmap(blob);
   try{
     const rendered=await window.AlphaTemplateComposer.renderProfessionalSlot({width,height,artwork,brandName:dna.brandName,headline:brief.headline,cta:brief.cta,colors:dna.colors,privatePreview:true});
+    let videoBlob;
+    if(recordVideo){
+      tell("Recording the eight-second private advertising preview. Keep this tab visible.");
+      videoBlob=await window.AlphaTemplateComposer.recordProfessionalSlot(rendered);
+      const latest=await api(`${path()}/briefs/${id}`);
+      const latestCandidate=latest.candidates.at(-1);
+      const latestReview=latest.reviews.filter(x=>x.candidateId===latestCandidate?.id).sort((a,b)=>a.version-b.version).at(-1);
+      if(latestCandidate?.id!==candidateId||latestCandidate.imageSha256!==candidate.imageSha256||latestReview?.id!==reviewId||!passedStreamReview(latestReview))
+        throw Error("The source assessment changed while recording. Refresh the saved brief.");
+    }
     streamPreviewUrl=URL.createObjectURL(rendered);
+    if(videoBlob){streamVideoUrl=URL.createObjectURL(videoBlob);const video=$("#stream-preview-video");video.src=streamVideoUrl;video.hidden=false;}
     $("#stream-preview-image").src=streamPreviewUrl;
     $("#stream-preview-status").textContent=`${width} × ${height} · current reviewed source SHA-256 verified · private preview only`;
     $("#stream-preview").hidden=false;
@@ -99,6 +112,8 @@ async function loadBrief(id) {
       }
       const compose=text(article,"button","Preview reviewed artwork in stream template");compose.type="button";
       compose.addEventListener("click",()=>action(async()=>{await composeReviewedStream(id,candidate.id,latestReview.id,sizes.value);tell("Private professional placement prepared from the current reviewed image. Not sent.");}));
+      const animate=text(article,"button","Preview 8-second animated advertisement");animate.type="button";
+      animate.addEventListener("click",()=>action(async()=>{await composeReviewedStream(id,candidate.id,latestReview.id,sizes.value,true);tell("Private animated advertisement recorded. Play it in the preview; not sent.");}));
     }
     for (const review of reviews) {
       const box = document.createElement("div"); box.className = "review"; article.append(box);
