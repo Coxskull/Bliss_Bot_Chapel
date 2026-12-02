@@ -35,3 +35,20 @@ test("enabled prospect tier uses existing reservation and settlement with exact 
  assert.deepEqual(operations.map(x=>x.name),["alpha_ask_illustration_reserve","alpha_ask_illustration_settle"]);
  assert.equal(operations[1].args.p_actual_usd,illustrationCost(usage));
 });
+
+test("signed model metadata probe sends only two exact GETs and creates no reservation",async()=>{
+ const p={agent:"devin",job_id:id,purpose:"MODEL_METADATA_ONLY",schema:"alpha.agent-model-readback/v1",tenant:"ALPHA_INTERNAL"};
+ const env=k=>settings[k];let calls=0;
+ const r=await executeAgentIllustration({req:req(p),env,out,client:{rpc:()=>{throw Error("unexpected reservation");}},providerFetch:async(url,opts)=>{
+  calls++;assert.equal(opts.method,"GET");assert.equal(opts.body,undefined);assert.equal(opts.redirect,"error");
+  const model=url.split("/").pop();assert.ok(["gpt-image-2.6-flare","gpt-image-2.6-sunburst"].includes(model));
+  return new Response(JSON.stringify({id:model,object:"model"}));
+ }});
+ assert.equal(r.status,200);assert.equal(calls,2);assert.equal(r.data.models.every(x=>x.state==="VISIBLE"),true);assert.equal(r.data.generationEligibilityVerified,false);assert.equal(r.data.batchEligibilityVerified,false);assert.equal(r.data.paidGenerationCalls,0);assert.equal(r.data.reservationCreated,false);
+ assert.equal(await authenticateAgentIllustration(req({...p,subject:"unapproved text"}),env),null);
+});
+test("metadata permission failure does not fall back or imply eligibility",async()=>{
+ const p={agent:"devin",job_id:id,purpose:"MODEL_METADATA_ONLY",schema:"alpha.agent-model-readback/v1",tenant:"ALPHA_INTERNAL"};
+ let calls=0;const r=await executeAgentIllustration({req:req(p),env:k=>settings[k],out,client:{rpc:()=>{throw Error("unexpected");}},providerFetch:async()=>{calls++;return new Response("private error",{status:403});}});
+ assert.equal(calls,2);assert.equal(r.data.models.every(x=>x.state==="NOT_VISIBLE_OR_NOT_AUTHORIZED"),true);assert.equal(r.data.generationEligibilityVerified,false);
+});
