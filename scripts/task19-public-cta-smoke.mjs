@@ -84,3 +84,13 @@ console.log("TASK4_CREATOR_PUBLIC_ENTRY_BUILD_PASS");
  assert.ok(intake.includes('name="contact_consent" required'));
  assert.ok(!/name="contact_consent"[^>]*\bchecked\b/.test(intake),"contact consent never prechecked");
  console.log("EIGHT_MARKET_STARTER_INQUIRY_BUILD_PASS");
+const starter = page.match(/<section class="journey" id="starter-package"[\s\S]*?<\/section>/)?.[0];
+assert.ok(starter, "Starter offer visible on generated commercial homepage");
+for (const phrase of ["Digital Advertising Starter Package", "$149 USD", "proposed one-time service price", "Two static or carousel advertising creatives", "One short social advertising video", "Three advertising copy sets", "One agreed language and one revision", "48–72 hours after confirmed payment and a complete approved brief", "This is a free inquiry, not a purchase or a request for payment."]) {
+  assert.ok(starter.includes(phrase), "Starter homepage scope: " + phrase);
+}
+assert.ok(starter.includes('href="/join-advertiser.html?service=starter"'), "Direct same-origin Starter inquiry");
+assert.ok(starter.includes('href="/services.html"'), "Existing detailed offer and market selection");
+assert.ok(starter.includes("Paid media, ongoing management, booked creators and campaign publication are excluded."), "Starter exclusions");
+assert.ok(!/https?:\/\/|<form\b|checkout\.stripe|buy\.stripe/i.test(starter), "No payment or data submission from featured offer");
+console.log("STARTER_HOMEPAGE_INQUIRY_BUILD_PASS");
