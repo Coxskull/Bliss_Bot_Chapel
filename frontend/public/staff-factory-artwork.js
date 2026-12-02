@@ -8,7 +8,7 @@
   const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
   const hex = /^[a-f0-9]{64}$/;
   const endpoint = "/api/internal/factory-artwork";
-  let cursor = null, term = "", epoch = 0, request = null, blobUrl = null;
+  let cursor = null, term = "", campaign = "", rights = "", epoch = 0, request = null, blobUrl = null;
   function clearPreview() {
     preview.hidden = true; image.removeAttribute("src"); download.removeAttribute("href");
     if (blobUrl) URL.revokeObjectURL(blobUrl);
@@ -46,10 +46,12 @@
   }
   async function list(append) {
     if (panel.hidden) return;
-    if (!append) { reset(); term=query.value.trim(); }
+    if (!append) { reset(); term=query.value.trim(); campaign=el("factory-library-campaign").value.trim(); rights=el("factory-library-rights").value; }
     const {signal,current} = begin(); next.disabled=true; status.textContent="Loading private artwork…";
     try {
       const params = new URLSearchParams({q:term});
+      if(campaign) params.set("campaign",campaign);
+      if(rights) params.set("rights",rights);
       if (append && cursor) params.set("cursor",cursor);
       const r = await get("?"+params.toString(),signal);
       if (!r.ok) throw Error("Library unavailable.");
@@ -60,7 +62,7 @@
         if (!uuid.test(row.assetId)||row.release!=="HELD"||row.delivery!=="NOT_SENT") throw Error("Invalid registry entry.");
         const card=document.createElement("article"), h=document.createElement("h3"), meta=document.createElement("p");
         h.textContent=row.brand||"Untitled internal concept";
-        meta.textContent=[row.headline,row.assetId,row.createdAt,row.rights||"UNREVIEWED","HELD · NOT SENT"].filter(Boolean).join(" · ");
+        meta.textContent=[row.headline,row.assetId,row.createdAt,row.campaign,row.version!=null?"Metadata v"+row.version:null,row.rights||"UNREVIEWED","HELD · NOT SENT"].filter(Boolean).join(" · ");
         card.append(h,meta);
         for(const [variant,label] of [["branded","Preview branded PNG"],["artwork","Preview original PNG"]]){
           const button=document.createElement("button");button.type="button";button.textContent=label;
