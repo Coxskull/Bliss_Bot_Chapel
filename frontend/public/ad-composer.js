@@ -161,7 +161,7 @@
     const ctaY=vertical?592:height-76;
     roundRect(ctx,pad,ctaY,textW,vertical?48:36,8,"#F7D79D");
     drawWrapped(ctx,cta,pad+12,ctaY+(vertical?31:24),textW-24,{initialSize:vertical?18:20,minSize:12,maxLines:1,color:"#101629"});
-    drawWrapped(ctx,"FICTIONAL DEMO • NOT SENT",pad,height-18,textW,{initialSize:vertical?12:14,minSize:10,maxLines:1,color:"#FFFFFF"});
+    drawWrapped(ctx,input.privatePreview===true?"PRIVATE PREVIEW • NOT SENT":"FICTIONAL DEMO • NOT SENT",pad,height-18,textW,{initialSize:vertical?12:14,minSize:10,maxLines:1,color:"#FFFFFF"});
     return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob&&blob.size?resolve(blob):reject(Error("Professional slot PNG unavailable.")),"image/png"));
   }
   window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot,renderProfessionalSlot });
