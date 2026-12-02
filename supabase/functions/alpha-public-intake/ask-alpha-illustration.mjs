@@ -24,16 +24,24 @@ async function boundedJson(response,signal){
  const bytes=new Uint8Array(size);let pos=0;for(const chunk of chunks){bytes.set(chunk,pos);pos+=chunk.length;}
  return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
 }
+// Read-only readiness: never reserve a receipt, transmit a prompt or contact OpenAI.
+export function illustrationReadiness(req,env=k=>Deno.env.get(k)){
+ if(env("ALPHA_ASK_ALPHA_IMAGE_ENABLED")!=="true"||env("ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL")!=="IMAGE_PILOT_V1")return "ILLUSTRATION_NOT_ENABLED";
+ const apiKey=env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),project=env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),org=env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID"),salt=env("ALPHA_ASK_ALPHA_HASH_SECRET");
+ if(!apiKey||!salt||salt.length<32||!/^proj_[A-Za-z0-9_-]{4,96}$/.test(project||"")||project===env("ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID")||!/^org-[A-Za-z0-9_-]{4,96}$/.test(org||""))return "ILLUSTRATION_NOT_CONFIGURED";
+ const ingress=env("ALPHA_ASK_ALPHA_INGRESS_VERIFIED"),ip=req.headers.get("cf-connecting-ip")?.trim();
+ if(!["CF_IP_OVERWRITE_PROBE_PASS_V1","CF_IP_SPOOF_DENIED_AT_EDGE_V1"].includes(ingress)||!ip||ip.length>45||!/^[a-fA-F0-9.:]+$/.test(ip))return "ILLUSTRATION_INGRESS_UNVERIFIED";
+ return null;
+}
 export async function handleIllustration({payload,req,client,origin,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
  const p=payload;
  if(p.notice_version!==illustrationNotice||p.image_processing_consent!==true)return out(origin,{error:"ILLUSTRATION_CONSENT_REQUIRED"},403);
  if(!uuid(p.session_id)||!uuid(p.request_key)||typeof p.subject!=="string"||!p.subject.trim()||p.subject.length>400||
  containsSensitiveChatData(p.subject)||!styles.includes(p.style)||!Object.hasOwn(sizes,p.format))return out(origin,{error:"INVALID_ILLUSTRATION_BRIEF"},422);
- if(env("ALPHA_ASK_ALPHA_IMAGE_ENABLED")!=="true"||env("ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL")!=="IMAGE_PILOT_V1")return out(origin,{error:"ILLUSTRATION_NOT_ENABLED"},503);
+ const reason=illustrationReadiness(req,env);
+ if(reason)return out(origin,{error:reason},503);
  const apiKey=env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),project=env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),org=env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID"),salt=env("ALPHA_ASK_ALPHA_HASH_SECRET");
- if(!apiKey||!salt||salt.length<32||!/^proj_[A-Za-z0-9_-]{4,96}$/.test(project||"")||project===env("ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID")||!/^org-[A-Za-z0-9_-]{4,96}$/.test(org||""))return out(origin,{error:"ILLUSTRATION_NOT_CONFIGURED"},503);
- const ingress=env("ALPHA_ASK_ALPHA_INGRESS_VERIFIED"),ip=req.headers.get("cf-connecting-ip")?.trim();
- if(!["CF_IP_OVERWRITE_PROBE_PASS_V1","CF_IP_SPOOF_DENIED_AT_EDGE_V1"].includes(ingress)||!ip||ip.length>45||!/^[a-fA-F0-9.:]+$/.test(ip))return out(origin,{error:"ILLUSTRATION_INGRESS_UNVERIFIED"},503);
+ const ip=req.headers.get("cf-connecting-ip").trim();
  const input=JSON.stringify([p.subject,p.style,p.format]);
  let receipt;
  try{

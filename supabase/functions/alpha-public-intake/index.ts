@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import { deliverToGhl } from "./ghl-sync.mjs";
 import { handleAskAlpha } from "./ask-alpha.mjs";
-import { handleIllustration } from "./ask-alpha-illustration.mjs";
+import { handleIllustration, illustrationReadiness } from "./ask-alpha-illustration.mjs";
 import { BUDGET_NOTICE, normalizeStructuredAdvertiser } from "./marketplace-intake.mjs";
 
 // Public interest requests are not account enrollment, advertiser purchases,
@@ -47,6 +47,13 @@ const validUuid = (value: unknown): value is string =>
 
 Deno.serve(async (req: Request) => {
   const origin = req.headers.get("Origin");
+  // Explicit read-only public health probe. No provider or database call.
+  // All generation and intake POSTs still require the existing origin boundary.
+  if (req.method === "GET" && new URL(req.url).searchParams.get("check") === "illustration") {
+    const reason = illustrationReadiness(req);
+    return out(origin, { status: reason ? "UNAVAILABLE" : "CONFIGURED", reason,
+      provider_called: false, reservation_created: false }, 200);
+  }
   if (!origin || !allowed.has(origin)) return out(null, { error: "This form is available from ALPHA's official website only." }, 403);
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: {
