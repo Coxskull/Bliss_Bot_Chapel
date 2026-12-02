@@ -255,3 +255,27 @@ test("stale billing and unresolved usage return a truthful guided fallback witho
   assert.equal(result.body.answer,undefined);
  }
 });
+
+import {handleIllustration,illustrationCost,illustrationNotice} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
+const imagePayload={action:"ask_alpha_illustration",notice_version:illustrationNotice,image_processing_consent:true,session_id:validId(1),request_key:validId(2),subject:"Fictional coffee product illustration",style:"Professional commercial",format:"Square"};
+const imageEnv={...enabled(),ALPHA_ASK_ALPHA_IMAGE_ENABLED:"true",ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL:"IMAGE_PILOT_V1",ALPHA_ASK_ALPHA_IMAGE_API_KEY:"synthetic-image-key",ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:"proj_image_example"};
+test("illustration cost and independent project and consent gates",async()=>{
+  assert.equal(illustrationCost({input_tokens:20,input_tokens_details:{text_tokens:20,image_tokens:0},output_tokens:200}),.0061);
+  assert.throws(()=>illustrationCost({input_tokens:20,input_tokens_details:{text_tokens:20,image_tokens:0},output_tokens:100000}));
+  let called=0;const denied=async()=>{called++;throw Error("Unexpected network");};
+  const ctx={...context({rpc:denied},denied,imageEnv),payload:imagePayload};
+  assert.equal((await handleIllustration({...ctx,payload:{...imagePayload,image_processing_consent:false}})).status,403);
+  assert.equal((await handleIllustration({...ctx,env:environment({...imageEnv,ALPHA_ASK_ALPHA_IMAGE_ENABLED:"false"})})).status,503);
+  assert.equal((await handleIllustration({...ctx,env:environment({...imageEnv,ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:imageEnv.ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID})})).status,503);
+  assert.equal(called,0);
+});
+test("illustration reservation precedes dispatch and failed provider retains UNKNOWN",async()=>{
+  const calls=[];const client={rpc:async(name,params)=>{calls.push({name,params});return name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]}:{data:true};}};
+  const result=await handleIllustration({...context(client,async(url,init)=>{
+    assert.equal(calls[0].name,"alpha_ask_illustration_reserve");assert.equal(url,"https://api.openai.com/v1/images/generations");
+    assert.equal(init.headers["OpenAI-Project"],"proj_image_example");assert.equal(JSON.parse(init.body).n,1);
+    return new Response("synthetic failure",{status:503});
+  },imageEnv),payload:imagePayload});
+  assert.equal(result.status,503);assert.equal(calls[1].name,"alpha_ask_illustration_settle");assert.equal(calls[1].params.p_state,"UNKNOWN");
+  assert.equal(result.body.image_base64,undefined);
+});
