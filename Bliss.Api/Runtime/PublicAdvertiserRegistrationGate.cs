@@ -95,6 +95,15 @@ public static class PublicAdvertiserRegistrationGate
         if (staffCreativePreparationEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && (string.Equals(value, "/api/internal/creative-preparation/queue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-country-closure-report", StringComparison.OrdinalIgnoreCase))) return true;
+        // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
+        if (staffCreativePreparationEnabled && staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.Equals(value, "/api/internal/factory-artwork", StringComparison.OrdinalIgnoreCase)) return true;
+            var segments = value.Split('/');
+            if (segments.Length == 6 && segments[0] == "" && segments[1] == "api" && segments[2] == "internal"
+                && segments[3] == "factory-artwork" && Guid.TryParseExact(segments[4], "D", out var assetId) && assetId != Guid.Empty
+                && segments[5] is "artwork" or "branded") return true;
+        }
         if (staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/creative-readiness", StringComparison.OrdinalIgnoreCase)) return true;
         // Static staff console contains no customer data; APIs still enforce issuer-bound staff.
@@ -102,6 +111,7 @@ public static class PublicAdvertiserRegistrationGate
             || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
             && (string.Equals(value, "/staff-creative-preparation.html", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "/staff-creative-preparation.js", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, "/staff-factory-artwork.js", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "/ad-composer.js", StringComparison.OrdinalIgnoreCase)
             || string.Equals(value, "/real-estate-showcase.js", StringComparison.OrdinalIgnoreCase))) return true;
         if (creatorRegistrationEnabled)
