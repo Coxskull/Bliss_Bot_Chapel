@@ -24,6 +24,7 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
    const keys=Object.keys(p).sort().join(",");
    if(p.operation==="PROBE_ELIGIBILITY")return keys==="operation,requestId,schema,tenant"?p:null;
    if(p.operation==="FIND_BATCH")return keys==="inputDigest,operation,requestId,schema,tenant"&&typeof p.inputDigest==="string"&&/^[a-f0-9]{64}$/.test(p.inputDigest)?p:null;
+   if(p.operation==="BATCH_STATUS")return keys==="operation,providerBatchId,requestId,schema,tenant"&&typeof p.providerBatchId==="string"&&/^batch_[A-Za-z0-9_-]{4,120}$/.test(p.providerBatchId)?p:null;
    return null;
   }
   if(p?.schema==="alpha.agent-model-readback/v1"){
@@ -36,7 +37,11 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
 export async function executeAgentIllustration({req,client,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
  const p=await authenticateAgentIllustration(req,env);
  if(!p)return out(null,{error:"AGENT_ILLUSTRATION_AUTH_REQUIRED"},403);
- if(p.schema==="alpha.agent-illustration-batch/v1")return p.operation==="FIND_BATCH"?batchFind({p,client,out,env}):batchEligibilityReadback({p,req,out,env,providerFetch});
+ if(p.schema==="alpha.agent-illustration-batch/v1"){
+  if(p.operation==="FIND_BATCH")return batchFind({p,client,out,env});
+  if(p.operation==="BATCH_STATUS")return batchStatus({p,req,client,out,env,providerFetch});
+  return batchEligibilityReadback({p,req,out,env,providerFetch});
+ }
  if(p.schema==="alpha.agent-model-readback/v1")return modelReadback({p,req,out,env,providerFetch});
  return handleIllustration({payload:{subject:p.subject,style:p.style,format:p.format,session_id:p.job_id,request_key:p.job_id},req,client,origin:null,out,env,providerFetch,internal:{agent:p.agent,...(p.schema==="alpha.agent-illustration/v2"?{tier:"PROSPECT_DRAFT"}:{})}});
 }
@@ -103,4 +108,28 @@ async function batchFind({p,client,out,env}){
    return out(null,{error:"BATCH_RECOVERY_UNRESOLVED"},409);
   return out(null,{schema:"alpha.agent-illustration-batch/v1-result",operation:"FIND_BATCH",requestId:p.requestId,providerBatchId:row.provider_batch_id,ledgerState:row.state,paidGenerationCalls:0,reservationCreated:false,dispatchAuthorized:false},200);
  }catch{return out(null,{error:"BATCH_RECOVERY_UNVERIFIED"},503);}
+}
+
+async function batchStatus({p,req,client,out,env,providerFetch}){
+ if(env("ALPHA_AGENT_BATCH_RECOVERY_ENABLED")!=="true")return out(null,{error:"BATCH_RECOVERY_DISABLED"},503);
+ const reason=illustrationReadiness(req,env,true);
+ if(reason)return out(null,{error:reason},503);
+ try{
+  const {data,error}=await client.rpc("alpha_ask_batch_lookup",{p_provider_batch_id:p.providerBatchId});
+  if(error||!Array.isArray(data)||data.length!==1)return out(null,{error:"BATCH_STATUS_UNVERIFIED"},503);
+  const row=data[0];
+  if(!row||!["BOUND","SETTLED","REVIEW_REQUIRED"].includes(row.state)||row.provider_batch_id!==p.providerBatchId||typeof row.input_digest!=="string"||!/^[a-f0-9]{64}$/.test(row.input_digest)||!Number.isSafeInteger(row.item_count)||row.item_count<1||row.item_count>20)return out(null,{error:"BATCH_STATUS_UNVERIFIED"},409);
+  const response=await providerFetch("https://api.openai.com/v1/batches/"+p.providerBatchId,{method:"GET",redirect:"error",signal:AbortSignal.timeout(10000),headers:{Authorization:"Bearer "+env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),"OpenAI-Project":env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),"OpenAI-Organization":env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID")}});
+  if(!response.ok||!response.body?.getReader){await response.body?.cancel().catch(()=>{});return out(null,{error:"BATCH_STATUS_UNVERIFIED"},503);}
+  const reader=response.body.getReader(),decoder=new TextDecoder("utf-8",{fatal:true});let size=0,body="";
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>65536)throw Error("BATCH_STATUS_LIMIT");body+=decoder.decode(value,{stream:true});}body+=decoder.decode();}
+  finally{await reader.cancel().catch(()=>{});}
+  const result=JSON.parse(body),status=typeof result.status==="string"?result.status.toUpperCase():null;
+  const counts=result.request_counts;
+  if(result.object!=="batch"||result.id!==p.providerBatchId||result.endpoint!=="/v1/images/generations"||result.metadata?.alpha_input_digest!==row.input_digest||
+   !["VALIDATING","IN_PROGRESS","FINALIZING","COMPLETED","FAILED","EXPIRED","CANCELLED"].includes(status)||
+   !counts||![counts.total,counts.completed,counts.failed].every(n=>Number.isSafeInteger(n)&&n>=0)||counts.total!==row.item_count||counts.completed+counts.failed>counts.total)
+   return out(null,{error:"BATCH_STATUS_UNVERIFIED"},409);
+  return out(null,{schema:"alpha.agent-illustration-batch/v1-result",operation:"BATCH_STATUS",requestId:p.requestId,providerBatchId:p.providerBatchId,batchStatus:status,completedItems:counts.completed,failedItems:counts.failed,ledgerState:row.state,paidGenerationCalls:0,reservationCreated:false,dispatchAuthorized:false},200);
+ }catch{return out(null,{error:"BATCH_STATUS_UNVERIFIED"},503);}
 }

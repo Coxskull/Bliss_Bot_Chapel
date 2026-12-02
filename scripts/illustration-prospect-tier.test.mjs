@@ -93,3 +93,21 @@ test("signed FIND_BATCH retrieves only an immutable bound ledger ID, never a fal
  assert.equal(await authenticateAgentIllustration(req({...payload,prompt:"unapproved"}),env),null);
  assert.equal(calls,3);
 });
+
+test("signed BATCH_STATUS checks local immutable ownership and exact remote Batch metadata",async()=>{
+ const payload={...batchProbe,operation:"BATCH_STATUS",providerBatchId:"batch_fixture"},env=k=>({...settings,ALPHA_AGENT_BATCH_RECOVERY_ENABLED:"true"})[k],digest="d".repeat(64);
+ const row={state:"BOUND",provider_batch_id:payload.providerBatchId,input_digest:digest,item_count:2};
+ const data={object:"batch",id:payload.providerBatchId,endpoint:"/v1/images/generations",metadata:{alpha_input_digest:digest,private:"not returned"},status:"completed",request_counts:{total:2,completed:1,failed:1}};
+ let calls=0;
+ const client={rpc:async(name,args)=>{assert.equal(name,"alpha_ask_batch_lookup");assert.deepEqual(args,{p_provider_batch_id:payload.providerBatchId});return {data:[row]};}};
+ const providerFetch=async(url,opts)=>{calls++;assert.equal(url,"https://api.openai.com/v1/batches/batch_fixture");assert.equal(opts.method,"GET");assert.equal(opts.body,undefined);return new Response(JSON.stringify(data));};
+ const r=await executeAgentIllustration({req:req(payload),env,out,client,providerFetch});
+ assert.equal(r.status,200);assert.equal(r.data.batchStatus,"COMPLETED");assert.equal(r.data.completedItems,1);assert.equal(r.data.failedItems,1);assert.equal(r.data.dispatchAuthorized,false);assert.equal(r.data.paidGenerationCalls,0);assert.doesNotMatch(JSON.stringify(r.data),/not returned/);
+ const no=await executeAgentIllustration({req:req(payload),env,out,client:{rpc:async()=>({data:[]})},providerFetch});assert.equal(no.status,503);assert.equal(calls,1);
+ const off=await executeAgentIllustration({req:req(payload),env:k=>settings[k],out,client,providerFetch});assert.equal(off.status,503);assert.equal(calls,1);
+ for(const patch of [{id:"batch_other"},{endpoint:"/v1/responses"},{metadata:{alpha_input_digest:"e".repeat(64)}},{request_counts:{total:2,completed:3,failed:0}},{status:"cancelling"}]){
+  const bad=await executeAgentIllustration({req:req(payload),env,out,client,providerFetch:async()=>new Response(JSON.stringify({...data,...patch}))});
+  assert.equal(bad.status,409);
+ }
+ assert.equal(await authenticateAgentIllustration(req({...payload,providerBatchId:"../files"}),env),null);
+});
