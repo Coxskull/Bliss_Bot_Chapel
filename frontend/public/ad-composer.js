@@ -132,5 +132,37 @@
     drawWrapped(ctx,"FICTIONAL DEMO • NOT SENT",pad,height-24,max,{fontWeight:700,initialSize:vertical?12:15,minSize:10,maxLines:1,color:"#FFFFFF"});
     return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob&&blob.size?resolve(blob):reject(Error("Slot PNG unavailable.")),"image/png"));
   }
-  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot });
+  // Artwork-based advertising mode: require a decoded approved product image.
+  // Exact native output; contain the entire source, never stretch or crop product details.
+  function renderProfessionalSlot(input) {
+    const {width,height,artwork}=input||{};
+    if(![[960,270],[960,180],[270,720]].some(([w,h])=>width===w&&height===h))
+      throw Error("Unsupported professional slot size.");
+    if(!artwork||!Number.isInteger(artwork.width)||!Number.isInteger(artwork.height)||
+      artwork.width<256||artwork.height<256||artwork.width>4096||artwork.height>4096)
+      throw Error("Professional placement requires bounded product artwork.");
+    const brand=clean(input.brandName,120),headline=clean(input.headline,160),cta=clean(input.cta,80);
+    if(!brand||!headline||!cta)throw Error("Approved brand, headline and CTA required.");
+    const canvas=document.createElement("canvas");canvas.width=width;canvas.height=height;
+    const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)throw Error("Canvas unavailable.");
+    const [base,accent]=colors(input.colors),vertical=width<height;
+    const pad=vertical?18:24, artX=vertical?pad:Math.round(width*.56),artY=pad;
+    const artW=width-artX-pad,artH=vertical?365:height-2*pad;
+    ctx.fillStyle="#101629";ctx.fillRect(0,0,width,height);
+    roundRect(ctx,artX,artY,artW,artH,12,base);
+    const scale=Math.min(artW/artwork.width,artH/artwork.height);
+    const iw=artwork.width*scale,ih=artwork.height*scale;
+    ctx.drawImage(artwork,artX+(artW-iw)/2,artY+(artH-ih)/2,iw,ih);
+    const textW=vertical?width-pad*2:artX-pad*2;
+    const brandY=vertical?430:height===180?49:73;
+    drawWrapped(ctx,brand,pad,brandY,textW,{fontWeight:800,initialSize:vertical?30:36,minSize:20,maxLines:1,color:"#FFFFFF"});
+    drawWrapped(ctx,headline,pad,vertical?482:height===180?84:119,textW,
+      {fontWeight:600,initialSize:vertical?23:25,minSize:16,maxLines:vertical?3:1,color:"#FFF2D9"});
+    const ctaY=vertical?592:height-76;
+    roundRect(ctx,pad,ctaY,textW,vertical?48:36,8,"#F7D79D");
+    drawWrapped(ctx,cta,pad+12,ctaY+(vertical?31:24),textW-24,{initialSize:vertical?18:20,minSize:12,maxLines:1,color:"#101629"});
+    drawWrapped(ctx,"FICTIONAL DEMO • NOT SENT",pad,height-18,textW,{initialSize:vertical?12:14,minSize:10,maxLines:1,color:"#FFFFFF"});
+    return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob&&blob.size?resolve(blob):reject(Error("Professional slot PNG unavailable.")),"image/png"));
+  }
+  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot,renderProfessionalSlot });
 })();
