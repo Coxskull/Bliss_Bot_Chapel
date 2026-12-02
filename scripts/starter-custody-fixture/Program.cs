@@ -15,8 +15,12 @@ var otherOffer = Guid.Parse("f1c71000-0000-4000-8000-000000000003");
 var revision = Guid.Parse("f1c71000-0000-4000-8000-000000000004");
 const string root = "/data/starter-package-files";
 var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR4sAAAAASUVORK5CYII=");
- // Storage-signature fixture only, not a playable creative.
-byte[] mp4 = [0,0,0,16,102,116,121,112,105,115,111,109,0,0,0,0];
+// The workflow renders an original fictional H.264 clip using the exact
+// container's FFmpeg, and independently decodes the persisted bytes on reopen.
+var media = new FileInfo("/fixture/fictional-vertical.mp4");
+if (!media.Exists || media.Length < 1024 || media.Length > StarterPackageFileCustody.MaxBytes)
+    throw new InvalidOperationException("Expected bounded playable fixture.");
+byte[] mp4 = await File.ReadAllBytesAsync(media.FullName);
 (string Id, byte[] Bytes)[] files = [
     ("static_or_carousel_creative_1", png),
     ("static_or_carousel_creative_2", png),
