@@ -134,6 +134,7 @@ function wireAskAlphaIllustration() {
           ILLUSTRATION_NOT_CONFIGURED:"The image service configuration needs operator attention. No image was requested.",
           ILLUSTRATION_INGRESS_UNVERIFIED:"The image service could not verify the network boundary. No image was requested.",
           ILLUSTRATION_BUDGET_OR_METERING_HOLD:"Image generation is temporarily at its approved limit. No new image was requested.",
+          ILLUSTRATION_AUTH_REJECTED:"OpenAI rejected image-service authentication. ALPHA needs to correct the API credential before generation can resume.",
           ILLUSTRATION_RECONCILIATION_REQUIRED:"Image generation is temporarily paused while ALPHA verifies an earlier provider transaction. Your brief is safe. Do not retry yet.",
           ILLUSTRATION_RECEIPT_UNVERIFIED:"The provider response could not be confirmed. ALPHA must verify the transaction before another image request.",
           ILLUSTRATION_METERING_UNAVAILABLE:"Image generation is temporarily unavailable. No confirmed image can be displayed.",
