@@ -52,11 +52,48 @@ if (askAlphaLive && askAlphaAiPanel && askAlphaAiConsent) {
 
 const askAlphaActions = Object.freeze({
   advertiser: Object.freeze({label:"Open advertiser inquiry form",href:"/join-advertiser.html"}),
+  illustration: Object.freeze({label:"Submit illustration request for review",href:"/join-advertiser.html?service=illustration"}),
   creator: Object.freeze({label:"Open creator inquiry form",href:"/join-creator.html"}),
   contact: Object.freeze({label:"View contact options",href:"/contact.html"}),
   privacy: Object.freeze({label:"Read the Privacy Notice",href:"/alpha-privacy.html"}),
   privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"})
 });
+// Explicit visual creation intent is handled locally before the paid text lane.
+function isAskAlphaIllustrationRequest(question) {
+  const q=String(question||"").toLowerCase();
+  return /\b(?:illustrat(?:e|ion|ions)|draw|sketch)\b/.test(q) ||
+    /\b(?:create|make|generate|design|request|produce|render)\b.{0,110}\b(?:image|artwork|poster|logo|banner|infographic|graphic|picture|drawing|visual|illustration)s?\b/.test(q) ||
+    /\b(?:gumawa|gumuhit|ilustrasyon|larawan|ilustraci[oó]n|dibuja|desenha|ilustra[cç][aã]o)\b/.test(q);
+}
+function openAskAlphaIllustration(question) {
+  const panel=document.querySelector("#ask-alpha-illustration");
+  if(!panel)return;
+  const subject=panel.querySelector("#illustration-subject");
+  if(question&&!subject.value)subject.value=question.slice(0,400);
+  panel.hidden=false;subject.focus();
+}
+function wireAskAlphaIllustration() {
+  const panel=document.querySelector("#ask-alpha-illustration");
+  if(!panel)return;
+  const form=panel.querySelector("form"),output=panel.querySelector("#illustration-brief"),copy=panel.querySelector("#illustration-copy"),status=panel.querySelector("#illustration-status");
+  const field=id=>panel.querySelector("#"+id);
+  form.addEventListener("submit",event=>{
+    event.preventDefault();
+    const subject=field("illustration-subject").value.trim();
+    if(!subject||subject.includes("@")||/(?:\+?\d[ -]?){8,}/.test(subject)||/\b(?:password|passcode|otp|cvv|cvc|secret(?: key)?|api[- ]?key)\s*[:=]\s*\S{2,}/i.test(subject)){
+      status.textContent="Use a non-confidential visual description without contact or payment details.";return;
+    }
+    const style=field("illustration-style").value,format=field("illustration-format").value;
+    output.value="ILLUSTRATION REQUEST\nSubject: "+subject+"\nStyle: "+style+"\nFormat: "+format+"\nPurpose: request a creative proposal; no generation or payment authorized.";
+    output.hidden=false;copy.hidden=false;
+    status.textContent="Local brief prepared. Copy it into the illustration inquiry message and submit that form to receive a request receipt. No image has been generated.";
+  });
+  copy.addEventListener("click",async()=>{
+    try{await navigator.clipboard.writeText(output.value);status.textContent="Brief copied. Paste into the illustration inquiry message before submitting.";}
+    catch{output.focus();output.select();status.textContent="Select and copy the brief manually.";}
+  });
+  form.addEventListener("input",()=>{output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
+}
 function askAlphaGuideActions(question) {
   const q = question.toLowerCase();
   if (/privacy|personal|store|save|data|record|transcript/.test(q))
@@ -140,7 +177,11 @@ async function sendAskAlpha(question) {
   appendAskAlphaMessage("visitor",cleaned);
   askAlphaInput.value = "";
   askAlphaTurns++;
-  if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId) {
+  if (isAskAlphaIllustrationRequest(cleaned)) {
+    appendAskAlphaMessage("guide","I can prepare an illustration request. Choose your subject, style and image format below, then submit the brief for creative review. No image has been generated or paid API request made.",[askAlphaActions.illustration]);
+    openAskAlphaIllustration(cleaned);
+    if(askAlphaAiStatus)askAlphaAiStatus.textContent="Illustration brief mode — no AI provider request sent.";
+  } else if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId) {
     appendAskAlphaMessage("guide",askAlphaAnswer(cleaned),askAlphaGuideActions(cleaned));
     if (askAlphaLive && askAlphaAiStatus) {
       askAlphaAiStatus.textContent = "No AI request made. You can use guided help without agreeing to AI processing.";
@@ -211,6 +252,7 @@ async function sendAskAlpha(question) {
   }
 }
 
+wireAskAlphaIllustration();
 if (askAlphaInput && askAlphaSend && askAlphaThread) {
   askAlphaSend.addEventListener("click", () => sendAskAlpha(askAlphaInput.value));
   askAlphaInput.addEventListener("keydown", event => {
