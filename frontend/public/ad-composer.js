@@ -134,6 +134,29 @@
   }
   // Artwork-based advertising mode: require a decoded approved product image.
   // Exact native output; contain the entire source, never stretch or crop product details.
+  function professionalArtworkBounds(width,height){
+    const vertical=width<height,pad=vertical?18:24,x=vertical?pad:Math.round(width*.56),y=pad;
+    return {x,y,width:width-x-pad,height:vertical?365:height-2*pad};
+  }
+  // Motion stays entirely inside the artwork well. Copy and CTA never move,
+  // and the entire original product image remains visible throughout.
+  function paintProfessionalMotion(ctx,image,x,y,seconds){
+    if(!Number.isFinite(seconds))throw Error("Invalid animation clock.");
+    const a=professionalArtworkBounds(image.width,image.height);
+    const phase=((seconds%8)+8)%8/8;
+    const scale=0.94+0.06*(0.5-0.5*Math.cos(phase*Math.PI*2));
+    const w=a.width*scale,h=a.height*scale;
+    ctx.save();ctx.beginPath();ctx.rect(x+a.x,y+a.y,a.width,a.height);ctx.clip();
+    ctx.fillStyle="#101629";ctx.fillRect(x+a.x,y+a.y,a.width,a.height);
+    ctx.drawImage(image,a.x,a.y,a.width,a.height,x+a.x+(a.width-w)/2,y+a.y+(a.height-h)/2,w,h);
+    // A restrained accent along the artwork edge, never over product or copy.
+    const edge=ctx.createLinearGradient(x+a.x,y+a.y,x+a.x+a.width,y+a.y);
+    edge.addColorStop(0,"rgba(247,215,157,0)");
+    edge.addColorStop(0.5,"rgba(247,215,157,0.55)");
+    edge.addColorStop(1,"rgba(247,215,157,0)");
+    ctx.fillStyle=edge;ctx.fillRect(x+a.x,y+a.y+a.height-2,a.width,2);
+    ctx.restore();
+  }
   function renderProfessionalSlot(input) {
     const {width,height,artwork}=input||{};
     if(![[960,270],[960,180],[270,720]].some(([w,h])=>width===w&&height===h))
@@ -146,8 +169,8 @@
     const canvas=document.createElement("canvas");canvas.width=width;canvas.height=height;
     const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)throw Error("Canvas unavailable.");
     const [base,accent]=colors(input.colors),vertical=width<height;
-    const pad=vertical?18:24, artX=vertical?pad:Math.round(width*.56),artY=pad;
-    const artW=width-artX-pad,artH=vertical?365:height-2*pad;
+    const pad=vertical?18:24;
+    const {x:artX,y:artY,width:artW,height:artH}=professionalArtworkBounds(width,height);
     ctx.fillStyle="#101629";ctx.fillRect(0,0,width,height);
     roundRect(ctx,artX,artY,artW,artH,12,base);
     const scale=Math.min(artW/artwork.width,artH/artwork.height);
@@ -164,5 +187,5 @@
     drawWrapped(ctx,input.privatePreview===true?"PRIVATE PREVIEW • NOT SENT":"FICTIONAL DEMO • NOT SENT",pad,height-18,textW,{initialSize:vertical?12:14,minSize:10,maxLines:1,color:"#FFFFFF"});
     return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob&&blob.size?resolve(blob):reject(Error("Professional slot PNG unavailable.")),"image/png"));
   }
-  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot,renderProfessionalSlot });
+  window.AlphaTemplateComposer = Object.freeze({ render,renderShowcaseSlot,renderProfessionalSlot,paintProfessionalMotion });
 })();
