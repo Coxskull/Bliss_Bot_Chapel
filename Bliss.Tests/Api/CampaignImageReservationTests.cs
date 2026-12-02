@@ -1,4 +1,5 @@
 using Bliss.Api.Operations;
+using Bliss.Api.Controllers;
 using Bliss.Api.Runtime;
 using Microsoft.AspNetCore.Http;
 using System.Text.Json;
@@ -20,6 +21,26 @@ public sealed class CampaignImageReservationTests
         Assert.DoesNotContain("briefId",input!);
         Assert.Contains(grant.Recipe,input!);
     }
+    [Fact]
+    public void Paid_starter_review_requires_exact_order_payment_consent_and_static_output()
+    {
+        var request = new StaffImageReservationRequest(Guid.NewGuid(), new string('a',64), Guid.NewGuid(),
+            Guid.NewGuid(), "REVIEW_PAID_STARTER", Guid.NewGuid(), false, Guid.NewGuid(), Guid.NewGuid(),
+            "static_or_carousel_creative_1");
+        Assert.True(StaffCreativeImageReservationController.ValidPaidStarterReview(request));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReview(request with { OfferId = null }));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReview(request with { ReconciliationId = Guid.Empty }));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReview(request with { ConsentReceiptId = null }));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReview(request with { OutputId = "short_vertical_or_social_video" }));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReview(request with { OperatorBudgetApproved = true }));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReview(request with { Action = "RESERVE" }));
+        var key = StaffCreativeImageReservationController.PaidStarterPreparationKey(request.OfferId!.Value,request.ReconciliationId!.Value,request.OutputId!);
+        Assert.Matches("^[a-f0-9]{64}$",key);
+        Assert.Equal(key,StaffCreativeImageReservationController.PaidStarterPreparationKey(request.OfferId.Value,request.ReconciliationId.Value,request.OutputId!));
+        Assert.NotEqual(key,StaffCreativeImageReservationController.PaidStarterPreparationKey(request.OfferId.Value,request.ReconciliationId.Value,"static_or_carousel_creative_2"));
+        Assert.NotEqual(key,StaffCreativeImageReservationController.PaidStarterPreparationKey(Guid.NewGuid(),request.ReconciliationId.Value,request.OutputId!));
+    }
+
     [Fact]
     public void Reservation_is_exact_post_only_and_dispatch_defaults_off()
     {
