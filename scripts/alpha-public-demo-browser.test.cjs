@@ -61,6 +61,28 @@ async function go(){
   });
   assert.deepEqual(native.report,[[960,270,"image/png"],[960,180,"image/png"],[270,720,"image/png"]]);
   assert.equal(native.rejected,true);
+  const professional=await page.evaluate(async()=>{
+    const api=window.AlphaAdvertisingRealEstate;
+    const briefs=api.professionalBriefs();
+    const source=document.createElement("canvas");source.width=512;source.height=512;
+    const ctx=source.getContext("2d");ctx.fillStyle="#17384B";ctx.fillRect(0,0,512,512);
+    ctx.fillStyle="#E8C674";ctx.fillRect(160,80,192,352);
+    const blob=await new Promise(resolve=>source.toBlob(resolve,"image/png"));
+    const files=briefs.map(b=>new File([blob],b.filename,{type:"image/png"}));
+    let missingBlocked=false,duplicateBlocked=false;
+    try{await api.prepareProfessional(files.slice(1));}catch{missingBlocked=true;}
+    try{await api.prepareProfessional([...files,files[0]]);}catch{duplicateBlocked=true;}
+    const result=await api.prepareProfessional(files);
+    const dimensions=Object.fromEntries(Object.entries(result).map(([name,img])=>[name,[img.width,img.height]]));
+    Object.values(result).forEach(img=>img.close());
+    return {dimensions,missingBlocked,duplicateBlocked,briefCount:briefs.length};
+  });
+  assert.equal(professional.briefCount,12);
+  assert.equal(professional.missingBlocked,true);
+  assert.equal(professional.duplicateBlocked,true);
+  for(const layout of Object.values(inv))for(const slot of layout.slots)
+    assert.deepEqual(professional.dimensions[slot.advertiser],[slot.width,slot.height]);
+  console.log("ALPHA_PROFESSIONAL_ARTWORK_IMPORT_PASS",JSON.stringify({assets:professional.briefCount,exactDimensions:true,syntheticTestInput:true,providerCalls:0}));
   const nativeImages=await page.evaluate(async()=>{
    const images=await window.AlphaAdvertisingRealEstate.prepare();
    try{return Object.fromEntries(Object.entries(images).map(([brand,img])=>[brand,[img.width,img.height]]));}
