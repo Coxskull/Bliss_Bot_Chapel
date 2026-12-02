@@ -403,3 +403,15 @@ test("primary industry stays distinct from creator audience and tourism context"
  ])assert.equal(selectAcademyReference(subject)?.referenceId,id);
  assert.equal(selectAcademyReference("Industry: unknown. Travel promotion"),null);
 });
+
+ test("premium product art does not inherit broadcast chrome from intended channel",()=>{
+ const p={...imagePayload,format:"Landscape",subject:"Premium sparkling water product photography for an outdoor adventure livestream sponsorship. No text."};
+ const prompt=buildPremiumIllustrationPrompt(p);
+ assert.match(prompt,/standalone commercial product or service artwork/);
+ assert.match(prompt,/Do not introduce a presenter, split-screen, broadcast interface/);
+ assert.doesNotMatch(prompt,/a LIVE indicator/);
+ const overlay=buildPremiumIllustrationPrompt({...p,format:"Stream advertising placement",subject:"Fictional livestream sponsorship mockup for sparkling water"});
+ assert.match(overlay,/distinct creator and advertising regions/);
+ assert.match(overlay,/Do not render live status badges, viewer counts/);
+ assert.doesNotMatch(overlay,/a LIVE indicator/);
+ });
