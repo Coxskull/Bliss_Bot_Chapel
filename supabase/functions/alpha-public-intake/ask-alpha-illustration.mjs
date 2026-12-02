@@ -1,0 +1,69 @@
+import {containsSensitiveChatData} from "./ask-alpha.mjs";
+export const illustrationNotice="AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02";
+const model="gpt-image-2.5-flare", reserve=.10;
+const sizes={Square:"1024x1024",Portrait:"1024x1536",Landscape:"1536x1024","Stream advertising placement":"1536x1024"};
+const styles=["Professional commercial","Photorealistic product","Editorial illustration","Flat vector","Watercolor","3D illustration","Choose for me"];
+const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
+async function hash(salt,value){
+ const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(salt),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+ return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(value))),n=>n.toString(16).padStart(2,"0")).join("");
+}
+export function illustrationCost(u){
+ const t=u?.input_tokens_details?.text_tokens,i=u?.input_tokens_details?.image_tokens,o=u?.output_tokens;
+ if(![t,i,o,u?.input_tokens].every(n=>Number.isSafeInteger(n)&&n>=0)||i!==0||t+i!==u.input_tokens||o===0)throw Error("USAGE");
+ const cost=Math.ceil((t*5+i*8+o*30)*100)/100000000;
+ if(cost>reserve)throw Error("COST");
+ return cost;
+}
+async function boundedJson(response,signal){
+ const limit=9*1024*1024,reader=response.body?.getReader();if(!reader)throw Error("BODY");
+ let size=0;const chunks=[];const abort=()=>void reader.cancel().catch(()=>{});
+ signal.addEventListener("abort",abort,{once:true});
+ try{for(;;){const {done,value}=await reader.read();if(signal.aborted)throw Error("TIMEOUT");if(done)break;size+=value.byteLength;if(size>limit)throw Error("SIZE");chunks.push(value);}}
+ finally{signal.removeEventListener("abort",abort);await reader.cancel().catch(()=>{});}
+ const bytes=new Uint8Array(size);let pos=0;for(const chunk of chunks){bytes.set(chunk,pos);pos+=chunk.length;}
+ return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
+}
+export async function handleIllustration({payload,req,client,origin,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
+ const p=payload;
+ if(p.notice_version!==illustrationNotice||p.image_processing_consent!==true)return out(origin,{error:"ILLUSTRATION_CONSENT_REQUIRED"},403);
+ if(!uuid(p.session_id)||!uuid(p.request_key)||typeof p.subject!=="string"||!p.subject.trim()||p.subject.length>400||
+ containsSensitiveChatData(p.subject)||!styles.includes(p.style)||!Object.hasOwn(sizes,p.format))return out(origin,{error:"INVALID_ILLUSTRATION_BRIEF"},422);
+ if(env("ALPHA_ASK_ALPHA_IMAGE_ENABLED")!=="true"||env("ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL")!=="IMAGE_PILOT_V1")return out(origin,{error:"ILLUSTRATION_NOT_ENABLED"},503);
+ const apiKey=env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),project=env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),org=env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID"),salt=env("ALPHA_ASK_ALPHA_HASH_SECRET");
+ if(!apiKey||!salt||salt.length<32||!/^proj_[A-Za-z0-9_-]{4,96}$/.test(project||"")||project===env("ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID")||!/^org-[A-Za-z0-9_-]{4,96}$/.test(org||""))return out(origin,{error:"ILLUSTRATION_NOT_CONFIGURED"},503);
+ const ingress=env("ALPHA_ASK_ALPHA_INGRESS_VERIFIED"),ip=req.headers.get("cf-connecting-ip")?.trim();
+ if(!["CF_IP_OVERWRITE_PROBE_PASS_V1","CF_IP_SPOOF_DENIED_AT_EDGE_V1"].includes(ingress)||!ip||ip.length>45||!/^[a-fA-F0-9.:]+$/.test(ip))return out(origin,{error:"ILLUSTRATION_INGRESS_UNVERIFIED"},503);
+ const input=JSON.stringify([p.subject,p.style,p.format]);
+ let receipt;
+ try{
+ const result=await client.rpc("alpha_ask_illustration_reserve",{p_request_key:p.request_key,p_session_hash:await hash(salt,"image-session:"+p.session_id),p_ip_hash:await hash(salt,"image-ip:"+ip),p_input_hash:await hash(salt,"image-input:"+input)});
+ if(result.error)return out(origin,{error:"ILLUSTRATION_BUDGET_OR_METERING_HOLD"},503);
+ receipt=Array.isArray(result.data)?result.data[0]:result.data;
+ if(!uuid(receipt?.receipt_id)||receipt.state!=="RESERVED"||receipt.is_replay!==false)return out(origin,{error:"ILLUSTRATION_ALREADY_RESERVED"},409);
+ }catch{return out(origin,{error:"ILLUSTRATION_METERING_UNAVAILABLE"},503);}
+ let state="UNKNOWN",image=null,usd=null,providerId=null,outputHash=null,usage=null;
+ const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),55000);
+ try{
+ const response=await providerFetch("https://api.openai.com/v1/images/generations",{method:"POST",redirect:"error",signal:abort.signal,headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","OpenAI-Project":project,"OpenAI-Organization":org,"Idempotency-Key":p.request_key},
+ body:JSON.stringify({model,n:1,quality:"low",size:sizes[p.format],output_format:"png",prompt:"Create an original, professional illustration. Visual style: "+p.style+". Subject: "+p.subject.trim()+". No invented contact details, prices, certifications or endorsements."})});
+ if(!response.ok)throw Error("PROVIDER");
+ const data=await boundedJson(response,abort.signal);
+ if(!Array.isArray(data.data)||data.data.length!==1)throw Error("OUTPUT");
+ const b64=data.data[0]?.b64_json;
+ if(typeof b64!=="string"||b64.length>8*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(b64))throw Error("PNG");
+ const header=atob(b64.slice(0,32)),view=new DataView(Uint8Array.from(header,c=>c.charCodeAt(0)).buffer);
+ const [w,h]=sizes[p.format].split("x").map(Number);
+ if(view.getUint32(16)!==w||view.getUint32(20)!==h)throw Error("DIMENSIONS");
+ usd=illustrationCost(data.usage);usage=data.usage;
+ providerId=response.headers.get("x-request-id");
+ if(!providerId||providerId.length>180)throw Error("RECEIPT");
+ outputHash=await hash(salt,"image-output:"+b64);image=b64;state="SETTLED";
+ }catch{image=null;state="UNKNOWN";}finally{clearTimeout(timer);}
+ try{
+ const result=await client.rpc("alpha_ask_illustration_settle",{p_receipt_id:receipt.receipt_id,p_state:state,p_actual_usd:usd,p_provider_id:providerId,p_output_hash:outputHash,p_input_tokens:usage?.input_tokens??null,p_output_tokens:usage?.output_tokens??null});
+ if(result.error||result.data!==true)return out(origin,{error:"ILLUSTRATION_RECEIPT_UNVERIFIED"},503);
+ }catch{return out(origin,{error:"ILLUSTRATION_RECEIPT_UNVERIFIED"},503);}
+ if(state!=="SETTLED")return out(origin,{error:"ILLUSTRATION_RECONCILIATION_REQUIRED",receipt_id:receipt.receipt_id},503);
+ return out(origin,{status:"ILLUSTRATED",receipt_id:receipt.receipt_id,model,image_base64:image,media_type:"image/png",width:Number(sizes[p.format].split("x")[0]),height:Number(sizes[p.format].split("x")[1])},200);
+}
