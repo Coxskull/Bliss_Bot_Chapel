@@ -274,7 +274,7 @@ test("illustration reservation precedes dispatch and failed provider retains UNK
   const result=await handleIllustration({...context(client,async(url,init)=>{
     assert.equal(calls[0].name,"alpha_ask_illustration_reserve");assert.equal(url,"https://api.openai.com/v1/images/generations");
     assert.equal(init.headers["OpenAI-Project"],"proj_example");assert.equal(JSON.parse(init.body).n,1);
-    return new Response("synthetic failure",{status:503});
+    return new Response("synthetic failure",{status:503,headers:{"x-request-id":"req_synthetic_failure"}});
   },imageEnv),payload:imagePayload});
   assert.equal(result.status,503);assert.equal(calls[1].name,"alpha_ask_illustration_settle");assert.equal(calls[1].params.p_state,"UNKNOWN");
   assert.equal(result.body.image_base64,undefined);
@@ -305,4 +305,13 @@ test("illustration readiness is read-only and uses the exact generation gates",(
   assert.equal(illustrationReadiness(request(),environment({...imageEnv,ALPHA_ASK_ALPHA_IMAGE_ENABLED:"false"})),"ILLUSTRATION_NOT_ENABLED");
   assert.equal(illustrationReadiness(request(),environment({...imageEnv,ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:"proj_unapproved_example"})),"ILLUSTRATION_NOT_CONFIGURED");
   assert.equal(illustrationReadiness(request(null),environment(imageEnv)),"ILLUSTRATION_INGRESS_UNVERIFIED");
+});
+
+test("an unreconciled illustration receipt stops provider dispatch with an actionable status",async()=>{
+  let calls=0;
+  const client={rpc:async(name)=>{assert.equal(name,"alpha_ask_illustration_reserve");return {error:{message:"UNRECONCILED_IMAGE_USAGE",code:"P0001"}};}};
+  const result=await handleIllustration({...context(client,async()=>{calls++;throw Error("unexpected dispatch")},imageEnv),payload:imagePayload});
+  assert.equal(result.status,503);
+  assert.equal(result.body.error,"ILLUSTRATION_RECONCILIATION_REQUIRED");
+  assert.equal(calls,0);
 });
