@@ -18,12 +18,12 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
  if(!await crypto.subtle.verify("HMAC",key,fromHex(sig),message))return null;
  try{
   const p=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
-  if(!p||Object.keys(p).sort().join(",")!=="agent,format,job_id,purpose,schema,style,subject,tenant"||p.schema!=="alpha.agent-illustration/v1"||p.tenant!=="ALPHA_INTERNAL"||p.purpose!=="INTERNAL_SAMPLE"||!agents.has(p.agent)||!uuid(p.job_id))return null;
+  if(!p||Object.keys(p).sort().join(",")!=="agent,format,job_id,purpose,schema,style,subject,tenant"||p.tenant!=="ALPHA_INTERNAL"||!((p.schema==="alpha.agent-illustration/v1"&&p.purpose==="INTERNAL_SAMPLE")||(p.schema==="alpha.agent-illustration/v2"&&p.purpose==="PROSPECT_DRAFT"))||!agents.has(p.agent)||!uuid(p.job_id))return null;
   return p;
  }catch{return null;}
 }
 export async function executeAgentIllustration({req,client,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
  const p=await authenticateAgentIllustration(req,env);
  if(!p)return out(null,{error:"AGENT_ILLUSTRATION_AUTH_REQUIRED"},403);
- return handleIllustration({payload:{subject:p.subject,style:p.style,format:p.format,session_id:p.job_id,request_key:p.job_id},req,client,origin:null,out,env,providerFetch,internal:{agent:p.agent}});
+ return handleIllustration({payload:{subject:p.subject,style:p.style,format:p.format,session_id:p.job_id,request_key:p.job_id},req,client,origin:null,out,env,providerFetch,internal:{agent:p.agent,...(p.schema==="alpha.agent-illustration/v2"?{tier:"PROSPECT_DRAFT"}:{})}});
 }
