@@ -256,7 +256,7 @@ test("stale billing and unresolved usage return a truthful guided fallback witho
  }
 });
 
-import {handleIllustration,illustrationCost,illustrationNotice,illustrationReadiness} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
+import {handleIllustration,illustrationCost,illustrationNotice,illustrationReadiness,buildIllustrationPrompt} from "../supabase/functions/alpha-public-intake/ask-alpha-illustration.mjs";
 const imagePayload={action:"ask_alpha_illustration",notice_version:illustrationNotice,image_processing_consent:true,session_id:validId(1),request_key:validId(2),subject:"Fictional coffee product illustration",style:"Professional commercial",format:"Square"};
 const imageEnv={...enabled(),ALPHA_ASK_ALPHA_IMAGE_ENABLED:"true",ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL:"IMAGE_PILOT_V1",ALPHA_ASK_ALPHA_IMAGE_API_KEY:"synthetic-image-key",ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID:"proj_example"};
 test("illustration cost and shared project and independent consent gates",async()=>{
@@ -326,4 +326,15 @@ test("definite provider HTTP 401 preserves the request ID without a fabricated i
   assert.equal(calls[1].params.p_actual_usd,null);
   assert.equal(calls[1].params.p_output_hash,null);
   assert.equal(result.body.image_base64,undefined);
+});
+
+test("ALPHA broadcast context disambiguates stream and applies 2/4/6 placement concepts",()=>{
+ const p={...imagePayload,subject:"create an ad of coffee shop that place in a stream",format:"Stream advertising placement"};
+ assert.match(buildIllustrationPrompt(p),/ONLINE VIDEO BROADCAST/);
+ assert.match(buildIllustrationPrompt(p),/not a river or creek/);
+ assert.match(buildIllustrationPrompt({...p,subject:"coffee shop in a 2-space livestream"}),/Two equal bottom/);
+ assert.match(buildIllustrationPrompt({...p,subject:"coffee shop in a 4-space livestream"}),/Four ad rectangles/);
+ assert.match(buildIllustrationPrompt({...p,subject:"coffee shop in a 6-space livestream"}),/full-height left and right side panels/);
+ assert.match(buildIllustrationPrompt(p),/conceptual preview/);
+ assert.doesNotMatch(buildIllustrationPrompt({...p,format:"Square",subject:"coffee shop beside a river"}),/ONLINE VIDEO BROADCAST/);
 });
