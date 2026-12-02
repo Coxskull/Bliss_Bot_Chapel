@@ -376,3 +376,18 @@ test("premium copy control excludes invented slogans and leaves exact typography
  assert.match(prompt,/Wood-Fired Friday/);assert.match(prompt,/Do not add slogans, taglines/);assert.match(prompt,/comparative or superiority claims/);assert.match(prompt,/leave its space blank for the ALPHA compositor/);
  assert.doesNotMatch(buildIllustrationPrompt(p),/MANDATORY COMMERCIAL COPY RULE/);
 });
+
+import {academyReferences,otherPrototypeImages,selectAcademyReference,academyPromptGuidance} from "../supabase/functions/alpha-public-intake/academy-reference-guidance.mjs";
+test("owner-supplied Academy snapshot has exact active roster and restricted additional illustrations",()=>{
+ assert.equal(academyReferences.length,50);assert.equal(otherPrototypeImages.length,14);
+ assert.equal(new Set(academyReferences.map(r=>r.referenceId)).size,50);
+ assert.equal(new Set([...academyReferences,...otherPrototypeImages].map(r=>r.gitBlobSha)).size,58);
+ for(const r of academyReferences){assert.equal(r.scope,"INTERNAL_ACADEMY_QUALITY_REFERENCE");assert.equal(r.providerImageUse,false);assert.match(r.gitBlobSha,/^[a-f0-9]{40}$/);assert.ok(r.learn&&r.doNotCopy);}
+ for(const r of otherPrototypeImages)assert.equal(r.providerImageUse,false);
+});
+test("premium illustration applies original craft notes for selected niche without transmitting image references or identities",()=>{
+ for(const [subject,id] of [["Fictional pizza restaurant campaign","ACA-014-V1"],["Fictional luxury hotel campaign","ACA-018-V1"],["Original cosmetics advertisement","ACA-049-V1"],["Fictional used car showroom","ACA-005-V1"],["Original coffee brand campaign","ACA-044-V1"]])assert.equal(selectAcademyReference(subject)?.referenceId,id);
+ const subject="Original pizza campaign",guide=academyPromptGuidance(subject);assert.match(guide,/hero food realism and warm lighting/);assert.doesNotMatch(guide,/assets\/alpha-prototypes|data:image|ACA-014-V1/);
+ assert.equal(academyPromptGuidance("abstract geometric illustration"),"");
+ const p={...imagePayload,subject};assert.match(buildPremiumIllustrationPrompt(p),/ALPHA ACADEMY CRAFT GUIDANCE/);assert.doesNotMatch(buildIllustrationPrompt(p),/ALPHA ACADEMY CRAFT GUIDANCE/);
+});
