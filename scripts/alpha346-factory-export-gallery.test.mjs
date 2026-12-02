@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,writeFile,readFile,rm,symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {verifyExport,buildGallery} from "./alpha346-factory-export-gallery.mjs";
-const id="413defd1-a9fc-4cc1-9b3d-9ff6ab4a4273";
+const id="11111111-1111-4111-8111-111111111111";
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const png=tag=>{const b=Buffer.alloc(64,tag);Buffer.from("89504e470d0a1a0a","hex").copy(b);b.writeUInt32BE(13,8);b.write("IHDR",12);b.writeUInt32BE(1024,16);b.writeUInt32BE(1024,20);return b;};
 async function fixture(t){
