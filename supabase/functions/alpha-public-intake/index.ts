@@ -3,6 +3,7 @@ import { createClient } from "npm:@supabase/supabase-js@2.95.0";
 import { deliverToGhl } from "./ghl-sync.mjs";
 import { handleAskAlpha } from "./ask-alpha.mjs";
 import { handleIllustration, illustrationReadiness } from "./ask-alpha-illustration.mjs";
+import { executeAgentIllustration } from "./agent-illustration.mjs";
 import { BUDGET_NOTICE, normalizeStructuredAdvertiser } from "./marketplace-intake.mjs";
 
 // Public interest requests are not account enrollment, advertiser purchases,
@@ -47,6 +48,14 @@ const validUuid = (value: unknown): value is string =>
 
 Deno.serve(async (req: Request) => {
   const origin = req.headers.get("Origin");
+  // Machine lane: independent signed authorization, never a browser-origin bypass.
+  if (new URL(req.url).searchParams.get("lane") === "agent-illustration") {
+    const dbUrl = Deno.env.get("SUPABASE_URL");
+    const secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!dbUrl || !secret) return out(null, { error: "AI_SERVICE_NOT_CONFIGURED" }, 503);
+    const client = createClient(dbUrl, secret, { auth: { autoRefreshToken: false, persistSession: false } });
+    return await executeAgentIllustration({ req, client, out });
+  }
   // Explicit read-only public health probe. No provider or database call.
   // All generation and intake POSTs still require the existing origin boundary.
   if (req.method === "GET" && new URL(req.url).searchParams.get("check") === "illustration") {

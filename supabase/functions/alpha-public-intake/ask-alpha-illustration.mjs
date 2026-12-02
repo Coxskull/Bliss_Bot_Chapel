@@ -15,8 +15,8 @@ export function illustrationCost(u){
  if(!Number.isFinite(cost)||cost<0||cost>=10000)throw Error("COST_ENCODING");
  return cost;
 }
-async function boundedJson(response,signal){
- const limit=9*1024*1024,reader=response.body?.getReader();if(!reader)throw Error("BODY");
+async function boundedJson(response,signal,limit=9*1024*1024){
+ const reader=response.body?.getReader();if(!reader)throw Error("BODY");
  let size=0;const chunks=[];const abort=()=>void reader.cancel().catch(()=>{});
  signal.addEventListener("abort",abort,{once:true});
  try{for(;;){const {done,value}=await reader.read();if(signal.aborted)throw Error("TIMEOUT");if(done)break;size+=value.byteLength;if(size>limit)throw Error("SIZE");chunks.push(value);}}
@@ -25,12 +25,13 @@ async function boundedJson(response,signal){
  return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes));
 }
 // Read-only readiness: never reserve a receipt, transmit a prompt or contact OpenAI.
-export function illustrationReadiness(req,env=k=>Deno.env.get(k)){
+export function illustrationReadiness(req,env=k=>Deno.env.get(k),internal=false){
  if(env("ALPHA_ASK_ALPHA_IMAGE_ENABLED")!=="true"||env("ALPHA_ASK_ALPHA_IMAGE_BUDGET_APPROVAL")!=="IMAGE_PILOT_V1")return "ILLUSTRATION_NOT_ENABLED";
  // Owner-approved existing project: a dedicated image key is permitted within it.
  // Owner-confirmed provider hard spend ceiling governs this image lane.
  const apiKey=env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),project=env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),org=env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID"),salt=env("ALPHA_ASK_ALPHA_HASH_SECRET");
  if(!apiKey||!salt||salt.length<32||!/^proj_[A-Za-z0-9_-]{4,96}$/.test(project||"")||project!==env("ALPHA_ASK_ALPHA_OPENAI_PROJECT_ID")||!/^org-[A-Za-z0-9_-]{4,96}$/.test(org||""))return "ILLUSTRATION_NOT_CONFIGURED";
+ if(internal)return env("ALPHA_AGENT_ILLUSTRATION_ENABLED")==="true"?null:"AGENT_ILLUSTRATION_NOT_ENABLED";
  const ingress=env("ALPHA_ASK_ALPHA_INGRESS_VERIFIED"),ip=req.headers.get("cf-connecting-ip")?.trim();
  if(!["CF_IP_OVERWRITE_PROBE_PASS_V1","CF_IP_SPOOF_DENIED_AT_EDGE_V1"].includes(ingress)||!ip||ip.length>45||!/^[a-fA-F0-9.:]+$/.test(ip))return "ILLUSTRATION_INGRESS_UNVERIFIED";
  return null;
@@ -48,16 +49,17 @@ export function buildIllustrationPrompt(p){
  }else guidance=" Create the requested original commercial artwork with legible brand messaging, appropriate visual hierarchy and no imitation of another brand.";
  return "Create an original professional illustration. Visual style: "+p.style+". Subject (creative brief): "+subject+"."+guidance+" No invented contact details, prices, certifications, endorsements or guaranteed results.";
 }
-export async function handleIllustration({payload,req,client,origin,out,env=k=>Deno.env.get(k),providerFetch=fetch}){
+export async function handleIllustration({payload,req,client,origin,out,env=k=>Deno.env.get(k),providerFetch=fetch,internal=null}){
  const p=payload;
- if(p.notice_version!==illustrationNotice||p.image_processing_consent!==true)return out(origin,{error:"ILLUSTRATION_CONSENT_REQUIRED"},403);
+ if(!internal&&(p.notice_version!==illustrationNotice||p.image_processing_consent!==true))return out(origin,{error:"ILLUSTRATION_CONSENT_REQUIRED"},403);
  if(!uuid(p.session_id)||!uuid(p.request_key)||typeof p.subject!=="string"||!p.subject.trim()||p.subject.length>1200||
  containsSensitiveChatData(p.subject)||!styles.includes(p.style)||!Object.hasOwn(sizes,p.format))return out(origin,{error:"INVALID_ILLUSTRATION_BRIEF"},422);
- const reason=illustrationReadiness(req,env);
+ const reason=illustrationReadiness(req,env,!!internal);
  if(reason)return out(origin,{error:reason},503);
  const apiKey=env("ALPHA_ASK_ALPHA_IMAGE_API_KEY"),project=env("ALPHA_ASK_ALPHA_IMAGE_PROJECT_ID"),org=env("ALPHA_ASK_ALPHA_OPENAI_ORGANIZATION_ID"),salt=env("ALPHA_ASK_ALPHA_HASH_SECRET");
- const ip=req.headers.get("cf-connecting-ip").trim();
- const input=JSON.stringify([p.subject,p.style,p.format]);
+ const ip=internal?"agent:"+internal.agent:req.headers.get("cf-connecting-ip").trim();
+ const quality=internal?"high":"low";
+ const input=JSON.stringify(internal?[p.subject,p.style,p.format,quality,internal.agent]:[p.subject,p.style,p.format]);
  let receipt;
  try{
  const result=await client.rpc("alpha_ask_illustration_reserve",{p_request_key:p.request_key,p_session_hash:await hash(salt,"image-session:"+p.session_id),p_ip_hash:await hash(salt,"image-ip:"+ip),p_input_hash:await hash(salt,"image-input:"+input)});
@@ -73,10 +75,10 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  }catch{return out(origin,{error:"ILLUSTRATION_METERING_UNAVAILABLE"},503);}
  let state="UNKNOWN",image=null,usd=null,providerId=null,outputHash=null,usage=null;
  let failure="NETWORK",providerStatus=0,providerLimitRejected=false;
- const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),55000);
+ const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),internal?105000:55000);
  try{
  const response=await providerFetch("https://api.openai.com/v1/images/generations",{method:"POST",redirect:"error",signal:abort.signal,headers:{"Authorization":"Bearer "+apiKey,"Content-Type":"application/json","OpenAI-Project":project,"OpenAI-Organization":org,"Idempotency-Key":p.request_key},
- body:JSON.stringify({model,n:1,quality:"low",size:sizes[p.format],output_format:"png",prompt:buildIllustrationPrompt(p)})});
+ body:JSON.stringify({model,n:1,quality,size:sizes[p.format],output_format:"png",prompt:buildIllustrationPrompt(p)})});
  providerStatus=response.status;
  const candidateId=response.headers.get("x-request-id");
  if(candidateId&&/^[A-Za-z0-9_-]{1,180}$/.test(candidateId))providerId=candidateId;
@@ -90,11 +92,11 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
   throw Error("PROVIDER");
  }
  failure="PROVIDER_BODY";
- const data=await boundedJson(response,abort.signal);
+ const data=await boundedJson(response,abort.signal,internal?17*1024*1024:9*1024*1024);
  failure="OUTPUT_VALIDATION";
  if(!Array.isArray(data.data)||data.data.length!==1)throw Error("OUTPUT");
  const b64=data.data[0]?.b64_json;
- if(typeof b64!=="string"||b64.length>8*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(b64))throw Error("PNG");
+ if(typeof b64!=="string"||b64.length>(internal?16:8)*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(b64))throw Error("PNG");
  const header=atob(b64.slice(0,32)),view=new DataView(Uint8Array.from(header,c=>c.charCodeAt(0)).buffer);
  const [w,h]=sizes[p.format].split("x").map(Number);
  if(view.getUint32(16)!==w||view.getUint32(20)!==h)throw Error("DIMENSIONS");
@@ -118,5 +120,5 @@ export async function handleIllustration({payload,req,client,origin,out,env=k=>D
  if(state==="AUTH_REJECTED")return out(origin,{error:"ILLUSTRATION_AUTH_REJECTED",receipt_id:receipt.receipt_id},503);
  if(state==="PROVIDER_LIMIT_REJECTED")return out(origin,{error:"ILLUSTRATION_PROVIDER_LIMIT",receipt_id:receipt.receipt_id},429);
  if(state!=="SETTLED")return out(origin,{error:"ILLUSTRATION_RECONCILIATION_REQUIRED",receipt_id:receipt.receipt_id},503);
- return out(origin,{status:"ILLUSTRATED",receipt_id:receipt.receipt_id,model,image_base64:image,media_type:"image/png",width:Number(sizes[p.format].split("x")[0]),height:Number(sizes[p.format].split("x")[1])},200);
+ return out(origin,{status:"ILLUSTRATED",receipt_id:receipt.receipt_id,model,...(internal?{quality,requesting_agent:internal.agent,actual_cost_usd:usd,provider_request_id:providerId,release:"HELD",delivery:"NOT_SENT",visual_qa:"HUMAN_REVIEW_PENDING"}:{}),image_base64:image,media_type:"image/png",width:Number(sizes[p.format].split("x")[0]),height:Number(sizes[p.format].split("x")[1])},200);
 }
