@@ -111,3 +111,37 @@ test("signed BATCH_STATUS checks local immutable ownership and exact remote Batc
  }
  assert.equal(await authenticateAgentIllustration(req({...payload,providerBatchId:"../files"}),env),null);
 });
+
+test("Batch result parser binds exact input digest, IDs, PNG hashes and never invents actual cost",async()=>{
+ const {verifyBatchInput,normalizeBatchResults}=await import("../supabase/functions/alpha-public-intake/illustration-batch-results.mjs");
+ const {createHash}=await import("node:crypto"),model="gpt-image-2.6-flare",quality="medium",other="00000000-0000-4000-8000-000000000043";
+ const items=[{id,prompt:"Fictional retail art"},{id:other,prompt:"Fictional hotel art"}],digest=createHash("sha256").update(JSON.stringify({model,quality,items})).digest("hex");
+ const input=items.map(x=>JSON.stringify({custom_id:x.id,method:"POST",url:"/v1/images/generations",body:{model,quality,prompt:x.prompt,n:1,output_format:"png"}})).join("\n");
+ assert.deepEqual(await verifyBatchInput(input,digest,2),[id,other]);
+ await assert.rejects(verifyBatchInput(input,"d".repeat(64),2));
+ await assert.rejects(verifyBatchInput(input.replace("medium","low"),digest,2));
+ const png=Buffer.alloc(100);Buffer.from("89504e470d0a1a0a","hex").copy(png);png.writeUInt32BE(13,8);png.write("IHDR",12);png.writeUInt32BE(1024,16);png.writeUInt32BE(1024,20);
+ const good={id:"batch_req_fixture",custom_id:id,response:{status_code:200,body:{data:[{b64_json:png.toString("base64")}],usage:{output_tokens:100}}},error:null};
+ const failed={id:"batch_req_failed",custom_id:other,response:null,error:{message:"private error"}};
+ const counts={total:2,completed:1,failed:1};
+ const normalized=await normalizeBatchResults(JSON.stringify(good),JSON.stringify(failed),[id,other],counts);
+ assert.equal(normalized.items[0].artworkSha256,createHash("sha256").update(png).digest("hex"));assert.equal(normalized.items[1].error,"PROVIDER_ITEM_FAILED");assert.equal(normalized.actualCostMicroUsd,null);assert.equal(normalized.costBasis,"NOT_REPORTED_BY_PROVIDER");assert.doesNotMatch(JSON.stringify(normalized),/private error/);
+ await assert.rejects(normalizeBatchResults(JSON.stringify(good),JSON.stringify({...failed,custom_id:id}),[id,other],counts));
+ await assert.rejects(normalizeBatchResults(JSON.stringify(good),"",[id,other],counts));
+ await assert.rejects(normalizeBatchResults(JSON.stringify(good),JSON.stringify(failed),[id,other],{total:2,completed:2,failed:0}));
+});
+test("signed BATCH_RESULTS retrieves only exact owned files and settles unknown cost as review required",async()=>{
+ const {createHash}=await import("node:crypto"),model="gpt-image-2.6-flare",quality="medium",prompt="Fictional artwork",items=[{id,prompt}];
+ const digest=createHash("sha256").update(JSON.stringify({model,quality,items})).digest("hex");
+ const input=JSON.stringify({custom_id:id,method:"POST",url:"/v1/images/generations",body:{model,quality,prompt,n:1,output_format:"png"}});
+ const png=Buffer.alloc(100);Buffer.from("89504e470d0a1a0a","hex").copy(png);png.writeUInt32BE(13,8);png.write("IHDR",12);png.writeUInt32BE(1024,16);png.writeUInt32BE(1024,20);
+ const output=JSON.stringify({id:"batch_req_fixture",custom_id:id,response:{status_code:200,body:{data:[{b64_json:png.toString("base64")}]}},error:null});
+ const meta={object:"batch",id:"batch_fixture",endpoint:"/v1/images/generations",metadata:{alpha_input_digest:digest},status:"completed",request_counts:{total:1,completed:1,failed:0},input_file_id:"file-input",output_file_id:"file-output",error_file_id:null};
+ const env=k=>({...settings,ALPHA_AGENT_BATCH_RECOVERY_ENABLED:"true",ALPHA_AGENT_BATCH_RESULTS_ENABLED:"true"})[k],payload={...batchProbe,operation:"BATCH_RESULTS",providerBatchId:"batch_fixture"};
+ let calls=[],rpc=[];
+ const client={rpc:async(name,args)=>{rpc.push(name);if(name==="alpha_ask_batch_lookup")return {data:[{state:"BOUND",provider_batch_id:"batch_fixture",input_digest:digest,item_count:1}]};assert.equal(name,"alpha_ask_batch_settle");assert.equal(args.p_actual_cost_micro_usd,null);assert.equal(args.p_cost_basis,"NOT_REPORTED_BY_PROVIDER");return {data:"REVIEW_REQUIRED"};}};
+ const providerFetch=async(url,opts)=>{calls.push(url);assert.equal(opts.method,"GET");assert.equal(opts.redirect,"error");return new Response(url.endsWith("/batch_fixture")?JSON.stringify(meta):url.endsWith("/file-input/content")?input:output);};
+ const r=await executeAgentIllustration({req:req(payload),env,out,client,providerFetch});
+ assert.equal(r.status,200);assert.equal(r.data.items[0].artworkBase64,png.toString("base64"));assert.equal(r.data.ledgerState,"REVIEW_REQUIRED");assert.deepEqual(rpc,["alpha_ask_batch_lookup","alpha_ask_batch_settle"]);assert.equal(calls.length,3);
+ const disabled=await executeAgentIllustration({req:req(payload),env:k=>settings[k],out,client,providerFetch});assert.equal(disabled.status,503);assert.equal(calls.length,3);
+});
