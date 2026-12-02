@@ -96,3 +96,11 @@ assert.ok(connectionProbe.indexOf("if (connectionProbe) {")<connectionProbe.inde
 assert.ok(connectionProbe.includes('payload.image_processing_consent !== false'));
 assert.ok(connectionProbe.includes("ASK_ALPHA_IMAGE_CONNECTION_ORIGIN_ACCEPTED"));
 assert.ok(connectionProbe.includes("ASK_ALPHA_IMAGE_CONNECTION_ORIGIN_REJECTED"));
+
+assert.ok(page.includes('id="illustration-prepare"'));
+assert.ok(script.includes('field("illustration-prepare").hidden=true'));
+assert.ok(script.includes("No separate inquiry is required."));
+assert.ok(script.includes("Generating your illustration now"));
+assert.ok(script.includes("Rendering your illustration preview"));
+assert.ok(script.includes("Your illustration draft is ready"));
+assert.ok(script.includes("ILLUSTRATION_RECONCILIATION_REQUIRED"));

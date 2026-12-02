@@ -73,8 +73,8 @@
           <button id="ask-alpha-send" type="button" aria-label="Send question to guided Ask Alpha">Ask</button>
         </div>
 <section id="ask-alpha-illustration" data-image-enabled="false" hidden aria-labelledby="illustration-title">
-  <h3 id="illustration-title">Request an illustration</h3>
-  <p>Prepare a creative brief for review. Preparing a brief alone makes no paid API call.</p>
+  <h3 id="illustration-title">Create an illustration</h3>
+  <p id="illustration-intro">Prepare a creative brief for review. Preparing a brief alone makes no paid API call.</p>
   <form id="illustration-brief-form">
     <label for="illustration-subject">What would you like to illustrate?</label>
     <textarea id="illustration-subject" rows="3" maxlength="400" required placeholder="Describe the product, scene or concept. Do not include private or contact details."></textarea>
@@ -82,13 +82,13 @@
     <select id="illustration-style"><option>Professional commercial</option><option>Photorealistic product</option><option>Editorial illustration</option><option>Flat vector</option><option>Watercolor</option><option>3D illustration</option><option>Choose for me</option></select>
     <label for="illustration-format">Image format</label>
     <select id="illustration-format"><option>Square</option><option>Portrait</option><option>Landscape</option><option>Stream advertising placement</option></select>
-    <button type="submit">Prepare illustration brief</button>
+    <button id="illustration-prepare" type="submit">Prepare illustration brief</button>
   </form>
   <textarea id="illustration-brief" readonly rows="6" hidden aria-label="Prepared illustration brief"></textarea>
   <button id="illustration-copy" type="button" hidden>Copy brief</button>
-  <div id="illustration-live" hidden><p>Optional AI image generation sends only the subject, style and format to OpenAI. No chat history or reference upload is sent. Read the <a href="/alpha-privacy.html#ask-alpha-illustration-notice">illustration notice</a>.</p><label><input id="illustration-consent" type="checkbox"> I consent to sending this brief to OpenAI to generate one draft image.</label><button id="illustration-connection-check" type="button">Check image connection (free)</button><p id="illustration-connection-status" role="status"></p><button id="illustration-generate" type="button" disabled>Generate illustration</button><img id="illustration-image" alt="Generated illustration draft" hidden style="max-width:100%;height:auto"><a id="illustration-save" hidden>Save PNG</a></div>
+  <div id="illustration-live" hidden><p>Optional AI image generation sends only the subject, style and format to OpenAI. No chat history or reference upload is sent. Read the <a href="/alpha-privacy.html#ask-alpha-illustration-notice">illustration notice</a>.</p><label><input id="illustration-consent" type="checkbox"> I consent to sending this brief to OpenAI to generate one draft image.</label><button id="illustration-generate" class="illustration-primary" type="button" disabled>Generate illustration</button><details class="illustration-troubleshoot"><summary>Connection help</summary><button id="illustration-connection-check" type="button">Check image connection (free)</button><p id="illustration-connection-status" role="status"></p></details><img id="illustration-image" alt="Generated illustration draft" hidden style="max-width:100%;height:auto"><a id="illustration-save" hidden>Save PNG</a></div>
   <p id="illustration-status" role="status"></p>
-  <a class="ask-alpha-action" href="/join-advertiser.html?service=illustration">Open illustration inquiry</a>
+  <a class="ask-alpha-action" href="/join-advertiser.html?service=illustration">Need full commercial artwork? Contact our creative team</a>
 </section>
         <div id="ask-alpha-ai-consent-panel" hidden>
           <p class="ask-alpha-disclosure"><strong>Optional AI response.</strong> If enabled and you explicitly agree, your message and up to four recent chat turns are sent through ALPHA's hosted Supabase service to OpenAI. ALPHA records a pseudonymous technical receipt and usage; AI responses may be inaccurate. Chat cannot create an account, payment, campaign, or support ticket. Please do not enter personal or confidential details. Read the <a href="/alpha-privacy.html#ask-alpha-ai">Ask Alpha AI processing notice</a>.</p>

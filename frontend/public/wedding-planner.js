@@ -69,7 +69,7 @@ function openAskAlphaIllustration(question) {
   const panel=document.querySelector("#ask-alpha-illustration");
   if(!panel)return;
   const subject=panel.querySelector("#illustration-subject");
-  if(question&&!subject.value)subject.value=question.slice(0,400);
+  if(question){subject.value=question==="I would like to request an illustration"?"":question.slice(0,400);subject.dispatchEvent(new Event("input",{bubbles:true}));}
   panel.hidden=false;subject.focus();
 }
 function wireAskAlphaIllustration() {
@@ -96,7 +96,7 @@ function wireAskAlphaIllustration() {
   let imageUrl=null,generating=false,epoch=0;
   function clearImage(){if(imageUrl)URL.revokeObjectURL(imageUrl);imageUrl=null;preview.removeAttribute("src");preview.hidden=true;save.removeAttribute("href");save.hidden=true;}
   function sync(){generate.disabled=generating||!consent.checked||!askAlphaSessionId;}
-  if(panel.dataset.imageEnabled==="true"&&askAlphaSessionId){live.hidden=false;sync();}
+  if(panel.dataset.imageEnabled==="true"&&askAlphaSessionId){live.hidden=false;field("illustration-prepare").hidden=true;field("illustration-intro").textContent="Describe your image, choose a style and format, then consent and generate a draft directly here. No separate inquiry is required.";sync();}
   consent.addEventListener("change",()=>{if(!consent.checked){epoch++;clearImage();}sync();});
   // This probe deliberately withholds image consent. It cannot reserve money or
   // call OpenAI, but uses the exact same browser request path as generation.
@@ -120,7 +120,7 @@ function wireAskAlphaIllustration() {
     if(generating||!consent.checked||panel.dataset.imageEnabled!=="true"||!form.reportValidity())return;
     const subject=field("illustration-subject").value.trim();
     if(!subject||subject.includes("@")||/(?:\+?\d[ -]?){8,}/.test(subject)||/\b(?:password|passcode|otp|cvv|cvc|secret(?: key)?|api[- ]?key)\s*[:=]\s*\S{2,}/i.test(subject)){status.textContent="Use a non-confidential visual description.";return;}
-    const current=++epoch;generating=true;sync();clearImage();status.textContent="Requesting one AI illustration…";
+    const current=++epoch;generating=true;sync();clearImage();generate.textContent="Generating…";panel.setAttribute("aria-busy","true");status.textContent="Generating your illustration now…";
     try{
       const res=await fetch("https://bkutbglzivfdnoerigyb.supabase.co/functions/v1/alpha-public-intake",{method:"POST",mode:"cors",credentials:"omit",cache:"no-store",headers:{"Content-Type":"application/json"},signal:AbortSignal.timeout(65000),
         body:JSON.stringify({action:"ask_alpha_illustration",notice_version:"AGM-ASK-ALPHA-ILLUSTRATION-2026-12-02",image_processing_consent:true,session_id:askAlphaSessionId,request_key:crypto.randomUUID(),subject,style:field("illustration-style").value,format:field("illustration-format").value})});
@@ -133,18 +133,23 @@ function wireAskAlphaIllustration() {
           ILLUSTRATION_NOT_ENABLED:"Image generation is temporarily disabled. Your brief remains available.",
           ILLUSTRATION_NOT_CONFIGURED:"The image service configuration needs operator attention. No image was requested.",
           ILLUSTRATION_INGRESS_UNVERIFIED:"The image service could not verify the network boundary. No image was requested.",
-          ILLUSTRATION_BUDGET_OR_METERING_HOLD:"The illustration pilot is at its limit or awaiting accounting review. No image was requested."
+          ILLUSTRATION_BUDGET_OR_METERING_HOLD:"Image generation is temporarily at its approved limit. No new image was requested.",
+          ILLUSTRATION_RECONCILIATION_REQUIRED:"Image generation is temporarily paused while ALPHA verifies an earlier provider transaction. Your brief is safe. Do not retry yet.",
+          ILLUSTRATION_RECEIPT_UNVERIFIED:"The provider response could not be confirmed. ALPHA must verify the transaction before another image request.",
+          ILLUSTRATION_METERING_UNAVAILABLE:"Image generation is temporarily unavailable. No confirmed image can be displayed.",
+          ILLUSTRATION_ALREADY_RESERVED:"This request has already been recorded. No duplicate image was requested."
         };
         if(Object.hasOwn(messages,data?.error)){status.textContent=messages[data.error];return;}
       }
       if(!res.ok||data.status!=="ILLUSTRATED"||data.media_type!=="image/png"||!/^[0-9a-f-]{36}$/i.test(data.receipt_id||"")||typeof data.image_base64!=="string"||data.image_base64.length>8*1024*1024||!/^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data.image_base64))throw Error("Illustration or usage receipt not confirmed.");
+      status.textContent="Rendering your illustration preview…";
       const bytes=Uint8Array.from(atob(data.image_base64),c=>c.charCodeAt(0)),blob=new Blob([bytes],{type:"image/png"});
       const bitmap=await createImageBitmap(blob);try{if(bitmap.width!==data.width||bitmap.height!==data.height)throw Error("Image dimensions could not be verified.");}finally{bitmap.close();}
       if(current!==epoch||!consent.checked)return;
       imageUrl=URL.createObjectURL(blob);preview.src=imageUrl;preview.hidden=false;save.href=imageUrl;save.download="ask-alpha-illustration.png";save.hidden=false;
-      status.textContent="AI illustration draft · receipt "+data.receipt_id+". Review before commercial use. No campaign created.";
+      status.textContent="Your illustration draft is ready. Receipt "+data.receipt_id+". Download your PNG and review before commercial use.";
     }catch{status.textContent="Image request or receipt not confirmed. No automatic retry was made; the brief remains available.";}
-    finally{generating=false;sync();}
+    finally{generating=false;generate.textContent="Generate illustration";panel.removeAttribute("aria-busy");sync();}
   });
   window.addEventListener("pagehide",clearImage);
   form.addEventListener("input",()=>{epoch++;clearImage();output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
@@ -233,9 +238,11 @@ async function sendAskAlpha(question) {
   askAlphaInput.value = "";
   askAlphaTurns++;
   if (isAskAlphaIllustrationRequest(cleaned)) {
-    appendAskAlphaMessage("guide","I can prepare an illustration request. Choose your subject, style and image format below, then submit the brief for creative review. No image has been generated or paid API request made.",[askAlphaActions.illustration]);
+    const imagePanel=document.querySelector("#ask-alpha-illustration");
+    const instant=imagePanel?.dataset.imageEnabled==="true"&&Boolean(askAlphaSessionId);
+    appendAskAlphaMessage("guide",instant?"I can generate an illustration directly here. Review your description, choose the style and format, consent to image processing and press Generate illustration.":"I can prepare an illustration request for creative review. No image has been generated or paid API request made.",instant?[]:[askAlphaActions.illustration]);
     openAskAlphaIllustration(cleaned);
-    if(askAlphaAiStatus)askAlphaAiStatus.textContent="Illustration brief mode — no AI provider request sent.";
+    if(askAlphaAiStatus)askAlphaAiStatus.textContent=instant?"Illustration generator ready for your consent and request.":"Illustration brief mode — no AI provider request sent.";
   } else if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId) {
     appendAskAlphaMessage("guide",askAlphaAnswer(cleaned),askAlphaGuideActions(cleaned));
     if (askAlphaLive && askAlphaAiStatus) {
