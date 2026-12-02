@@ -756,12 +756,30 @@ export const otherPrototypeImages=Object.freeze([
 ]);
 const aliases={"new-car":["new car","car dealership","automotive showroom"],"used-car":["used car"],"automotive":["mechanic","auto repair","automotive"],"pizza":["pizza","wood-fired"],"coffee-shop":["coffee shop","cafe","café"],"coffee-brand":["coffee brand","coffee product","coffee beans"],"beauty-salon":["beauty salon"],"personal-care":["cosmetics","skincare","personal care"],"hotel":["hotel","resort"],"fashion":["fashion","clothing","apparel"],"department":["retail","department store"],"fitness":["gym","fitness"],"travel":["tourism","travel"],"restaurant":["restaurant","dining"],"electronics":["electronics"],"mobile-phone":["smartphone","mobile phone"]};
 const norm=x=>x.toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu," ").trim();
-export function selectAcademyReference(subject){
- if(typeof subject!=="string"||subject.length>1200)return null;
- const hay=" "+norm(subject)+" ";
+// Prefer an explicit primary advertiser niche; audience and placement are context,
+// not a reason to select the wrong industry. Keep the existing signed request schema.
+const primaryAliases=Object.freeze({"retail":"department","cosmetics":"personal-care","restaurant food":"restaurant","hotel tourism":"hotel","automotive showroom":"new-car"});
+function matchNiche(text){
+ const hay=" "+norm(text)+" ";
  const hits=academyReferences.flatMap(r=>[r.niche,...(aliases[r.niche]||[]),...r.name.split("/")].map(norm).filter(x=>x.length>=3&&hay.includes(" "+x+" ")).map(x=>({r,len:x.length})));
+ // A concrete hotel business outranks generic tourism audience context.
+ const hotel=hits.find(h=>h.r.niche==="hotel");
+ const retail=hits.find(h=>h.r.niche==="department");
+ if(hotel&&hits.every(h=>["hotel","travel"].includes(h.r.niche)))return hotel.r;
+ if(retail&&hits.every(h=>["department","travel"].includes(h.r.niche)))return retail.r;
  hits.sort((a,b)=>b.len-a.len||a.r.referenceId.localeCompare(b.r.referenceId));
  return hits[0]?.r||null;
+}
+export function selectAcademyReference(subject){
+ if(typeof subject!=="string"||subject.length>1200)return null;
+ const explicit=subject.match(/^\s*(?:primary industry|industry|niche)\s*:\s*([^\r\n.;]+)[\r\n.;]/i);
+ if(explicit){
+  const key=norm(explicit[1]);
+  const exact=academyReferences.find(r=>norm(r.niche)===key||r.niche===primaryAliases[key]);
+  return exact||null; // invalid declared category must not silently choose context
+ }
+ const primary=subject.split(/\b(?:suitable for|intended for|designed for|for a|for an|targeting)\b/i,1)[0];
+ return matchNiche(primary)||matchNiche(subject);
 }
 export function academyPromptGuidance(subject){
  const r=selectAcademyReference(subject);
