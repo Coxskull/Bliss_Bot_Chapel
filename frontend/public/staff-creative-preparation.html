@@ -10,6 +10,8 @@
 <section id="factory-library" aria-labelledby="factory-library-title"><h2 id="factory-library-title">Private Factory artwork library</h2>
 <p>Internal review only. Browse original and branded PNGs of record without generating or sending anything. Access is restricted to authorized staff.</p>
 <label for="factory-library-query">Search brand, headline or asset ID</label><input id="factory-library-query" maxlength="120" type="search">
+<label for="factory-library-campaign">Campaign (exact name, optional)</label><input id="factory-library-campaign" maxlength="60">
+<label for="factory-library-rights">Rights review</label><select id="factory-library-rights"><option value="">All rights states</option><option value="UNREVIEWED">Unreviewed</option><option value="INTERNAL_ONLY">Internal only</option><option value="CLEARED_FOR_CLIENT">Cleared for client review</option><option value="RESTRICTED">Restricted</option></select>
 <button type="button" id="factory-library-search">Search existing artwork</button>
 <button type="button" id="factory-library-next" disabled>Next page</button>
 <p id="factory-library-status" role="status" aria-live="polite"></p><div id="factory-library-results"></div>
