@@ -228,6 +228,9 @@ jobs:
             'scripts/task3b-guarded-railway-install.ps1', [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count -gt 0) { throw 'Task3B PowerShell parse failed' }
 
+      - name: Verify starter order contribution preview without payment or ledger access
+        run: node scripts/alpha-starter-cost-preview.test.mjs
+
       - name: Restore solution
         run: dotnet restore BlissBotChapel.sln
 

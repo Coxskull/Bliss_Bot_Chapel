@@ -25,6 +25,18 @@
     &&restoredOrder.packageApproval.manifestSha256===restoredOrder.packageEvidence?.manifestSha256;
   function clearClosure(){closureFields.forEach(x=>x.value="");closureChecks.forEach(x=>x.checked=false);el("closure-evidence").value="";closureCountry.value="";el("closure-status").textContent="";}
   function closureCents(x){const v=x.value.trim();if(!/^\d{1,7}(?:\.\d{1,2})?$/.test(v))return null;const n=Math.round(Number(v)*100);return n<=100000000?n:null;}
+  function syncClosurePreview(){
+    const amounts=closureFields.map(closureCents),valid=amounts.every(n=>n!==null)&&amounts[6]<=14900;
+    const active=closureReady()&&!restoredOrder.packageClosure;
+    el("closure-preview").hidden=!active;
+    const fmt=n=>"USD "+(n/100).toFixed(2);
+    const total=valid?amounts.reduce((sum,n)=>sum+n,0):null;
+    const contribution=total===null?null:14900-total;
+    el("closure-preview-deductions").textContent=total===null?"—":fmt(total);
+    el("closure-preview-contribution").textContent=contribution===null?"—":fmt(contribution);
+    el("closure-preview-margin").textContent=contribution===null?"—":(100*contribution/14900).toFixed(2)+"%";
+    el("closure-preview-status").textContent=!valid?"Enter all seven verified amounts; refunds cannot exceed USD 149.00. Blank amounts are not zero.":contribution<0?"Projected negative contribution. Review costs before recording; actual losses must still be recorded accurately.":"Review this provisional calculation before recording the operator-reported snapshot.";
+  }
   const packageReady=()=>!!restoredOrder&&restoredOrder.milestone==="RECONCILIATION_RECORDED"&&uuid.test(restoredOrder.reconciliationId||"")&&restoredOrder.package?.version==="starter-2026-11-30"&&restoredOrder.package.outputs?.length===6&&restoredOrder.package.outputs.every((x,i)=>x?.id===packageIds[i]);
   function clearPackage(){packageFiles.forEach(f=>f.value="");el("package-payment").checked=el("package-delivered").checked=el("package-copy-approved").checked=false;el("package-status").textContent=el("package-copy-status").textContent="";}
   const copyReady=()=>packageReady()&&restoredOrder.privateCopyAccessEnabled===true&&!!restoredOrder.packageEvidence
@@ -175,6 +187,7 @@
     file.disabled = busy; review.disabled = busy;
     el("package-handoff").hidden=!packageReady();
     el("order-closure").hidden=!closureReady();
+    syncClosurePreview();
     closureFields.forEach(x=>x.disabled=busy);closureChecks.forEach(x=>x.disabled=busy);el("closure-evidence").disabled=busy;closureCountry.disabled=busy;
     el("closure-record").disabled=busy||!manifest||!review.checked||!closureReady()||!!restoredOrder.packageClosure
       ||closureFields.some(x=>closureCents(x)===null)||closureCents(closureFields[6])>14900||closureChecks.some(x=>!x.checked)||!allowedCountries.includes(closureCountry.value)||!el("closure-evidence").value.trim();
