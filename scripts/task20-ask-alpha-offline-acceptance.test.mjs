@@ -315,3 +315,15 @@ test("an unreconciled illustration receipt stops provider dispatch with an actio
   assert.equal(result.body.error,"ILLUSTRATION_RECONCILIATION_REQUIRED");
   assert.equal(calls,0);
 });
+
+test("definite provider HTTP 401 preserves the request ID without a fabricated image or cost",async()=>{
+  const calls=[];const client={rpc:async(name,params)=>{calls.push({name,params});return name.endsWith("_reserve")?{data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]}:{data:true};}};
+  const result=await handleIllustration({...context(client,async()=>new Response("synthetic authentication failure",{status:401,headers:{"x-request-id":"req_synthetic_rejection"}}),imageEnv),payload:imagePayload});
+  assert.equal(result.status,503);
+  assert.equal(result.body.error,"ILLUSTRATION_AUTH_REJECTED");
+  assert.equal(calls[1].params.p_state,"AUTH_REJECTED");
+  assert.equal(calls[1].params.p_provider_id,"req_synthetic_rejection");
+  assert.equal(calls[1].params.p_actual_usd,null);
+  assert.equal(calls[1].params.p_output_hash,null);
+  assert.equal(result.body.image_base64,undefined);
+});
