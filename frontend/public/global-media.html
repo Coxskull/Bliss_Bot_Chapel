@@ -69,9 +69,26 @@
           <p class="ask-alpha-bubble ask-alpha-guide"><strong>Ask Alpha · guided answer</strong><span>Hello! I can answer general questions about advertisers, creators, pricing and privacy. What would you like to know?</span></p>
         </div>
         <div class="ask-alpha-composer" id="ask-alpha-composer">
-          <input id="ask-alpha-input" maxlength="400" autocomplete="off" aria-label="Ask Alpha a question" placeholder="Type a general question..." />
+          <input id="ask-alpha-input" maxlength="400" autocomplete="off" aria-label="Ask Alpha a question" placeholder="Ask a question or request an illustration..." />
           <button id="ask-alpha-send" type="button" aria-label="Send question to guided Ask Alpha">Ask</button>
         </div>
+<section id="ask-alpha-illustration" hidden aria-labelledby="illustration-title">
+  <h3 id="illustration-title">Request an illustration</h3>
+  <p>Prepare a creative brief for review. No image is generated and no paid API call is made here.</p>
+  <form id="illustration-brief-form">
+    <label for="illustration-subject">What would you like to illustrate?</label>
+    <textarea id="illustration-subject" rows="3" maxlength="400" required placeholder="Describe the product, scene or concept. Do not include private or contact details."></textarea>
+    <label for="illustration-style">Visual style</label>
+    <select id="illustration-style"><option>Professional commercial</option><option>Photorealistic product</option><option>Editorial illustration</option><option>Flat vector</option><option>Watercolor</option><option>3D illustration</option><option>Choose for me</option></select>
+    <label for="illustration-format">Image format</label>
+    <select id="illustration-format"><option>Square</option><option>Portrait</option><option>Landscape</option><option>Stream advertising placement</option></select>
+    <button type="submit">Prepare illustration brief</button>
+  </form>
+  <textarea id="illustration-brief" readonly rows="6" hidden aria-label="Prepared illustration brief"></textarea>
+  <button id="illustration-copy" type="button" hidden>Copy brief</button>
+  <p id="illustration-status" role="status"></p>
+  <a class="ask-alpha-action" href="/join-advertiser.html?service=illustration">Open illustration inquiry</a>
+</section>
         <div id="ask-alpha-ai-consent-panel" hidden>
           <p class="ask-alpha-disclosure"><strong>Optional AI response.</strong> If enabled and you explicitly agree, your message and up to four recent chat turns are sent through ALPHA's hosted Supabase service to OpenAI. ALPHA records a pseudonymous technical receipt and usage; AI responses may be inaccurate. Chat cannot create an account, payment, campaign, or support ticket. Please do not enter personal or confidential details. Read the <a href="/alpha-privacy.html#ask-alpha-ai">Ask Alpha AI processing notice</a>.</p>
           <label class="ask-alpha-disclosure"><input id="ask-alpha-ai-consent" type="checkbox"> I consent to optional AI processing of my chat messages for an informational reply.</label>
@@ -80,6 +97,7 @@
         <p id="ask-alpha-ai-status" class="ask-alpha-disclosure" role="status" aria-live="polite"></p>
         <p class="ask-alpha-disclosure">12 questions per session. Messages are only shown in this tab and are never submitted or stored.</p>
         <div class="ask-alpha-suggestions" aria-label="Suggested questions">
+          <button type="button" data-ask-alpha-prompt="I would like to request an illustration">Request an illustration</button>
           <button type="button" data-ask-alpha-prompt="How does advertising with Alpha work?">For advertisers</button>
           <button type="button" data-ask-alpha-prompt="How do creators join Alpha?">For creators</button>
           <button type="button" data-ask-alpha-prompt="How much does an ad cost?">Pricing</button>
