@@ -344,9 +344,25 @@ jobs:
             chmod -R a+rX /output
           '
           docker run --rm --network none --read-only --mount "type=volume,source=$volume,target=/data" --entrypoint sh bliss-bot-chapel:ci -ec 'install -d -m 0700 -o app -g app /data/starter-package-files'
+          # Generate an original, two-second, portrait H.264 fixture in the exact runtime image.
+          docker run --rm --network none --read-only --user app --tmpfs /tmp:rw,nosuid,nodev,size=16m --entrypoint sh bliss-bot-chapel:ci -ec '
+            ffmpeg -nostdin -v error -xerror -f lavfi -i color=c=navy:s=360x640:r=24 -t 2 -an -c:v libx264 -pix_fmt yuv420p -movflags +faststart /tmp/fixture.mp4
+            cat /tmp/fixture.mp4
+          ' > "$out/fictional-vertical.mp4"
+          chmod 0644 "$out/fictional-vertical.mp4"
           for phase in write read; do
             docker run --rm --network none --read-only --user app --mount "type=volume,source=$volume,target=/data" --mount "type=bind,source=$out,target=/fixture,readonly" -e BLISS_STARTER_PACKAGE_FILE_CUSTODY=YES -e STARTER_CUSTODY_CI_FIXTURE=YES --entrypoint dotnet bliss-bot-chapel:ci /fixture/StarterCustodyFixture.dll "$phase"
           done
+          # Independently decode the actual persisted video from a fresh container,
+          # rather than relying on an MP4 header or a successful file hash alone.
+          docker run --rm --network none --read-only --user app --mount "type=volume,source=$volume,target=/data,readonly" --entrypoint sh bliss-bot-chapel:ci -ec '
+            video=/data/starter-package-files/f1c71000000040008000000000000001/f1c71000000040008000000000000002/short_vertical_or_social_video.mp4
+            test -f "$video"
+            test "$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height -of csv=p=0 "$video")" = "h264,360,640"
+            test "$(ffprobe -v error -select_streams v:0 -count_frames -show_entries stream=nb_read_frames -of default=noprint_wrappers=1:nokey=1 "$video")" = "48"
+            ffmpeg -nostdin -v error -xerror -i "$video" -map 0:v:0 -f null -
+          '
+          echo STARTER_CUSTODY_PLAYABLE_VIDEO_REOPEN_PASS
 
       - name: Test vulnerability evidence guardrails
         run: python3 -m unittest discover -s scripts -p 'test_container_vulnerabilities.py' -v
