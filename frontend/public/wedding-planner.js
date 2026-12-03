@@ -52,6 +52,9 @@ if (askAlphaLive && askAlphaAiPanel && askAlphaAiConsent) {
 
 const askAlphaActions = Object.freeze({
   advertiser: Object.freeze({label:"Open advertiser inquiry form",href:"/join-advertiser.html"}),
+  starter: Object.freeze({label:"Request Starter Package proposal",href:"/join-advertiser.html?service=starter"}),
+  planning: Object.freeze({label:"Request planning proposal",href:"/join-advertiser.html?service=planning"}),
+  catalog: Object.freeze({label:"Read the current service catalog",href:"/services.html"}),
   illustration: Object.freeze({label:"Submit illustration request for review",href:"/join-advertiser.html?service=illustration"}),
   creator: Object.freeze({label:"Open creator inquiry form",href:"/join-creator.html"}),
   contact: Object.freeze({label:"View contact options",href:"/contact.html"}),
@@ -156,6 +159,45 @@ function wireAskAlphaIllustration() {
   window.addEventListener("pagehide",clearImage);
   form.addEventListener("input",()=>{epoch++;clearImage();output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
 }
+// Commercial facts come from the existing published service catalog, not model inference.
+function askAlphaCommercialIntent(question) {
+  const q=question.toLowerCase();
+  // Preserve the existing privacy and support workflows, even if a price is mentioned.
+  if (/privacy|personal data|refund|dispute|complaint|cancel|charged|failed delivery|support|password|payment details|my order|my payment/.test(q)) return null;
+  if (/starter package|digital advertising starter|\$149\b|149\s*usd\b|starter\s+(?:price|cost|offer|service)|paquete starter|pachetul starter/.test(q)) return "starter";
+  if (/campaign planning|planning and coordination|planning & coordination|planificaci[oó]n de campa[nñ]a|planificarea campaniei/.test(q)) return "planning";
+  if (/\b(?:price|pricing|cost|quote|budget|fee|payment|checkout|buy|purchase|order)\b|precio|preț|pretul|cumpăr|comprar/.test(q)
+      && /\b(?:ad|ads|advertising|campaign|service|package|creator|alpha|quote|pricing)\b|publicidad|publicitate|pachet|paquete/.test(q)) return "pricing";
+  return null;
+}
+async function askAlphaCatalogAnswer(intent) {
+  // Public same-origin GET only: the visitor message/history is never transmitted.
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),5000);
+  try {
+    const response=await fetch("/services.html",{method:"GET",cache:"no-store",credentials:"omit",redirect:"error",signal:controller.signal});
+    if (!response.ok || !/text\/html/i.test(response.headers.get("content-type")||"")) throw Error("Catalog unavailable");
+    const source=await response.text();
+    if(source.length>100000) throw Error("Catalog response too large");
+    const page=new DOMParser().parseFromString(source,"text/html");
+    const starter=page.querySelector("#ask-alpha-starter-catalog");
+    const planning=page.querySelector("#ask-alpha-planning-catalog");
+    const custom=page.querySelector("#ask-alpha-custom-pricing");
+    const body=node=>node?.textContent?.replace(/\s+/g," ").trim()||"";
+    if (!starter?.dataset.packageVersion || !/^[1-9]\d{0,8}$/.test(starter.dataset.amountCents||"") ||
+      !/^[a-z]{3}$/.test(starter.dataset.currency||"") || !body(starter) || !body(planning) || !body(custom))
+      throw Error("Catalog metadata unavailable");
+    const price=new Intl.NumberFormat("en-US",{style:"currency",currency:starter.dataset.currency.toUpperCase()}).format(Number(starter.dataset.amountCents)/100);
+    // No hard-coded replacement amount, order authority or direct checkout URL.
+    const answer=intent==="planning"
+      ? "Published planning-only service: "+Array.from(planning.querySelectorAll("li")).map(body).join(" ")+" Individually scoped and quoted; finished media and creator booking are separate. "+body(custom)
+      : intent==="starter" ? body(starter)
+      : "Published Starter proposal price: "+price+" "+starter.dataset.currency.toUpperCase()+". "+body(starter)+" "+body(custom);
+    return {answer,actions:intent==="planning"?[askAlphaActions.planning,askAlphaActions.catalog]:[askAlphaActions.starter,askAlphaActions.catalog,askAlphaActions.advertiser]};
+  } catch {
+    return {answer:"I could not verify the current published catalog. Please use the service catalog or request a written proposal; I will not guess the current price or availability.",actions:[askAlphaActions.catalog,intent==="planning"?askAlphaActions.planning:askAlphaActions.starter]};
+  } finally {clearTimeout(timer);}
+}
 function askAlphaGuideActions(question) {
   const q = question.toLowerCase();
   if (/privacy|personal|store|save|data|record|transcript/.test(q))
@@ -180,7 +222,7 @@ function askAlphaAnswer(question) {
   if (has("refund", "dispute", "complaint", "cancel", "failed delivery", "charged twice")) {
     return "For a cancellation, refund, dispute or delivery complaint, use the Contact page to request human support. Your accepted order and applicable terms must be reviewed before a decision. Ask Alpha cannot approve refunds, cancel orders or create a support case. Do not enter payment details here.";
   }
-  if (has("starter package","149 usd","digital advertising starter")) return "The proposed Digital Advertising Starter Package is $149 USD: two static or carousel creatives, one short social advertising video and three ad copy sets, one language and one revision. Target delivery is 48–72 hours after confirmed payment and an approved brief. A written order and capacity review are required; no public checkout or creator booking is included.";
+  if (has("starter package","149 usd","digital advertising starter")) return "Read the current published service catalog for the Starter scope and proposed price, or request a written proposal. No public checkout or creator booking is included.";
   if (has("fishing fleet")) return "Fishing Fleet supports controlled market research and prospect evaluation for advertising planning. Research access and authorization are separate; this chat does not run scraping or outreach.";
   if (has("wedding planner")) return "The Wedding Planner helps define your brand story, visual direction, audience and campaign goals before commissioning creative work.";
   if (has("creative academy","bliss bot")) return "Bliss Bot Chapel supports brand–creator fit and Creative Academy supports original creative briefs, revisions and human review. Finished production requires an agreed scope and availability.";
@@ -251,6 +293,20 @@ async function sendAskAlpha(question) {
     appendAskAlphaMessage("guide",instant?"I can generate an illustration directly here. Review your description, choose the style and format, consent to image processing and press Generate illustration.":"I can prepare an illustration request for creative review. No image has been generated or paid API request made.",instant?[]:[askAlphaActions.illustration]);
     openAskAlphaIllustration(cleaned);
     if(askAlphaAiStatus)askAlphaAiStatus.textContent=instant?"Illustration generator ready for your consent and request.":"Illustration brief mode — no AI provider request sent.";
+  } else if (askAlphaCommercialIntent(cleaned)) {
+    // Known commercial questions always use the catalog, including in live AI mode.
+    askAlphaPending=true;
+    askAlphaSend.disabled=true;
+    askAlphaInput.disabled=true;
+    try {
+      const result=await askAlphaCatalogAnswer(askAlphaCommercialIntent(cleaned));
+      appendAskAlphaMessage("guide",result.answer,result.actions);
+      if(askAlphaAiStatus) askAlphaAiStatus.textContent="Published catalog lookup only. No AI provider call, inquiry, booking or payment was made.";
+    } finally {
+      askAlphaPending=false;
+      askAlphaSend.disabled=askAlphaTurns>=12;
+      askAlphaInput.disabled=askAlphaTurns>=12;
+    }
   } else if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId) {
     appendAskAlphaMessage("guide",askAlphaAnswer(cleaned),askAlphaGuideActions(cleaned));
     if (askAlphaLive && askAlphaAiStatus) {
