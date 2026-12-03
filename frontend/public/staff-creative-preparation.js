@@ -932,15 +932,18 @@
     const validLead=t=>Number.isFinite(t.rate)&&t.rate>0&&/^[A-Z]{3}$/.test(t.currency)
       &&[t.payableLeadDefinition,t.attributionTerms,t.collectionMethod].every(v=>v.length>0&&v.length<=500&&!/[\x00-\x1f\x7f]/.test(v))
       &&[t.definitionEvidenceSha256,t.rateAttributionEvidenceSha256,t.collectionPermissionEvidenceSha256].every(v=>hex.test(v));
-    let entries=[],selected=null,options=[],workspace=null,version=0,pending=false;
-    const resetReview=()=>{reviewed.checked=false;affiliateReviewed.checked=false;leadReviewed.checked=false;result.textContent="";};
+    const fleet=el("commercial-fleet"),fleetQuote=el("commercial-fleet-quote"),fleetEvidence=el("commercial-fleet-evidence"),fleetReviewed=el("commercial-fleet-reviewed");
+    let entries=[],selected=null,options=[],fleetOptions=[],workspace=null,version=0,pending=false;
+    const resetReview=()=>{reviewed.checked=false;affiliateReviewed.checked=false;leadReviewed.checked=false;fleetReviewed.checked=false;result.textContent="";};
     const opt=(select,value,label)=>{const o=document.createElement("option");o.value=value;o.textContent=label;select.appendChild(o);};
-    const clearSelection=()=>{selected=null;options=[];workspace=null;quote.replaceChildren();models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";Object.values(leadFields).forEach(f=>f.value="");resetReview();};
+    const clearSelection=()=>{selected=null;options=[];fleetOptions=[];workspace=null;quote.replaceChildren();fleetQuote.replaceChildren();fleetEvidence.value="";models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";Object.values(leadFields).forEach(f=>f.value="");resetReview();};
     const syncDesk=()=>{
-      const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",needsAffiliate=affiliateModel||hybrid,leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP";
-      affiliate.hidden=!needsAffiliate;lead.hidden=!leadModel;
-      load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length||affiliateModel||leadModel;
-      submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||(!affiliateModel&&!leadModel&&!options.some(q=>q.quoteId===quote.value))
+      const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",needsAffiliate=affiliateModel||hybrid,leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP",fleetModel=model.value==="FLEET_PARTNERSHIP";
+      affiliate.hidden=!needsAffiliate;lead.hidden=!leadModel;fleet.hidden=!fleetModel;
+      load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length||affiliateModel||leadModel||fleetModel;
+      fleetQuote.disabled=pending||!fleetOptions.length||!fleetModel;
+      submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||(!affiliateModel&&!leadModel&&!fleetModel&&!options.some(q=>q.quoteId===quote.value))
+        ||(fleetModel&&(!fleetOptions.some(q=>q.quoteId===fleetQuote.value)||!fleetReviewed.checked||!hex.test(fleetEvidence.value.trim())))
         ||!scope.value.trim()||scope.value.length>500||!hex.test(evidence.value.trim())||!reviewed.checked
         ||(leadModel&&(!leadReviewed.checked||!validLead(leadTerms())))
         ||(needsAffiliate&&(!affiliateReviewed.checked||!hex.test(affiliateEvidence.value.trim())
@@ -970,27 +973,38 @@
         models.appendChild(affiliateSummary);
         options=Array.isArray(data.quoteOptions)?data.quoteOptions.filter(q=>uuid.test(q.quoteId||"")&&uuid.test(q.quoteVersionId||"")&&Number.isFinite(q.amount)&&q.amount>0&&/^[A-Z]{3}$/.test(q.currency||"")):[];
         opt(quote,"","Select current quote");for(const q of options)opt(quote,q.quoteId,q.currency+" "+q.amount+" | "+q.quoteVersionId);
-        notice.textContent=options.length+" candidate approved quotes for this match. Final eligibility is checked on preparation.";
+        fleetOptions=Array.isArray(data.fleetQuoteOptions)?data.fleetQuoteOptions.filter(q=>uuid.test(q.quoteId||"")&&uuid.test(q.quoteVersionId||"")&&Number.isFinite(q.amount)&&q.amount>0&&/^[A-Z]{3}$/.test(q.currency||"")&&Number.isInteger(q.placementCount)&&q.placementCount>=2&&q.placementCount<=10):[];
+        opt(fleetQuote,"","Select approved package quote");for(const q of fleetOptions)opt(fleetQuote,q.quoteId,q.currency+" "+q.amount+" | "+q.placementCount+" placements | "+q.quoteVersionId);
+        notice.textContent=options.length+" individual and "+fleetOptions.length+" package quote candidates. Final eligibility is checked on preparation.";
       }catch(e){if(token===version)notice.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
     });
-    [quote,model,scope,evidence,affiliateEvidence,...Object.values(leadFields)].forEach(x=>x.addEventListener("input",()=>{resetReview();syncDesk();}));
-    [reviewed,affiliateReviewed,leadReviewed].forEach(x=>x.addEventListener("change",syncDesk));
+    [quote,model,scope,evidence,affiliateEvidence,fleetQuote,fleetEvidence,...Object.values(leadFields)].forEach(x=>x.addEventListener("input",()=>{resetReview();syncDesk();}));
+    [reviewed,affiliateReviewed,leadReviewed,fleetReviewed].forEach(x=>x.addEventListener("change",syncDesk));
     submitDraft.addEventListener("click",async()=>{
-      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP";
-      const body=leadModel?{matchId:selected.matchId,workspaceId:workspace,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),terms:leadTerms(),termsReviewed:true}:affiliateModel
+      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP",fleetModel=model.value==="FLEET_PARTNERSHIP",packageQuote=fleetOptions.find(q=>q.quoteId===fleetQuote.value);
+      const body=fleetModel?{matchId:selected.matchId,workspaceId:workspace,quoteId:packageQuote.quoteId,quoteVersionId:packageQuote.quoteVersionId,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),planEvidenceSha256:fleetEvidence.value.trim(),planReviewed:true}:leadModel?{matchId:selected.matchId,workspaceId:workspace,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),terms:leadTerms(),termsReviewed:true}:affiliateModel
         ?{matchId:selected.matchId,workspaceId:workspace,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),
           affiliateTermsEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}
         :{matchId:selected.matchId,workspaceId:workspace,quoteId:chosen.quoteId,model:model.value,scope:scope.value.trim(),
           evidenceSha256:evidence.value.trim(),commercialScopeReviewed:true,...(hybrid?{affiliateEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}:{})};
       pending=true;syncDesk();try{const csrf=await session();if(token!==version)return;
-        const endpoint=leadModel?"/api/internal/commercial-proposal/lead-generation":affiliateModel?"/api/internal/commercial-proposal/affiliate":"/api/internal/commercial-proposal";
+        const endpoint=fleetModel?"/api/internal/commercial-proposal/fleet":leadModel?"/api/internal/commercial-proposal/lead-generation":affiliateModel?"/api/internal/commercial-proposal/affiliate":"/api/internal/commercial-proposal";
         const r=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});
         if(!r.ok)throw Error("Proposal not recorded (HTTP "+r.status+"). Reload current match and verify its approved terms.");
         const data=await r.json();if(token!==version)return;
         const commonInvalid=!uuid.test(data.proposalId||"")||data.status!=="DRAFT_HELD"||data.delivery!=="NOT_SENT"||data.paymentAuthorized!==false
-          ||data.agreementEstablished!==false||data.revenueRecognized!==false||data.proposal?.basis?.matchId!==body.matchId
+          ||data.agreementEstablished!==false||data.revenueRecognized!==false||(!fleetModel&&data.proposal?.basis?.matchId!==body.matchId)
           ||data.proposal?.basis?.workspaceId!==body.workspaceId;
-        const modelInvalid=leadModel
+        const placements=data.proposal?.basis?.placements;
+        const modelInvalid=fleetModel
+          ?data.proposal?.model!=="FLEET_PARTNERSHIP"||data.inventoryReserved!==false||data.proposal?.basis?.opportunityId!==selected.opportunityId
+            ||data.proposal?.basis?.quoteId!==body.quoteId||data.proposal?.basis?.quoteVersionId!==body.quoteVersionId
+            ||data.proposal?.basis?.packageAmount!==packageQuote.amount||data.proposal?.basis?.currency!==packageQuote.currency
+            ||data.proposal?.planEvidenceSha256!==body.planEvidenceSha256||data.proposal?.evidenceSha256!==body.evidenceSha256||data.proposal?.scope!==body.scope
+            ||!Array.isArray(placements)||placements.length!==packageQuote.placementCount||!placements.some(p=>p.matchId===body.matchId&&p.creatorId===selected.creatorId)
+            ||placements.some(p=>!uuid.test(p.creatorId||"")||!uuid.test(p.matchId||"")||!uuid.test(p.inventorySlotId||"")||!Number.isFinite(p.amount)||p.amount<=0)
+            ||new Set(placements.map(p=>p.creatorId)).size!==placements.length||new Set(placements.map(p=>p.inventorySlotId)).size!==placements.length
+          :leadModel
           ?data.proposal?.model!=="LEAD_GENERATION_PARTNERSHIP"||data.leadCollectionAuthorized!==false||data.payableLeadRecorded!==false||data.trackingEnabled!==false
             ||data.proposal?.scope!==body.scope||data.proposal?.evidenceSha256!==body.evidenceSha256
             ||Object.entries(body.terms).some(([key,value])=>data.proposal?.terms?.[key]!==value)
