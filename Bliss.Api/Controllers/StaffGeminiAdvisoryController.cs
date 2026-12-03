@@ -116,6 +116,19 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                 ) AS "Value"
                 """).SingleAsync(ct))
                 return Conflict(new { error = "GEMINI_ENGINEERING_SCHEMA_REQUIRED", providerCall = false });
+            // Result reviews must refer to a genuine earlier persisted recommendation.
+            // A locally fabricated packet is not accepted just because its digest matches.
+            if (request.Topic == "ENGINEERING_RESULT_REVIEW")
+            {
+                var link = GeminiEngineeringResultLink.Parse(config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"]);
+                if (link is null || link.ReceiptId == permit)
+                    return Conflict(new { error = "GEMINI_RECOMMENDATION_LINK_REQUIRED", providerCall = false });
+                var recommendation = await Find(link.ReceiptId, ct);
+                if (recommendation is null || recommendation.Topic != "ENGINEERING_RECOMMENDATION"
+                    || recommendation.Status != "ANSWERED" || recommendation.EvidenceSha256 != link.EvidenceSha256
+                    || recommendation.ProviderResponseId != link.ProviderResponseId || recommendation.Advice != link.Advice)
+                    return Conflict(new { error = "GEMINI_RECOMMENDATION_LINK_MISMATCH", providerCall = false });
+            }
             // One exact independently authorized follow-up can retain up to two
             // explicitly named UNKNOWN reservations. Never settle or release them,
             // ignore a RESERVED receipt, or overlook an actual/estimated overrun.
