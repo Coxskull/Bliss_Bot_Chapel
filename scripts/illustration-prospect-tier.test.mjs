@@ -111,3 +111,62 @@ test("signed BATCH_STATUS checks local immutable ownership and exact remote Batc
  }
  assert.equal(await authenticateAgentIllustration(req({...payload,providerBatchId:"../files"}),env),null);
 });
+
+test("Batch result parser binds exact input digest, IDs, PNG hashes and never invents actual cost",async()=>{
+ const {verifyBatchInput,normalizeBatchResults}=await import("../supabase/functions/alpha-public-intake/illustration-batch-results.mjs");
+ const {createHash}=await import("node:crypto"),model="gpt-image-2.6-flare",quality="medium",size="1024x1024",other="00000000-0000-4000-8000-000000000043";
+ const items=[{id,prompt:"Fictional retail art",generation:0},{id:other,prompt:"Fictional hotel art",generation:1}],digest=createHash("sha256").update(JSON.stringify({model,quality,size,items})).digest("hex");
+ const input=items.map(x=>JSON.stringify({custom_id:x.id,method:"POST",url:"/v1/images/generations",body:{model,quality,size,prompt:x.prompt,n:1,output_format:"png"}})).join("\n");
+ assert.deepEqual(await verifyBatchInput(input,digest,2,"0,1"),[id,other]);
+ await assert.rejects(verifyBatchInput(input,"d".repeat(64),2,"0,1"));
+ await assert.rejects(verifyBatchInput(input.replace("medium","low"),digest,2,"0,1"));
+ await assert.rejects(verifyBatchInput(input,digest,2,"0,0"));
+ await assert.rejects(verifyBatchInput(input,digest,2,undefined));
+ const png=Buffer.alloc(100);Buffer.from("89504e470d0a1a0a","hex").copy(png);png.writeUInt32BE(13,8);png.write("IHDR",12);png.writeUInt32BE(1024,16);png.writeUInt32BE(1024,20);
+ const good={id:"batch_req_fixture",custom_id:id,response:{status_code:200,body:{data:[{b64_json:png.toString("base64")}],usage:{output_tokens:100}}},error:null};
+ const failed={id:"batch_req_failed",custom_id:other,response:null,error:{message:"private error"}};
+ const counts={total:2,completed:1,failed:1};
+ const normalized=await normalizeBatchResults(JSON.stringify(good),JSON.stringify(failed),[id,other],counts);
+ assert.equal(normalized.items[0].artworkSha256,createHash("sha256").update(png).digest("hex"));assert.equal(normalized.items[1].error,"PROVIDER_ITEM_FAILED");assert.equal(normalized.actualCostMicroUsd,null);assert.equal(normalized.costBasis,"NOT_REPORTED_BY_PROVIDER");assert.doesNotMatch(JSON.stringify(normalized),/private error/);
+ await assert.rejects(normalizeBatchResults(JSON.stringify(good),JSON.stringify({...failed,custom_id:id}),[id,other],counts));
+ await assert.rejects(normalizeBatchResults(JSON.stringify(good),"",[id,other],counts));
+ await assert.rejects(normalizeBatchResults(JSON.stringify(good),JSON.stringify(failed),[id,other],{total:2,completed:2,failed:0}));
+});
+test("signed BATCH_RESULTS retrieves only exact owned files and settles unknown cost as review required",async()=>{
+ const {createHash}=await import("node:crypto"),model="gpt-image-2.6-flare",quality="medium",size="1024x1024",prompt="Fictional artwork",items=[{id,prompt,generation:0}];
+ const digest=createHash("sha256").update(JSON.stringify({model,quality,size,items})).digest("hex");
+ const input=JSON.stringify({custom_id:id,method:"POST",url:"/v1/images/generations",body:{model,quality,size,prompt,n:1,output_format:"png"}});
+ const png=Buffer.alloc(100);Buffer.from("89504e470d0a1a0a","hex").copy(png);png.writeUInt32BE(13,8);png.write("IHDR",12);png.writeUInt32BE(1024,16);png.writeUInt32BE(1024,20);
+ const output=JSON.stringify({id:"batch_req_fixture",custom_id:id,response:{status_code:200,body:{data:[{b64_json:png.toString("base64")}]}},error:null});
+ const meta={object:"batch",id:"batch_fixture",endpoint:"/v1/images/generations",metadata:{alpha_input_digest:digest,alpha_generations:"0"},status:"completed",request_counts:{total:1,completed:1,failed:0},input_file_id:"file-input",output_file_id:"file-output",error_file_id:null};
+ const env=k=>({...settings,ALPHA_AGENT_BATCH_RECOVERY_ENABLED:"true",ALPHA_AGENT_BATCH_RESULTS_ENABLED:"true"})[k],payload={...batchProbe,operation:"BATCH_RESULTS",providerBatchId:"batch_fixture"};
+ let calls=[],rpc=[],manifest=null;
+ const client={rpc:async(name,args)=>{rpc.push(name);if(name==="alpha_ask_batch_lookup")return {data:[{state:manifest?"REVIEW_REQUIRED":"BOUND",provider_batch_id:"batch_fixture",input_digest:digest,item_count:1,result_manifest_sha256:manifest}]};assert.equal(name,"alpha_ask_batch_settle");assert.equal(args.p_actual_cost_micro_usd,null);assert.equal(args.p_cost_basis,"NOT_REPORTED_BY_PROVIDER");manifest=args.p_manifest_sha256;return {data:"REVIEW_REQUIRED"};}};
+ const providerFetch=async(url,opts)=>{calls.push(url);assert.equal(opts.method,"GET");assert.equal(opts.redirect,"error");return new Response(url.endsWith("/batch_fixture")?JSON.stringify(meta):url.endsWith("/file-input/content")?input:output);};
+ const r=await executeAgentIllustration({req:req(payload),env,out,client,providerFetch});
+ assert.equal(r.status,200);assert.equal(Object.hasOwn(r.data.items[0],"artworkBase64"),false);assert.equal(r.data.items[0].artworkSha256,createHash("sha256").update(png).digest("hex"));assert.equal(r.data.ledgerState,"REVIEW_REQUIRED");assert.deepEqual(rpc,["alpha_ask_batch_lookup","alpha_ask_batch_settle"]);assert.equal(calls.length,3);
+ const disabled=await executeAgentIllustration({req:req(payload),env:k=>settings[k],out,client,providerFetch});assert.equal(disabled.status,503);assert.equal(calls.length,3);
+ const art=await executeAgentIllustration({req:req({...payload,operation:"BATCH_ARTWORK",customId:id}),env,out,client,providerFetch});assert.equal(art.status,200);assert.equal(art.data.artworkBase64,png.toString("base64"));assert.equal(art.data.artworkSha256,r.data.items[0].artworkSha256);assert.equal(rpc.filter(x=>x==="alpha_ask_batch_settle").length,1);
+ manifest="e".repeat(64);const corrupt=await executeAgentIllustration({req:req({...payload,operation:"BATCH_ARTWORK",customId:id}),env,out,client,providerFetch});assert.equal(corrupt.status,409);assert.equal(Object.hasOwn(corrupt.data,"artworkBase64"),false);
+});
+
+test("signed CREATE_BATCH requires exact authority, existing provider eligibility and binds once",async()=>{
+ const {createHash}=await import("node:crypto"),model="gpt-image-2.6-flare",quality="medium",size="1024x1024",prompt="Fictional artwork",items=[{customId:id,model,quality,size,prompt,generation:0}];
+ const digest=createHash("sha256").update(JSON.stringify({model,quality,size,items:[{id,prompt,generation:0}]})).digest("hex");
+ const payload={...batchProbe,operation:"CREATE_BATCH",inputDigest:digest,model,quality,items};
+ const config={...settings,ALPHA_AGENT_BATCH_PROBE_ENABLED:"true",ALPHA_AGENT_BATCH_RECOVERY_ENABLED:"true",ALPHA_AGENT_BATCH_RESULTS_ENABLED:"true",ALPHA_AGENT_BATCH_SUBMIT_ENABLED:"true",ALPHA_AGENT_BATCH_CAPABILITY_EVIDENCE_SHA256:"a".repeat(64)};
+ const env=k=>config[k],events=[];
+ const client={rpc:async(name,args)=>{events.push(name);if(name==="alpha_ask_batch_reserve"){assert.equal(args.p_input_digest,digest);return {data:[{state:"RESERVED",is_replay:false,provider_batch_id:null,max_cost_micro_usd:6600}]};}assert.equal(name,"alpha_ask_batch_bind");assert.equal(args.p_provider_batch_id,"batch_fixture");return {data:true};}};
+ const fetcher=async(url,opts)=>{events.push(opts.method+" "+url);
+  if(url.endsWith("/models/"+model))return new Response(JSON.stringify({id:model,object:"model"}));
+  if(url.endsWith("/batches?limit=1"))return new Response("{}");
+  if(url.endsWith("/files")){assert.equal(opts.body.get("purpose"),"batch");const line=JSON.parse((await opts.body.get("file").text()).trim());assert.equal(line.body.model,model);assert.equal(line.body.quality,quality);assert.equal(line.body.size,size);assert.equal(line.body.prompt,prompt);return new Response(JSON.stringify({object:"file",purpose:"batch",id:"file-fixture"}));}
+  const body=JSON.parse(opts.body);assert.equal(body.endpoint,"/v1/images/generations");assert.equal(body.metadata.alpha_input_digest,digest);assert.equal(body.metadata.alpha_generations,"0");return new Response(JSON.stringify({object:"batch",id:"batch_fixture",input_file_id:"file-fixture",endpoint:body.endpoint,metadata:body.metadata}));
+ };
+ const off=await executeAgentIllustration({req:req(payload),env:k=>settings[k],out,client,providerFetch:fetcher});assert.equal(off.status,503);assert.equal(events.length,0);
+ const bad=await executeAgentIllustration({req:req({...payload,inputDigest:"b".repeat(64)}),env,out,client,providerFetch:fetcher});assert.equal(bad.status,400);assert.equal(events.length,0);
+ const denied=await executeAgentIllustration({req:req(payload),env:k=>k==="ALPHA_AGENT_BATCH_CAPABILITY_EVIDENCE_SHA256"?undefined:env(k),out,client,providerFetch:fetcher});assert.equal(denied.status,503);assert.equal(events.length,2);events.length=0;
+ const noAuthority=await executeAgentIllustration({req:req(payload),env,out,client:{rpc:async()=>({error:{message:"no authority"}})},providerFetch:fetcher});assert.equal(noAuthority.status,503);assert.equal(events.length,2);events.length=0;
+ const ok=await executeAgentIllustration({req:req(payload),env,out,client,providerFetch:fetcher});assert.equal(ok.status,200);assert.equal(ok.data.providerBatchId,"batch_fixture");assert.deepEqual(events,["GET https://api.openai.com/v1/models/"+model,"GET https://api.openai.com/v1/batches?limit=1","alpha_ask_batch_reserve","POST https://api.openai.com/v1/files","POST https://api.openai.com/v1/batches","alpha_ask_batch_bind"]);events.length=0;
+ const replay=await executeAgentIllustration({req:req(payload),env,out,client:{rpc:async()=>({data:[{state:"BOUND",is_replay:true,provider_batch_id:"batch_fixture"}]})},providerFetch:fetcher});assert.equal(replay.status,200);assert.equal(replay.data.isReplay,true);assert.equal(events.length,2);
+});
