@@ -85,7 +85,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
     public async Task<IActionResult> StarterOffer([FromBody] CustomerStarterOfferRequest request,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
-        if(!auth.StarterServiceOfferRequested || request.CampaignId==Guid.Empty || request.Action is not ("STATUS" or "ACCEPT" or "ACK_PACKAGE" or "REQUEST_PACKAGE_REVISION" or "DOWNLOAD_PACKAGE_OUTPUT" or "APPROVE_PACKAGE"))return StatusCode(403);
+        if(!auth.StarterServiceOfferRequested || request.CampaignId==Guid.Empty || request.Action is not ("STATUS" or "ACCEPT" or "ACK_PACKAGE" or "REQUEST_PACKAGE_REVISION" or "DOWNLOAD_PACKAGE_OUTPUT" or "APPROVE_PACKAGE" or "VERIFY_PAYMENT_IDENTITY"))return StatusCode(403);
         var subject=User.FindFirst("sub")?.Value;
         if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
         try{
@@ -117,6 +117,43 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             }
             var accepted=await StarterServiceOffer.CurrentAccepted(db,draft.CampaignId,offerId,ct);
             var progress = accepted is null ? null : await StarterServiceOffer.OrderProgressReference(db,accepted,draft.CampaignId,ct);
+            if(request.Action=="VERIFY_PAYMENT_IDENTITY")
+            {
+                if(!auth.StarterPaymentReconciliationRequested)return StatusCode(403);
+                var email=StarterPayerEvidence.VerifiedEmail(User);
+                if(email is null||accepted is null||StarterServiceOffer.Package(terms) is null
+                    ||request.OfferId!=offerId||request.OfferSha256!=sha||progress?.ReconciliationId is not Guid recId)
+                    return Conflict(new{error="Verified signed-in accepting customer and reconciled current order required."});
+                var acceptance=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==StarterServiceOffer.AcceptanceId(offerId),ct);
+                if(acceptance.ActorLabel!=subject)return StatusCode(403);
+                var reconciliation=await StarterArtworkDelivery.Reconciliation(db,advertiserId,accepted.WorkspaceId,draft.CampaignId,recId,ct);
+                if(reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId))return Conflict();
+                var receipt=await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
+                if(receipt is null||!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation,offerId,draft.CampaignId,receipt))return Conflict();
+                await tx.CommitAsync(ct);await tx.DisposeAsync();
+                var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(receipt,ct,email);
+                if(!payment.Verified||!payment.PayerMatched)return Conflict(new{error="Current payment or payer email match unavailable. Contact ALPHA support."});
+                // Revalidate local ownership and immutable receipt after remote reads.
+                await using var verifyTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                var current=await StarterServiceOffer.CurrentAccepted(db,draft.CampaignId,offerId,ct);
+                var currentProgress=current is null?null:await StarterServiceOffer.OrderProgressReference(db,current,draft.CampaignId,ct);
+                if(current!=accepted||currentProgress?.ReconciliationId!=recId
+                    ||await StarterArtworkDelivery.Reconciliation(db,advertiserId,accepted.WorkspaceId,draft.CampaignId,recId,ct) is null)return Conflict();
+                var currentAcceptance=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==StarterServiceOffer.AcceptanceId(offerId),ct);
+                if(currentAcceptance.ActorLabel!=subject)return StatusCode(403);
+                var id=StarterPayerEvidence.Id(offerId,recId);
+                var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+                if(prior is not null&&!StarterPayerEvidence.Matches(prior,accepted,recId,receipt,subject))return Conflict();
+                if(prior is null){
+                    db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=advertiserId,WorkspaceId=accepted.WorkspaceId,
+                        Action=StarterPayerEvidence.Action,ActorType="ADVERTISER",ActorLabel=subject,Outcome="MATCHED_AT_READ_TIME",
+                        Detail=StarterPayerEvidence.Detail(offerId,recId,receipt),OccurredAt=DateTime.UtcNow});
+                    await db.SaveChangesAsync(ct);
+                }
+                await verifyTx.CommitAsync(ct);
+                return Ok(new{campaignId=draft.CampaignId,offerId,reconciliationId=recId,payerMatchRecorded=true,payerMatchedAt=payment.VerifiedAt,
+                    currentStripeStatusVerified=true,cardholderIdentityVerified=false,paymentAuthorized=false,dispatchAuthorized=false,release="HELD"});
+            }
             var orderProgress=progress?.Milestone??"AWAITING_ACCEPTANCE";
             var packageEvidence=accepted is null ? null : await StarterPackageEvidence.Recorded(db,terms,accepted,progress?.ReconciliationId,ct);
             var originalPackage=packageEvidence;

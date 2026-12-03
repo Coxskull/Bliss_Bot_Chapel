@@ -2,6 +2,7 @@
 // node scripts/alpha346-stripe-reconcile.mjs PRIVATE-quote-input.json PRIVATE-order-events.json cs_live_... NEW-evidence.json
 import {readFile,writeFile} from "node:fs/promises";
 import {pathToFileURL} from "node:url";
+import {createHash} from "node:crypto";
 import {estimateQuote} from "./alpha346-quote-costing.mjs";
 import {replayOrder} from "./alpha346-order-ledger.mjs";
 import {deliverables} from "./alpha346-manual-proposal-gate.mjs";
@@ -39,10 +40,16 @@ async function readStarterPayment(input,quote,sessionId,read){
 // No historical payment receipt alone can authorize Sunburst.
 export async function reverifyPaidStarterArtwork(input,events,output,read){
  const quote=estimateQuote(input),order=replayOrder(quote,events,deliverables);
- if(quote.packageKind!=="starter"||quote.fulfillmentVersion!=="starter-2026-12-01"||quote.total!==14900||!["PAID_REPORTED","IN_PRODUCTION"].includes(order.status)||order.intakeStatus!=="APPROVED_REPORTED"||!order.approvedBrief||!order.deliveryTarget||order.revisionRoundsUsed!==0||!["static_or_carousel_creative_1","static_or_carousel_creative_2"].includes(output)||!["UNASSIGNED","ASSIGNED"].includes(order.assignments[output]?.status)||order.paymentCents!==14900||!order.paymentReceipt)throw Error("Current paid Starter artwork preparation required");
+ if(quote.packageKind!=="starter"||quote.fulfillmentVersion!=="starter-2026-12-01"||quote.total!==14900||!["PAID_REPORTED","IN_PRODUCTION"].includes(order.status)||order.intakeStatus!=="APPROVED_REPORTED"||!order.approvedBrief||!order.deliveryTarget||![0,1].includes(order.revisionRoundsUsed)||!["static_or_carousel_creative_1","static_or_carousel_creative_2"].includes(output)||!["UNASSIGNED","ASSIGNED"].includes(order.assignments[output]?.status)||order.paymentCents!==14900||!order.paymentReceipt)throw Error("Current paid Starter artwork preparation required");
+ // A revision is an included, requested deliverable, not a second initial output.
+ const revisionRound=order.revisionRoundsUsed;
+ const revision=revisionRound===1?events.find(e=>e.type==="REVISION_REQUESTED"&&e.evidenceRef===order.revisionEvidenceRef):null;
+ if(revisionRound===1&&(!revision||!revision.deliverables.includes(output)||order.assignments[output]?.status!=="ASSIGNED"||order.deliveryHistory.at(-1)?.revisionRound!==0))throw Error("Current requested Starter artwork revision required");
  const payment=await readStarterPayment(input,quote,order.paymentReceipt.checkoutSessionId,read);
  if(payment.paymentIntentId!==order.paymentReceipt.paymentIntentId||payment.checkoutSessionId!==order.paymentReceipt.checkoutSessionId)throw Error("Recorded payment does not match current live payment");
- return {schema:"alpha-starter-artwork-payment-readback/v1",quoteId:quote.quoteId,output,briefReference:order.approvedBrief.briefReference,briefEvidenceRef:order.approvedBrief.evidenceRef,verifiedAt:payment.verifiedAt,payment,requestedTier:{provider:"openai",model:"gpt-image-2.6-sunburst",quality:"high",execution:"STANDARD"},orderEvidenceStatus:order.evidenceStatus,renderAuthorized:false,requiresAuthoritativeOrderAndBriefBinding:true,requiresDuplicateAndBudgetReview:true,providerCalls:0,release:"HELD",delivery:"NOT_SENT"};
+ // Stable per-order/output/round identity for later duplicate review, not a reservation.
+ const preparationKey=createHash("sha256").update(JSON.stringify(["alpha-starter-artwork-preparation/v1",payment.merchantAccountId,payment.paymentIntentId,quote.quoteId,output,revisionRound])).digest("hex");
+ return {schema:"alpha-starter-artwork-payment-readback/v1",quoteId:quote.quoteId,output,revisionRound,revisionEvidenceRef:revision?.evidenceRef??null,priorDeliveryEvidenceRef:revision?order.deliveryHistory.at(-1).evidenceRef:null,preparationKey,briefReference:order.approvedBrief.briefReference,briefEvidenceRef:order.approvedBrief.evidenceRef,verifiedAt:payment.verifiedAt,payment,requestedTier:{provider:"openai",model:"gpt-image-2.6-sunburst",quality:"high",execution:"STANDARD"},orderEvidenceStatus:order.evidenceStatus,renderAuthorized:false,requiresAuthoritativeOrderAndBriefBinding:true,requiresDuplicateAndBudgetReview:true,providerCalls:0,release:"HELD",delivery:"NOT_SENT"};
 }
 
 export function stripeReader(key, fetcher=fetch) {

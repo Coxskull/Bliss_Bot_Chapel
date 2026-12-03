@@ -13,7 +13,7 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
     public const string Merchant = "acct_1UOn7hH6jUXn6bh";
     public const string Price = "price_1UfWONH6XjUXn6bhPYLJNax5";
     public const string Product = "prod_VguCvW3SA1yQUM";
-    public sealed record Evidence(bool Verified, string Status, DateTimeOffset? VerifiedAt);
+    public sealed record Evidence(bool Verified, string Status, DateTimeOffset? VerifiedAt, bool PayerMatched = false);
     private static Evidence Refused => new(false,"REFUSED_OR_UNAVAILABLE",null);
     private static bool Id(string? value,string prefix) => value is not null && value.Length <= 128
         && value.StartsWith(prefix,StringComparison.Ordinal) && Regex.IsMatch(value[prefix.Length..],"^[A-Za-z0-9_]+$");
@@ -22,7 +22,7 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
         && v.ValueKind==(expected?JsonValueKind.True:JsonValueKind.False);
     private static bool N(JsonElement x,string key,long expected) => x.ValueKind==JsonValueKind.Object && x.TryGetProperty(key,out var v)
         && v.ValueKind==JsonValueKind.Number && v.TryGetInt64(out var n) && n==expected;
-    public async Task<Evidence> Read(StarterStripeReceipt receipt,CancellationToken ct)
+    public async Task<Evidence> Read(StarterStripeReceipt receipt,CancellationToken ct,string? verifiedEmail=null)
     {
         var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"];
         if(string.IsNullOrEmpty(key)||!key.StartsWith("rk_live_",StringComparison.Ordinal)||key.Length<20)
@@ -41,9 +41,9 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
                 buffer.Write(chunk,0,count);}
             using var doc=JsonDocument.Parse(buffer.ToArray(),new JsonDocumentOptions{MaxDepth=32});
             return doc.RootElement.Clone();
-        },timeout.Token);
+        },timeout.Token,verifiedEmail);
     }
-    public static async Task<Evidence> Verify(StarterStripeReceipt receipt,Func<string,CancellationToken,Task<JsonElement>> read,CancellationToken ct)
+    public static async Task<Evidence> Verify(StarterStripeReceipt receipt,Func<string,CancellationToken,Task<JsonElement>> read,CancellationToken ct,string? verifiedEmail=null)
     {
         if(!Id(receipt.SessionId,"cs_live_")||!Id(receipt.PaymentIntentId,"pi_")||receipt.AmountCents!=14900||receipt.Currency!="usd"
             ||string.IsNullOrEmpty(receipt.QuoteReference)||!Guid.TryParse(receipt.QuoteReference,out _))return Refused;
@@ -57,6 +57,8 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
                 ||S(session,"mode")!="payment"||S(session,"status")!="complete"||S(session,"payment_status")!="paid"
                 ||S(session,"currency")!="usd"||!N(session,"amount_total",14900)||!N(session,"amount_subtotal",14900)
                 ||S(session,"payment_intent")!=receipt.PaymentIntentId)return Refused;
+            var payerMatched=verifiedEmail is not null && session.TryGetProperty("customer_details",out var customer)
+                && StarterPayerEvidence.EmailMatches(verifiedEmail,S(customer,"email"));
             var items=await read("/v1/checkout/sessions/"+receipt.SessionId+"/line_items?limit=2",ct);
             if(!B(items,"has_more",false)||!items.TryGetProperty("data",out var data)||data.ValueKind!=JsonValueKind.Array||data.GetArrayLength()!=1)return Refused;
             var item=data[0];
@@ -70,7 +72,7 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
                 ||S(charge,"currency")!="usd"||!N(charge,"amount",14900)||!N(charge,"amount_captured",14900)
                 ||S(charge,"status")!="succeeded"||!B(charge,"paid",true)||!B(charge,"captured",true)
                 ||!B(charge,"refunded",false)||!N(charge,"amount_refunded",0)||!B(charge,"disputed",false))return Refused;
-            return new(true,"MERCHANT_TRANSACTION_VERIFIED_AT_READ_TIME",DateTimeOffset.UtcNow);
+            return new(true,"MERCHANT_TRANSACTION_VERIFIED_AT_READ_TIME",DateTimeOffset.UtcNow,payerMatched);
         }
         catch(Exception ex) when(ex is HttpRequestException or IOException or JsonException or InvalidOperationException or OperationCanceledException)
         {return Refused;}

@@ -118,6 +118,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             var runKey = CampaignImageAuthorization.RunKey(request.BriefId);
             if (await db.ControlledAiRuns.AsNoTracking().AnyAsync(x => x.WorkspaceId == request.WorkspaceId && x.IdempotencyKey == runKey, ct))
                 return Conflict(new { error = "Existing image run requires duplicate review; no new preparation." });
+            var payerMatchRecorded=await StarterPayerEvidence.Recorded(db,accepted,request.ReconciliationId!.Value,signedReceipt,ct);
             await tx.CommitAsync(ct);
             // Never keep a database transaction open across remote network reads.
             // This is a point-in-time readback, not a durable dispatch grant.
@@ -130,7 +131,8 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
                 model = AdvertiserCampaignDraftsController.PaidStarterConsentModel, quality = AdvertiserCampaignDraftsController.PaidStarterConsentQuality, execution = AdvertiserCampaignDraftsController.PaidStarterConsentExecution,
                 status = "CURRENT_ORDER_AND_SIGNED_RECEIPT_BOUND",
                 currentStripeStatusVerified = payment.Verified, currentStripeStatus = payment.Status,
-                stripeVerifiedAt = payment.VerifiedAt, currentPayerIdentityVerified = false,
+                stripeVerifiedAt = payment.VerifiedAt, payerEmailMatchRecorded = payerMatchRecorded,
+                currentPayerIdentityVerified = false,
                 completeIntakeIndependentlyVerified = false,
                 budgetReserved = false, providerEligibilityVerified = false,
                 dispatchAuthorized = false, release = "HELD", delivery = "NOT_SENT" });
