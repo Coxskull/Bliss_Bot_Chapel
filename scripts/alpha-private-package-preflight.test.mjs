@@ -21,6 +21,17 @@ await assert.rejects(preflight(broken,expected,()=>true),/File 6 does not match 
 assert.equal(await preflight(files,expected,()=>false),null);
 assert.equal(context.validPrivatePackageMedia(3,new Uint8Array(128*1024+1)),false);
 assert.equal(context.validPrivatePackageMedia(3,Uint8Array.of(65,0,66)),false);
+const ids=["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"];
+const sourceRunId="11111111-1111-4111-8111-111111111111";
+const order={paidArtwork:[{outputId:ids[0],runId:sourceRunId,artworkSha256:expected[0].sha256,status:"SUCCEEDED_PENDING_REVIEW",qualityDecision:"PASS"}]};
+const sources=context.approvedPackageSources(order,ids);
+assert.equal(sources[0].sourceRunId,sourceRunId);assert.equal(sources[1],null);
+assert.equal(context.approvedPackageSources({...order,packageRevision:{}},ids)[0],null);
+assert.equal(context.approvedPackageSources({paidArtwork:[{...order.paidArtwork[0],qualityDecision:"FAIL"}]},ids)[0],null);
+const mixed=files.slice();mixed[0]=undefined;
+const checked=await preflight(mixed,expected,()=>true,sources);
+assert.equal(checked[0].sourceRunId,sourceRunId);assert.equal(checked[0].bytes,undefined);
+await assert.rejects(preflight(mixed,expected.map((v,i)=>i===0?{sha256:"0".repeat(64)}:v),()=>true,sources),/Generated original 1 does not match/);
 const upload=js.slice(js.indexOf('el("package-copy-store").addEventListener("click"'));
 assert.ok(upload.indexOf("await preflightPrivatePackage")<upload.indexOf('fetch("/api/internal/creative-preparation/starter-package-file"'));
 console.log("STARTER_PRIVATE_PACKAGE_PREFLIGHT_PASS: all six hashes and formats, last-file mismatch, stale selection");

@@ -26,6 +26,8 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         Response.Headers.CacheControl = "no-store";
         if (!auth.StaffCreativePreparationRequested || !auth.AdvertiserCreativeProviderConsentRequested
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
+        if(request.Action is "PREVIEW_PAID_ARTWORK" or "RECORD_PAID_ARTWORK_QA")return await ReviewOutput(request,ct);
+        if(request.RunId.HasValue||request.ArtworkSha256 is not null||request.ArtworkReview is not null)return BadRequest();
         if (request.CampaignId == Guid.Empty || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty
             || request.BriefSha256 is not { Length: 64 } || request.Action is not ("REVIEW" or "RESERVE" or "REVIEW_PAID_STARTER" or "RESERVE_PAID_STARTER")
             || (request.Action == "RESERVE" && (request.ConsentReceiptId is null || request.ConsentReceiptId == Guid.Empty
@@ -175,10 +177,49 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    private async Task<IActionResult> ReviewOutput(StaffImageReservationRequest request,CancellationToken ct)
+    {
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested)return StatusCode(403);
+        if(request.CampaignId==Guid.Empty||request.WorkspaceId==Guid.Empty||request.BriefId==Guid.Empty
+            ||request.OfferId is not Guid offer||offer==Guid.Empty||request.ReconciliationId is not Guid rec||rec==Guid.Empty
+            ||request.RunId is not Guid runId||runId==Guid.Empty||request.ArtworkSha256 is not {Length:64}
+            ||request.OutputId is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
+            ||request.OperatorBudgetApproved||request.CompleteIntakeReviewed
+            ||(request.Action=="RECORD_PAID_ARTWORK_QA"?!PaidStarterArtworkReview.Valid(request.ArtworkReview):request.ArtworkReview is not null))return BadRequest();
+        var subject=User.FindFirst("sub")?.Value;if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,offer,ct);
+            if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return Conflict();
+            var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+            if(progress.ReconciliationId!=rec||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,rec,ct) is null)return Conflict();
+            var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rec,request.OutputId,ct);
+            var binding=run is null?null:PaidStarterExecution.Parse(run);
+            if(run is null||binding is null||run.Id!=runId||binding.BriefId!=request.BriefId||binding.CampaignDigest!=request.BriefSha256
+                ||run.OutputSha256!=request.ArtworkSha256||!PaidStarterArtworkReview.ValidArtwork(run))return Conflict(new{error="Exact generated artwork unavailable."});
+            if(request.Action=="PREVIEW_PAID_ARTWORK"){
+                await tx.CommitAsync(ct);Response.Headers["X-Content-Type-Options"]="nosniff";return File(run.OutputImage!,"image/png");
+            }
+            var detail=PaidStarterArtworkReview.Detail(run,request.ArtworkReview);
+            if(detail is null)return BadRequest();
+            var id=PaidStarterArtworkReview.Id(run.Id);
+            var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            if(prior is not null&&(prior.Detail!=detail||PaidStarterArtworkReview.Read(prior,accepted,run) is null))return Conflict(new{error="Immutable output review already recorded."});
+            if(prior is null){
+                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
+                    Action=PaidStarterArtworkReview.Action,ActorType="OPERATOR",ActorLabel=subject,Outcome=request.ArtworkReview!.Decision,
+                    Detail=detail,OccurredAt=DateTime.UtcNow});await db.SaveChangesAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+            return Ok(new{runId=run.Id,outputId=request.OutputId,artworkSha256=run.OutputSha256,reviewId=id,decision=request.ArtworkReview!.Decision,
+                release="HELD",delivery="NOT_SENT",dispatchAuthorized=false});
+        }catch(DbUpdateException){return Conflict();}catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
     private static object Receipt(Guid runId, Guid workspaceId, Guid briefId, string inputSha256, decimal reservedUsd,
         string status, Guid consentReceiptId) => new { runId, workspaceId, briefId, inputSha256, reservedUsd, status,
             consentReceiptId, dispatchAuthorized = false, release = "HELD", delivery = "NOT_SENT" };
 }
 public sealed record StaffImageReservationRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId,
     Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved,
-    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false);
+    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null);
