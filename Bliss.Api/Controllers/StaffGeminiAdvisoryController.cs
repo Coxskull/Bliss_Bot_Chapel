@@ -87,10 +87,15 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                 return previous.Topic == request.Topic
                     ? Ok(new { receipt = previous, replay = true, providerCall = false, executionAuthorized = false })
                     : Conflict();
-            // Unknown or unbilled prior attempts cannot be silently replaced.
+            // Confirmed, metered answers may accrue while Google billing catches up.
+            // The entire reservation remains counted in both shared budget ledgers.
+            // Never treat an estimate as actual billing, release a reservation here,
+            // or proceed past an unresolved dispatch or any known/estimated overrun.
             var unresolved = await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
-                WHERE "ActualUsd" IS NULL OR "ActualUsd" > "ReservedUsd"
+                WHERE ("ActualUsd" IS NULL AND ("Status" <> 'ANSWERED' OR "MeteredEstimateUsd" IS NULL))
+                    OR "ActualUsd" > "ReservedUsd"
+                    OR "MeteredEstimateUsd" > "ReservedUsd"
                 """).SingleAsync(ct);
             if (unresolved != 0 || await db.ControlledAiRuns.AnyAsync(x => x.CostStatus == "OVER_RESERVATION", ct))
                 return Conflict(new { error = "AI_COST_RECONCILIATION_REQUIRED", providerCall = false });
