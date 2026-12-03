@@ -36,3 +36,27 @@ test("current paid Starter static artwork rechecks live payment and binds exact 
  await assert.rejects(reverifyPaidStarterArtwork(current,[events[0],{...paid,paymentIntentId:"pi_DIFFERENT123"},intake],output,reader),/does not match current live payment/);
  for(const patch of [{amount_refunded:1},{disputed:true}])await assert.rejects(reverifyPaidStarterArtwork(current,seq,output,async p=>p==="/v1/account"?account:p==="/v1/charges/"+ch?{...records[p],...patch}:records[p]),/refunded, or disputed/);
 });
+
+test("included artwork revision rechecks live payment, binds requested output and uses stable round-specific identity",async()=>{
+ const current={...input,fulfillmentVersion:"starter-2026-12-01"};
+ const ev=(type,extra,n)=>({type,quoteId:input.quoteId,id:"rev-"+n,evidenceRef:"rev-evidence-"+n,operator:"fixture",at:"2026-11-25T00:00:"+String(n).padStart(2,"0")+"Z",...extra});
+ const paid=ev("PAYMENT_RECORDED",{livemode:true,currency:"USD",amountCents:14900,providerStatus:"succeeded",checkoutReference:input.quoteId,checkoutSessionId:sessionId,paymentIntentId:pi,paymentLinkId:link,priceId:price,productId:product},1);
+ const intake=ev("INTAKE_APPROVED",{completeBrief:true,usableAssets:true,rightsConfirmed:true,languageConfirmed:true,briefReference:"approved-brief"},2);
+ const initial=[events[0],paid,intake];
+ const output="static_or_carousel_creative_1",other="static_or_carousel_creative_2";
+ const outputs=[output,other,"short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"];
+ const work=outputs.flatMap((deliverable,i)=>[ev("ASSIGN",{deliverable,assignee:"fixture"},3+i*2),ev("COMPLETE",{deliverable},4+i*2)]);
+ const delivered=ev("DELIVERY_RECORDED",{},15),revision=ev("REVISION_REQUESTED",{deliverables:[output]},16);
+ const sequence=[...initial,...work,delivered,revision];
+ let reads=0;const read=async p=>{reads++;return p==="/v1/account"?account:records[p];};
+ const first=await reverifyPaidStarterArtwork(current,initial,output,read);
+ const r=await reverifyPaidStarterArtwork(current,sequence,output,read);
+ const again=await reverifyPaidStarterArtwork(current,sequence,output,read);
+ assert.equal(reads,15);assert.equal(first.revisionRound,0);assert.equal(r.revisionRound,1);assert.equal(r.revisionEvidenceRef,revision.evidenceRef);assert.equal(r.priorDeliveryEvidenceRef,delivered.evidenceRef);assert.match(r.preparationKey,/^[a-f0-9]{64}$/);assert.notEqual(first.preparationKey,r.preparationKey);assert.equal(r.preparationKey,again.preparationKey);
+ assert.equal(r.renderAuthorized,false);assert.equal(r.providerCalls,0);assert.equal(r.delivery,"NOT_SENT");
+ const none=async()=>{throw Error("unexpected read");};
+ await assert.rejects(reverifyPaidStarterArtwork(current,sequence,other,none),/Current paid Starter artwork preparation required/);
+ await assert.rejects(reverifyPaidStarterArtwork(current,[...sequence,ev("COMPLETE",{deliverable:output},17)],output,none),/Current paid Starter artwork preparation required/);
+ await assert.rejects(reverifyPaidStarterArtwork(current,[...sequence,ev("COMPLETE",{deliverable:output},17),ev("DELIVERY_RECORDED",{},18),ev("REVISION_REQUESTED",{deliverables:[output]},19)],output,none),/One included revision/);
+ await assert.rejects(reverifyPaidStarterArtwork(current,sequence,output,async p=>p==="/v1/account"?account:p==="/v1/charges/"+ch?{...records[p],disputed:true}:records[p]),/refunded, or disputed/);
+});
