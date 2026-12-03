@@ -35,3 +35,15 @@ await assert.rejects(preflight(mixed,expected.map((v,i)=>i===0?{sha256:"0".repea
 const upload=js.slice(js.indexOf('el("package-copy-store").addEventListener("click"'));
 assert.ok(upload.indexOf("await preflightPrivatePackage")<upload.indexOf('fetch("/api/internal/creative-preparation/starter-package-file"'));
 console.log("STARTER_PRIVATE_PACKAGE_PREFLIGHT_PASS: all six hashes and formats, last-file mismatch, stale selection");
+
+const videoRef={offerId:"22222222-2222-4222-8222-222222222222",reconciliationId:"33333333-3333-4333-8333-333333333333",videoRunId:sourceRunId,videoSourceOutputId:ids[0],sourceArtworkSha256:expected[0].sha256,videoManifestSha256:"a".repeat(64),videoPreparation:{spec:{width:1080,height:1920,durationMilliseconds:10000,codec:"h264"},reviewedAgainstApprovedBrief:true},sha256:expected[2].sha256};
+const videoOrder={...order,offerId:videoRef.offerId,reconciliationId:videoRef.reconciliationId};
+const videoSources=context.approvedPackageSources(videoOrder,ids,videoRef);
+assert.equal(videoSources[2].videoRunId,sourceRunId);
+const noUpload=files.slice();noUpload[0]=noUpload[2]=undefined;
+assert.equal((await preflight(noUpload,expected,()=>true,videoSources))[2].videoManifestSha256,videoRef.videoManifestSha256);
+assert.equal(context.approvedPackageSources({...videoOrder,packageRevision:{}},ids,videoRef)[2],null);
+assert.equal(context.approvedPackageSources({...videoOrder,offerId:"other"},ids,videoRef)[2],null);
+assert.equal(context.approvedPackageSources({...videoOrder,packageEvidence:{outputs:[{}, {}, {sha256:"0".repeat(64)}]}},ids,videoRef)[2],null);
+assert.match(upload,/videoRunId\?\{videoRunId,videoSourceOutputId,videoManifestSha256,videoPreparation\}/);
+console.log("STARTER_FACTORY_MP4_SOURCE_PREFLIGHT_PASS");
