@@ -111,10 +111,24 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             var day = DateTime.UtcNow.Date;
             var daily = await db.ControlledAiDailyUsage.SingleOrDefaultAsync(x => x.Day == day, ct);
             var total = await db.ControlledAiBudgetLedgers.SingleOrDefaultAsync(x => x.Id == 1, ct);
-            if (!options.Enabled || (daily?.Calls ?? 0) >= options.MaxCallsPerDay
+            // Explicit owner approval of one additional $0.01 advisory reservation
+            // may exceed the shared capacity ceiling for this exact follow-up only.
+            // Do not change the paid image configuration or reduce existing ledger totals.
+            var ownerCapacityException = allowedUnknown != Guid.Empty
+                && Guid.TryParse(config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"], out var exceptionPermit)
+                && exceptionPermit == permit
+                && daily is not null && total is not null
+                && await db.Database.SqlQuery<int>($"""
+                    SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                    WHERE "Id" = {allowedUnknown} AND "Status" = 'UNKNOWN'
+                        AND "ReservedUsd" = {reserve} AND "ActualUsd" IS NULL
+                    """).SingleAsync(ct) == 1;
+            if (!options.Enabled)
+                return Conflict(new { error = "AI_BUDGET_UNAVAILABLE", reason = "CONTROLLED_AI_DISABLED", providerCall = false });
+            if (!ownerCapacityException && ((daily?.Calls ?? 0) >= options.MaxCallsPerDay
                 || (daily?.ReservedUsd ?? 0) + reserve > options.DailyBudgetUsd
-                || (total?.ReservedUsd ?? 0) + reserve > options.TotalBudgetUsd)
-                return Conflict(new { error = "AI_BUDGET_UNAVAILABLE", providerCall = false });
+                || (total?.ReservedUsd ?? 0) + reserve > options.TotalBudgetUsd))
+                return Conflict(new { error = "AI_BUDGET_UNAVAILABLE", reason = "SHARED_CAPACITY_EXHAUSTED", providerCall = false });
             if (daily is null) { daily = new ControlledAiDailyUsage { Day = day }; db.Add(daily); }
             if (total is null) { total = new ControlledAiBudgetLedger(); db.Add(total); }
             daily.Calls++; daily.ReservedUsd += reserve; daily.Revision++;
