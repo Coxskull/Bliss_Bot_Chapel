@@ -119,6 +119,9 @@ public static class PublicAdvertiserRegistrationGate
             && string.Equals(value, "/api/internal/creative-readiness", StringComparison.OrdinalIgnoreCase)) return true;
         if (staffCreativeReadinessEnabled && staffCreativePreparationEnabled && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/creative-readiness/second-opinion", StringComparison.OrdinalIgnoreCase)) return true;
+        if (staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+            && (string.Equals(value, "/api/internal/creative-readiness/second-opinion/readiness", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/creative-readiness/second-opinion/model", StringComparison.OrdinalIgnoreCase))) return true;
         // Static staff console contains no customer data; APIs still enforce issuer-bound staff.
         if (staffCreativePreparationEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
