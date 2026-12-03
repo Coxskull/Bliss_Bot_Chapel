@@ -7,13 +7,13 @@ namespace Bliss.Tests.Api;
 
 public sealed class GeminiSecondOpinionProviderTests
 {
-    private sealed class Handler(string body, HttpStatusCode status = HttpStatusCode.OK) : HttpMessageHandler
+    private sealed class Handler(string body, HttpStatusCode status = HttpStatusCode.OK, string expectedModel = GeminiSecondOpinionProvider.Model) : HttpMessageHandler
     {
         public int Calls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Calls++;
-            Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/" + expectedModel + ":generateContent", request.RequestUri!.AbsoluteUri);
             Assert.Equal("fixture-key", Assert.Single(request.Headers.GetValues("x-goog-api-key")));
             var content = await request.Content!.ReadAsStringAsync(ct);
             Assert.DoesNotContain("fixture-key", content);
@@ -75,6 +75,31 @@ public sealed class GeminiSecondOpinionProviderTests
         using var client = new HttpClient(handler);
         var error = await Assert.ThrowsAsync<AiProviderException>(() => new GeminiSecondOpinionProvider(client).ReviewAsync("Review", "fixture-key", .01m, default));
         Assert.Equal(expected, GeminiSecondOpinionProvider.SafeFailureCode(error));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task Explicit_alternate_is_single_dispatch_and_uses_its_own_metered_rates()
+    {
+        var model = GeminiSecondOpinionProvider.AlternateModel;
+        var handler = new Handler(Valid.Replace(GeminiSecondOpinionProvider.Model, model), expectedModel: model);
+        using var client = new HttpClient(handler);
+        var result = await new GeminiSecondOpinionProvider(client, model).ReviewAsync("Review public evidence.", "fixture-key", .01m, default);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(.000105m, result.MeteredEstimateUsd);
+        Assert.Null(result.ActualUsd);
+    }
+
+    [Fact]
+    public async Task No_implicit_fallback_or_unapproved_model_dispatch()
+    {
+        var handler = new Handler("private upstream error", HttpStatusCode.ServiceUnavailable);
+        using var client = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => new GeminiSecondOpinionProvider(client).ReviewAsync("Review", "fixture-key", .01m, default));
+        Assert.Equal("GEMINI_HTTP_503", error.Code);
+        Assert.Equal(1, handler.Calls);
+        Assert.Null(GeminiSecondOpinionProvider.AuthorizedModel("unapproved-model"));
+        await Assert.ThrowsAsync<AiProviderException>(() => new GeminiSecondOpinionProvider(client, "unapproved-model").ReviewAsync("Review", "fixture-key", .01m, default));
         Assert.Equal(1, handler.Calls);
     }
 
