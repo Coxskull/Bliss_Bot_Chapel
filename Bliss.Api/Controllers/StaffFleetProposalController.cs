@@ -15,7 +15,7 @@ namespace Bliss.Api.Controllers;
 [Route("api/internal/commercial-proposal/fleet")]
 public sealed class StaffFleetProposalController(BlissDbContext db,BlissAuthenticationOptions auth):ControllerBase
 {
-    public sealed record Request(Guid QuoteId,Guid WorkspaceId,string Scope,string EvidenceSha256,string PlanEvidenceSha256,bool PlanReviewed);
+    public sealed record Request(Guid MatchId,Guid QuoteId,Guid QuoteVersionId,Guid WorkspaceId,string Scope,string EvidenceSha256,string PlanEvidenceSha256,bool PlanReviewed);
     [HttpPost]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(4096)]
@@ -24,7 +24,7 @@ public sealed class StaffFleetProposalController(BlissDbContext db,BlissAuthenti
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
         var subject=User.FindFirst("sub")?.Value;if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
-        if(request.QuoteId==Guid.Empty||request.WorkspaceId==Guid.Empty||!request.PlanReviewed
+        if(request.MatchId==Guid.Empty||request.QuoteId==Guid.Empty||request.QuoteVersionId==Guid.Empty||request.WorkspaceId==Guid.Empty||!request.PlanReviewed
             ||!CreatorCompensationProposal.ValidDocumentHash(request.EvidenceSha256)
             ||!CreatorCompensationProposal.ValidDocumentHash(request.PlanEvidenceSha256)
             ||request.Scope is not {Length:>0 and <=500}||string.IsNullOrWhiteSpace(request.Scope)||request.Scope.Any(char.IsControl))return BadRequest();
@@ -37,7 +37,7 @@ public sealed class StaffFleetProposalController(BlissDbContext db,BlissAuthenti
             var version=quote.Versions.SingleOrDefault(x=>x.VersionNumber==quote.CurrentVersionNumber);
             var approval=await db.QuoteApprovalDecisions.AsNoTracking().Where(x=>x.QuoteId==quote.Id)
                 .OrderByDescending(x=>x.CreatedAt).ThenByDescending(x=>x.Id).FirstOrDefaultAsync(ct);
-            if(version is null||approval is null||approval.QuoteVersionId!=version.Id||approval.Decision!="APPROVED"
+            if(version is null||version.Id!=request.QuoteVersionId||approval is null||approval.QuoteVersionId!=version.Id||approval.Decision!="APPROVED"
                 ||version.LineItems.Count<2||version.LineItems.Count>10||version.TotalAmount<=0||version.CurrencyCode!=quote.CurrencyCode)
                 return Conflict(new{error="Current approved multi-creator quote version required."});
             var placements=new List<FleetProposalDraft.Placement>();Guid advertiserId=Guid.Empty,opportunityId=Guid.Empty;
@@ -77,6 +77,7 @@ public sealed class StaffFleetProposalController(BlissDbContext db,BlissAuthenti
                     return Conflict(new{error="Quoted placement inventory unavailable."});
                 placements.Add(new(match.Id,evaluation.Id,review.Id,match.CreatorId,line.Id,slot,line.LineAmount));
             }
+            if(!placements.Any(p=>p.MatchId==request.MatchId))return Conflict(new{error="Selected match is not part of this current package."});
             var draft=new FleetProposalDraft.Draft("FLEET_PARTNERSHIP",new(opportunityId,request.WorkspaceId,quote.Id,version.Id,approval.Id,
                 market,language,version.CurrencyCode,version.TotalAmount,placements.ToArray()),request.Scope.Trim(),request.EvidenceSha256,request.PlanEvidenceSha256);
             var detail=FleetProposalDraft.Canonical(draft);
