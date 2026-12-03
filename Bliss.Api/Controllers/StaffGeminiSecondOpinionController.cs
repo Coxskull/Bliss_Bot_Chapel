@@ -25,7 +25,7 @@ public sealed class StaffGeminiSecondOpinionController(BlissDbContext db,BlissAu
     public async Task<IActionResult> Advise(Request request,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
-        if(!Owner())return StatusCode(403);
+        if(!auth.StaffCreativePreparationRequested||!Owner())return StatusCode(403);
         var prompt=GeminiSecondOpinion.Prompt(request.Topic);
         if(prompt is null||!request.ApprovedOneCall||request.WorkspaceId==Guid.Empty||request.AuthorizationId==Guid.Empty)return BadRequest();
         var key=Environment.GetEnvironmentVariable("GEMINI_API_KEY");
@@ -36,7 +36,7 @@ public sealed class StaffGeminiSecondOpinionController(BlissDbContext db,BlissAu
             return Conflict(new{error="Exact Gemini call authority not configured.",providerCall=false});
         var options=runtime.ControlledAi;
         var reserve=options.TextReservationUsd;
-        if(!options.Enabled||reserve<=0||reserve>GeminiSecondOpinion.MaxReservationUsd||decimal.Round(reserve,6)!=reserve
+        if(!options.Enabled||reserve<0.003m||reserve>GeminiSecondOpinion.MaxReservationUsd||decimal.Round(reserve,6)!=reserve
             ||options.MaxCallsPerDay<=0||options.DailyBudgetUsd<=0||options.TotalBudgetUsd<=0)
             return Conflict(new{error="Existing controlled AI text budget does not authorize this call.",providerCall=false});
         var fingerprint=ControlledAiService.Hash(prompt);
@@ -49,8 +49,8 @@ public sealed class StaffGeminiSecondOpinionController(BlissDbContext db,BlissAu
                 if(previous.Provider!=GeminiSecondOpinion.Provider||previous.WorkspaceId!=workspace||previous.RequestSha256!=fingerprint)return Conflict();
                 return Ok(new{runId=previous.Id,status=previous.Status,model=previous.Model,advice=previous.OutputText,previous.InputTokens,previous.OutputTokens,previous.ActualUsd,previous.CostStatus,replay=true,providerCall=false,executionAuthorized=false});
             }
-            if(!await db.WeddingPlannerWorkspaces.AsNoTracking().AnyAsync(x=>x.Id==workspace,ct))return NotFound();
-            if(await db.ControlledAiRuns.AnyAsync(x=>x.CostStatus=="OVER_RESERVATION"||(x.Provider==GeminiSecondOpinion.Provider&&x.CostStatus=="UNRECORDED"),ct))
+            if(!await db.WeddingPlannerWorkspaces.AsNoTracking().AnyAsync(x=>x.Id==workspace&&x.Status=="ACTIVE",ct))return NotFound();
+            if(await db.ControlledAiRuns.AnyAsync(x=>x.CostStatus=="OVER_RESERVATION"||(x.Provider==GeminiSecondOpinion.Provider&&x.CostStatus=="UNRECORDED")||(options.ImagePilotEnabled&&x.Kind=="IMAGE"&&x.Model=="gpt-image-2.5-flare"&&x.Status!="QUEUED"&&x.Status!="RUNNING"&&x.CostStatus!="PROVIDER_REPORTED"),ct))
                 return Conflict(new{error="Unreconciled Gemini or over-reservation cost.",providerCall=false});
             var day=DateTime.UtcNow.Date;
             var daily=await db.ControlledAiDailyUsage.SingleOrDefaultAsync(x=>x.Day==day,ct);
