@@ -376,7 +376,31 @@
             const progress=document.createElement("p");progress.setAttribute("role","status");
             progress.textContent=progressLabels[result.orderProgress] || "Order progress unavailable. Contact ALPHA before making any payment.";
             offerPanel.appendChild(progress);
-            if(result.package?.version==="starter-2026-11-30")recipeConsent(offerPanel,result.offerId);
+            if(result.package?.version==="starter-2026-11-30"){
+              recipeConsent(offerPanel,result.offerId);
+              if(result.orderProgress==="RECONCILIATION_RECORDED"){
+                const verify=document.createElement("button");verify.type="button";verify.textContent="Verify my existing payment identity";
+                const evidence=document.createElement("p");evidence.setAttribute("role","status");
+                verify.addEventListener("click",async()=>{
+                  if(!csrf||current!==generation||!verify.isConnected||offerButton.disabled||verify.disabled)return;
+                  verify.disabled=true;evidence.textContent="Checking the existing payment. No new charge.";
+                  try{
+                    const response=await fetch(endpoint+"/starter-offer",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},
+                      body:JSON.stringify({campaignId:row.campaignId,action:"VERIFY_PAYMENT_IDENTITY",offerId:result.offerId,offerSha256:result.offerSha256})});
+                    if(current!==generation||!verify.isConnected)return;
+                    if(!response.ok)throw Error("Payment identity could not be matched. Contact ALPHA support; do not pay again.");
+                    const receipt=await response.json();
+                    if(current!==generation||!verify.isConnected)return;
+                    if(receipt.campaignId!==row.campaignId||receipt.offerId!==result.offerId||!uuid.test(receipt.reconciliationId||"")
+                      ||receipt.payerMatchRecorded!==true||receipt.currentStripeStatusVerified!==true||receipt.cardholderIdentityVerified!==false
+                      ||receipt.paymentAuthorized!==false||receipt.dispatchAuthorized!==false||receipt.release!=="HELD"
+                      ||!Number.isFinite(Date.parse(receipt.payerMatchedAt)))throw Error("Unexpected payment identity receipt.");
+                    evidence.textContent="Payment email matched and existing transaction verified at "+new Date(receipt.payerMatchedAt).toLocaleString()+". No additional payment taken.";
+                  }catch(e){if(current===generation&&verify.isConnected)evidence.textContent=e.message;}
+                  finally{if(current===generation&&verify.isConnected)verify.disabled=false;}
+                });offerPanel.appendChild(verify);offerPanel.appendChild(evidence);
+              }
+            }
             if(result.packageEvidence!=null){
               const ev=result.packageEvidence,ack=result.packageReceipt;
               const sha=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);

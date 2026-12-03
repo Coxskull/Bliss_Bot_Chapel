@@ -42,6 +42,23 @@ public sealed class CampaignImageReservationTests
     }
 
     [Fact]
+    public void Paid_starter_reservation_uses_existing_configured_capacity_and_distinct_output_keys()
+    {
+        var request=new StaffImageReservationRequest(Guid.NewGuid(),new string('a',64),Guid.NewGuid(),Guid.NewGuid(),
+            "RESERVE_PAID_STARTER",Guid.NewGuid(),true,Guid.NewGuid(),Guid.NewGuid(),"static_or_carousel_creative_1",true);
+        Assert.True(StaffCreativeImageReservationController.ValidPaidStarterReservation(request));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReservation(request with{CompleteIntakeReviewed=false}));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReservation(request with{OperatorBudgetApproved=false}));
+        Assert.False(StaffCreativeImageReservationController.ValidPaidStarterReview(request));
+        Assert.NotEqual(PaidStarterReservation.Key(request.OfferId!.Value,request.ReconciliationId!.Value,request.OutputId!),
+            PaidStarterReservation.Key(request.OfferId.Value,request.ReconciliationId.Value,"static_or_carousel_creative_2"));
+        Assert.Equal("HELD_PAID_STARTER",PaidStarterReservation.Held);
+        var options=new ControlledAiOptions{Enabled=true,MaxCallsPerDay=2,ImageReservationUsd=.25m,DailyBudgetUsd=.50m,TotalBudgetUsd=.50m};
+        Assert.True(PaidStarterReservation.Capacity(options,1,.25m,.25m));
+        Assert.False(PaidStarterReservation.Capacity(options,2,.5m,.5m));
+        options.Enabled=false;Assert.False(PaidStarterReservation.Capacity(options,0,0,0));
+    }
+    [Fact]
     public void Paid_starter_consent_is_model_recipe_and_offer_specific()
     {
         var campaign=Guid.NewGuid(); var brief=Guid.NewGuid(); var offer=Guid.NewGuid();
