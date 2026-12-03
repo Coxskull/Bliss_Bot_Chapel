@@ -121,7 +121,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                     return Conflict(new{error="A different one-render authorization already exists for this manifest round."});
                 authorization=existing;detail=prior.Detail;
             }else{
-                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=reverified.Accepted.AdvertiserId,
+                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=reverified.Value.Accepted.AdvertiserId,
                     WorkspaceId=request.WorkspaceId,Action=StarterVideoRenderAuthorization.Action,ActorType="OWNER_ADMIN",
                     ActorLabel=authorization.AuthorizedBy,Outcome="AUTHORIZED_ONE_RENDER",Detail=detail,OccurredAt=DateTime.UtcNow});
                 await db.SaveChangesAsync(ct);
