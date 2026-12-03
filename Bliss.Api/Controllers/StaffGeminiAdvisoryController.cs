@@ -1,0 +1,134 @@
+using System.Data;
+using System.Data.Common;
+using System.Text.RegularExpressions;
+using Bliss.Api.Operations;
+using Bliss.Api.Runtime;
+using Bliss.Api.Security;
+using Bliss.Domain.Entities;
+using Bliss.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+
+namespace Bliss.Api.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api/internal/gemini-second-opinion")]
+public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticationOptions auth,
+    BlissRuntimeOptions runtime, IConfiguration config) : ControllerBase
+{
+    private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+    { Timeout = Timeout.InfiniteTimeSpan };
+    public sealed record Request(Guid AuthorizationId, string Topic);
+    public sealed class Receipt
+    {
+        public Guid Id { get; set; }
+        public string Topic { get; set; } = "";
+        public string Model { get; set; } = "";
+        public string Status { get; set; } = "";
+        public decimal ReservedUsd { get; set; }
+        public decimal? MeteredEstimateUsd { get; set; }
+        public decimal? ActualUsd { get; set; }
+        public string? ProviderResponseId { get; set; }
+        public int? InputTokens { get; set; }
+        public int? OutputTokens { get; set; }
+        public string? Advice { get; set; }
+    }
+    private bool Owner() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth)
+        && User.HasClaim(auth.RoleClaimType, auth.AdminRole);
+    private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
+        SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
+            "ProviderResponseId","InputTokens","OutputTokens","Advice"
+        FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" = {id}
+        """).SingleOrDefaultAsync(ct);
+
+    protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, CancellationToken ct) =>
+        new GeminiSecondOpinionProvider(Client).ReviewAsync(prompt, key, reserve, ct);
+
+    [HttpPost("advise")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> Advise(Request request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!Owner()) return StatusCode(403);
+        var prompt = GeminiSecondOpinionProvider.PromptForTopic(request.Topic);
+        if (request.AuthorizationId == Guid.Empty || prompt is null) return BadRequest();
+        var key = config["GEMINI_API_KEY"];
+        if (config["GEMINI_SECOND_OPINION_ENABLED"] != "YES"
+            || !Guid.TryParse(config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"], out var permit) || permit != request.AuthorizationId
+            || config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] != request.Topic
+            || string.IsNullOrWhiteSpace(key) || key.Length > 256
+            || !Regex.IsMatch(key, @"\A[A-Za-z0-9_.-]+\z"))
+            return Conflict(new { error = "GEMINI_EXACT_PERMIT_REQUIRED", providerCall = false });
+        var reserve = GeminiSecondOpinionProvider.MinimumReservationUsd;
+        var options = runtime.ControlledAi;
+        var actorHash = ControlledAiService.Hash(User.FindFirst("sub")!.Value);
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var previous = await Find(permit, ct);
+            if (previous is not null)
+                return previous.Topic == request.Topic
+                    ? Ok(new { receipt = previous, replay = true, providerCall = false, executionAuthorized = false })
+                    : Conflict();
+            // Unknown or unbilled prior attempts cannot be silently replaced.
+            var unresolved = await db.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                WHERE "ActualUsd" IS NULL OR "ActualUsd" > "ReservedUsd"
+                """).SingleAsync(ct);
+            if (unresolved != 0 || await db.ControlledAiRuns.AnyAsync(x => x.CostStatus == "OVER_RESERVATION", ct))
+                return Conflict(new { error = "AI_COST_RECONCILIATION_REQUIRED", providerCall = false });
+            var day = DateTime.UtcNow.Date;
+            var daily = await db.ControlledAiDailyUsage.SingleOrDefaultAsync(x => x.Day == day, ct);
+            var total = await db.ControlledAiBudgetLedgers.SingleOrDefaultAsync(x => x.Id == 1, ct);
+            if (!options.Enabled || (daily?.Calls ?? 0) >= options.MaxCallsPerDay
+                || (daily?.ReservedUsd ?? 0) + reserve > options.DailyBudgetUsd
+                || (total?.ReservedUsd ?? 0) + reserve > options.TotalBudgetUsd)
+                return Conflict(new { error = "AI_BUDGET_UNAVAILABLE", providerCall = false });
+            if (daily is null) { daily = new ControlledAiDailyUsage { Day = day }; db.Add(daily); }
+            if (total is null) { total = new ControlledAiBudgetLedger(); db.Add(total); }
+            daily.Calls++; daily.ReservedUsd += reserve; daily.Revision++;
+            total.Calls++; total.ReservedUsd += reserve; total.Revision++;
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt")
+                VALUES ({permit},{request.Topic},{GeminiSecondOpinionProvider.Model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow})
+                """, ct);
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (Exception e) when (e is DbException or DbUpdateException or InvalidOperationException)
+        { return Conflict(new { error = "GEMINI_RESERVATION_NOT_CONFIRMED", providerCall = false }); }
+
+        // Dispatch only after the durable shared budget reservation commits.
+        // Failure or process loss retains the reservation and never retries.
+        GeminiAdvisoryResult? result = null;
+        try { result = await DispatchAsync(prompt, key, reserve, ct); }
+        catch (Exception) { /* Redact all upstream failure details. */ }
+
+        try
+        {
+            using var settle = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            int rows;
+            if (result is null)
+                rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE "InternalGeminiAdvisoryReceipts" SET "Status"='UNKNOWN',"FinishedAt"={DateTime.UtcNow}
+                    WHERE "Id"={permit} AND "Status"='RESERVED'
+                    """, settle.Token);
+            else
+                rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE "InternalGeminiAdvisoryReceipts" SET "Status"='ANSWERED',"FinishedAt"={DateTime.UtcNow},
+                        "ProviderResponseId"={result.ResponseId},"InputTokens"={result.InputTokens},
+                        "OutputTokens"={result.OutputTokens},"MeteredEstimateUsd"={result.MeteredEstimateUsd},"Advice"={result.Text}
+                    WHERE "Id"={permit} AND "Status"='RESERVED'
+                    """, settle.Token);
+            if (rows != 1) return StatusCode(503, new { authorizationId = permit, status = "RECONCILIATION_REQUIRED", automaticRetry = false });
+            var receipt = await Find(permit, settle.Token);
+            return Ok(new { receipt, providerCall = "ATTEMPTED", automaticRetry = false, executionAuthorized = false });
+        }
+        catch (Exception e) when (e is DbException or DbUpdateException or InvalidOperationException or OperationCanceledException)
+        { return StatusCode(503, new { authorizationId = permit, status = "RECONCILIATION_REQUIRED", automaticRetry = false }); }
+    }
+}

@@ -20,6 +20,9 @@ public sealed class StaffGeminiReadinessController(BlissAuthenticationOptions au
     { Timeout = Timeout.InfiniteTimeSpan };
     private bool Allowed() => StaffCreativeReadinessController.IsStaff(User, auth);
     private string? Key => configuration["GEMINI_API_KEY"];
+    private bool PermitConfigured => configuration["GEMINI_SECOND_OPINION_ENABLED"] == "YES"
+        && Guid.TryParse(configuration["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"], out var permit) && permit != Guid.Empty
+        && GeminiSecondOpinionProvider.PromptForTopic(configuration["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] ?? "") is not null;
     private static bool ValidKey(string? key) => !string.IsNullOrWhiteSpace(key) && key.Length <= 256 &&
         Regex.IsMatch(key, @"\A[A-Za-z0-9_.-]+\z", RegexOptions.CultureInvariant);
     private void NoStore() { Response.Headers.CacheControl = "private, no-store"; }
@@ -30,7 +33,7 @@ public sealed class StaffGeminiReadinessController(BlissAuthenticationOptions au
         NoStore();
         if (!Allowed()) return StatusCode(403);
         return Ok(new { credentialConfigured = ValidKey(Key), model = GeminiSecondOpinionProvider.Model,
-            generationEnabled = false, scope = "INTERNAL_ADVISORY_ONLY", liveGenerationVerified = false });
+            generationRequested = PermitConfigured, scope = "INTERNAL_ADVISORY_ONLY", liveGenerationVerifiedByThisCheck = false });
     }
 
     [HttpGet("model")]
@@ -46,7 +49,7 @@ public sealed class StaffGeminiReadinessController(BlissAuthenticationOptions au
             var verified = await VerifyModelAsync(Client, key!, ct);
             if (!verified) return StatusCode(503, new { error = "GEMINI_MODEL_METADATA_UNVERIFIED" });
             return Ok(new { model = GeminiSecondOpinionProvider.Model, metadataVerified = true,
-                generateContentAdvertised = true, generationEnabled = false, liveGenerationVerified = false });
+                generateContentAdvertised = true, generationRequested = PermitConfigured, liveGenerationVerifiedByThisCheck = false });
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException or JsonException or InvalidOperationException)
         { return StatusCode(503, new { error = "GEMINI_METADATA_UNAVAILABLE" }); }

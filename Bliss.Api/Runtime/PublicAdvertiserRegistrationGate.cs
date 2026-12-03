@@ -121,6 +121,9 @@ public static class PublicAdvertiserRegistrationGate
         if (staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && (string.Equals(value, "/api/internal/gemini-second-opinion/readiness", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/gemini-second-opinion/model", StringComparison.OrdinalIgnoreCase))) return true;
+        if (staffCreativeReadinessEnabled && staffCreativePreparationEnabled
+            && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(value, "/api/internal/gemini-second-opinion/advise", StringComparison.OrdinalIgnoreCase)) return true;
         // Static staff console contains no customer data; APIs still enforce issuer-bound staff.
         if (staffCreativePreparationEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
