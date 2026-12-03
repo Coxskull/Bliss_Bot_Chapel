@@ -108,4 +108,16 @@ public sealed class StaffCreativeReadinessTests
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", path, staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path + "/other"), staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
     }
+    [Fact]
+    public void Gemini_receipt_is_read_only_and_requires_both_staff_flags_and_exact_path()
+    {
+        var path = new PathString("/api/internal/gemini-second-opinion/receipt");
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", path));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", path, staffCreativeReadinessEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", path, staffCreativePreparationEnabled: true));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", path, staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", path, staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path + "/other"), staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
+    }
+
 }
