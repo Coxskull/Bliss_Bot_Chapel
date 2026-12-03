@@ -26,8 +26,8 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         Response.Headers.CacheControl = "no-store";
         if (!auth.StaffCreativePreparationRequested || !auth.AdvertiserCreativeProviderConsentRequested
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
-        if(request.Action=="PREPARE_STARTER_VIDEO")return await PrepareVideo(request,ct);
-        if(request.VideoPreparation is not null)return BadRequest();
+        if(request.Action is "PREPARE_STARTER_VIDEO" or "ADMIT_STARTER_VIDEO_SOURCE" or "READ_STARTER_VIDEO_STATUS" or "PREVIEW_STARTER_VIDEO")return await PrepareVideo(request,ct);
+        if(request.VideoPreparation is not null||request.VideoManifestSha256 is not null||request.VideoSourceTransferApproved)return BadRequest();
         if(request.Action=="RECONCILE_PAID_ARTWORK_COST")return await ReconcileCost(request,ct);
         if(request.CostEvidence is not null)return BadRequest();
         if(request.Action is "PREVIEW_PAID_ARTWORK" or "RECORD_PAID_ARTWORK_QA")return await ReviewOutput(request,ct);
@@ -191,6 +191,9 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             ||request.OperatorBudgetApproved||request.CompleteIntakeReviewed||request.ArtworkReview is not null||request.CostEvidence is not null
             ||request.VideoPreparation is null||!request.VideoPreparation.ReviewedAgainstApprovedBrief
             ||!StarterVideoManifest.ValidSpec(request.VideoPreparation.Spec))return BadRequest();
+        var admit=request.Action=="ADMIT_STARTER_VIDEO_SOURCE";
+        if(admit!=request.VideoSourceTransferApproved||request.Action!="PREPARE_STARTER_VIDEO"&&!CreatorCompensationProposal.ValidDocumentHash(request.VideoManifestSha256)
+            ||request.Action=="PREPARE_STARTER_VIDEO"&&request.VideoManifestSha256 is not null)return BadRequest();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
             var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,offer,ct);
@@ -214,8 +217,25 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             var manifest=StarterVideoManifest.Build(accepted,run,request.VideoPreparation);
             if(manifest is null)return Conflict();
             var serialized=StarterVideoManifest.Serialize(manifest);
-            await tx.CommitAsync(ct);
-            return Ok(new{manifest,manifestSha256=ControlledAiService.Hash(serialized),canonicalManifest=serialized,
+            var manifestHash=ControlledAiService.Hash(serialized);
+            if(request.Action!="PREPARE_STARTER_VIDEO"&&request.VideoManifestSha256!=manifestHash)return Conflict(new{error="Current exact video manifest changed."});
+            await tx.CommitAsync(ct);await tx.DisposeAsync();
+            if(request.Action!="PREPARE_STARTER_VIDEO"){
+                if(admit){
+                    var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(receipt,ct);
+                    if(!payment.Verified)return Conflict(new{error="Current payment verification required before private source transfer."});
+                    var stored=await StarterFactoryVideoTransfer.Default.Admit(manifest,run.OutputImage!,ct);
+                    return stored is null?StatusCode(503,new{error="Factory source custody unconfirmed; no render authorized."}):Ok(stored.Value);
+                }
+                var status=await StarterFactoryVideoTransfer.Default.ReadStatus(manifest,ct);
+                if(status is null)return StatusCode(503,new{error="Exact Factory video status unconfirmed."});
+                if(request.Action=="READ_STARTER_VIDEO_STATUS")return Ok(status);
+                var video=await StarterFactoryVideoTransfer.Default.ReadVideo(manifest,status,ct);
+                if(video is null)return Conflict(new{error="Exact verified MP4 unavailable."});
+                Response.Headers["X-Content-Type-Options"]="nosniff";Response.Headers.CacheControl="private, no-store";
+                return File(video,"video/mp4");
+            }
+            return Ok(new{manifest,manifestSha256=manifestHash,canonicalManifest=serialized,
                 maxVideoBytes=StarterVideoManifest.MaxVideoBytes,sourceBytesTransferred=false,
                 currentStripeStatusVerified=false,renderAuthorized=false,dispatchAuthorized=false,delivery="NOT_SENT"});
         }catch(System.Data.Common.DbException){return StatusCode(503);}
@@ -309,4 +329,4 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
 }
 public sealed record StaffImageReservationRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId,
     Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved,
-    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null, PaidStarterCostReconciliation.Input? CostEvidence = null, StarterVideoManifest.Request? VideoPreparation = null);
+    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null, PaidStarterCostReconciliation.Input? CostEvidence = null, StarterVideoManifest.Request? VideoPreparation = null, string? VideoManifestSha256 = null, bool VideoSourceTransferApproved = false);
