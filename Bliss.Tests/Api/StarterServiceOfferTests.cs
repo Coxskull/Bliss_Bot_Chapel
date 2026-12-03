@@ -64,6 +64,14 @@ public sealed class StarterServiceOfferTests
         };
         Assert.Equal("AWAITING_PAYMENT_INSTRUCTIONS", StarterServiceOffer.RecordedProgress(accepted,campaign,null,[]));
         Assert.Equal("PAYMENT_INSTRUCTIONS_RECORDED", StarterServiceOffer.RecordedProgress(accepted,campaign,instructions,[]));
+        Assert.False(StarterServiceOffer.CanRecoverInstructions(accepted,campaign,instructions));
+        instructions.ActorLabel="staff";
+        Assert.True(StarterServiceOffer.CanRecoverInstructions(accepted,campaign,instructions));
+        Assert.False(StarterServiceOffer.CanRecoverInstructions(accepted,Guid.NewGuid(),instructions));
+        var originalDetail=instructions.Detail;
+        instructions.Detail=originalDetail+":changed";
+        Assert.False(StarterServiceOffer.CanRecoverInstructions(accepted,campaign,instructions));
+        instructions.Detail=originalDetail;
         Assert.Equal("RECONCILIATION_RECORDED", StarterServiceOffer.RecordedProgress(accepted,campaign,instructions,[reconciliation]));
         Assert.Equal("REVIEW_REQUIRED", StarterServiceOffer.RecordedProgress(accepted,Guid.NewGuid(),instructions,[]));
         Assert.Equal("REVIEW_REQUIRED", StarterServiceOffer.RecordedProgress(accepted,campaign,instructions,[reconciliation,reconciliation]));

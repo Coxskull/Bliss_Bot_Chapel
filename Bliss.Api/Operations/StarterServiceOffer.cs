@@ -83,6 +83,11 @@ public static class StarterServiceOffer
             ? "PAYMENT_INSTRUCTIONS_RECORDED" : "REVIEW_REQUIRED";
     }
 
+    // Caller must independently check current acceptance, Stripe and reconciliation absence.
+    public static bool CanRecoverInstructions(Accepted accepted,Guid campaignId,WeddingPlannerAuditEvent row) =>
+        !string.IsNullOrWhiteSpace(row.ActorLabel)
+        && RecordedProgress(accepted,campaignId,row,[])=="PAYMENT_INSTRUCTIONS_RECORDED";
+
     public sealed record ProgressReference(string Milestone, Guid? ReconciliationId);
     public static async Task<string> OrderProgress(BlissDbContext db, Accepted accepted, Guid campaignId, CancellationToken ct) =>
         (await OrderProgressReference(db, accepted, campaignId, ct)).Milestone;
