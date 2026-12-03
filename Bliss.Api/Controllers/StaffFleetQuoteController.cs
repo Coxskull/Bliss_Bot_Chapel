@@ -49,6 +49,56 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
             &&x.Status=="ACTIVE"&&x.IsPrimary).Select(x=>x.Id).Take(2).ToArrayAsync(ct);
         return ws.Length==1&&ws[0]==workspaceId;
     }
+    public sealed record ReviewRequest(Guid OpportunityId,Guid WorkspaceId,Guid QuoteId,Guid QuoteVersionId,
+        string Decision,string Rationale,bool TermsReviewed);
+    [HttpGet("review")]
+    [Authorize(Policy=BlissAuthorization.ReviewPolicy)]
+    public async Task<IActionResult> ReadReview([FromQuery]Guid opportunityId,[FromQuery]Guid workspaceId,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!Staff()||!BlissAuthorization.CanReviewWorkspace(User,auth,workspaceId))return StatusCode(403);
+        if(!await WorkspaceMatches(opportunityId,workspaceId,ct))return Conflict();
+        var rows=await db.Quotes.AsNoTracking().Where(q=>q.AdvertiserOpportunityId==opportunityId&&q.SourceSystem==Source&&q.Status=="DRAFT")
+            .SelectMany(q=>q.Versions.Where(v=>v.VersionNumber==q.CurrentVersionNumber&&v.SourceSystem==Source),(q,v)=>new{q,v})
+            .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
+            .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,currency=x.v.CurrencyCode,amount=x.v.TotalAmount,
+                plan=x.v.RevisionReason,placements=x.v.LineItems.OrderBy(l=>l.Id).Select(l=>new{recommendationId=l.RateRecommendationId,
+                    creatorId=l.RateRecommendation.CreatorId,creatorName=l.RateRecommendation.Creator.Name,
+                    inventorySlotId=l.RateRecommendation.AdInventorySlotId,amount=l.LineAmount}).ToArray()}).ToArrayAsync(ct);
+        return Ok(new{opportunityId,workspaceId,items=rows,scope="FLEET_QUOTE_DRAFTS_ONLY",inventoryReserved=false,paymentAuthorized=false});
+    }
+    [HttpPost("review")]
+    [Authorize(Policy=BlissAuthorization.ReviewPolicy)]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(4096)]
+    public async Task<IActionResult> Review([FromBody]ReviewRequest request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!Staff()||!BlissAuthorization.CanReviewWorkspace(User,auth,request.WorkspaceId))return StatusCode(403);
+        var subject=User.FindFirst("sub")?.Value;
+        if(string.IsNullOrWhiteSpace(subject)||subject.Length>128)return StatusCode(403);
+        if(request.QuoteId==Guid.Empty||request.QuoteVersionId==Guid.Empty||!request.TermsReviewed
+            ||request.Decision is not ("APPROVED" or "REJECTED")||string.IsNullOrWhiteSpace(request.Rationale)
+            ||request.Rationale.Length>1000||request.Rationale.Any(char.IsControl))return BadRequest();
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            if(!await WorkspaceMatches(request.OpportunityId,request.WorkspaceId,ct))return Conflict();
+            var q=await db.Quotes.AsNoTracking().Include(x=>x.Versions).ThenInclude(v=>v.LineItems)
+                .ThenInclude(l=>l.RateRecommendation).SingleOrDefaultAsync(x=>x.Id==request.QuoteId,ct);
+            var v=q?.Versions.SingleOrDefault(x=>x.VersionNumber==q.CurrentVersionNumber);
+            if(q is null||v is null||q.AdvertiserOpportunityId!=request.OpportunityId||q.SourceSystem!=Source
+                ||v.SourceSystem!=Source||v.Id!=request.QuoteVersionId||v.LineItems.Count<2||v.LineItems.Count>10)return Conflict();
+            var key=ControlledAiService.Hash(q.Id.ToString("D")+":"+v.Id.ToString("D")+":"+request.Decision+":"+request.Rationale.Trim());
+            var result=await quotes.DecideApprovalAsync(new DecideQuoteApprovalCommand(q.Id,v.Id,request.Decision,
+                subject,request.Rationale.Trim(),"BLISS_FLEET_REVIEW",key),ct);
+            var decision=await db.QuoteApprovalDecisions.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==result.ActionId,ct);
+            if(decision is null||decision.QuoteId!=q.Id||decision.QuoteVersionId!=v.Id||decision.Decision!=request.Decision
+                ||result.Quote.Status!=request.Decision)return Conflict();
+            await tx.CommitAsync(ct);
+            return Ok(new{quoteId=q.Id,quoteVersionId=v.Id,decisionId=decision.Id,status=decision.Decision,
+                amount=v.TotalAmount,currency=v.CurrencyCode,replay=result.IsReplay,inventoryReserved=false,paymentAuthorized=false,revenueRecognized=false});
+        }catch(InvalidOperationException){return Conflict();}catch(DbUpdateException){return Conflict();}catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
     [HttpPost]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(4096)]
