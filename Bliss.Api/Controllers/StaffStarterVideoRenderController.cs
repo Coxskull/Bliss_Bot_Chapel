@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Claims;
 using System.Text.Json;
 using Bliss.Api.Operations;
+using Bliss.Api.Runtime;
 using Bliss.Api.Security;
 using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
@@ -18,7 +19,7 @@ namespace Bliss.Api.Controllers;
 public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAuthenticationOptions auth):ControllerBase
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
-    public sealed record Request(Guid CampaignId,Guid OfferId,Guid WorkspaceId,Guid ReconciliationId,
+    public sealed record StarterVideoRequest(Guid CampaignId,Guid OfferId,Guid WorkspaceId,Guid ReconciliationId,
         Guid SourceRunId,string SourceOutputId,string SourceArtworkSha256,Guid BriefId,string BriefSha256,
         string ManifestSha256,StarterVideoManifest.Request VideoPreparation,bool OwnerApprovedSingleRender,
         bool NoPaidProviderCallsApproved,Guid? AuthorizationId=null,string? AuthorizationSha256=null);
@@ -33,7 +34,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
         return roles.Length==1&&roles[0].Type==auth.RoleClaimType&&roles[0].Issuer==auth.Authority
             &&roles[0].OriginalIssuer==auth.Authority&&roles[0].Value==auth.AdminRole;
     }
-    private static bool ValidRequest(Request r,bool dispatch)
+    private static bool ValidRequest(StarterVideoRequest r,bool dispatch)
     {
         return r.CampaignId!=Guid.Empty&&r.OfferId!=Guid.Empty&&r.WorkspaceId!=Guid.Empty&&r.ReconciliationId!=Guid.Empty
             &&r.SourceRunId!=Guid.Empty&&r.BriefId!=Guid.Empty
@@ -48,7 +49,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 :r.AuthorizationId is null&&r.AuthorizationSha256 is null);
     }
     private async Task<(StarterServiceOffer.Accepted Accepted,ControlledAiRun Run,StarterVideoManifest.Manifest Manifest,
-        StarterStripeReceipt PaymentReceipt,string PaymentReceiptSha256)?> VerifyOrder(Request request,CancellationToken ct)
+        StarterStripeReceipt PaymentReceipt,string PaymentReceiptSha256)?> VerifyOrder(StarterVideoRequest request,CancellationToken ct)
     {
         var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
         if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return null;
@@ -79,7 +80,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
     [HttpPost("render-authorization")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(4096)]
-    public async Task<IActionResult> Authorize([FromBody] Request request,CancellationToken ct)
+    public async Task<IActionResult> Authorize([FromBody] StarterVideoRequest request,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
         if(!OwnerAdmin())return StatusCode(403);
@@ -136,7 +137,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
     [HttpPost("render-dispatch")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(4096)]
-    public async Task<IActionResult> Dispatch([FromBody] Request request,CancellationToken ct)
+    public async Task<IActionResult> Dispatch([FromBody] StarterVideoRequest request,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
         if(!OwnerAdmin())return StatusCode(403);
