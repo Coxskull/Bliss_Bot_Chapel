@@ -104,6 +104,33 @@ public sealed class StarterFactoryVideoTransfer(HttpClient client)
             return ValidStatus(m,s)?s:null;
         }catch(Exception e) when(e is HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidOperationException or FormatException){return null;}
     }
+
+    public sealed record RenderReceipt(string Schema,Guid AuthorizationId,string AuthorizationSha256,string ManifestSha256,
+        string SpecSha256,string TreatmentSha256,Guid RenderId,string State,int RenderAttempt,string Release,
+        string Delivery,bool RenderAuthorized,bool DispatchAuthorized,bool PaymentAuthorized,DateTimeOffset CreatedAt);
+    public async Task<RenderReceipt?> Render(StarterVideoRenderAuthorization.Authorization authorization,CancellationToken ct)
+    {
+        var key=Key(false);if(key is null||StarterVideoRenderAuthorization.Canonical(authorization) is null)return null;
+        var body=StarterVideoRenderAuthorization.RenderBody(authorization);
+        using var req=Request("render","alpha-bliss-starter-video-render-v1",body,key,"application/json");
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(90));
+        try{
+            using var res=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
+            if(res.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Accepted)
+                ||res.Content.Headers.ContentType?.MediaType!="application/json")return null;
+            var bytes=await Bounded(res.Content,4096,deadline.Token);if(bytes is null)return null;
+            var receipt=JsonSerializer.Deserialize<RenderReceipt>(bytes,Json);
+            if(receipt is null||receipt.Schema!="alpha.henry-ford.starter-video-render-authorization/v1"
+                ||receipt.AuthorizationId!=authorization.AuthorizationId||receipt.AuthorizationSha256!=StarterVideoRenderAuthorization.Digest(authorization)
+                ||receipt.ManifestSha256!=authorization.ManifestSha256||receipt.SpecSha256!=authorization.SpecSha256
+                ||receipt.TreatmentSha256!=authorization.TreatmentSha256||receipt.RenderId==Guid.Empty
+                ||receipt.State is not ("RENDER_QUEUED" or "RENDERED" or "RENDER_FAILED")||receipt.RenderAttempt!=1
+                ||receipt.Release!="HELD"||receipt.Delivery!="NOT_SENT"||!receipt.RenderAuthorized
+                ||receipt.DispatchAuthorized||receipt.PaymentAuthorized||receipt.CreatedAt==default)return null;
+            return receipt;
+        }catch(Exception e) when(e is HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidOperationException or FormatException){return null;}
+    }
+
     public async Task<byte[]?> ReadVideo(StarterVideoManifest.Manifest m,Status status,CancellationToken ct)
     {
         var key=Key(false);if(key is null||!ValidStatus(m,status)||status.State!="RENDERED")return null;
