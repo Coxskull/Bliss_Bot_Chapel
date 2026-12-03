@@ -186,18 +186,18 @@ public sealed class ControlledAiPostgresTests
             config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"] = null;
             await using var verify = new BlissDbContext(options);
             // Apply the additive migration only to this disposable test schema.
-            var migrationConnection = verify.Database.GetDbConnection();
-            await migrationConnection.OpenAsync();
+            var rolloutConnection = verify.Database.GetDbConnection();
+            await rolloutConnection.OpenAsync();
             try
             {
                 foreach (var operation in new Bliss.Infrastructure.Migrations.GeminiEngineeringEvidence().UpOperations.Cast<SqlOperation>())
                 {
-                    await using var command = migrationConnection.CreateCommand();
+                    await using var command = rolloutConnection.CreateCommand();
                     command.CommandText = operation.Sql;
                     await command.ExecuteNonQueryAsync();
                 }
             }
-            finally { await migrationConnection.CloseAsync(); }
+            finally { await rolloutConnection.CloseAsync(); }
             Assert.IsType<OkObjectResult>(await Submit(readOnly: true));
             Assert.Empty(await verify.ControlledAiRuns.ToListAsync());
             Assert.Equal(1, (await verify.ControlledAiDailyUsage.SingleAsync()).Calls);
