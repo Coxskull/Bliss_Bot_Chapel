@@ -96,6 +96,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/affiliate", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/fleet", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/lead-generation", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-authorization", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-dispatch", StringComparison.OrdinalIgnoreCase))) return true;
@@ -103,7 +104,8 @@ public static class PublicAdvertiserRegistrationGate
             && (string.Equals(value, "/api/internal/creative-preparation/queue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-country-closure-report", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase))) return true;
+                || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
         if (staffCreativePreparationEnabled && staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
         {

@@ -34,6 +34,13 @@
 <label for="fleet-quote-plan">Reviewed package plan evidence SHA-256</label><input id="fleet-quote-plan" maxlength="64">
 <label><input type="checkbox" id="fleet-quote-reviewed"> Exact selected creators, rates and coordinated plan reviewed</label>
 <button type="button" id="fleet-quote-create" disabled>Prepare Economics quote draft</button><p id="fleet-quote-result" role="status"></p></fieldset>
+<fieldset><legend>Review a Fleet Economics quote</legend><p>Authorized Economics reviewers only. Approval concerns the exact quote version, not a customer agreement or inventory reservation.</p>
+<button type="button" id="fleet-review-load" disabled>Load draft quotes for review</button>
+<label for="fleet-review-quote">Draft quote version</label><select id="fleet-review-quote" disabled></select><div id="fleet-review-details"></div>
+<label for="fleet-review-decision">Decision</label><select id="fleet-review-decision"><option value="">Choose decision</option><option value="APPROVED">Approve</option><option value="REJECTED">Reject</option></select>
+<label for="fleet-review-reason">Review rationale</label><textarea id="fleet-review-reason" maxlength="1000"></textarea>
+<label><input type="checkbox" id="fleet-review-confirm"> I reviewed the exact placements, amounts, currency and plan</label>
+<button type="button" id="fleet-review-submit" disabled>Record Economics decision</button><p id="fleet-review-result" role="status"></p></fieldset>
 <label for="commercial-fleet-quote">Approved multi-creator package quote</label><select id="commercial-fleet-quote" disabled></select>
 <label for="commercial-fleet-evidence">Reviewed coordinated market and inventory plan evidence SHA-256</label><input id="commercial-fleet-evidence" maxlength="64">
 <label><input type="checkbox" id="commercial-fleet-reviewed"> Exact creator placements, market plan, available inventory and consolidated price reviewed</label></div>
