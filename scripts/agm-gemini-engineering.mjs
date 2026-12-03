@@ -39,6 +39,28 @@ export async function advise(baseUrl, token, permit, packet, fetcher = fetch) {
   return receipt;
 }
 
+// Recover an already persisted answer after a lost response. Never POST or
+// request another generation; only the currently configured permit is readable.
+export async function readEngineeringReceipt(baseUrl, token, permit, packet, fetcher = fetch) {
+  const url = new URL(baseUrl);
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
+    throw new Error('Use the trusted HTTPS Bliss origin');
+  if (!token || !uuid.test(permit) || ![recommendation, resultReview].includes(packet.topic)
+      || digest(packet.evidence) !== packet.evidenceSha256)
+    throw new Error('Missing credentials or invalid permit or evidence packet');
+  const response = await fetcher(new URL('/api/internal/gemini-second-opinion/receipt', url), {
+    method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
+    headers: { authorization: `Bearer ${token}` }
+  });
+  if (!response.ok) throw new Error(`Bliss receipt returned HTTP ${response.status}`);
+  const { receipt, executionAuthorized, providerCall } = await response.json();
+  if (executionAuthorized !== false || providerCall !== false || receipt?.id !== permit
+      || receipt.topic !== packet.topic || receipt.evidenceSha256 !== packet.evidenceSha256
+      || receipt.status !== 'ANSWERED' || !receipt.providerResponseId || !receipt.advice)
+    throw new Error('No matching answered receipt; do not retry generation automatically');
+  return receipt;
+}
+
 // Separate from the existing Factory offline-only OIDC audience. The hosted
 // Bliss verifier must explicitly accept this purpose before live invocation.
 export const engineeringAudience = 'alpha-aiag://bliss/gemini-engineering/v1';
@@ -120,20 +142,21 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
 async function main([command, ...args]) {
   if (command === 'snapshot') return buildPacket(args);
   // Explicit machine mode; do not fall back to exporting a human session.
-  if (command === 'advise-workload' && args.length === 2) {
+  if (['advise-workload', 'read-workload'].includes(command) && args.length === 2) {
     const [packetPath, permit] = args;
     const packet = JSON.parse(readFileSync(packetPath, 'utf8'));
     if (process.env.BLISS_GITHUB_ENGINEERING_AUTH_ENABLED !== 'YES')
       throw new Error('Hosted engineering workload authentication is not enabled');
     const token = await engineeringWorkloadToken();
-    return { packet, receipt: await advise(process.env.BLISS_ORIGIN, token, permit, packet) };
+    const operation = command === 'read-workload' ? readEngineeringReceipt : advise;
+    return { packet, receipt: await operation(process.env.BLISS_ORIGIN, token, permit, packet) };
   }
   if (command === 'advise' && args.length === 2) {
     const [packetPath, permit] = args;
     const packet = JSON.parse(readFileSync(packetPath, 'utf8'));
     return { packet, receipt: await advise(process.env.BLISS_ORIGIN, process.env.BLISS_STAFF_TOKEN, permit, packet) };
   }
-  throw new Error('Use snapshot recommend|review or advise-workload with the exact permit');
+  throw new Error('Use snapshot recommend|review or advise-workload|read-workload with the exact permit');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
