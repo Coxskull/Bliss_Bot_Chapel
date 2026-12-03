@@ -15,3 +15,23 @@ test("campaign search and readback are private, bounded and independent of write
  assert.match(script,/Saving is paused until verification succeeds/);
  assert.doesNotMatch(script,/localStorage|sessionStorage/);
 });
+
+test("private video playback retains exact custody and receipt boundaries",()=>{
+ const section=script.slice(script.indexOf('if(result.privateCopyAccessEnabled===true'),script.indexOf('if(ack==null&&'));
+ assert.match(section,/action:"DOWNLOAD_PACKAGE_OUTPUT"/);
+ assert.match(section,/packageManifestSha256:ev\.manifestSha256/);
+ assert.match(section,/packageOutputId:output\.id/);
+ assert.match(section,/crypto\.subtle\.digest\("SHA-256",bytes\)/);
+ assert.ok(section.indexOf('if(digest!==output.sha256)')<section.indexOf('video.src=url'));
+ assert.match(section,/isVideo\?"video\/mp4"/);
+ assert.match(section,/isImage\?16\*1024\*1024:isVideo\?8\*1024\*1024:128\*1024/);
+ assert.match(section,/total>max\|\|!currentCopy\(\)/);
+ assert.match(section,/video\.controls=true/);
+ assert.match(section,/video\.playsInline=true/);
+ assert.match(section,/loadedmetadata/);
+ assert.match(section,/No receipt or approval recorded/);
+ assert.doesNotMatch(section,/serviceOffer\("(?:ACK_PACKAGE|APPROVE_PACKAGE)"\)|\.autoplay\s*=/);
+ assert.match(script,/packageEpoch\+\+/);
+ assert.match(script,/for\(const url of packageUrls\)URL\.revokeObjectURL\(url\)/);
+ assert.match(script,/offerButton\.disabled=true;resetPackageMedia\(\)/);
+});
