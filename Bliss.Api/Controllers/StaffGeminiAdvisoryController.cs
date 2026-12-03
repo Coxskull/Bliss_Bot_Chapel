@@ -55,10 +55,25 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     public async Task<IActionResult> ReadReceipt(CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
-        if (!ApprovedStaff()) return StatusCode(403);
+        var machine = GeminiEngineeringWorkload.IsVerified(HttpContext);
+        if (machine)
+        {
+            if (!auth.StaffCreativeReadinessRequested || !auth.StaffCreativePreparationRequested
+                || !GeminiSecondOpinionProvider.RequiresEngineeringEvidence(config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] ?? ""))
+                return StatusCode(403);
+        }
+        else if (!ApprovedStaff()) return StatusCode(403);
         if (!Guid.TryParse(config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"], out var permit) || permit == Guid.Empty)
             return Ok(new { receipt = (Receipt?)null, providerCall = false, executionAuthorized = false });
         var receipt = await Find(permit, ct);
+        // Never expose historical commercial/staff advice or a different evidence
+        // snapshot to a workload. This path does not reserve, dispatch or retry.
+        if (machine && receipt is not null &&
+            (!GeminiSecondOpinionProvider.RequiresEngineeringEvidence(receipt.Topic)
+                || receipt.Topic != config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"]
+                || string.IsNullOrEmpty(receipt.EvidenceSha256)
+                || receipt.EvidenceSha256 != config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"]))
+            return StatusCode(403);
         return Ok(new { receipt, providerCall = false, executionAuthorized = false });
     }
 
