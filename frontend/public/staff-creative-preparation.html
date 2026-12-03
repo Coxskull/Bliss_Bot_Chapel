@@ -28,6 +28,12 @@
 <label for="commercial-lead-permission-evidence">Collection permission evidence SHA-256</label><input id="commercial-lead-permission-evidence" maxlength="64">
 <label><input type="checkbox" id="commercial-lead-reviewed"> All lead terms and collection permission reviewed</label></div>
 <div id="commercial-fleet" hidden><p>Choose an existing approved package quote for distinct creator placements. Candidates are not bookings; each placement and total is revalidated on submission.</p>
+<fieldset><legend>Prepare a new Economics package draft</legend><p>Choose existing recommended creator rates for this opportunity. Drafts require separate Economics approval before they can be used in a Fleet proposal.</p>
+<button type="button" id="fleet-rates-load" disabled>Load creator rates</button>
+<div id="fleet-rate-candidates"></div><p id="fleet-rate-total" role="status"></p>
+<label for="fleet-quote-plan">Reviewed package plan evidence SHA-256</label><input id="fleet-quote-plan" maxlength="64">
+<label><input type="checkbox" id="fleet-quote-reviewed"> Exact selected creators, rates and coordinated plan reviewed</label>
+<button type="button" id="fleet-quote-create" disabled>Prepare Economics quote draft</button><p id="fleet-quote-result" role="status"></p></fieldset>
 <label for="commercial-fleet-quote">Approved multi-creator package quote</label><select id="commercial-fleet-quote" disabled></select>
 <label for="commercial-fleet-evidence">Reviewed coordinated market and inventory plan evidence SHA-256</label><input id="commercial-fleet-evidence" maxlength="64">
 <label><input type="checkbox" id="commercial-fleet-reviewed"> Exact creator placements, market plan, available inventory and consolidated price reviewed</label></div>
