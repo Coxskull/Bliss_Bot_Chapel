@@ -21,7 +21,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
 {
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     { Timeout = Timeout.InfiniteTimeSpan };
-    public sealed record Request(Guid AuthorizationId, string Topic);
+    public sealed record Request(Guid AuthorizationId, string Topic, string? EvidenceSha256 = null);
     public sealed class Receipt
     {
         public Guid Id { get; set; }
@@ -35,12 +35,13 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         public int? InputTokens { get; set; }
         public int? OutputTokens { get; set; }
         public string? Advice { get; set; }
+        public string? EvidenceSha256 { get; set; }
     }
     // Existing issuer-bound, doubly allowlisted staff may consume only the separately configured exact permit.
     private bool ApprovedStaff() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
         SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-            "ProviderResponseId","InputTokens","OutputTokens","Advice"
+            "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256"
         FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
 
@@ -67,10 +68,14 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     {
         Response.Headers.CacheControl = "private, no-store";
         if (!ApprovedStaff()) return StatusCode(403);
+        var evidenceSha256 = config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"];
         var prompt = GeminiSecondOpinionProvider.EvidenceBoundPrompt(request.Topic,
             config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"],
-            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"]);
+            evidenceSha256);
         if (request.AuthorizationId == Guid.Empty || prompt is null) return BadRequest();
+        if (GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic)
+            && !string.Equals(request.EvidenceSha256, evidenceSha256, StringComparison.Ordinal))
+            return Conflict(new { error = "GEMINI_EVIDENCE_MISMATCH", providerCall = false });
         var key = config["GEMINI_API_KEY"];
         var model = GeminiSecondOpinionProvider.AuthorizedModel(config["GEMINI_SECOND_OPINION_AUTHORIZED_MODEL"]);
         if (model is null) return Conflict(new { error = "GEMINI_MODEL_NOT_AUTHORIZED", providerCall = false });
@@ -80,6 +85,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             || string.IsNullOrWhiteSpace(key) || key.Length > 256
             || !Regex.IsMatch(key, @"\A[A-Za-z0-9_.-]+\z"))
             return Conflict(new { error = "GEMINI_EXACT_PERMIT_REQUIRED", providerCall = false });
+        var receiptEvidence = GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic) ? evidenceSha256 : null;
         var reserve = GeminiSecondOpinionProvider.MinimumReservationUsd;
         var options = runtime.ControlledAi;
         var actorHash = ControlledAiService.Hash(User.FindFirst("sub")!.Value);
@@ -89,6 +95,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             var previous = await Find(permit, ct);
             if (previous is not null)
                 return previous.Topic == request.Topic
+                    && (!GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic) || previous.EvidenceSha256 == evidenceSha256)
                     ? Ok(new { receipt = previous, replay = true, providerCall = false, executionAuthorized = false })
                     : Conflict();
             // One exact independently authorized follow-up can retain up to two
@@ -154,8 +161,8 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             daily.Calls++; daily.ReservedUsd += reserve; daily.Revision++;
             total.Calls++; total.ReservedUsd += reserve; total.Revision++;
             await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt")
-                VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow})
+                INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt","EvidenceSha256")
+                VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow},{receiptEvidence})
                 """, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);

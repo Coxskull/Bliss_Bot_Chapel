@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore.Migrations;
 using System.Security.Claims;
 using Bliss.Api.Controllers;
 using Bliss.Api.Security;
@@ -100,8 +101,8 @@ public sealed class ControlledAiPostgresTests
             await using (var db = new BlissDbContext(options))
             {
                 await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
-                var migration = new InternalGeminiAdvisoryReceipts();
-                foreach (var operation in migration.UpOperations.Cast<SqlOperation>())
+                var migrations = new Migration[] { new InternalGeminiAdvisoryReceipts(), new Bliss.Infrastructure.Migrations.GeminiEngineeringEvidence() };
+                foreach (var operation in migrations.SelectMany(migration => migration.UpOperations).Cast<SqlOperation>())
                     await db.Database.ExecuteSqlRawAsync(operation.Sql);
             }
             var auth = new BlissAuthenticationOptions {
@@ -159,7 +160,7 @@ public sealed class ControlledAiPostgresTests
             Assert.Equal(.01m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
             var receipt = await verify.Database.SqlQuery<StaffGeminiAdvisoryController.Receipt>($"""
                 SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-                    "ProviderResponseId","InputTokens","OutputTokens","Advice" FROM "InternalGeminiAdvisoryReceipts"
+                    "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256" FROM "InternalGeminiAdvisoryReceipts"
                 """).SingleAsync();
             Assert.Equal("ANSWERED", receipt.Status);
             Assert.Equal("fixture-response", receipt.ProviderResponseId);
