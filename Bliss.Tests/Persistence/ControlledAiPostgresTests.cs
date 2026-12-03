@@ -166,6 +166,11 @@ public sealed class ControlledAiPostgresTests
             Assert.False(payload.GetProperty("executionAuthorized").GetBoolean());
             Assert.Equal("ANSWERED", payload.GetProperty("receipt").GetProperty("status").GetString());
             Assert.Equal("fixture-response", payload.GetProperty("receipt").GetProperty("providerResponseId").GetString());
+            var createdAt = payload.GetProperty("receipt").GetProperty("createdAt").GetDateTimeOffset();
+            var finishedAt = payload.GetProperty("receipt").GetProperty("finishedAt").GetDateTimeOffset();
+            Assert.True(createdAt <= finishedAt);
+            Assert.Equal(TimeSpan.Zero, createdAt.Offset);
+            Assert.Equal(TimeSpan.Zero, finishedAt.Offset);
             Assert.Equal(1, calls);
             // Legacy receipt reads and writes worked before the additive migration.
             Assert.Equal(System.Text.Json.JsonValueKind.Null, payload.GetProperty("receipt").GetProperty("evidenceSha256").ValueKind);
@@ -204,12 +209,14 @@ public sealed class ControlledAiPostgresTests
             Assert.Equal(.01m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
             var receipt = await verify.Database.SqlQuery<StaffGeminiAdvisoryController.Receipt>($"""
                 SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-                    "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256" FROM "InternalGeminiAdvisoryReceipts"
+                    "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256","CreatedAt","FinishedAt" FROM "InternalGeminiAdvisoryReceipts"
                 """).SingleAsync();
             Assert.Equal("ANSWERED", receipt.Status);
             Assert.Equal("fixture-response", receipt.ProviderResponseId);
             Assert.Equal(.000070m, receipt.MeteredEstimateUsd);
             Assert.Null(receipt.ActualUsd);
+            Assert.Equal(createdAt.UtcDateTime, receipt.CreatedAt);
+            Assert.Equal(finishedAt.UtcDateTime, receipt.FinishedAt!.Value);
             // A fully reserved ANSWERED receipt with pending actual billing does not
             // consume a second authorization or release its original reservation.
             var nextPermit = Guid.NewGuid();

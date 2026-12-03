@@ -35,13 +35,15 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         public int? InputTokens { get; set; }
         public int? OutputTokens { get; set; }
         public string? Advice { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public DateTime? FinishedAt { get; set; }
         public string? EvidenceSha256 { get; set; }
     }
     // Existing issuer-bound, doubly allowlisted staff may consume only the separately configured exact permit.
     private bool ApprovedStaff() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
         SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-            "ProviderResponseId","InputTokens","OutputTokens","Advice",
+            "ProviderResponseId","InputTokens","OutputTokens","Advice","CreatedAt","FinishedAt",
             to_jsonb(r)->>'EvidenceSha256' AS "EvidenceSha256"
         FROM "InternalGeminiAdvisoryReceipts" r WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
