@@ -34,11 +34,11 @@ public sealed class GeminiSecondOpinionProviderTests
         var result = await new GeminiSecondOpinionProvider(client).ReviewAsync("Review a public deployment checklist.", "fixture-key", .01m, default);
         Assert.Equal(1, handler.Calls);
         Assert.Equal("Check the deployment receipt.", result.Text);
-        Assert.Equal("fixture-response", result.RequestId);
+        Assert.Equal("fixture-response", result.ResponseId);
         Assert.Equal(100, result.InputTokens);
         Assert.Equal(30, result.OutputTokens);
-        Assert.Equal(.000070m, result.ActualUsd);
-        Assert.Null(result.Image);
+        Assert.Equal(.000070m, result.MeteredEstimateUsd);
+        Assert.Null(result.ActualUsd);
     }
     [Fact]
     public async Task No_reservation_or_credential_echo_means_no_dispatch()
