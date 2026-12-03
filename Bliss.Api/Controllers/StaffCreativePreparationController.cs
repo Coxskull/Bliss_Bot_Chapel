@@ -203,14 +203,24 @@ public sealed class StaffCreativePreparationController(
                 && x.Detail!=null && x.Detail.StartsWith(prefix),ct))return Conflict(new{error="Order already reconciled."});
             var id=StarterArtworkDelivery.StableId(StarterCheckoutIssued,request.OfferId.ToString("N"));
             var detail=request.OfferId.ToString("N")+":"+request.CampaignId.ToString("N")+":"+StarterStripeReceipt.PaymentLinkId;
-            if(await db.WeddingPlannerAuditEvents.AnyAsync(x=>x.Id==id,ct))
-                return Conflict(new{error="Payment instructions already issued. Do not issue another; investigate original checkout in Stripe."});
+            var previous=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            if(previous is not null){
+                // Recovery returns the identical order-bound instruction, never another issuance.
+                // The same current acceptance, signed-payment absence and explicit Stripe checks above still apply.
+                if(StarterServiceOffer.RecordedProgress(accepted,request.CampaignId,previous,[])!="PAYMENT_INSTRUCTIONS_RECORDED"
+                    ||string.IsNullOrWhiteSpace(previous.ActorLabel))
+                    return Conflict(new{error="Existing payment instruction evidence does not match the current order."});
+                await tx.CommitAsync(ct);
+                return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,instructionsId=id,
+                    paymentUrl=CheckoutInstructions(request.OfferId),amountCents=14900,currency="usd",
+                    status="INSTRUCTIONS_RECOVERED",replay=true,paymentInitiated=false,fulfillmentAuthorized=false,release="HELD"});
+            }
             db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
                 Action=StarterCheckoutIssued,ActorType="OPERATOR",ActorLabel=subject,Outcome="ISSUED",Detail=detail,OccurredAt=DateTime.UtcNow});
             await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
             return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,instructionsId=id,
                 paymentUrl=CheckoutInstructions(request.OfferId),amountCents=14900,currency="usd",
-                status="INSTRUCTIONS_ISSUED",paymentInitiated=false,fulfillmentAuthorized=false,release="HELD"});
+                status="INSTRUCTIONS_ISSUED",replay=false,paymentInitiated=false,fulfillmentAuthorized=false,release="HELD"});
         }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure || pg.SqlState==PostgresErrorCodes.UniqueViolation){return Conflict();}
         catch(DbUpdateException){return Conflict();}
         catch(System.Data.Common.DbException){return StatusCode(503);}
