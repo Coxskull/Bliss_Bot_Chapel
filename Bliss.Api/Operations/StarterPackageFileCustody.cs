@@ -8,12 +8,14 @@ namespace Bliss.Api.Operations;
 // manifest, membership and signed reconciliation in its own transaction.
 public static class StarterPackageFileCustody
 {
-    public const int MaxBytes=8*1024*1024;
+    public const int MaxBytes=8*1024*1024; // Existing browser-upload bound.
+    public const int MaxOriginalArtworkBytes=16*1024*1024;
+    public static int MaxFileBytes(string id)=>MediaType(id)=="image/png"?MaxOriginalArtworkBytes:MaxBytes;
     // Initial bounded allocation on the existing 500 MB shared /data volume.
     public const long MaxCustodyBytes=128L*1024*1024;
     public const long ReservedFreeBytes=100L*1024*1024;
     public static bool FitsBudget(long used,long free,int incoming) =>
-        used>=0&&used<=MaxCustodyBytes&&incoming>0&&incoming<=MaxBytes
+        used>=0&&used<=MaxCustodyBytes&&incoming>0&&incoming<=MaxOriginalArtworkBytes
         &&incoming<=MaxCustodyBytes-used&&free>=ReservedFreeBytes+incoming;
     private static long? CurrentUsage(string directory,int depth,ref int entries)
     {
@@ -41,7 +43,7 @@ public static class StarterPackageFileCustody
     public static string? Extension(string id)=>MediaType(id) switch{"image/png"=>".png","video/mp4"=>".mp4","text/plain"=>".txt",_=>null};
     public static bool Valid(string id,string hash,byte[] bytes)
     {
-        if(bytes.Length<1||bytes.Length>MaxBytes||hash.Length!=64
+        if(bytes.Length<1||bytes.Length>MaxFileBytes(id)||hash.Length!=64
             ||!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),hash,StringComparison.Ordinal))return false;
         switch(MediaType(id)){
             case "image/png":return bytes.Length>=24&&bytes.AsSpan(0,8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10});
@@ -73,7 +75,7 @@ public static class StarterPackageFileCustody
             var path=PathFor(offerId,evidenceId,id,false);
             if(path is null||!File.Exists(path)||(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return null;
             await using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,4096,FileOptions.Asynchronous);
-            if(stream.Length<1||stream.Length>MaxBytes)return null;
+            if(stream.Length<1||stream.Length>MaxFileBytes(id))return null;
             var bytes=new byte[(int)stream.Length];await stream.ReadExactlyAsync(bytes,ct);
             return stream.ReadByte()==-1&&Valid(id,hash,bytes)?bytes:null;
         }catch(Exception e) when(e is IOException or UnauthorizedAccessException){return null;}

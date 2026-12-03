@@ -425,10 +425,52 @@
     } catch(e) { status.textContent = e.message;if(revising)el("revision-status").textContent=e.message; }
     finally { busy = false; sync(); }
   }
+  let paidPanel=null,paidPreviewUrls=[];
+  function clearPaidPanel(){paidPreviewUrls.forEach(url=>URL.revokeObjectURL(url));paidPreviewUrls=[];paidPanel?.remove();paidPanel=null;}
+  function renderPaidPanel(){
+    clearPaidPanel();
+    if(!packageReady()||!imageTarget||!manifest)return;
+    const order=restoredOrder,target=imageTarget,current=epoch;
+    const records=Array.isArray(order.paidArtwork)?order.paidArtwork:[];
+    const section=document.createElement("section");paidPanel=section;imagePanel.after(section);
+    const title=document.createElement("h3");title.textContent="Paid Starter artwork — Sunburst High";section.appendChild(title);
+    const still=()=>current===epoch&&order===restoredOrder&&target===imageTarget&&section.isConnected;
+    const field=(container,label,tag="input")=>{const wrap=document.createElement("label"),control=document.createElement(tag);wrap.append(document.createTextNode(label+" "),control);container.appendChild(wrap);return control;};
+    const button=(container,label,handler)=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.addEventListener("click",async()=>{if(!still()||busy||!review.checked||b.disabled)return;b.disabled=true;busy=true;sync();try{await handler();}catch(e){if(still())notice.textContent=e.message;}finally{busy=false;if(still())b.disabled=false;sync();}});container.appendChild(b);return b;};
+    const notice=document.createElement("p");notice.setAttribute("role","status");section.appendChild(notice);
+    const call=async(payload)=>{const csrf=await session();if(!still())throw Error("Order changed; reload.");const response=await fetch("/api/internal/creative-image-reservation",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(payload)});if(!response.ok)throw Error("Paid artwork action unavailable (HTTP "+response.status+").");if(!still())throw Error("Order changed; reload.");return response;};
+    for(const outputId of packageIds.slice(0,2)){
+      const slot=document.createElement("div"),heading=document.createElement("h4");heading.textContent=outputId.endsWith("_1")?"Static creative 1":"Static creative 2";slot.appendChild(heading);section.appendChild(slot);
+      const run=records.find(r=>r.outputId===outputId&&uuid.test(r.runId||"")&&uuid.test(r.briefId||"")&&r.briefSha256===manifest.briefSha256);
+      const payload={...manifest,workspaceId:target.workspaceId,briefId:run?.briefId??target.briefId,offerId:order.offerId,reconciliationId:order.reconciliationId,outputId,operatorBudgetApproved:false};
+      if(!run){
+        const consent=order.paidConsentReceiptId;
+        if(!uuid.test(consent||"")){slot.append("Await exact customer Sunburst consent.");continue;}
+        const intake=field(slot,"Complete intake reviewed"),budget=field(slot,"Configured budget approved");intake.type=budget.type="checkbox";
+        button(slot,"Reserve artwork (held)",async()=>{if(!intake.checked||!budget.checked)throw Error("Confirm intake and budget first.");const receipt=await (await call({...payload,action:"RESERVE_PAID_STARTER",consentReceiptId:consent,operatorBudgetApproved:true,completeIntakeReviewed:true})).json();if(!uuid.test(receipt.runId||"")||receipt.outputId!==outputId||receipt.budgetReserved!==true||receipt.dispatchAuthorized!==false||receipt.release!=="HELD")throw Error("Unexpected reservation receipt.");notice.textContent="Reservation "+receipt.runId+" recorded. Reload order for status. No generation dispatched by this action.";intake.checked=budget.checked=false;});continue;
+      }
+      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending");slot.appendChild(progress);
+      if(run.status!=="SUCCEEDED_PENDING_REVIEW"||!hex.test(run.artworkSha256||""))continue;
+      const exact={...payload,runId:run.runId,artworkSha256:run.artworkSha256};
+      let viewed=false;
+      button(slot,"Preview original artwork",async()=>{const response=await call({...exact,action:"PREVIEW_PAID_ARTWORK"});const blob=await response.blob();if(!still()||blob.type!=="image/png"||blob.size<1||blob.size>16*1024*1024)throw Error("Unexpected artwork response.");const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");if(!still()||digest!==run.artworkSha256)throw Error("Artwork checksum mismatch.");const url=URL.createObjectURL(blob);paidPreviewUrls.push(url);const img=document.createElement("img");img.src=url;img.alt="Exact generated advertising artwork";img.style.maxWidth="100%";slot.appendChild(img);viewed=true;notice.textContent="Original checksum verified. Review actual visual quality.";});
+      if(!run.qualityDecision){
+        const select=(label,values)=>{const c=field(slot,label,"select");for(const value of ["",...values]){const option=document.createElement("option");option.value=value;option.textContent=value||"Select";c.appendChild(option);}return c;};
+        const decision=select("Decision",["PASS","REVISE","FAIL"]),gates=["Customization","Quality parity","Originality","Geographic authenticity"].map(x=>select(x,["PASS","FAIL"]));
+        const defect=field(slot,"Critical defect");defect.type="checkbox";const rationale=field(slot,"Review rationale","textarea");rationale.maxLength=400;
+        button(slot,"Record exact QA",async()=>{if(!viewed||!decision.value||gates.some(x=>!x.value)||!rationale.value.trim())throw Error("Preview and complete every quality judgment.");const judgment={decision:decision.value,customization:gates[0].value,qualityParity:gates[1].value,originality:gates[2].value,geographicAuthenticity:gates[3].value,criticalDefect:defect.checked,rationale:rationale.value.trim()};if(judgment.decision==="PASS"&&(judgment.criticalDefect||gates.some(x=>x.value!=="PASS")))throw Error("PASS requires all four gates and no critical defect.");const receipt=await (await call({...exact,action:"RECORD_PAID_ARTWORK_QA",artworkReview:judgment})).json();if(receipt.runId!==run.runId||receipt.artworkSha256!==run.artworkSha256||receipt.decision!==judgment.decision||receipt.release!=="HELD")throw Error("Unexpected QA receipt.");notice.textContent="Quality review recorded. Reload order to use the exact approved output.";});
+      }
+      if(run.qualityDecision==="PASS"&&copyReady()&&!order.packageRevision&&order.packageEvidence.outputs.some(x=>x.id===outputId&&x.sha256===run.artworkSha256)){
+        const approved=field(slot,"Current payment and private copy reviewed");approved.type="checkbox";
+        button(slot,"Store original in private package",async()=>{if(!approved.checked)throw Error("Confirm current payment and private copy approval.");const csrf=await session();if(!still())return;const ev=order.packageEvidence;const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:manifest.campaignId,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId,sourceRunId:run.runId,currentPaymentReviewed:true,privateCopyApproved:true})});if(!response.ok)throw Error("Original custody unavailable (HTTP "+response.status+").");const receipt=await response.json();if(!still())return;if(receipt.outputId!==outputId||receipt.sha256!==run.artworkSha256||receipt.evidenceId!==ev.evidenceId||receipt.status!=="PRIVATE_COPY_STORED"||receipt.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");notice.textContent="Exact original stored. Customer receipt remains separate.";approved.checked=false;});
+      }
+    }
+  }
   function clearImage(target) {
     imageTarget = target; imageGrant = null; imagePanel.hidden = !target;
     clearArtwork();
     budgetApproval.checked = false; el("image-readiness").textContent = ""; el("image-receipt").textContent = "";
+    renderPaidPanel();
   }
   async function imageAction(action) {
     if (!imageTarget || !manifest || !review.checked || busy || (action==="RESERVE" && imageReserve.disabled)) return;

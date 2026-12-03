@@ -617,7 +617,26 @@ public sealed class StaffCreativePreparationController(
                         var closeRow=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==closeId,ct);
                         packageClosure=StarterOrderCompletion.ReadClosure(accepted,closeRec,packageApproval,closeRow);
                     }
-                    currentOrder=new {offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageApproval,packageClosure,packageRevisionDelivered=revisedPackage is not null,packageEvidence=revisedPackage??originalPackage,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,
+                    var paidArtwork=new List<object>();
+                    Guid? paidConsentReceiptId=null;
+                    if(accepted is not null&&recorded?.ReconciliationId is Guid paidRec&&StarterServiceOffer.Package(terms) is not null){
+                        if(productionBriefId is Guid paidBrief){
+                            var paidGrant=await CampaignImageAuthorization.Current(db,accepted.WorkspaceId,paidBrief,ct,accepted.VersionId);
+                            paidConsentReceiptId=paidGrant?.ReceiptId;
+                        }
+                        foreach(var outputId in new[]{"static_or_carousel_creative_1","static_or_carousel_creative_2"}){
+                            var run=await PaidStarterArtworkReview.Find(db,accepted,draft.Id,paidRec,outputId,ct);
+                            if(run is null)continue;
+                            var binding=PaidStarterExecution.Parse(run)!;
+                            var qaId=PaidStarterArtworkReview.Id(run.Id);
+                            var qa=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==qaId,ct);
+                            var assessment=PaidStarterArtworkReview.Read(qa,accepted,run);
+                            paidArtwork.Add(new{runId=run.Id,outputId,briefId=binding.BriefId,briefSha256=binding.CampaignDigest,
+                                status=run.Status,artworkSha256=run.OutputSha256,qualityDecision=assessment?.Review.Decision,
+                                reservedUsd=run.ReservedUsd,costStatus=run.CostStatus});
+                        }
+                    }
+                    currentOrder=new {paidArtwork,paidConsentReceiptId,offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageApproval,packageClosure,packageRevisionDelivered=revisedPackage is not null,packageEvidence=revisedPackage??originalPackage,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,
                         terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId,package=StarterServiceOffer.Package(terms)};
                 }
             }

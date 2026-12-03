@@ -29,7 +29,16 @@ public sealed class StarterPackageFileCustodyTests
         Assert.False(StarterPackageFileCustody.FitsBudget(cap,reserve+1,1));
         Assert.False(StarterPackageFileCustody.FitsBudget(0,reserve,1));
         Assert.False(StarterPackageFileCustody.FitsBudget(-1,reserve+1,1));
-        Assert.False(StarterPackageFileCustody.FitsBudget(0,long.MaxValue,StarterPackageFileCustody.MaxBytes+1));
+        Assert.False(StarterPackageFileCustody.FitsBudget(0,long.MaxValue,StarterPackageFileCustody.MaxOriginalArtworkBytes+1));
+    }
+    [Fact]
+    public void Original_artwork_capacity_matches_generated_provider_limit_without_expanding_video_uploads()
+    {
+        Assert.Equal(Bliss.Domain.CreativeAcademy.CandidatePng.MaxGeneratedBytes,StarterPackageFileCustody.MaxOriginalArtworkBytes);
+        Assert.Equal(16*1024*1024,StarterPackageFileCustody.MaxFileBytes("static_or_carousel_creative_1"));
+        Assert.Equal(8*1024*1024,StarterPackageFileCustody.MaxFileBytes("short_vertical_or_social_video"));
+        Assert.True(StarterPackageFileCustody.FitsBudget(0,StarterPackageFileCustody.ReservedFreeBytes+16*1024*1024,16*1024*1024));
+        Assert.False(StarterPackageFileCustody.FitsBudget(StarterPackageFileCustody.MaxCustodyBytes-1, long.MaxValue,16*1024*1024));
     }
     [Fact]
     public void Route_is_staff_only_post()
