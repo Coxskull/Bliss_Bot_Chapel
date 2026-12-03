@@ -67,7 +67,9 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     {
         Response.Headers.CacheControl = "private, no-store";
         if (!ApprovedStaff()) return StatusCode(403);
-        var prompt = GeminiSecondOpinionProvider.PromptForTopic(request.Topic);
+        var prompt = GeminiSecondOpinionProvider.EvidenceBoundPrompt(request.Topic,
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"],
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"]);
         if (request.AuthorizationId == Guid.Empty || prompt is null) return BadRequest();
         var key = config["GEMINI_API_KEY"];
         if (config["GEMINI_SECOND_OPINION_ENABLED"] != "YES"
