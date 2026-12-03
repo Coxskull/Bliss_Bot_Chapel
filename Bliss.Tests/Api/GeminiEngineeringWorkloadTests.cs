@@ -106,7 +106,13 @@ public sealed class GeminiEngineeringWorkloadTests
         Assert.False(called);
         Assert.False(GeminiEngineeringWorkload.IsVerified(context));
 
-        context.Request.Path = "/api/internal/gemini-second-opinion/receipt";
+        context.Request.Path = GeminiEngineeringWorkload.ReceiptRoute;
+        context.Request.Method = "GET";
+        Assert.True(GeminiEngineeringWorkload.IsEngineeringRequest(context));
+        await GeminiEngineeringWorkload.AuthenticateAsync(context, Next, config);
+        Assert.False(called);
+        Assert.False(GeminiEngineeringWorkload.IsVerified(context));
+        context.Request.Path = "/api/internal/gemini-second-opinion/receipt/unrelated";
         await GeminiEngineeringWorkload.AuthenticateAsync(context, Next, config);
         Assert.True(called);
         Assert.False(GeminiEngineeringWorkload.IsVerified(context));
