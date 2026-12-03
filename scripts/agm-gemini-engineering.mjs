@@ -39,6 +39,31 @@ export async function advise(baseUrl, token, permit, packet, fetcher = fetch) {
   return receipt;
 }
 
+// Separate from the existing Factory offline-only OIDC audience. The hosted
+// Bliss verifier must explicitly accept this purpose before live invocation.
+export const engineeringAudience = 'alpha-aiag://bliss/gemini-engineering/v1';
+
+export async function engineeringWorkloadToken(env = process.env, fetcher = fetch) {
+  const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (!requestToken || !env.ACTIONS_ID_TOKEN_REQUEST_URL) throw new Error('GitHub workload identity unavailable');
+  const url = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+  const host = url.hostname;
+  const allowed = host === 'pipelines.actions.githubusercontent.com'
+    || /^run-actions-[1-9][0-9]{0,2}-azure-[a-z][a-z0-9-]{2,24}\.actions\.githubusercontent\.com$/.test(host)
+    || /^pipelinesghub[a-z]{3,8}[0-9]{1,3}\.actions\.githubusercontent\.com$/.test(host);
+  if (url.protocol !== 'https:' || !allowed || url.username || url.password || url.port || url.hash)
+    throw new Error('GitHub workload identity origin not allowed');
+  url.searchParams.set('audience', engineeringAudience);
+  const response = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { authorization: 'Bearer ' + requestToken, accept: 'application/json' } });
+  if (!response.ok) throw new Error('GitHub workload identity unavailable');
+  const token = (await response.json())?.value;
+  if (typeof token !== 'string' || token.length > 20000 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
+    throw new Error('Invalid GitHub workload identity response');
+  // Format check only; the hosted Bliss boundary must verify the signature and claims.
+  return token;
+}
+
 function github(path) {
   return JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', timeout: 20000 }));
 }
@@ -94,12 +119,21 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
 
 async function main([command, ...args]) {
   if (command === 'snapshot') return buildPacket(args);
+  // Explicit machine mode; do not fall back to exporting a human session.
+  if (command === 'advise-workload' && args.length === 2) {
+    const [packetPath, permit] = args;
+    const packet = JSON.parse(readFileSync(packetPath, 'utf8'));
+    if (process.env.BLISS_GITHUB_ENGINEERING_AUTH_ENABLED !== 'YES')
+      throw new Error('Hosted engineering workload authentication is not enabled');
+    const token = await engineeringWorkloadToken();
+    return { packet, receipt: await advise(process.env.BLISS_ORIGIN, token, permit, packet) };
+  }
   if (command === 'advise' && args.length === 2) {
     const [packetPath, permit] = args;
     const packet = JSON.parse(readFileSync(packetPath, 'utf8'));
     return { packet, receipt: await advise(process.env.BLISS_ORIGIN, process.env.BLISS_STAFF_TOKEN, permit, packet) };
   }
-  throw new Error('Use snapshot recommend|review or advise with the exact permit');
+  throw new Error('Use snapshot recommend|review or advise-workload with the exact permit');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
