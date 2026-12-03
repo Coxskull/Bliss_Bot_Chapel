@@ -35,6 +35,26 @@ public sealed class GeminiSecondOpinionProviderTests
         Assert.Null(GeminiSecondOpinionProvider.PromptForTopic("arbitrary customer context"));
     }
     [Fact]
+    public void Evidence_is_bounded_digest_bound_and_optional_for_existing_topics()
+    {
+        const string topic = "MERCHANT_QUALIFICATION";
+        const string evidence = "Four private presentations held; no external delivery or orders verified.";
+        static string Digest(string value) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+        var digest = Digest(evidence);
+        var prompt = GeminiSecondOpinionProvider.EvidenceBoundPrompt(topic, evidence, digest);
+        Assert.NotNull(prompt);
+        Assert.Contains(evidence, prompt);
+        Assert.Contains(digest, prompt);
+        Assert.Equal(GeminiSecondOpinionProvider.PromptForTopic(topic), GeminiSecondOpinionProvider.EvidenceBoundPrompt(topic, null, null));
+        Assert.Null(GeminiSecondOpinionProvider.EvidenceBoundPrompt(topic, evidence, null));
+        Assert.Null(GeminiSecondOpinionProvider.EvidenceBoundPrompt(topic, null, digest));
+        Assert.Null(GeminiSecondOpinionProvider.EvidenceBoundPrompt(topic, evidence + " altered", digest));
+        Assert.Null(GeminiSecondOpinionProvider.EvidenceBoundPrompt("arbitrary", evidence, digest));
+        var tooLong = new string('x', 4001);
+        Assert.Null(GeminiSecondOpinionProvider.EvidenceBoundPrompt(topic, tooLong, Digest(tooLong)));
+    }
+
+    [Fact]
     public async Task Mismatched_response_model_is_rejected()
     {
         var handler = new Handler(Valid.Replace("gemini-3.1-flash-lite", "other-model"));
