@@ -42,6 +42,21 @@ public sealed class CampaignImageReservationTests
     }
 
     [Fact]
+    public void Paid_starter_consent_is_model_recipe_and_offer_specific()
+    {
+        var campaign=Guid.NewGuid(); var brief=Guid.NewGuid(); var offer=Guid.NewGuid();
+        var campaignDigest=new string('a',64); var recipeDigest=new string('b',64);
+        var scope=AdvertiserCampaignDraftsController.PaidStarterConsentScope(campaign,campaignDigest,brief,recipeDigest,offer);
+        Assert.Matches("^[a-f0-9]{64}$",scope);
+        Assert.Equal("gpt-image-2.6-sunburst",AdvertiserCampaignDraftsController.PaidStarterConsentModel);
+        Assert.Equal("high",AdvertiserCampaignDraftsController.PaidStarterConsentQuality);
+        Assert.NotEqual(scope,AdvertiserCampaignDraftsController.ProviderConsentScope(campaign,campaignDigest,brief,recipeDigest));
+        Assert.NotEqual(scope,AdvertiserCampaignDraftsController.PaidStarterConsentScope(campaign,campaignDigest,brief,recipeDigest,Guid.NewGuid()));
+        Assert.NotEqual(scope,AdvertiserCampaignDraftsController.PaidStarterConsentScope(campaign,campaignDigest,brief,new string('c',64),offer));
+        Assert.NotEqual(scope,AdvertiserCampaignDraftsController.PaidStarterConsentScope(campaign,campaignDigest,Guid.NewGuid(),recipeDigest,offer));
+    }
+
+    [Fact]
     public void Reservation_is_exact_post_only_and_dispatch_defaults_off()
     {
         const string route = "/api/internal/creative-image-reservation";

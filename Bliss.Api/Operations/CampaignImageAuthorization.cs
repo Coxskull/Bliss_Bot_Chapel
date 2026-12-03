@@ -12,7 +12,7 @@ public static class CampaignImageAuthorization
     public const string KeyPrefix = "campaign-image:";
     public static string RunKey(Guid briefId) => KeyPrefix + briefId.ToString("N");
     public sealed record Grant(Guid CampaignId, string CampaignDigest, Guid ReceiptId, string RecipeDigest, string Recipe);
-    public static async Task<Grant?> Current(BlissDbContext db, Guid workspaceId, Guid briefId, CancellationToken ct)
+    public static async Task<Grant?> Current(BlissDbContext db, Guid workspaceId, Guid briefId, CancellationToken ct, Guid? starterOfferId = null)
     {
         var prepared = await (from b in db.AcademyProductionBriefs.AsNoTracking()
             join w in db.WeddingPlannerWorkspaces.AsNoTracking() on b.WorkspaceId equals w.Id
@@ -44,12 +44,26 @@ public static class CampaignImageAuthorization
         }
         catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException) { return null; }
         if (string.IsNullOrWhiteSpace(recipe) || ControlledAiService.Hash(recipe) != prepared.Brief.RecipeSha256) return null;
-        var scope = AdvertiserCampaignDraftsController.ProviderConsentScope(campaignId, digest, briefId, prepared.Brief.RecipeSha256);
+        string? acceptedSubject=null;
+        if(starterOfferId.HasValue)
+        {
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,campaignId,starterOfferId.Value,ct);
+            if(accepted is null || accepted.WorkspaceId!=workspaceId || accepted.AdvertiserId!=prepared.AdvertiserId)return null;
+            var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==accepted.VersionId,ct);
+            var terms=StarterServiceOffer.Parse(offer.Detail);
+            if(terms is null || StarterServiceOffer.Package(terms) is null || terms.CampaignDigest!=digest)return null;
+            acceptedSubject=await db.WeddingPlannerAuditEvents.AsNoTracking()
+                .Where(x=>x.Id==StarterServiceOffer.AcceptanceId(accepted.VersionId)).Select(x=>x.ActorLabel).SingleOrDefaultAsync(ct);
+            if(string.IsNullOrWhiteSpace(acceptedSubject))return null;
+        }
+        var scope = starterOfferId.HasValue
+            ? AdvertiserCampaignDraftsController.PaidStarterConsentScope(campaignId,digest,briefId,prepared.Brief.RecipeSha256,starterOfferId.Value)
+            : AdvertiserCampaignDraftsController.ProviderConsentScope(campaignId, digest, briefId, prepared.Brief.RecipeSha256);
         var latest = await db.WeddingPlannerAuditEvents.AsNoTracking()
             .Where(e => e.AdvertiserId == prepared.AdvertiserId && e.WorkspaceId == workspaceId
                 && e.Action == AdvertiserCampaignDraftsController.ProviderConsentAction && e.ActorType == "ADVERTISER" && e.Detail == scope)
             .OrderByDescending(e => e.OccurredAt).ThenByDescending(e => e.Id).FirstOrDefaultAsync(ct);
-        if (latest is null || latest.Outcome != "GRANTED") return null;
+        if (latest is null || latest.Outcome != "GRANTED" || (starterOfferId.HasValue && latest.ActorLabel != acceptedSubject)) return null;
         var active = await (from m in db.AdvertiserAccountMemberships.AsNoTracking()
             join receipt in db.AdvertiserRegistrationReceipts.AsNoTracking()
                 on new { m.Subject, m.AdvertiserId } equals new { receipt.Subject, receipt.AdvertiserId }

@@ -88,7 +88,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var grant = await CampaignImageAuthorization.Current(db, request.WorkspaceId, request.BriefId, ct);
+            var grant = await CampaignImageAuthorization.Current(db, request.WorkspaceId, request.BriefId, ct, request.OfferId);
             if (grant is null || grant.CampaignId != request.CampaignId || grant.CampaignDigest != request.BriefSha256
                 || grant.ReceiptId != request.ConsentReceiptId)
                 return Conflict(new { error = "Current recipe and exact active provider consent required." });
@@ -127,7 +127,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
                 consentReceiptId = grant.ReceiptId, reconciliationId = request.ReconciliationId,
                 outputId = request.OutputId, revisionRound = 0,
                 preparationKey = PaidStarterPreparationKey(accepted.VersionId, request.ReconciliationId.Value, request.OutputId!),
-                model = "gpt-image-2.6-sunburst", quality = "high", execution = "STANDARD",
+                model = AdvertiserCampaignDraftsController.PaidStarterConsentModel, quality = AdvertiserCampaignDraftsController.PaidStarterConsentQuality, execution = AdvertiserCampaignDraftsController.PaidStarterConsentExecution,
                 status = "CURRENT_ORDER_AND_SIGNED_RECEIPT_BOUND",
                 currentStripeStatusVerified = payment.Verified, currentStripeStatus = payment.Status,
                 stripeVerifiedAt = payment.VerifiedAt, currentPayerIdentityVerified = false,
