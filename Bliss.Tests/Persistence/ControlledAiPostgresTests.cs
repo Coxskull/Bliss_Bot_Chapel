@@ -197,6 +197,49 @@ public sealed class ControlledAiPostgresTests
             var blocked = Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
             Assert.Contains("AI_COST_RECONCILIATION_REQUIRED", System.Text.Json.JsonSerializer.Serialize(blocked.Value));
             Assert.Equal(2, calls);
+            // Only the matching pair can permit a new, separately reserved call.
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_PERMIT_ID"] = Guid.NewGuid().ToString();
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_UNKNOWN_ID"] = nextPermit.ToString();
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_PERMIT_ID"] = thirdPermit.ToString();
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_UNKNOWN_ID"] = permit.ToString();
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_UNKNOWN_ID"] = nextPermit.ToString();
+            runtime.ControlledAi.MaxCallsPerDay = 2;
+            var stillCapped = Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            Assert.Contains("AI_BUDGET_UNAVAILABLE", System.Text.Json.JsonSerializer.Serialize(stillCapped.Value));
+            runtime.ControlledAi.MaxCallsPerDay = 3;
+            // Even the named receipt must not be RESERVED or over its budget.
+            await verify.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'RESERVED', "FinishedAt" = NULL
+                WHERE "Id" = {nextPermit}
+                """);
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            await verify.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'UNKNOWN', "FinishedAt" = {DateTime.UtcNow}, "ActualUsd" = .02
+                WHERE "Id" = {nextPermit}
+                """);
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            await verify.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "ActualUsd" = NULL WHERE "Id" = {nextPermit}
+                """);
+            Assert.Equal(2, calls);
+            Assert.IsType<OkObjectResult>(await Submit(authorization: thirdPermit));
+            Assert.IsType<OkObjectResult>(await Submit(authorization: thirdPermit));
+            Assert.Equal(3, calls);
+            await verify.Entry(await verify.ControlledAiBudgetLedgers.SingleAsync()).ReloadAsync();
+            Assert.Equal(.03m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
+            Assert.Equal(1, await verify.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                WHERE "Id" = {nextPermit} AND "Status" = 'UNKNOWN' AND "ActualUsd" IS NULL
+                """).SingleAsync());
+            var fourthPermit = Guid.NewGuid();
+            config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = fourthPermit.ToString();
+            runtime.ControlledAi.MaxCallsPerDay = 4;
+            runtime.ControlledAi.DailyBudgetUsd = .04m;
+            runtime.ControlledAi.TotalBudgetUsd = .04m;
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: fourthPermit));
+            Assert.Equal(3, calls);
         }
         finally
         {
