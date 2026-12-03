@@ -1,7 +1,7 @@
 using System.Security.Claims;
 using Bliss.Api.Controllers;
 using Bliss.Api.Security;
-using Bliss.Infrastructure.Migrations;
+using InternalGeminiAdvisoryReceipts = Bliss.Infrastructure.Migrations.InternalGeminiAdvisoryReceipts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
