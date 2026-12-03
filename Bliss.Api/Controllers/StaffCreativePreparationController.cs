@@ -325,10 +325,13 @@ public sealed class StaffCreativePreparationController(
             ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
         if(request.CampaignId==Guid.Empty||request.OfferId==Guid.Empty||request.EvidenceId==Guid.Empty
             ||!request.CurrentPaymentReviewed||!request.PrivateCopyApproved
-            ||(request.SourceRunId.HasValue?request.SourceRunId==Guid.Empty||request.ContentBase64 is not null:request.ContentBase64 is not {Length:>0 and <=11184812})
+            ||(request.SourceRunId.HasValue&&request.SourceCopyId.HasValue)
+            ||(request.SourceRunId.HasValue||request.SourceCopyId.HasValue
+                ?request.SourceRunId==Guid.Empty||request.SourceCopyId==Guid.Empty||request.ContentBase64 is not null
+                :request.ContentBase64 is not {Length:>0 and <=11184812})
             ||request.OutputId is null||StarterPackageFileCustody.MediaType(request.OutputId) is null)return BadRequest();
         byte[]? bytes=null;
-        if(!request.SourceRunId.HasValue)try{bytes=Convert.FromBase64String(request.ContentBase64!);}catch(FormatException){return BadRequest();}
+        if(!request.SourceRunId.HasValue&&!request.SourceCopyId.HasValue)try{bytes=Convert.FromBase64String(request.ContentBase64!);}catch(FormatException){return BadRequest();}
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
@@ -354,6 +357,11 @@ public sealed class StaffCreativePreparationController(
                     ||!await PaidStarterArtworkReview.Passed(db,accepted,run,ct))return Conflict(new{error="Exact generated output and PASS review required."});
                 bytes=run.OutputImage;
             }
+            if(request.SourceCopyId.HasValue){
+                if(!StarterPackageCopySource.IsCopy(output.Id)||request.SourceCopyId!=StarterPackageCopySource.Id(current.EvidenceId,output.Id))return Conflict();
+                var copy=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.SourceCopyId,ct);
+                bytes=StarterPackageCopySource.Read(copy,accepted,current.EvidenceId,output.Id,output.Sha256);
+            }
             if(bytes is null||!StarterPackageFileCustody.Valid(output.Id,output.Sha256,bytes))return Conflict(new{error="Exact original file exceeds custody capacity or failed verification; no truncation."});
             if(!await StarterPackageFileCustody.Store(accepted.VersionId,current.EvidenceId,output.Id,output.Sha256,bytes,ct))return StatusCode(503);
             await tx.CommitAsync(ct);
@@ -365,7 +373,7 @@ public sealed class StaffCreativePreparationController(
 
     [HttpPost("starter-package-evidence")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
-    [RequestSizeLimit(8192)]
+    [RequestSizeLimit(16384)]
     public async Task<IActionResult> RecordPackageEvidence([FromBody] StaffStarterPackageEvidenceRequest request,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
@@ -413,9 +421,26 @@ public sealed class StaffCreativePreparationController(
                 return Conflict(new{error="Existing immutable evidence differs; do not overwrite."});
             var row=prior??new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
                 Action=action,ActorType="OPERATOR",ActorLabel=subject,Outcome="REPORTED",Detail=detail,OccurredAt=DateTime.UtcNow};
-            if(prior is null){db.WeddingPlannerAuditEvents.Add(row);await db.SaveChangesAsync(ct);}
+            var copyInputs=request.ApprovedCopySets??[];
+            if(copyInputs.Length>3||copyInputs.Any(x=>x is null||!StarterPackageCopySource.IsCopy(x.OutputId))
+                ||copyInputs.Select(x=>x.OutputId).Distinct(StringComparer.Ordinal).Count()!=copyInputs.Length)return BadRequest(new{error="Distinct reviewed copy sets required."});
+            foreach(var input in copyInputs){
+                var hash=request.Outputs!.Single(x=>x.Id==input.OutputId).Sha256;
+                var copyDetail=StarterPackageCopySource.Detail(id,input,hash);
+                if(copyDetail is null)return BadRequest(new{error="Reviewed copy must match exact UTF-8 output hash and size."});
+                var copyId=StarterPackageCopySource.Id(id,input.OutputId);
+                var previous=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==copyId,ct);
+                if(previous is not null&&(previous.Detail!=copyDetail||StarterPackageCopySource.Read(previous,accepted,id,input.OutputId,hash) is null))return Conflict();
+                if(previous is null)db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=copyId,AdvertiserId=accepted.AdvertiserId,
+                    WorkspaceId=accepted.WorkspaceId,Action=StarterPackageCopySource.Action,ActorType="OPERATOR",ActorLabel=subject,
+                    Outcome="APPROVED",Detail=copyDetail,OccurredAt=DateTime.UtcNow});
+            }
+            if(prior is null)db.WeddingPlannerAuditEvents.Add(row);
+            await db.SaveChangesAsync(ct);
+            var readback=StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,row,revised)!;
+            var copySources=await StarterPackageCopySource.Recorded(db,accepted,readback,ct);
             await tx.CommitAsync(ct);
-            return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,packageEvidence=StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,row,revised),
+            return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,copySources,packageEvidence=StarterPackageEvidence.Read(terms,accepted,request.ReconciliationId,row,revised),
                 customerAcknowledged=false,deliveryExecuted=false,revenueRecognized=false});
         }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure || pg.SqlState==PostgresErrorCodes.UniqueViolation){return Conflict();}
         catch(DbUpdateException){return Conflict();}
@@ -636,7 +661,8 @@ public sealed class StaffCreativePreparationController(
                                 reservedUsd=run.ReservedUsd,costStatus=run.CostStatus});
                         }
                     }
-                    currentOrder=new {paidArtwork,paidConsentReceiptId,offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageApproval,packageClosure,packageRevisionDelivered=revisedPackage is not null,packageEvidence=revisedPackage??originalPackage,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,
+                    var copySources=accepted is not null&&currentPackage is not null?await StarterPackageCopySource.Recorded(db,accepted,currentPackage,ct):[];
+                    currentOrder=new {paidArtwork,paidConsentReceiptId,copySources,offerId,offerSha256=ControlledAiService.Hash(offer.Detail!),scope=terms.Scope,packageRevision,packageApproval,packageClosure,packageRevisionDelivered=revisedPackage is not null,packageEvidence=revisedPackage??originalPackage,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,
                         terms=terms.TermsText,amountCents=14900,currency="usd",milestone,reconciliationId=recorded?.ReconciliationId,package=StarterServiceOffer.Package(terms)};
                 }
             }
@@ -672,8 +698,8 @@ public sealed record StaffStarterOfferRequest(Guid CampaignId,string BriefSha256
 
 public sealed record StaffStarterCheckoutRequest(Guid CampaignId,Guid OfferId,bool MerchantPriceAndTaxVerified,bool NoPriorOrOpenPaymentVerified);
 
-public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed,Guid? RevisionId=null);
+public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed,Guid? RevisionId=null,StarterPackageCopySource.Input[]? ApprovedCopySets=null);
 
-public sealed record StaffStarterPackageFileRequest(Guid CampaignId,Guid OfferId,Guid EvidenceId,string? ManifestSha256,string? OutputId,string? ContentBase64,bool CurrentPaymentReviewed,bool PrivateCopyApproved,Guid? SourceRunId=null);
+public sealed record StaffStarterPackageFileRequest(Guid CampaignId,Guid OfferId,Guid EvidenceId,string? ManifestSha256,string? OutputId,string? ContentBase64,bool CurrentPaymentReviewed,bool PrivateCopyApproved,Guid? SourceRunId=null,Guid? SourceCopyId=null);
 
 public sealed record StaffStarterClosureRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,Guid ApprovalId,StarterOrderCompletion.Costs? Costs,string? EvidenceReference,bool AllActualCostsReviewed,bool CurrentPaymentReviewed,bool NoOpenDisputeOrRefundRequest,string? CountryCode=null,bool TerritoryVerified=false);
