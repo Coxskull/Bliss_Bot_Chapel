@@ -110,12 +110,12 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             var id=authorization.AuthorizationId;
             await using var tx2=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var reverified=await VerifyOrder(request,ct);
-            if(reverified is null||reverified.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
+            if(reverified is null||reverified.Value.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
                 return Conflict(new{error="Order/payment evidence changed before authorization record."});
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
             if(prior is not null){
                 var existing=StarterVideoRenderAuthorization.Parse(prior.Detail);
-                if(existing is null||!StarterVideoRenderAuthorization.Matches(prior,reverified.Accepted.AdvertiserId,
+                if(existing is null||!StarterVideoRenderAuthorization.Matches(prior,reverified.Value.Accepted.AdvertiserId,
                     request.WorkspaceId,existing)||existing.ManifestSha256!=request.ManifestSha256
                     ||existing.SourceCustodyReceiptSha256!=sourceHash||existing.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
                     return Conflict(new{error="A different one-render authorization already exists for this manifest round."});
