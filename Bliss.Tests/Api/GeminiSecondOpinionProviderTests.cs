@@ -55,6 +55,30 @@ public sealed class GeminiSecondOpinionProviderTests
     }
 
     [Fact]
+    public void Diagnostics_never_return_raw_exception_details()
+    {
+        Assert.Equal("GEMINI_HTTP_429", GeminiSecondOpinionProvider.SafeFailureCode(new AiProviderException("GEMINI_HTTP_429")));
+        Assert.Equal("GEMINI_PROVIDER_FAILURE", GeminiSecondOpinionProvider.SafeFailureCode(new AiProviderException("private upstream body")));
+        Assert.Equal("GEMINI_TIMEOUT", GeminiSecondOpinionProvider.SafeFailureCode(new OperationCanceledException("private")));
+        Assert.Equal("GEMINI_CALL_INTERRUPTED", GeminiSecondOpinionProvider.SafeFailureCode(new OperationCanceledException(), true));
+        Assert.Equal("GEMINI_TRANSPORT_FAILURE", GeminiSecondOpinionProvider.SafeFailureCode(new HttpRequestException("private URL")));
+        Assert.Equal("GEMINI_UNCLASSIFIED_FAILURE", GeminiSecondOpinionProvider.SafeFailureCode(new Exception("private")));
+    }
+
+    [Theory]
+    [InlineData("MAX_TOKENS", "GEMINI_OUTPUT_TOKEN_LIMIT")]
+    [InlineData("SAFETY", "GEMINI_OUTPUT_SAFETY_BLOCKED")]
+    [InlineData("OTHER", "GEMINI_INCOMPLETE_OUTPUT")]
+    public async Task Noncompleted_responses_are_classified_but_not_accepted(string reason, string expected)
+    {
+        var handler = new Handler(Valid.Replace("\"STOP\"", "\"" + reason + "\""));
+        using var client = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => new GeminiSecondOpinionProvider(client).ReviewAsync("Review", "fixture-key", .01m, default));
+        Assert.Equal(expected, GeminiSecondOpinionProvider.SafeFailureCode(error));
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
     public async Task Mismatched_response_model_is_rejected()
     {
         var handler = new Handler(Valid.Replace("gemini-3.1-flash-lite", "other-model"));

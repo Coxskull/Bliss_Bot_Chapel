@@ -50,6 +50,27 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client)
         return Encoding.UTF8.GetByteCount(bound) <= MaxPromptBytes ? bound : null;
     }
 
+    // Never return arbitrary exception text or a provider response body.
+    public static string SafeFailureCode(Exception error, bool callerCancelled = false) => error switch
+    {
+        OperationCanceledException => callerCancelled ? "GEMINI_CALL_INTERRUPTED" : "GEMINI_TIMEOUT",
+        HttpRequestException => "GEMINI_TRANSPORT_FAILURE",
+        IOException => "GEMINI_TRANSPORT_FAILURE",
+        AiProviderException provider => provider.Code switch
+        {
+            "GEMINI_RESERVATION_REQUIRED" or "GEMINI_NOT_CONFIGURED" or "GEMINI_PROMPT_INVALID"
+            or "GEMINI_RESPONSE_TOO_LARGE" or "GEMINI_MODEL_MISMATCH" or "GEMINI_INVALID_OUTPUT"
+            or "GEMINI_INCOMPLETE_OUTPUT" or "GEMINI_NON_TEXT_OUTPUT" or "GEMINI_USAGE_INVALID"
+            or "GEMINI_OVER_RESERVATION" or "GEMINI_RESPONSE_ID_INVALID" or "GEMINI_INVALID_RESPONSE"
+            or "GEMINI_HTTP_400" or "GEMINI_HTTP_401" or "GEMINI_HTTP_403" or "GEMINI_HTTP_404"
+            or "GEMINI_HTTP_408" or "GEMINI_HTTP_429" or "GEMINI_HTTP_500" or "GEMINI_HTTP_502"
+            or "GEMINI_HTTP_503" or "GEMINI_HTTP_504" or "GEMINI_OUTPUT_TOKEN_LIMIT"
+            or "GEMINI_OUTPUT_SAFETY_BLOCKED" => provider.Code,
+            _ => "GEMINI_PROVIDER_FAILURE"
+        },
+        _ => "GEMINI_UNCLASSIFIED_FAILURE"
+    };
+
     public async Task<GeminiAdvisoryResult> ReviewAsync(string prompt, string apiKey, decimal reservedUsd, CancellationToken ct)
     {
         if (reservedUsd < MinimumReservationUsd) throw new AiProviderException("GEMINI_RESERVATION_REQUIRED");
@@ -95,8 +116,14 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client)
             var candidates = root.GetProperty("candidates");
             if (candidates.GetArrayLength() != 1) throw new AiProviderException("GEMINI_INVALID_OUTPUT");
             var candidate = candidates[0];
-            if (candidate.GetProperty("finishReason").GetString() != "STOP")
-                throw new AiProviderException("GEMINI_INCOMPLETE_OUTPUT");
+            var finishReason = candidate.GetProperty("finishReason").GetString();
+            if (finishReason != "STOP")
+                throw new AiProviderException(finishReason switch
+                {
+                    "MAX_TOKENS" => "GEMINI_OUTPUT_TOKEN_LIMIT",
+                    "SAFETY" => "GEMINI_OUTPUT_SAFETY_BLOCKED",
+                    _ => "GEMINI_INCOMPLETE_OUTPUT"
+                });
             var parts = candidate.GetProperty("content").GetProperty("parts");
             var answer = new StringBuilder();
             foreach (var part in parts.EnumerateArray())
