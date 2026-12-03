@@ -188,6 +188,40 @@ public sealed class ControlledAiProviderTests
     }
 
     [Fact]
+    public async Task Paid_starter_adapter_pins_high_quality_and_never_uses_flare_cost_formula()
+    {
+        var runtime=OpenAiPilot();
+        var calls=0;
+        var handler=new Handler((request,body)=>{
+            calls++;
+            Assert.Equal("https://api.openai.com/v1/images/generations",request.RequestUri!.AbsoluteUri);
+            using var payload=System.Text.Json.JsonDocument.Parse(body);var root=payload.RootElement;
+            Assert.Equal(ConfiguredControlledAiProvider.PaidStarterModel,root.GetProperty("model").GetString());
+            Assert.Equal("high",root.GetProperty("quality").GetString());
+            Assert.Equal("1024x1024",root.GetProperty("size").GetString());
+            Assert.Equal("png",root.GetProperty("output_format").GetString());
+            Assert.Equal(1,root.GetProperty("n").GetInt32());
+            Assert.Contains("Approved fictional recipe",root.GetProperty("prompt").GetString()!);
+            var json=System.Text.Json.JsonSerializer.Serialize(new {data=new[]{new{b64_json=AcademyProductionTests.Pixel}},usage=new{input_tokens=10,output_tokens=100}});
+            var response=new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent(json)};
+            response.Headers.TryAddWithoutValidation("x-request-id","req_sunburst_fixture");
+            return response;
+        });
+        var adapter=new ConfiguredControlledAiProvider(new HttpClient(handler),runtime);
+        var run=new AiProviderRequest(Guid.NewGuid(),"IMAGE",ConfiguredControlledAiProvider.PaidStarterModel,"{\"productionRecipe\":\"Approved fictional recipe\"}",100);
+        Assert.Equal("PAID_STARTER_PROVIDER_NOT_CONFIGURED",(await Assert.ThrowsAsync<AiProviderException>(async()=>await adapter.ExecutePaidStarterAsync(run,default))).Code);
+        runtime.ControlledAi.PaidStarterImageEnabled=true;
+        Assert.Equal("PAID_STARTER_DISPATCH_REQUIRED",(await Assert.ThrowsAsync<AiProviderException>(async()=>await adapter.ExecuteAsync(run,default))).Code);
+        Assert.Equal("PAID_STARTER_RECIPE_INVALID",(await Assert.ThrowsAsync<AiProviderException>(async()=>await adapter.ExecutePaidStarterAsync(run with { InputJson="{\"productionRecipe\":\"test\",\"offerId\":\"secret\"}" },default))).Code);
+        Assert.Equal(0,calls);
+        var result=await adapter.ExecutePaidStarterAsync(run,default);
+        Assert.Equal(1,calls);Assert.Equal("req_sunburst_fixture",result.RequestId);
+        Assert.Equal(Convert.FromBase64String(AcademyProductionTests.Pixel),result.Image);
+        Assert.Equal(10,result.InputTokens);Assert.Equal(100,result.OutputTokens);
+        Assert.Null(result.ActualUsd); // tokens are not an independently reconciled dollar receipt
+    }
+
+    [Fact]
     public async Task Provider_errors_and_tool_requests_are_rejected_without_exposing_response_text()
     {
         var runtime = Runtime();
