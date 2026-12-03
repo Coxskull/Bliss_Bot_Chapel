@@ -20,16 +20,17 @@ public static class CommercialMarriageAssessment
         var affiliate=new List<string>();
         if(!b.ProgramAccessRecorded)affiliate.Add("APPROVED_PROGRAM_ACCESS");
         if(!b.NetworkAccessRecorded)affiliate.Add("APPROVED_NETWORK_ACCESS");
-        if(!(b.CommissionPercentage is >0 and <=100||b.AffiliateFixedFee is >0)||string.IsNullOrWhiteSpace(b.CommissionType))
-            affiliate.Add("RECORDED_AFFILIATE_TERMS");
+        var percentageTerms=b.CommissionType=="PERCENTAGE"&&b.CommissionPercentage is >0 and <=100&&(b.AffiliateFixedFee is null or 0m);
+        var fixedFeeTerms=b.CommissionType=="FIXED"&&b.AffiliateFixedFee is >0;
+        if(!percentageTerms&&!fixedFeeTerms)affiliate.Add("RECORDED_AFFILIATE_TERMS");
+        if(fixedFeeTerms)affiliate.Add("FIXED_FEE_CURRENCY_AND_TAX_BASIS");
         affiliate.Add("CURRENT_PROGRAM_TERMS_AND_ATTRIBUTION_REVIEW");
         Model Build(string type,IEnumerable<string> specific,bool candidate=false)
         {
             var missing=common.Concat(specific).Distinct(StringComparer.Ordinal).ToArray();
             return new(type,common.Count==0&&candidate?"PROPOSAL_RESEARCH_CANDIDATE":"EVIDENCE_REQUIRED",missing);
         }
-        var affiliateCandidate=b.ProgramAccessRecorded&&b.NetworkAccessRecorded
-            &&(b.CommissionPercentage is >0 and <=100||b.AffiliateFixedFee is >0)&&!string.IsNullOrWhiteSpace(b.CommissionType);
+        var affiliateCandidate=b.ProgramAccessRecorded&&b.NetworkAccessRecorded&&percentageTerms;
         return [
             Build("AFFILIATE_PARTNERSHIP",affiliate,affiliateCandidate),
             Build("SPONSORED_PARTNERSHIP",["INDEPENDENT_FIXED_ADVERTISING_FEE","ECONOMICS_QUOTE_AND_AVAILABLE_INVENTORY"]),

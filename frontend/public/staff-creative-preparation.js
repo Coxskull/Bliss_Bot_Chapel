@@ -810,13 +810,14 @@
     const opt=(select,value,label)=>{const o=document.createElement("option");o.value=value;o.textContent=label;select.appendChild(o);};
     const clearSelection=()=>{selected=null;options=[];workspace=null;quote.replaceChildren();models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";resetReview();};
     const syncDesk=()=>{
-      const hybrid=model.value==="HYBRID_PARTNERSHIP";affiliate.hidden=!hybrid;
-      load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length;
-      submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||!options.some(q=>q.quoteId===quote.value)
+      const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",needsAffiliate=affiliateModel||hybrid;
+      affiliate.hidden=!needsAffiliate;
+      load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length||affiliateModel;
+      submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||(!affiliateModel&&!options.some(q=>q.quoteId===quote.value))
         ||!scope.value.trim()||scope.value.length>500||!hex.test(evidence.value.trim())||!reviewed.checked
-        ||(hybrid&&(!affiliateReviewed.checked||!hex.test(affiliateEvidence.value.trim())
+        ||(needsAffiliate&&(!affiliateReviewed.checked||!hex.test(affiliateEvidence.value.trim())
           ||selected.affiliateTerms?.commissionType!=="PERCENTAGE"||!(selected.affiliateTerms?.commissionPercentage>0)
-          ||selected.affiliateTerms?.programAccessRecorded!==true));
+          ||selected.affiliateTerms?.programAccessRecorded!==true||selected.affiliateTerms?.networkAccessRecorded!==true||(selected.affiliateTerms?.affiliateFixedFee??0)!==0));
     };
     const read=async(path)=>{await session();const response=await get(path);if(!response.ok)throw Error("Commercial opportunity readback unavailable (HTTP "+response.status+").");
       const data=await response.json();if(data.scope!=="EXISTING_VERIFIED_MATCHES_ONLY"||!Array.isArray(data.items)||data.items.length>100
@@ -836,6 +837,9 @@
         if(token!==version)return;const item=data.items[0];if(data.items.length!==1||item.matchId!==id)throw Error("Match changed; reload.");
         selected=item;workspace=data.workspaceId;
         for(const m of Array.isArray(item.models)?item.models:[]){const line=document.createElement("p");line.textContent=m.type+" — "+m.status+": "+(Array.isArray(m.missingEvidence)?m.missingEvidence.join(", "):"");models.appendChild(line);}
+        const affiliateSummary=document.createElement("p"),terms=item.affiliateTerms||{};
+        affiliateSummary.textContent="Affiliate terms: "+(terms.commissionType||"not recorded")+" "+(terms.commissionPercentage??"")+"%; program access "+(terms.programAccessRecorded?"approved":"missing")+"; network access "+(terms.networkAccessRecorded?"approved":"missing")+". Fixed fee currency: "+(terms.fixedFeeCurrency||"not verified")+".";
+        models.appendChild(affiliateSummary);
         options=Array.isArray(data.quoteOptions)?data.quoteOptions.filter(q=>uuid.test(q.quoteId||"")&&uuid.test(q.quoteVersionId||"")&&Number.isFinite(q.amount)&&q.amount>0&&/^[A-Z]{3}$/.test(q.currency||"")):[];
         opt(quote,"","Select current quote");for(const q of options)opt(quote,q.quoteId,q.currency+" "+q.amount+" | "+q.quoteVersionId);
         notice.textContent=options.length+" candidate approved quotes for this match. Final eligibility is checked on preparation.";
@@ -844,18 +848,29 @@
     [quote,model,scope,evidence,affiliateEvidence].forEach(x=>x.addEventListener("input",()=>{resetReview();syncDesk();}));
     [reviewed,affiliateReviewed].forEach(x=>x.addEventListener("change",syncDesk));
     submitDraft.addEventListener("click",async()=>{
-      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),hybrid=model.value==="HYBRID_PARTNERSHIP";
-      const body={matchId:selected.matchId,workspaceId:workspace,quoteId:chosen.quoteId,model:model.value,scope:scope.value.trim(),
-        evidenceSha256:evidence.value.trim(),commercialScopeReviewed:true,...(hybrid?{affiliateEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}:{})};
+      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP";
+      const body=affiliateModel
+        ?{matchId:selected.matchId,workspaceId:workspace,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),
+          affiliateTermsEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}
+        :{matchId:selected.matchId,workspaceId:workspace,quoteId:chosen.quoteId,model:model.value,scope:scope.value.trim(),
+          evidenceSha256:evidence.value.trim(),commercialScopeReviewed:true,...(hybrid?{affiliateEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}:{})};
       pending=true;syncDesk();try{const csrf=await session();if(token!==version)return;
-        const r=await fetch("/api/internal/commercial-proposal",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});
-        if(!r.ok)throw Error("Proposal not recorded (HTTP "+r.status+"). Reload current match and quote.");
+        const endpoint=affiliateModel?"/api/internal/commercial-proposal/affiliate":"/api/internal/commercial-proposal";
+        const r=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});
+        if(!r.ok)throw Error("Proposal not recorded (HTTP "+r.status+"). Reload current match and verify its approved terms.");
         const data=await r.json();if(token!==version)return;
-        if(!uuid.test(data.proposalId||"")||data.status!=="DRAFT_HELD"||data.delivery!=="NOT_SENT"||data.paymentAuthorized!==false
+        const commonInvalid=!uuid.test(data.proposalId||"")||data.status!=="DRAFT_HELD"||data.delivery!=="NOT_SENT"||data.paymentAuthorized!==false
           ||data.agreementEstablished!==false||data.revenueRecognized!==false||data.proposal?.basis?.matchId!==body.matchId
-          ||data.proposal?.basis?.quoteId!==body.quoteId||data.proposal?.basis?.quoteVersionId!==chosen.quoteVersionId
-          ||data.proposal?.basis?.workspaceId!==body.workspaceId||data.proposal?.model!==body.model
-          ||data.proposal?.basis?.fixedAdvertisingFee!==chosen.amount||data.proposal?.basis?.currency!==chosen.currency)throw Error("Unexpected or changed proposal receipt; review recorded evidence.");
+          ||data.proposal?.basis?.workspaceId!==body.workspaceId;
+        const modelInvalid=affiliateModel
+          ?data.proposal?.model!=="AFFILIATE_PARTNERSHIP"||data.proposal?.basis?.commissionType!=="PERCENTAGE"
+            ||data.proposal?.basis?.commissionPercentage!==selected.affiliateTerms?.commissionPercentage
+            ||!Array.isArray(data.proposal?.basis?.programAccessIds)||!data.proposal.basis.programAccessIds.length
+            ||!Array.isArray(data.proposal?.basis?.networkAccessIds)||!data.proposal.basis.networkAccessIds.length
+          :data.proposal?.basis?.quoteId!==body.quoteId||data.proposal?.basis?.quoteVersionId!==chosen.quoteVersionId
+            ||data.proposal?.model!==body.model||data.proposal?.basis?.fixedAdvertisingFee!==chosen.amount
+            ||data.proposal?.basis?.currency!==chosen.currency;
+        if(commonInvalid||modelInvalid)throw Error("Unexpected or changed proposal receipt; review recorded evidence.");
         resetReview();result.textContent="Private draft "+data.proposalId+" recorded. No proposal sent, no payment or agreement established.";
       }catch(e){if(token===version)result.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
     });
