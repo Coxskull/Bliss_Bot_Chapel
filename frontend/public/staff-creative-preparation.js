@@ -848,8 +848,7 @@
     [quote,model,scope,evidence,affiliateEvidence].forEach(x=>x.addEventListener("input",()=>{resetReview();syncDesk();}));
     [reviewed,affiliateReviewed].forEach(x=>x.addEventListener("change",syncDesk));
     submitDraft.addEventListener("click",async()=>{
-      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),hybrid=model.value==="HYBRID_PARTNERSHIP";
-      const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP";
+      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP";
       const body=affiliateModel
         ?{matchId:selected.matchId,workspaceId:workspace,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),
           affiliateTermsEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}

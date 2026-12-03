@@ -83,7 +83,7 @@ public sealed class StaffAffiliateProposalController(BlissDbContext db,BlissAuth
             await tx.CommitAsync(ct);
             return Ok(new{proposalId=id,proposal=draft,status="DRAFT_HELD",replay=prior is not null,
                 agreementEstablished=false,delivery="NOT_SENT",paymentAuthorized=false,revenueRecognized=false,
-                networkAccessConfirmed=true,trackingEnabled=false,commissionAccrued=false});
+                approvedNetworkAccessRecorded=true,trackingEnabled=false,commissionAccrued=false});
         }catch(DbUpdateException){return Conflict();}catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 }
