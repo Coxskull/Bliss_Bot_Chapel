@@ -13,7 +13,7 @@
   const imagePanel = el("image-reservation"), imageReview = el("image-review"), imageReserve = el("image-reserve"),
     budgetApproval = el("image-budget-approved");
   let imageTarget = null, imageGrant = null, offerWorkspace = null;
-  let restoredOrder=null;
+  let restoredOrder=null,factoryPackageVideo=null;
   const packageIds=["static_or_carousel_creative_1","static_or_carousel_creative_2","short_vertical_or_social_video","advertising_copy_set_1","advertising_copy_set_2","advertising_copy_set_3"];
   const packageFiles=packageIds.map((_,i)=>el("package-file-"+i));
   // Validate all selected copies locally before any upload. Server validation remains authoritative.
@@ -27,9 +27,10 @@
   }
   // Source-run references are selected only from the current staff readback;
   // the server independently resolves and validates every referenced original.
-  function approvedPackageSources(order,ids){
+  function approvedPackageSources(order,ids,video=null){
     return ids.map((id,i)=>{
       if(!order)return null;
+      if(i===2&&video&&!order.packageRevision&&video.offerId===order.offerId&&video.reconciliationId===order.reconciliationId&&(!order.packageEvidence||order.packageEvidence.outputs?.[2]?.sha256===video.sha256)&&order.paidArtwork?.some(r=>r.runId===video.videoRunId&&r.outputId===video.videoSourceOutputId&&r.artworkSha256===video.sourceArtworkSha256&&r.status==="SUCCEEDED_PENDING_REVIEW"&&r.qualityDecision==="PASS")&&/^[0-9a-f]{64}$/.test(video.videoManifestSha256||"")&&/^[0-9a-f]{64}$/.test(video.sha256||""))return video;
       if(i>=3&&Array.isArray(order.copySources)&&(!order.packageRevision||order.packageRevisionDelivered)){
         const c=order.copySources.filter(x=>x.outputId===id);
         if(c.length===1&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(c[0].sourceId||"")&&/^[0-9a-f]{64}$/.test(c[0].sha256||""))return {sourceCopyId:c[0].sourceId,sha256:c[0].sha256};
@@ -50,7 +51,7 @@
     for(let i=0;i<6;i++){
       if(!stillCurrent())return null;
       if(sources[i]){
-        const source=sources[i],id=i<2?source.sourceRunId:i>=3?source.sourceCopyId:null;
+        const source=sources[i],id=i<2?source.sourceRunId:i>=3?source.sourceCopyId:source.videoRunId;
         if(!id||source.sha256!==expected[i].sha256||!/^[0-9a-f]{64}$/.test(source.sha256)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id))throw Error("Generated original "+(i+1)+" does not match the recorded package.");
         checked.push({...source,sha:source.sha256});continue;
       }
@@ -84,10 +85,10 @@
     el("closure-preview-status").textContent=!valid?"Enter all seven verified amounts; refunds cannot exceed USD 149.00. Blank amounts are not zero.":contribution<0?"Projected negative contribution. Review costs before recording; actual losses must still be recorded accurately.":"Review this provisional calculation before recording the operator-reported snapshot.";
   }
   const packageReady=()=>!!restoredOrder&&restoredOrder.milestone==="RECONCILIATION_RECORDED"&&uuid.test(restoredOrder.reconciliationId||"")&&restoredOrder.package?.version==="starter-2026-11-30"&&restoredOrder.package.outputs?.length===6&&restoredOrder.package.outputs.every((x,i)=>x?.id===packageIds[i]);
-  const selectedSources=()=>approvedPackageSources(restoredOrder,packageIds);
+  const selectedSources=()=>approvedPackageSources(restoredOrder,packageIds,factoryPackageVideo);
   const copyEditors=packageFiles.slice(3).map((input,i)=>{const label=document.createElement("label"),box=document.createElement("textarea");label.textContent="Or enter reviewed advertising copy set "+(i+1)+" (up to 1200 characters) ";box.maxLength=1200;box.rows=4;label.appendChild(box);input.after(label);box.addEventListener("input",()=>{el("package-delivered").checked=false;sync();});return box;});
   const draftCopy=(i)=>i>=3?copyEditors[i-3].value:null;
-  function clearPackage(){packageFiles.forEach(f=>f.value="");copyEditors.forEach(f=>f.value="");el("package-payment").checked=el("package-delivered").checked=el("package-copy-approved").checked=false;el("package-status").textContent=el("package-copy-status").textContent="";}
+  function clearPackage(){factoryPackageVideo=null;packageFiles.forEach(f=>f.value="");copyEditors.forEach(f=>f.value="");el("package-payment").checked=el("package-delivered").checked=el("package-copy-approved").checked=false;el("package-status").textContent=el("package-copy-status").textContent="";}
   const copyReady=()=>packageReady()&&restoredOrder.privateCopyAccessEnabled===true&&!!restoredOrder.packageEvidence
     &&(!restoredOrder.packageRevision||restoredOrder.packageRevisionDelivered===true)
     &&uuid.test(restoredOrder.packageEvidence.evidenceId)&&hex.test(restoredOrder.packageEvidence.manifestSha256)
@@ -514,7 +515,7 @@
         eligible.forEach(r=>{const o=document.createElement("option");o.value=r.runId;o.textContent=r.outputId+" — "+r.artworkSha256.slice(0,12);source.appendChild(o);});
         let selected=eligible[0],videoManifest=null,videoManifestSha256=null,authorization=null;
         source.value=selected.runId;
-        source.addEventListener("change",()=>{selected=eligible.find(r=>r.runId===source.value)||eligible[0];videoManifest=null;videoManifestSha256=null;authorization=null;});
+        source.addEventListener("change",()=>{selected=eligible.find(r=>r.runId===source.value)||eligible[0];videoManifest=null;videoManifestSha256=null;authorization=null;factoryPackageVideo=null;el("package-delivered").checked=el("package-copy-approved").checked=false;sync();});
         const videoPreparation={spec:{width:1080,height:1920,durationMilliseconds:10000,codec:"h264"},reviewedAgainstApprovedBrief:true};
         const payload=(action,extra={})=>({...manifest,workspaceId:target.workspaceId,briefId:selected.briefId,
           offerId:order.offerId,reconciliationId:order.reconciliationId,outputId:selected.outputId,
@@ -604,13 +605,28 @@
         });
         button(video,"Preview privately rendered MP4",async()=>{
           if(!videoManifest)throw Error("Prepare the exact video manifest first.");
+          const previewRun=selected.runId,previewManifest=videoManifestSha256;
+          const stillPreview=()=>still()&&selected.runId===previewRun&&videoManifestSha256===previewManifest;
+          const state=await(await call(payload("READ_STARTER_VIDEO_STATUS"))).json();
+          if(!stillPreview())throw Error("Video source changed; prepare again.");
+          if(state.state!=="RENDERED"||state.manifestSha256!==videoManifestSha256||state.treatmentSha256!=="6b2324319a305bebabb9b4c3b50548c4326d8db28dd1a10a17199b27fcdf2449"||state.release!=="HELD"||state.delivery!=="NOT_SENT"||!hex.test(state.videoSha256||"")||!hex.test(state.qaReceiptSha256||"")||state.qaReceipt?.width!==1080||state.qaReceipt?.height!==1920||state.qaReceipt?.durationMilliseconds!==10000||state.qaReceipt?.frameCount!==240||state.qaReceipt?.codec!=="h264"||state.qaReceipt?.videoSha256!==state.videoSha256)throw Error("Exact rendered Treatment C status required.");
           const response=await call(payload("PREVIEW_STARTER_VIDEO"));
           const blob=await response.blob();if(!still()||blob.type!=="video/mp4"||blob.size<12||blob.size>8*1024*1024)
             throw Error("Exact private MP4 preview unavailable.");
+          if(blob.size!==state.videoBytes)throw Error("MP4 size differs from Factory receipt.");
+          const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
+          if(!stillPreview()||digest!==state.videoSha256)throw Error("MP4 source or checksum differs from Factory receipt.");
+          const sourceRef={offerId:order.offerId,reconciliationId:order.reconciliationId,videoRunId:selected.runId,videoSourceOutputId:selected.outputId,sourceArtworkSha256:selected.artworkSha256,videoManifestSha256,videoPreparation,sha256:digest};
           const url=URL.createObjectURL(blob);paidPreviewUrls.push(url);
-          const player=document.createElement("video");player.controls=true;player.preload="metadata";player.src=url;
+          const player=document.createElement("video");player.controls=true;player.preload="metadata";player.playsInline=true;player.src=url;
           player.style.maxWidth="100%";video.appendChild(player);
-          notice.textContent="Private MP4 preview only. Customer delivery remains NOT_SENT.";
+          const use=document.createElement("button");use.type="button";use.textContent="Use this reviewed Factory MP4 in the original package";
+          use.addEventListener("click",()=>{if(!still()||busy||!review.checked||order.packageRevision||selected.runId!==sourceRef.videoRunId||videoManifestSha256!==sourceRef.videoManifestSha256)return;
+            if(order.packageEvidence&&order.packageEvidence.outputs?.[2]?.sha256!==digest){notice.textContent="Rendered MP4 differs from the recorded package.";return;}
+            factoryPackageVideo=sourceRef;packageFiles[2].value="";el("package-delivered").checked=el("package-copy-approved").checked=false;sync();
+            notice.textContent="Exact Factory MP4 selected: "+digest+". No handoff, approval or delivery recorded.";});
+          video.appendChild(use);
+          notice.textContent="Private MP4 preview only. Review before selecting it for the package. Customer delivery remains NOT_SENT.";
         });
       }
     }
@@ -842,7 +858,7 @@
     const current=epoch,order=restoredOrder,campaign=manifest.campaignId,files=packageFiles.map(f=>f.files[0]);
     busy=true;sync();
     try{
-      const sources=approvedPackageSources(order,packageIds),approvedCopySets=[];
+      const sources=approvedPackageSources(order,packageIds,factoryPackageVideo),approvedCopySets=[];
       if(files.some((f,i)=>!sources[i]&&!draftCopy(i)?.trim()&&(!f||f.size<1||f.size>50*1024*1024))||files.reduce((n,f,i)=>n+(sources[i]?0:f?.size??0),0)>150*1024*1024)throw Error("Choose remaining nonempty files, up to 50 MB each and 150 MB total.");
       const outputs=[];
       for(let i=0;i<files.length;i++){
@@ -875,16 +891,16 @@
     busy=true;sync();let stored=0;
     try{
       el("package-copy-status").textContent="Checking all six exact source references and remaining files before storage…";
-      const checked=await preflightPrivatePackage(files,ev.outputs,()=>current===epoch&&order===restoredOrder,approvedPackageSources(order,packageIds));
+      const checked=await preflightPrivatePackage(files,ev.outputs,()=>current===epoch&&order===restoredOrder,approvedPackageSources(order,packageIds,factoryPackageVideo));
       if(!checked)return;
       const csrf=await session();
       for(let i=0;i<checked.length;i++){
         if(current!==epoch||order!==restoredOrder)return;
-        const {bytes,sha,sourceRunId,sourceCopyId}=checked[i];
-        let binary="";if(!sourceRunId&&!sourceCopyId)for(let j=0;j<bytes.length;j+=8192)binary+=String.fromCharCode(...bytes.subarray(j,j+8192));
+        const {bytes,sha,sourceRunId,sourceCopyId,videoRunId,videoSourceOutputId,videoManifestSha256,videoPreparation}=checked[i];
+        let binary="";if(!sourceRunId&&!sourceCopyId&&!videoRunId)for(let j=0;j<bytes.length;j+=8192)binary+=String.fromCharCode(...bytes.subarray(j,j+8192));
         if(current!==epoch||order!==restoredOrder)return;
         const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",
-          headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId:packageIds[i],...(sourceRunId?{sourceRunId}:sourceCopyId?{sourceCopyId}:{contentBase64:btoa(binary)}),currentPaymentReviewed:true,privateCopyApproved:true})});
+          headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId:packageIds[i],...(sourceRunId?{sourceRunId}:sourceCopyId?{sourceCopyId}:videoRunId?{videoRunId,videoSourceOutputId,videoManifestSha256,videoPreparation}:{contentBase64:btoa(binary)}),currentPaymentReviewed:true,privateCopyApproved:true})});
         if(!response.ok)throw Error("Private file "+(i+1)+" not stored (HTTP "+response.status+").");
         const result=await response.json();
         if(result.campaignId!==campaign||result.offerId!==order.offerId||result.evidenceId!==ev.evidenceId||result.outputId!==packageIds[i]||result.sha256!==sha||result.status!=="PRIVATE_COPY_STORED"||result.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");
