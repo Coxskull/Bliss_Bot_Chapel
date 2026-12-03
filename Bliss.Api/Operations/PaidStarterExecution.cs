@@ -115,7 +115,7 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
             var current=await Current(run,ct);
             if(current!=preflight||await db.ControlledAiRuns.AsNoTracking().AnyAsync(x=>x.Id!=run.Id&&
                 (x.CostStatus=="OVER_RESERVATION"||(x.Model==ConfiguredControlledAiProvider.PaidStarterModel
-                    &&x.Status!=PaidStarterReservation.Held&&x.CostStatus!="PROVIDER_REPORTED")
+                    &&x.Status!=PaidStarterReservation.Held&&x.CostStatus!="PROVIDER_REPORTED"&&x.CostStatus!=PaidStarterCostReconciliation.Reconciled)
                  ||(options.ImagePilotEnabled&&x.Kind=="IMAGE"&&x.Model=="gpt-image-2.5-flare"
                     &&x.Status!="QUEUED"&&x.Status!="RUNNING"&&x.CostStatus!="PROVIDER_REPORTED")),ct))return false;
             run.Status=Running;run.StartedAt=DateTime.UtcNow;run.DeadlineAt=run.StartedAt.Value.AddSeconds(options.TimeoutSeconds+15);
