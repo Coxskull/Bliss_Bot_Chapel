@@ -933,15 +933,29 @@
       &&[t.payableLeadDefinition,t.attributionTerms,t.collectionMethod].every(v=>v.length>0&&v.length<=500&&!/[\x00-\x1f\x7f]/.test(v))
       &&[t.definitionEvidenceSha256,t.rateAttributionEvidenceSha256,t.collectionPermissionEvidenceSha256].every(v=>hex.test(v));
     const fleet=el("commercial-fleet"),fleetQuote=el("commercial-fleet-quote"),fleetEvidence=el("commercial-fleet-evidence"),fleetReviewed=el("commercial-fleet-reviewed");
-    let entries=[],selected=null,options=[],fleetOptions=[],workspace=null,version=0,pending=false;
+    const ratesLoad=el("fleet-rates-load"),ratesList=el("fleet-rate-candidates"),ratesTotal=el("fleet-rate-total"),
+      quotePlan=el("fleet-quote-plan"),quoteReviewed=el("fleet-quote-reviewed"),quoteCreate=el("fleet-quote-create"),quoteResult=el("fleet-quote-result");
+    let entries=[],selected=null,options=[],fleetOptions=[],workspace=null,version=0,pending=false,rates=[];
+    const selectedRates=()=>rates.filter(r=>r.control.checked);
+    const validRates=rs=>rs.length>=2&&rs.length<=10&&rs.some(r=>r.matchId===selected?.matchId)
+      &&new Set(rs.map(r=>r.creatorId)).size===rs.length&&new Set(rs.map(r=>r.inventorySlotId)).size===rs.length
+      &&new Set(rs.map(r=>r.currency)).size===1&&Number.isSafeInteger(rs.reduce((sum,r)=>sum+r.cents,0));
+    const resetRates=()=>{rates=[];ratesList.replaceChildren();ratesTotal.textContent="";quotePlan.value="";quoteReviewed.checked=false;quoteResult.textContent="";};
+    const syncRates=()=>{
+      const rs=selectedRates(),active=model.value==="FLEET_PARTNERSHIP"&&selected?.currentApproval&&uuid.test(workspace||"");
+      ratesLoad.disabled=pending||!active;rates.forEach(r=>r.control.disabled=pending||!active);
+      quoteCreate.disabled=pending||!active||!validRates(rs)||!quoteReviewed.checked||!hex.test(quotePlan.value.trim());
+      ratesTotal.textContent=rs.length?rs.length+" selected placements"+(validRates(rs)?" | "+rs[0].currency+" "+(rs.reduce((sum,r)=>sum+r.cents,0)/100).toFixed(2):" — select 2–10 distinct creators and slots in one currency, including the selected match."):"";
+    };
     const resetReview=()=>{reviewed.checked=false;affiliateReviewed.checked=false;leadReviewed.checked=false;fleetReviewed.checked=false;result.textContent="";};
     const opt=(select,value,label)=>{const o=document.createElement("option");o.value=value;o.textContent=label;select.appendChild(o);};
-    const clearSelection=()=>{selected=null;options=[];fleetOptions=[];workspace=null;quote.replaceChildren();fleetQuote.replaceChildren();fleetEvidence.value="";models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";Object.values(leadFields).forEach(f=>f.value="");resetReview();};
+    const clearSelection=()=>{resetRates();selected=null;options=[];fleetOptions=[];workspace=null;quote.replaceChildren();fleetQuote.replaceChildren();fleetEvidence.value="";models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";Object.values(leadFields).forEach(f=>f.value="");resetReview();};
     const syncDesk=()=>{
       const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",needsAffiliate=affiliateModel||hybrid,leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP",fleetModel=model.value==="FLEET_PARTNERSHIP";
       affiliate.hidden=!needsAffiliate;lead.hidden=!leadModel;fleet.hidden=!fleetModel;
       load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length||affiliateModel||leadModel||fleetModel;
       fleetQuote.disabled=pending||!fleetOptions.length||!fleetModel;
+      syncRates();
       submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||(!affiliateModel&&!leadModel&&!fleetModel&&!options.some(q=>q.quoteId===quote.value))
         ||(fleetModel&&(!fleetOptions.some(q=>q.quoteId===fleetQuote.value)||!fleetReviewed.checked||!hex.test(fleetEvidence.value.trim())))
         ||!scope.value.trim()||scope.value.length>500||!hex.test(evidence.value.trim())||!reviewed.checked
@@ -977,6 +991,42 @@
         opt(fleetQuote,"","Select approved package quote");for(const q of fleetOptions)opt(fleetQuote,q.quoteId,q.currency+" "+q.amount+" | "+q.placementCount+" placements | "+q.quoteVersionId);
         notice.textContent=options.length+" individual and "+fleetOptions.length+" package quote candidates. Final eligibility is checked on preparation.";
       }catch(e){if(token===version)notice.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
+    });
+    ratesLoad.addEventListener("click",async()=>{
+      if(ratesLoad.disabled)return;const token=version;resetRates();pending=true;syncDesk();
+      try{await session();const r=await get("/api/internal/commercial-fleet-quote?opportunityId="+encodeURIComponent(selected.opportunityId)+"&workspaceId="+encodeURIComponent(workspace));
+        if(!r.ok)throw Error("Creator rates unavailable (HTTP "+r.status+").");
+        const data=await r.json();if(token!==version)return;
+        if(data.scope!=="EXISTING_RATE_CANDIDATES_ONLY"||data.opportunityId!==selected.opportunityId||data.workspaceId!==workspace
+          ||data.approvalGranted!==false||data.inventoryReserved!==false||!Array.isArray(data.items)||data.items.length>50)throw Error("Unexpected rate candidate response.");
+        rates=data.items.filter(r=>[r.recommendationId,r.matchId,r.creatorId,r.inventorySlotId].every(v=>uuid.test(v||""))
+          &&/^[A-Z]{3}$/.test(r.currency||"")&&Number.isFinite(r.amount)&&r.amount>0
+          &&Number.isSafeInteger(Math.round(r.amount*100))&&Math.abs(r.amount*100-Math.round(r.amount*100))<0.000001)
+          .map(r=>({...r,cents:Math.round(r.amount*100),control:document.createElement("input")}));
+        for(const r of rates){const label=document.createElement("label");r.control.type="checkbox";
+          label.append(r.control,document.createTextNode(" "+(r.creatorName||r.creatorId)+" | "+r.currency+" "+(r.cents/100).toFixed(2)+" | "+r.inventorySlotId));
+          ratesList.append(label,document.createElement("br"));
+          r.control.addEventListener("change",()=>{quoteReviewed.checked=false;quoteResult.textContent="";syncRates();});}
+        quoteResult.textContent=rates.length+" existing rate candidates. Eligibility is checked when creating the draft.";
+      }catch(e){if(token===version)quoteResult.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
+    });
+    quotePlan.addEventListener("input",()=>{quoteReviewed.checked=false;quoteResult.textContent="";syncRates();});
+    quoteReviewed.addEventListener("change",syncRates);
+    quoteCreate.addEventListener("click",async()=>{
+      if(quoteCreate.disabled)return;const token=version,rs=selectedRates(),currency=rs[0].currency,cents=rs.reduce((sum,r)=>sum+r.cents,0);
+      const body={opportunityId:selected.opportunityId,workspaceId:workspace,recommendationIds:rs.map(r=>r.recommendationId),
+        planEvidenceSha256:quotePlan.value.trim(),planReviewed:true};
+      pending=true;syncDesk();
+      try{const csrf=await session();if(token!==version)return;
+        const r=await fetch("/api/internal/commercial-fleet-quote",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});
+        if(!r.ok)throw Error("Quote draft not recorded (HTTP "+r.status+"). Review current rates and match approvals.");
+        const data=await r.json();if(token!==version)return;
+        if(!uuid.test(data.quoteId||"")||!uuid.test(data.quoteVersionId||"")||data.currency!==currency||data.amount!==cents/100
+          ||data.placementCount!==rs.length||data.approvalGranted!==false||data.inventoryReserved!==false||data.paymentAuthorized!==false||data.revenueRecognized!==false
+          ||typeof data.replay!=="boolean"||(!data.replay&&data.status!=="DRAFT"))throw Error("Unexpected quote receipt; review recorded evidence.");
+        quoteReviewed.checked=false;quoteResult.textContent="Quote "+data.quoteId+" | version "+data.quoteVersionId+" | "+data.status+
+          ". No approval or booking was made here. Use the existing Economics approval workflow and reload the match.";
+      }catch(e){if(token===version)quoteResult.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
     });
     [quote,model,scope,evidence,affiliateEvidence,fleetQuote,fleetEvidence,...Object.values(leadFields)].forEach(x=>x.addEventListener("input",()=>{resetReview();syncDesk();}));
     [reviewed,affiliateReviewed,leadReviewed,fleetReviewed].forEach(x=>x.addEventListener("change",syncDesk));
