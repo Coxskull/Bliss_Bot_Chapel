@@ -253,6 +253,52 @@ public sealed class ControlledAiPostgresTests
             runtime.ControlledAi.TotalBudgetUsd = .04m;
             Assert.IsType<ConflictObjectResult>(await Submit(authorization: fourthPermit));
             Assert.Equal(3, calls);
+            // A different model needs a separately named, exact recovery permit.
+            await verify.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'UNKNOWN'
+                WHERE "Id" = {thirdPermit}
+                """);
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_PERMIT_ID"] = fourthPermit.ToString();
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_UNKNOWN_ID"] = nextPermit.ToString();
+            config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"] = fourthPermit.ToString();
+            runtime.ControlledAi.MaxCallsPerDay = 3;
+            runtime.ControlledAi.DailyBudgetUsd = .03m;
+            runtime.ControlledAi.TotalBudgetUsd = .03m;
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: fourthPermit));
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_SECOND_UNKNOWN_ID"] = thirdPermit.ToString();
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: fourthPermit));
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_MODEL"] = GeminiSecondOpinionProvider.AlternateModel;
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_SECOND_UNKNOWN_ID"] = nextPermit.ToString();
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: fourthPermit));
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_SECOND_UNKNOWN_ID"] = Guid.NewGuid().ToString();
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: fourthPermit));
+            config["GEMINI_SECOND_OPINION_FOLLOWUP_SECOND_UNKNOWN_ID"] = thirdPermit.ToString();
+            await verify.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'RESERVED', "FinishedAt" = NULL
+                WHERE "Id" = {thirdPermit}
+                """);
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: fourthPermit));
+            await verify.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'UNKNOWN', "FinishedAt" = {DateTime.UtcNow}
+                WHERE "Id" = {thirdPermit}
+                """);
+            Assert.Equal(3, calls);
+            var recovery = Assert.IsType<OkObjectResult>(await Submit(authorization: fourthPermit));
+            var recoveryPayload = System.Text.Json.JsonSerializer.SerializeToElement(recovery.Value,
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            Assert.Equal(GeminiSecondOpinionProvider.AlternateModel, recoveryPayload.GetProperty("receipt").GetProperty("model").GetString());
+            Assert.IsType<OkObjectResult>(await Submit(authorization: fourthPermit));
+            Assert.Equal(4, calls);
+            await verify.Entry(await verify.ControlledAiBudgetLedgers.SingleAsync()).ReloadAsync();
+            Assert.Equal(.04m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
+            Assert.Equal(2, await verify.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                WHERE "Status" = 'UNKNOWN' AND "ActualUsd" IS NULL
+                """).SingleAsync());
+            var fifthPermit = Guid.NewGuid();
+            config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = fifthPermit.ToString();
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: fifthPermit));
+            Assert.Equal(4, calls);
         }
         finally
         {
