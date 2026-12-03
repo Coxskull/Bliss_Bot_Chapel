@@ -45,7 +45,7 @@ public sealed class StaffAffiliateProposalController(BlissDbContext db,BlissAuth
             var review=await db.MatchReviewDecisions.AsNoTracking().Where(x=>x.BlissMatchId==match.Id)
                 .OrderByDescending(x=>x.CompletedAt).ThenByDescending(x=>x.Id).FirstOrDefaultAsync(ct);
             if(evaluation is null||evaluation.Status!="COMPLETED"||evaluation.CompletedAt is null||evaluation.RuleVersionId!=match.RuleVersionId
-                ||evaluation.CreatorId!=match.CreatorId||review is null||review.Status!="COMPLETED"||review.CompletedAt is null
+                ||evaluation.CreatorId!=match.CreatorId||review is null||review.Status!="COMPLETED"
                 ||review.CreatorId!=match.CreatorId||review.MatchEvaluationRunId!=evaluation.Id||review.Decision!="APPROVE"
                 ||review.ResultingMatchStatus!="APPROVED"||review.CompletedAt<evaluation.CompletedAt)
                 return Conflict(new{error="Current completed matching evaluation and approval required."});
