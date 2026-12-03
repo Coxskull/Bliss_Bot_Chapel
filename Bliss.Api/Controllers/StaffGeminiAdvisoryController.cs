@@ -68,7 +68,14 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     public async Task<IActionResult> Advise(Request request, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
-        if (!ApprovedStaff()) return StatusCode(403);
+        var machine = GeminiEngineeringWorkload.IsVerified(HttpContext);
+        if (machine)
+        {
+            if (!auth.StaffCreativeReadinessRequested || !auth.StaffCreativePreparationRequested
+                || !GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic))
+                return StatusCode(403);
+        }
+        else if (!ApprovedStaff()) return StatusCode(403);
         var evidenceSha256 = config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"];
         var prompt = GeminiSecondOpinionProvider.EvidenceBoundPrompt(request.Topic,
             config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"],
