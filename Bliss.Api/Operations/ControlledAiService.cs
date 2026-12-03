@@ -194,7 +194,7 @@ public sealed class ControlledAiService(BlissDbContext db, BlissRuntimeOptions r
     // In restricted mode never select from the global queue, even if RunOne is called manually.
     public IQueryable<ControlledAiRun> WorkerCandidates()
     {
-        var runs = db.ControlledAiRuns.AsQueryable();
+        var runs = db.ControlledAiRuns.Where(x => x.Provider != GeminiSecondOpinion.Provider);
         if (!runtime.RestrictedPreview) return runs;
         var pin = Options.RestrictedImageRun;
         if (pin is null || !pin.Configured || !Options.ImagePilotEnabled
