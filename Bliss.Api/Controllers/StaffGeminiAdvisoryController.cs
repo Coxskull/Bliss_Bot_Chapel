@@ -16,7 +16,7 @@ namespace Bliss.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/internal/gemini-second-opinion")]
-public sealed class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticationOptions auth,
+public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticationOptions auth,
     BlissRuntimeOptions runtime, IConfiguration config) : ControllerBase
 {
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
@@ -36,13 +36,16 @@ public sealed class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthen
         public int? OutputTokens { get; set; }
         public string? Advice { get; set; }
     }
-    private bool Owner() => StaffCreativeReadinessController.IsStaff(User, auth)
+    private bool Owner() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth)
         && User.HasClaim(auth.RoleClaimType, auth.AdminRole);
     private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
         SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
             "ProviderResponseId","InputTokens","OutputTokens","Advice"
         FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
+
+    protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, CancellationToken ct) =>
+        new GeminiSecondOpinionProvider(Client).ReviewAsync(prompt, key, reserve, ct);
 
     [HttpPost("advise")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
@@ -102,7 +105,7 @@ public sealed class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthen
         // Dispatch only after the durable shared budget reservation commits.
         // Failure or process loss retains the reservation and never retries.
         GeminiAdvisoryResult? result = null;
-        try { result = await new GeminiSecondOpinionProvider(Client).ReviewAsync(prompt, key, reserve, ct); }
+        try { result = await DispatchAsync(prompt, key, reserve, ct); }
         catch (Exception) { /* Redact all upstream failure details. */ }
 
         try
