@@ -102,8 +102,21 @@ public sealed class ControlledAiPostgresTests
             {
                 await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
                 var migrations = new Migration[] { new InternalGeminiAdvisoryReceipts(), new Bliss.Infrastructure.Migrations.GeminiEngineeringEvidence() };
-                foreach (var operation in migrations.SelectMany(migration => migration.UpOperations).Cast<SqlOperation>())
-                    await db.Database.ExecuteSqlRawAsync(operation.Sql);
+                var migrationConnection = db.Database.GetDbConnection();
+                await migrationConnection.OpenAsync();
+                try
+                {
+                    foreach (var operation in migrations.SelectMany(migration => migration.UpOperations).Cast<SqlOperation>())
+                    {
+                        await using var command = migrationConnection.CreateCommand();
+                        command.CommandText = operation.Sql;
+                        await command.ExecuteNonQueryAsync();
+                    }
+                }
+                finally
+                {
+                    await migrationConnection.CloseAsync();
+                }
             }
             var auth = new BlissAuthenticationOptions {
                 Enabled = true, SupabaseEnabled = true, Authority = "https://issuer.example",
