@@ -3,12 +3,14 @@ using System.Text.Json;
 namespace Bliss.Tests.Api;
 public sealed class StarterVideoRenderAuthorizationTests
 {
-    private static StarterVideoManifest.Manifest Manifest()=>new(StarterVideoManifest.Schema,Guid.NewGuid(),Guid.NewGuid(),
-        Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),new string('a',64),Guid.NewGuid(),Guid.NewGuid(),
-        new string('b',64),new string('c',64),StarterVideoManifest.OutputId,0,
-        new StarterVideoManifest.Spec(1080,1920,10000,"h264"),
-        StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264")),
-        "PREPARATION_ONLY","HELD","NOT_SENT",false,false);
+    private static StarterVideoManifest.Manifest Manifest(){
+        var sourceRunId=Guid.NewGuid();
+        return new(StarterVideoManifest.Schema,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),sourceRunId,
+            new string('a',64),PaidStarterArtworkReview.Id(sourceRunId),Guid.NewGuid(),new string('b',64),new string('c',64),
+            StarterVideoManifest.OutputId,0,new StarterVideoManifest.Spec(1080,1920,10000,"h264"),
+            StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264")),
+            "PREPARATION_ONLY","HELD","NOT_SENT",false,false);
+    }
     [Fact] public void Authorization_is_exactly_one_owner_bound_local_render(){
         var m=Manifest();var a=StarterVideoRenderAuthorization.Build(m,new string('d',64),new string('e',64),"owner-subject",DateTimeOffset.UtcNow);
         var detail=StarterVideoRenderAuthorization.Canonical(a);Assert.NotNull(detail);

@@ -193,6 +193,8 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         string? authorizationSha256,CancellationToken ct)
     {
         var offer=request.OfferId!.Value;var rec=request.ReconciliationId!.Value;
+        if(await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x=>x.Id==StarterPackageEvidence.Id(offer)
+            ||x.Id==StarterPackageEvidence.RevisionId(offer),ct))return false;
         var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,offer,ct);
         if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return false;
         var offerRow=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==offer,ct);
@@ -233,7 +235,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
 
     private async Task<IActionResult> PrepareVideo(StaffImageReservationRequest request,CancellationToken ct)
     {
-        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested)return StatusCode(403);
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StarterArtworkDeliveryRequested)return StatusCode(403);
         var authorize=request.Action=="AUTHORIZE_STARTER_VIDEO_RENDER";
         var dispatch=request.Action=="DISPATCH_STARTER_VIDEO_RENDER";
         if((authorize||dispatch)&&(!request.RenderAuthorizationReviewed||!IsOwnerAdmin()))return StatusCode(403);

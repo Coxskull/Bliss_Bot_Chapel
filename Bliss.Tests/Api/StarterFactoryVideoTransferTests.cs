@@ -30,7 +30,7 @@ public sealed class StarterFactoryVideoTransferTests
         var m=Manifest([]);var video=new string('c',64);
         var qa=new StarterFactoryVideoTransfer.Qa(1080,1920,"h264",8000,240,1000,video);
         var hash=ControlledAiService.Hash(System.Text.Json.JsonSerializer.Serialize(qa,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
-        var s=new StarterFactoryVideoTransfer.Status("alpha.henry-ford.starter-video-status/v1",ControlledAiService.Hash(StarterVideoManifest.Serialize(m)),m.SpecSha256,"RENDERED",video,1000,hash,qa,"HELD","NOT_SENT");
+        var s=new StarterFactoryVideoTransfer.Status("alpha.henry-ford.starter-video-status/v1",ControlledAiService.Hash(StarterVideoManifest.Serialize(m)),m.SpecSha256,StarterVideoRenderAuthorization.TreatmentSha256,"RENDERED",video,1000,hash,qa,"HELD","NOT_SENT");
         Assert.True(StarterFactoryVideoTransfer.ValidStatus(m,s));
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{QaReceipt=qa with{Width=1920}}));
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{QaReceiptSha256=new string('d',64)}));
