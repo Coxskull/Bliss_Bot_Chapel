@@ -390,9 +390,18 @@ public sealed class StaffCreativePreparationController(
                 bytes=await StarterFactoryVideoTransfer.Default.ReadVideo(manifest,status,ct);
                 if(bytes is null||!StarterPackageFileCustody.Valid(output.Id,output.Sha256,bytes))
                     return Conflict(new{error="Private MP4 readback failed custody validation."});
+                var paymentAfterReadback=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(receipt,ct);
+                if(!paymentAfterReadback.Verified)return Conflict(new{error="Payment status changed or could not be reverified after MP4 retrieval."});
                 await using var verifyTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
                 var verifyAccepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
                 if(verifyAccepted is null||verifyAccepted.AdvertiserId!=accepted.AdvertiserId||verifyAccepted.WorkspaceId!=accepted.WorkspaceId)return Conflict();
+                var verifyProgress=await StarterServiceOffer.OrderProgressReference(db,verifyAccepted,request.CampaignId,ct);
+                var verifyReconciliation=await StarterArtworkDelivery.Reconciliation(db,verifyAccepted.AdvertiserId,verifyAccepted.WorkspaceId,request.CampaignId,rid,ct);
+                var verifyReceipt=verifyReconciliation is null||string.IsNullOrWhiteSpace(verifyReconciliation.RequestId)
+                    ?null:await StarterArtworkDelivery.FindSignedReceipt(db,verifyReconciliation.RequestId,ct);
+                if(verifyProgress.ReconciliationId!=rid||verifyReceipt is null
+                    ||!StarterArtworkDelivery.MatchesSignedReceipt(verifyReconciliation!,verifyAccepted.VersionId,request.CampaignId,verifyReceipt)
+                    ||!await StarterPayerEvidence.Recorded(db,verifyAccepted,rid,verifyReceipt,ct))return Conflict(new{error="Current order payment and payer evidence changed during retrieval."});
                 var verifyOriginal=await StarterPackageEvidence.Recorded(db,terms,verifyAccepted,rid,ct);
                 var verifyRevision=verifyOriginal is null?null:await StarterPackageEvidence.RecordedRevision(db,verifyAccepted,verifyOriginal,ct);
                 var verifyRevised=verifyRevision is null||verifyOriginal is null?null:await StarterPackageEvidence.RecordedRevised(db,terms,verifyAccepted,rid,verifyOriginal,ct);
