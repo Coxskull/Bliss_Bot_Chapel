@@ -817,7 +817,7 @@
         ||!scope.value.trim()||scope.value.length>500||!hex.test(evidence.value.trim())||!reviewed.checked
         ||(needsAffiliate&&(!affiliateReviewed.checked||!hex.test(affiliateEvidence.value.trim())
           ||selected.affiliateTerms?.commissionType!=="PERCENTAGE"||!(selected.affiliateTerms?.commissionPercentage>0)
-          ||selected.affiliateTerms?.programAccessRecorded!==true||selected.affiliateTerms?.networkAccessRecorded!==true));
+          ||selected.affiliateTerms?.programAccessRecorded!==true||selected.affiliateTerms?.networkAccessRecorded!==true||(selected.affiliateTerms?.affiliateFixedFee??0)!==0));
     };
     const read=async(path)=>{await session();const response=await get(path);if(!response.ok)throw Error("Commercial opportunity readback unavailable (HTTP "+response.status+").");
       const data=await response.json();if(data.scope!=="EXISTING_VERIFIED_MATCHES_ONLY"||!Array.isArray(data.items)||data.items.length>100
