@@ -36,8 +36,8 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         public int? OutputTokens { get; set; }
         public string? Advice { get; set; }
     }
-    private bool Owner() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth)
-        && User.HasClaim(auth.RoleClaimType, auth.AdminRole);
+    // Existing issuer-bound, doubly allowlisted staff may consume only the separately configured exact permit.
+    private bool ApprovedStaff() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
         SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
             "ProviderResponseId","InputTokens","OutputTokens","Advice"
@@ -53,7 +53,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     public async Task<IActionResult> Advise(Request request, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
-        if (!Owner()) return StatusCode(403);
+        if (!ApprovedStaff()) return StatusCode(403);
         var prompt = GeminiSecondOpinionProvider.PromptForTopic(request.Topic);
         if (request.AuthorizationId == Guid.Empty || prompt is null) return BadRequest();
         var key = config["GEMINI_API_KEY"];
