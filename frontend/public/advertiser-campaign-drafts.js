@@ -306,9 +306,16 @@
       const offerButton=document.createElement("button");offerButton.type="button";offerButton.textContent="Review $149 service offer";card.appendChild(offerButton);
       const orderSummary=document.createElement("p");orderSummary.textContent="Order progress: not checked.";card.appendChild(orderSummary);
       const offerPanel=document.createElement("section");card.appendChild(offerPanel);
+      let packageEpoch=0, packageUrls=[];
+      function resetPackageMedia(){
+        packageEpoch++;
+        for(const player of offerPanel.querySelectorAll("video")){player.pause();player.removeAttribute("src");player.load();}
+        for(const url of packageUrls)URL.revokeObjectURL(url);
+        previewUrls=previewUrls.filter(url=>!packageUrls.includes(url));packageUrls=[];
+      }
       async function serviceOffer(action,prior){
         if(!csrf || offerButton.disabled || panel.hidden || !card.isConnected)return;
-        const current=generation;offerButton.disabled=true;
+        const current=generation;offerButton.disabled=true;resetPackageMedia();
         for(const button of offerPanel.querySelectorAll("button"))button.disabled=true;
         try{
           const payload={campaignId:row.campaignId,action};
@@ -419,22 +426,45 @@
               if(result.privateCopyAccessEnabled===true&&(!result.packageRevision||result.packageRevisionDelivered===true)){
                 const label=document.createElement("p");label.textContent="Private file copies (availability checked on request):";offerPanel.appendChild(label);
                 for(const output of ev.outputs){
-                  const download=document.createElement("button");download.type="button";download.textContent="Download "+result.package.outputs.find(x=>x.id===output.id).label;
+                  const isVideo=output.id==="short_vertical_or_social_video",isImage=output.id.startsWith("static_");
+                  const outputLabel=result.package.outputs.find(x=>x.id===output.id).label;
+                  const download=document.createElement("button");download.type="button";download.textContent=isVideo?"Load private advertisement video":"Download "+outputLabel;
                   download.addEventListener("click",async()=>{
                     if(current!==generation||!csrf||!card.isConnected||offerButton.disabled)return;
-                    download.disabled=true;
+                    download.disabled=true;const epoch=packageEpoch;
+                    const currentCopy=()=>current===generation&&epoch===packageEpoch&&card.isConnected&&download.isConnected&&!panel.hidden;
                     try{
                       const response=await fetch(endpoint+"/starter-offer",{method:"POST",credentials:"same-origin",cache:"no-store",
                         headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:row.campaignId,action:"DOWNLOAD_PACKAGE_OUTPUT",offerId:result.offerId,offerSha256:result.offerSha256,packageEvidenceId:ev.evidenceId,packageManifestSha256:ev.manifestSha256,packageOutputId:output.id})});
                       if(!response.ok)throw Error("Private copy unavailable. Contact ALPHA support.");
-                      const bytes=await response.arrayBuffer();if(bytes.byteLength<1||bytes.byteLength>8*1024*1024)throw Error("Unexpected file size.");
+                      const expectedType=isVideo?"video/mp4":isImage?"image/png":"text/plain";
+                      const contentType=(response.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
+                      if(contentType!==expectedType)throw Error("Unexpected private file format.");
+                      const max=isImage?16*1024*1024:isVideo?8*1024*1024:128*1024;
+                      const length=Number(response.headers.get("content-length")||0);
+                      if(length>max)throw Error("Unexpected file size.");
+                      const reader=response.body?.getReader();if(!reader)throw Error("Private file unavailable.");
+                      let total=0;const chunks=[];
+                      try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>max||!currentCopy())throw Error("Private file no longer available or exceeds the size limit.");chunks.push(value);}}finally{await reader.cancel().catch(()=>{});}
+                      if(total<1)throw Error("Unexpected file size.");
+                      const bytes=new Uint8Array(total);let offset=0;for(const part of chunks){bytes.set(part,offset);offset+=part.byteLength;}
                       const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
                       if(digest!==output.sha256)throw Error("File checksum mismatch.");
-                      if(current!==generation||!card.isConnected)return;
-                      const ext=output.id.startsWith("static_")?".png":output.id==="short_vertical_or_social_video"?".mp4":".txt";
-                      const url=URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));previewUrls.push(url);
-                      const a=document.createElement("a");a.href=url;a.download="alpha-"+output.id+ext;a.textContent="Save verified "+result.package.outputs.find(x=>x.id===output.id).label;download.replaceWith(a);
-                    }catch(e){if(current===generation&&card.isConnected)status.textContent=e.message;}finally{if(current===generation&&download.isConnected)download.disabled=false;}
+                      if(!currentCopy())return;
+                      if(isVideo&&(bytes.length<12||String.fromCharCode(...bytes.slice(4,8))!=="ftyp"))throw Error("Invalid MP4 container.");
+                      const ext=isImage?".png":isVideo?".mp4":".txt";
+                      const url=URL.createObjectURL(new Blob([bytes],{type:expectedType}));previewUrls.push(url);packageUrls.push(url);
+                      const a=document.createElement("a");a.href=url;a.download="alpha-"+output.id+ext;a.textContent="Save verified "+outputLabel;
+                      if(isVideo){
+                        const video=document.createElement("video");video.controls=true;video.preload="metadata";video.playsInline=true;video.style.maxWidth="100%";video.style.maxHeight="540px";video.setAttribute("aria-label","Private Starter advertisement video");
+                        const playback=document.createElement("p");playback.setAttribute("role","status");playback.textContent="Private MP4 checksum verified. Loading video metadata…";
+                        const active=()=>current===generation&&epoch===packageEpoch&&video.isConnected&&!panel.hidden;
+                        video.addEventListener("loadedmetadata",()=>{if(active())playback.textContent="Video ready to play. Browser reports "+video.videoWidth+" × "+video.videoHeight+"; "+video.duration.toFixed(2)+" seconds. No receipt or approval recorded.";});
+                        video.addEventListener("playing",()=>{if(active())playback.textContent="Playing the verified private advertisement. No receipt or approval recorded.";});
+                        video.addEventListener("error",()=>{if(active())playback.textContent="Browser could not play this MP4. Save the verified file or contact ALPHA support.";});
+                        download.replaceWith(video,playback,a);video.src=url;
+                      }else download.replaceWith(a);
+                    }catch(e){if(currentCopy())status.textContent=e.message;}finally{if(currentCopy())download.disabled=false;}
                   });offerPanel.appendChild(download);
                 }
               }
