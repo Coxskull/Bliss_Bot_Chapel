@@ -207,8 +207,7 @@ public sealed class StaffCreativePreparationController(
             if(previous is not null){
                 // Recovery returns the identical order-bound instruction, never another issuance.
                 // The same current acceptance, signed-payment absence and explicit Stripe checks above still apply.
-                if(StarterServiceOffer.RecordedProgress(accepted,request.CampaignId,previous,[])!="PAYMENT_INSTRUCTIONS_RECORDED"
-                    ||string.IsNullOrWhiteSpace(previous.ActorLabel))
+                if(!StarterServiceOffer.CanRecoverInstructions(accepted,request.CampaignId,previous))
                     return Conflict(new{error="Existing payment instruction evidence does not match the current order."});
                 await tx.CommitAsync(ct);
                 return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,instructionsId=id,
