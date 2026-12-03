@@ -923,16 +923,26 @@
       reviewed=el("commercial-scope-reviewed"),affiliate=el("commercial-affiliate"),affiliateEvidence=el("commercial-affiliate-evidence"),
       affiliateReviewed=el("commercial-affiliate-reviewed"),submitDraft=el("commercial-proposal-prepare"),
       notice=el("commercial-matches-status"),result=el("commercial-proposal-status"),models=el("commercial-models");
+    const lead=el("commercial-lead"),leadReviewed=el("commercial-lead-reviewed"),leadFields={
+      payableLeadDefinition:el("commercial-lead-definition"),rate:el("commercial-lead-rate"),currency:el("commercial-lead-currency"),
+      attributionTerms:el("commercial-lead-attribution"),collectionMethod:el("commercial-lead-method"),
+      definitionEvidenceSha256:el("commercial-lead-definition-evidence"),rateAttributionEvidenceSha256:el("commercial-lead-rate-evidence"),
+      collectionPermissionEvidenceSha256:el("commercial-lead-permission-evidence")};
+    const leadTerms=()=>Object.fromEntries(Object.entries(leadFields).map(([key,field])=>[key,key==="rate"?Number(field.value):field.value.trim()]));
+    const validLead=t=>Number.isFinite(t.rate)&&t.rate>0&&/^[A-Z]{3}$/.test(t.currency)
+      &&[t.payableLeadDefinition,t.attributionTerms,t.collectionMethod].every(v=>v.length>0&&v.length<=500&&!/[\x00-\x1f\x7f]/.test(v))
+      &&[t.definitionEvidenceSha256,t.rateAttributionEvidenceSha256,t.collectionPermissionEvidenceSha256].every(v=>hex.test(v));
     let entries=[],selected=null,options=[],workspace=null,version=0,pending=false;
-    const resetReview=()=>{reviewed.checked=false;affiliateReviewed.checked=false;result.textContent="";};
+    const resetReview=()=>{reviewed.checked=false;affiliateReviewed.checked=false;leadReviewed.checked=false;result.textContent="";};
     const opt=(select,value,label)=>{const o=document.createElement("option");o.value=value;o.textContent=label;select.appendChild(o);};
-    const clearSelection=()=>{selected=null;options=[];workspace=null;quote.replaceChildren();models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";resetReview();};
+    const clearSelection=()=>{selected=null;options=[];workspace=null;quote.replaceChildren();models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";Object.values(leadFields).forEach(f=>f.value="");resetReview();};
     const syncDesk=()=>{
-      const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",needsAffiliate=affiliateModel||hybrid;
-      affiliate.hidden=!needsAffiliate;
-      load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length||affiliateModel;
-      submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||(!affiliateModel&&!options.some(q=>q.quoteId===quote.value))
+      const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",needsAffiliate=affiliateModel||hybrid,leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP";
+      affiliate.hidden=!needsAffiliate;lead.hidden=!leadModel;
+      load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length||affiliateModel||leadModel;
+      submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||(!affiliateModel&&!leadModel&&!options.some(q=>q.quoteId===quote.value))
         ||!scope.value.trim()||scope.value.length>500||!hex.test(evidence.value.trim())||!reviewed.checked
+        ||(leadModel&&(!leadReviewed.checked||!validLead(leadTerms())))
         ||(needsAffiliate&&(!affiliateReviewed.checked||!hex.test(affiliateEvidence.value.trim())
           ||selected.affiliateTerms?.commissionType!=="PERCENTAGE"||!(selected.affiliateTerms?.commissionPercentage>0)
           ||selected.affiliateTerms?.programAccessRecorded!==true||selected.affiliateTerms?.networkAccessRecorded!==true||(selected.affiliateTerms?.affiliateFixedFee??0)!==0));
@@ -963,24 +973,28 @@
         notice.textContent=options.length+" candidate approved quotes for this match. Final eligibility is checked on preparation.";
       }catch(e){if(token===version)notice.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
     });
-    [quote,model,scope,evidence,affiliateEvidence].forEach(x=>x.addEventListener("input",()=>{resetReview();syncDesk();}));
-    [reviewed,affiliateReviewed].forEach(x=>x.addEventListener("change",syncDesk));
+    [quote,model,scope,evidence,affiliateEvidence,...Object.values(leadFields)].forEach(x=>x.addEventListener("input",()=>{resetReview();syncDesk();}));
+    [reviewed,affiliateReviewed,leadReviewed].forEach(x=>x.addEventListener("change",syncDesk));
     submitDraft.addEventListener("click",async()=>{
-      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP";
-      const body=affiliateModel
+      if(submitDraft.disabled)return;const token=version,chosen=options.find(q=>q.quoteId===quote.value),affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP";
+      const body=leadModel?{matchId:selected.matchId,workspaceId:workspace,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),terms:leadTerms(),termsReviewed:true}:affiliateModel
         ?{matchId:selected.matchId,workspaceId:workspace,scope:scope.value.trim(),evidenceSha256:evidence.value.trim(),
           affiliateTermsEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}
         :{matchId:selected.matchId,workspaceId:workspace,quoteId:chosen.quoteId,model:model.value,scope:scope.value.trim(),
           evidenceSha256:evidence.value.trim(),commercialScopeReviewed:true,...(hybrid?{affiliateEvidenceSha256:affiliateEvidence.value.trim(),affiliateTermsReviewed:true}:{})};
       pending=true;syncDesk();try{const csrf=await session();if(token!==version)return;
-        const endpoint=affiliateModel?"/api/internal/commercial-proposal/affiliate":"/api/internal/commercial-proposal";
+        const endpoint=leadModel?"/api/internal/commercial-proposal/lead-generation":affiliateModel?"/api/internal/commercial-proposal/affiliate":"/api/internal/commercial-proposal";
         const r=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});
         if(!r.ok)throw Error("Proposal not recorded (HTTP "+r.status+"). Reload current match and verify its approved terms.");
         const data=await r.json();if(token!==version)return;
         const commonInvalid=!uuid.test(data.proposalId||"")||data.status!=="DRAFT_HELD"||data.delivery!=="NOT_SENT"||data.paymentAuthorized!==false
           ||data.agreementEstablished!==false||data.revenueRecognized!==false||data.proposal?.basis?.matchId!==body.matchId
           ||data.proposal?.basis?.workspaceId!==body.workspaceId;
-        const modelInvalid=affiliateModel
+        const modelInvalid=leadModel
+          ?data.proposal?.model!=="LEAD_GENERATION_PARTNERSHIP"||data.leadCollectionAuthorized!==false||data.payableLeadRecorded!==false||data.trackingEnabled!==false
+            ||data.proposal?.scope!==body.scope||data.proposal?.evidenceSha256!==body.evidenceSha256
+            ||Object.entries(body.terms).some(([key,value])=>data.proposal?.terms?.[key]!==value)
+          :affiliateModel
           ?data.proposal?.model!=="AFFILIATE_PARTNERSHIP"||data.proposal?.basis?.commissionType!=="PERCENTAGE"
             ||data.proposal?.basis?.commissionPercentage!==selected.affiliateTerms?.commissionPercentage
             ||!Array.isArray(data.proposal?.basis?.programAccessIds)||!data.proposal.basis.programAccessIds.length
