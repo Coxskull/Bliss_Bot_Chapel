@@ -40,7 +40,7 @@ begin
  select * into r from public.alpha_ask_batch_find(repeat('a',64));
  if r.state<>'SETTLED' or r.provider_batch_id<>'batch_fixture' then raise exception 'SETTLED_RECOVERY_FAILED';end if;
  select * into r from public.alpha_ask_batch_lookup('batch_fixture');
- if r.input_digest<>repeat('a',64) or r.state<>'SETTLED' or r.item_count<>2 then raise exception 'BATCH_LOOKUP_FAILED';end if;
+ if r.input_digest<>repeat('a',64) or r.state<>'SETTLED' or r.item_count<>2 or r.result_manifest_sha256<>repeat('f',64) then raise exception 'BATCH_LOOKUP_FAILED';end if;
  if exists(select 1 from public.alpha_ask_batch_lookup('batch_other')) then raise exception 'UNBOUND_BATCH_LOOKUP';end if;
  k:=gen_random_uuid();
  select * into r from public.alpha_ask_batch_reserve(repeat('b',64),k,1);
