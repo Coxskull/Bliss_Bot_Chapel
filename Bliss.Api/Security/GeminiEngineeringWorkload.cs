@@ -24,8 +24,10 @@ public static class GeminiEngineeringWorkload
     }) { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 65536 };
 
     public static bool IsVerified(HttpContext context) => context.Items.ContainsKey(VerifiedMarker);
+    public const string ReceiptRoute = "/api/internal/gemini-second-opinion/receipt";
     public static bool IsEngineeringRequest(HttpContext context) =>
-        HttpMethods.IsPost(context.Request.Method) && string.Equals(context.Request.Path.Value, Route, StringComparison.Ordinal);
+        (HttpMethods.IsPost(context.Request.Method) && string.Equals(context.Request.Path.Value, Route, StringComparison.Ordinal))
+        || (HttpMethods.IsGet(context.Request.Method) && string.Equals(context.Request.Path.Value, ReceiptRoute, StringComparison.Ordinal));
     public static bool IsApprovedWorkflow(string? workflow) =>
         workflow is not null && Regex.IsMatch(workflow,
             @"\AAlpha-Galaxy/alpha-shipping-yard-test/\.github/workflows/[A-Za-z0-9_-]+\.ya?ml@refs/heads/main\z")
