@@ -85,4 +85,16 @@ public sealed class StaffCreativeReadinessTests
         auth.StaffCreativeReadinessRequested = false;
         Assert.False(StaffCreativeReadinessController.IsStaff(Principal(), auth));
     }
+
+    [Theory]
+    [InlineData("/api/internal/gemini-second-opinion/readiness")]
+    [InlineData("/api/internal/gemini-second-opinion/model")]
+    public void Gemini_metadata_routes_are_exact_staff_read_only(string route)
+    {
+        var path = new PathString(route);
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", path));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", path, staffCreativeReadinessEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", path, staffCreativeReadinessEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(route + "/other"), staffCreativeReadinessEnabled: true));
+    }
 }
