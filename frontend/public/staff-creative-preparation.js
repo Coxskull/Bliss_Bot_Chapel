@@ -25,11 +25,29 @@
     try{const value=new TextDecoder("utf-8",{fatal:true}).decode(bytes);return !!value.trim()&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value);}
     catch{return false;}
   }
-  async function preflightPrivatePackage(files,expected,stillCurrent){
-    if(files.length!==6||expected.length!==6||files.some(f=>!f||f.size<1||f.size>8*1024*1024))throw Error("Choose six files up to 8 MB each.");
+  // Source-run references are selected only from the current staff readback;
+  // the server independently resolves and validates every referenced original.
+  function approvedPackageSources(order,ids){
+    return ids.map((id,i)=>{
+      if(i>1||!order||order.packageRevision||!Array.isArray(order.paidArtwork))return null;
+      const matches=order.paidArtwork.filter(r=>r.outputId===id);
+      if(matches.length!==1)return null;
+      const r=matches[0];
+      return r.status==="SUCCEEDED_PENDING_REVIEW"&&r.qualityDecision==="PASS"
+        &&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(r.runId||"")
+        &&/^[0-9a-f]{64}$/.test(r.artworkSha256||"")
+        ?{sourceRunId:r.runId,sha256:r.artworkSha256}:null;
+    });
+  }
+  async function preflightPrivatePackage(files,expected,stillCurrent,sources=Array(6).fill(null)){
+    if(files.length!==6||expected.length!==6||sources.length!==6||files.some((f,i)=>!sources[i]&&(!f||f.size<1||f.size>8*1024*1024)))throw Error("Choose each remaining file up to 8 MB; approved generated originals are used directly.");
     const checked=[];
     for(let i=0;i<6;i++){
       if(!stillCurrent())return null;
+      if(sources[i]){
+        if(i>1||sources[i].sha256!==expected[i].sha256||!/^[0-9a-f]{64}$/.test(sources[i].sha256)||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(sources[i].sourceRunId||""))throw Error("Generated original "+(i+1)+" does not match the recorded package.");
+        checked.push({sourceRunId:sources[i].sourceRunId,sha:sources[i].sha256});continue;
+      }
       const bytes=new Uint8Array(await files[i].arrayBuffer());
       if(!validPrivatePackageMedia(i,bytes))throw Error("File "+(i+1)+" does not match the required PNG, MP4 or UTF-8 TXT format and size.");
       const sha=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -60,6 +78,7 @@
     el("closure-preview-status").textContent=!valid?"Enter all seven verified amounts; refunds cannot exceed USD 149.00. Blank amounts are not zero.":contribution<0?"Projected negative contribution. Review costs before recording; actual losses must still be recorded accurately.":"Review this provisional calculation before recording the operator-reported snapshot.";
   }
   const packageReady=()=>!!restoredOrder&&restoredOrder.milestone==="RECONCILIATION_RECORDED"&&uuid.test(restoredOrder.reconciliationId||"")&&restoredOrder.package?.version==="starter-2026-11-30"&&restoredOrder.package.outputs?.length===6&&restoredOrder.package.outputs.every((x,i)=>x?.id===packageIds[i]);
+  const selectedSources=()=>approvedPackageSources(restoredOrder,packageIds);
   function clearPackage(){packageFiles.forEach(f=>f.value="");el("package-payment").checked=el("package-delivered").checked=el("package-copy-approved").checked=false;el("package-status").textContent=el("package-copy-status").textContent="";}
   const copyReady=()=>packageReady()&&restoredOrder.privateCopyAccessEnabled===true&&!!restoredOrder.packageEvidence
     &&(!restoredOrder.packageRevision||restoredOrder.packageRevisionDelivered===true)
@@ -215,9 +234,10 @@
       ||closureFields.some(x=>closureCents(x)===null)||closureCents(closureFields[6])>14900||closureChecks.some(x=>!x.checked)||!allowedCountries.includes(closureCountry.value)||!el("closure-evidence").value.trim();
     el("package-copy-panel").hidden=!copyReady();
     el("package-copy-approved").disabled=busy;
-    el("package-copy-store").disabled=busy||!manifest||!review.checked||!copyReady()||!el("package-copy-approved").checked||packageFiles.some(f=>f.files.length!==1);
-    packageFiles.forEach(f=>f.disabled=busy);el("package-payment").disabled=el("package-delivered").disabled=busy;
-    el("package-record").disabled=busy||restoredOrder?.packageRevisionDelivered===true||!manifest||!review.checked||!packageReady()||!el("package-payment").checked||!el("package-delivered").checked||packageFiles.some(f=>f.files.length!==1);
+    const sources=selectedSources(),complete=packageFiles.every((f,i)=>sources[i]!==null||f.files.length===1);
+    el("package-copy-store").disabled=busy||!manifest||!review.checked||!copyReady()||!el("package-copy-approved").checked||!complete;
+    packageFiles.forEach((f,i)=>{f.disabled=busy||sources[i]!==null;f.title=sources[i]?"Approved generated original — no upload needed":"";});el("package-payment").disabled=el("package-delivered").disabled=busy;
+    el("package-record").disabled=busy||restoredOrder?.packageRevisionDelivered===true||!manifest||!review.checked||!packageReady()||!el("package-payment").checked||!el("package-delivered").checked||!complete;
     el("checkout-issue").disabled=busy || !manifest || !offerWorkspace || !review.checked
         || (restoredOrder!==null && (restoredOrder.milestone!=="AWAITING_PAYMENT_INSTRUCTIONS" || el("checkout-offer-id").value.trim()!==restoredOrder.offerId))
         || !uuid.test(el("checkout-offer-id").value.trim()) || !el("checkout-merchant").checked || !el("checkout-clear").checked;
@@ -460,6 +480,7 @@
         const defect=field(slot,"Critical defect");defect.type="checkbox";const rationale=field(slot,"Review rationale","textarea");rationale.maxLength=400;
         button(slot,"Record exact QA",async()=>{if(!viewed||!decision.value||gates.some(x=>!x.value)||!rationale.value.trim())throw Error("Preview and complete every quality judgment.");const judgment={decision:decision.value,customization:gates[0].value,qualityParity:gates[1].value,originality:gates[2].value,geographicAuthenticity:gates[3].value,criticalDefect:defect.checked,rationale:rationale.value.trim()};if(judgment.decision==="PASS"&&(judgment.criticalDefect||gates.some(x=>x.value!=="PASS")))throw Error("PASS requires all four gates and no critical defect.");const receipt=await (await call({...exact,action:"RECORD_PAID_ARTWORK_QA",artworkReview:judgment})).json();if(receipt.runId!==run.runId||receipt.artworkSha256!==run.artworkSha256||receipt.decision!==judgment.decision||receipt.release!=="HELD")throw Error("Unexpected QA receipt.");notice.textContent="Quality review recorded. Reload order to use the exact approved output.";});
       }
+      if(run.qualityDecision==="PASS"){const sourceNote=document.createElement("p");sourceNote.textContent="Approved original is automatically selected for the six-output package. No download or re-upload required.";slot.appendChild(sourceNote);}
       if(run.qualityDecision==="PASS"&&copyReady()&&!order.packageRevision&&order.packageEvidence.outputs.some(x=>x.id===outputId&&x.sha256===run.artworkSha256)){
         const approved=field(slot,"Current payment and private copy reviewed");approved.type="checkbox";
         button(slot,"Store original in private package",async()=>{if(!approved.checked)throw Error("Confirm current payment and private copy approval.");const csrf=await session();if(!still())return;const ev=order.packageEvidence;const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:manifest.campaignId,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId,sourceRunId:run.runId,currentPaymentReviewed:true,privateCopyApproved:true})});if(!response.ok)throw Error("Original custody unavailable (HTTP "+response.status+").");const receipt=await response.json();if(!still())return;if(receipt.outputId!==outputId||receipt.sha256!==run.artworkSha256||receipt.evidenceId!==ev.evidenceId||receipt.status!=="PRIVATE_COPY_STORED"||receipt.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");notice.textContent="Exact original stored. Customer receipt remains separate.";approved.checked=false;});
@@ -693,9 +714,11 @@
     const current=epoch,order=restoredOrder,campaign=manifest.campaignId,files=packageFiles.map(f=>f.files[0]);
     busy=true;sync();
     try{
-      if(files.some(f=>!f||f.size<1||f.size>50*1024*1024)||files.reduce((n,f)=>n+f.size,0)>150*1024*1024)throw Error("Choose six nonempty files, up to 50 MB each and 150 MB total.");
+      const sources=approvedPackageSources(order,packageIds);
+      if(files.some((f,i)=>!sources[i]&&(!f||f.size<1||f.size>50*1024*1024))||files.reduce((n,f,i)=>n+(sources[i]?0:f?.size??0),0)>150*1024*1024)throw Error("Choose remaining nonempty files, up to 50 MB each and 150 MB total.");
       const outputs=[];
       for(let i=0;i<files.length;i++){
+        if(sources[i]){outputs.push({id:packageIds[i],sha256:sources[i].sha256});continue;}
         const digest=await crypto.subtle.digest("SHA-256",await files[i].arrayBuffer());
         if(current!==epoch)return;
         outputs.push({id:packageIds[i],sha256:Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("")});
@@ -708,7 +731,9 @@
       const result=await response.json();if(current!==epoch)return;
       const ev=result.packageEvidence;
       if(result.campaignId!==campaign||result.offerId!==order.offerId||!ev||!uuid.test(ev.evidenceId)||!hex.test(ev.manifestSha256)||ev.status!=="HANDOFF_REPORTED"||ev.outputsReported!==6||!Array.isArray(ev.outputs)||ev.outputs.length!==6||ev.outputs.some((o,i)=>o.id!==outputs[i].id||o.sha256!==outputs[i].sha256)||result.deliveryExecuted!==false||result.customerAcknowledged!==false||result.revenueRecognized!==false)throw Error("Unexpected handoff receipt.");
-      clearPackage();if(order.packageRevision)restoredOrder={...order,packageRevisionDelivered:true};el("package-status").textContent="Handoff evidence recorded: "+ev.evidenceId+" | Manifest SHA-256: "+ev.manifestSha256+". Customer receipt remains separate.";
+      restoredOrder={...order,packageEvidence:ev,packageRevisionDelivered:!!order.packageRevision};
+      el("package-payment").checked=el("package-delivered").checked=el("package-copy-approved").checked=false;
+      renderPaidPanel();el("package-status").textContent="Handoff evidence recorded: "+ev.evidenceId+" | Manifest SHA-256: "+ev.manifestSha256+". Store exact private copies next. Customer receipt remains separate.";
     }catch(e){if(current===epoch)el("package-status").textContent=e.message;}finally{busy=false;sync();}
   });
   el("package-copy-approved").addEventListener("change",sync);
@@ -717,17 +742,17 @@
     const current=epoch,order=restoredOrder,ev=order.packageEvidence,campaign=manifest.campaignId,files=packageFiles.map(f=>f.files[0]);
     busy=true;sync();let stored=0;
     try{
-      el("package-copy-status").textContent="Checking all six exact files locally before upload…";
-      const checked=await preflightPrivatePackage(files,ev.outputs,()=>current===epoch&&order===restoredOrder);
+      el("package-copy-status").textContent="Checking all six exact source references and remaining files before storage…";
+      const checked=await preflightPrivatePackage(files,ev.outputs,()=>current===epoch&&order===restoredOrder,approvedPackageSources(order,packageIds));
       if(!checked)return;
       const csrf=await session();
       for(let i=0;i<checked.length;i++){
         if(current!==epoch||order!==restoredOrder)return;
-        const {bytes,sha}=checked[i];
-        let binary="";for(let j=0;j<bytes.length;j+=8192)binary+=String.fromCharCode(...bytes.subarray(j,j+8192));
+        const {bytes,sha,sourceRunId}=checked[i];
+        let binary="";if(!sourceRunId)for(let j=0;j<bytes.length;j+=8192)binary+=String.fromCharCode(...bytes.subarray(j,j+8192));
         if(current!==epoch||order!==restoredOrder)return;
         const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",
-          headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId:packageIds[i],contentBase64:btoa(binary),currentPaymentReviewed:true,privateCopyApproved:true})});
+          headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:campaign,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId:packageIds[i],...(sourceRunId?{sourceRunId}:{contentBase64:btoa(binary)}),currentPaymentReviewed:true,privateCopyApproved:true})});
         if(!response.ok)throw Error("Private file "+(i+1)+" not stored (HTTP "+response.status+").");
         const result=await response.json();
         if(result.campaignId!==campaign||result.offerId!==order.offerId||result.evidenceId!==ev.evidenceId||result.outputId!==packageIds[i]||result.sha256!==sha||result.status!=="PRIVATE_COPY_STORED"||result.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");
