@@ -322,6 +322,7 @@ public sealed class ControlledAiWorker(IServiceScopeFactory scopes, ILogger<Cont
                 try
                 {
                     using var scope = scopes.CreateScope();
+                    if (await scope.ServiceProvider.GetRequiredService<PaidStarterExecution>().RunOne(stoppingToken)) continue;
                     if (await scope.ServiceProvider.GetRequiredService<ControlledAiService>().RunOne(stoppingToken)) continue;
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
