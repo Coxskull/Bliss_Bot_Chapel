@@ -605,14 +605,17 @@
         });
         button(video,"Preview privately rendered MP4",async()=>{
           if(!videoManifest)throw Error("Prepare the exact video manifest first.");
+          const previewRun=selected.runId,previewManifest=videoManifestSha256;
+          const stillPreview=()=>still()&&selected.runId===previewRun&&videoManifestSha256===previewManifest;
           const state=await(await call(payload("READ_STARTER_VIDEO_STATUS"))).json();
+          if(!stillPreview())throw Error("Video source changed; prepare again.");
           if(state.state!=="RENDERED"||state.manifestSha256!==videoManifestSha256||state.treatmentSha256!=="6b2324319a305bebabb9b4c3b50548c4326d8db28dd1a10a17199b27fcdf2449"||state.release!=="HELD"||state.delivery!=="NOT_SENT"||!hex.test(state.videoSha256||"")||!hex.test(state.qaReceiptSha256||"")||state.qaReceipt?.width!==1080||state.qaReceipt?.height!==1920||state.qaReceipt?.durationMilliseconds!==10000||state.qaReceipt?.frameCount!==240||state.qaReceipt?.codec!=="h264"||state.qaReceipt?.videoSha256!==state.videoSha256)throw Error("Exact rendered Treatment C status required.");
           const response=await call(payload("PREVIEW_STARTER_VIDEO"));
           const blob=await response.blob();if(!still()||blob.type!=="video/mp4"||blob.size<12||blob.size>8*1024*1024)
             throw Error("Exact private MP4 preview unavailable.");
           if(blob.size!==state.videoBytes)throw Error("MP4 size differs from Factory receipt.");
           const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
-          if(!still()||digest!==state.videoSha256)throw Error("MP4 checksum differs from Factory receipt.");
+          if(!stillPreview()||digest!==state.videoSha256)throw Error("MP4 source or checksum differs from Factory receipt.");
           const sourceRef={offerId:order.offerId,reconciliationId:order.reconciliationId,videoRunId:selected.runId,videoSourceOutputId:selected.outputId,sourceArtworkSha256:selected.artworkSha256,videoManifestSha256,videoPreparation,sha256:digest};
           const url=URL.createObjectURL(blob);paidPreviewUrls.push(url);
           const player=document.createElement("video");player.controls=true;player.preload="metadata";player.playsInline=true;player.src=url;
