@@ -13,9 +13,16 @@ public sealed record GeminiAdvisoryResult(string Text, string ResponseId, int In
     public decimal? ActualUsd => null;
 }
 
-public sealed class GeminiSecondOpinionProvider(HttpClient client)
+public sealed class GeminiSecondOpinionProvider(HttpClient client, string model = GeminiSecondOpinionProvider.Model)
 {
     public const string Model = "gemini-3.1-flash-lite";
+    public const string AlternateModel = "gemini-3.5-flash-lite";
+    public static string? AuthorizedModel(string? configured) => configured switch
+    {
+        null or "" or Model => Model,
+        AlternateModel => AlternateModel,
+        _ => null
+    };
     public const decimal MinimumReservationUsd = 0.01m;
     public const int MaxOutputTokens = 1024;
     public const int MaxPromptBytes = 6000;
@@ -73,6 +80,7 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client)
 
     public async Task<GeminiAdvisoryResult> ReviewAsync(string prompt, string apiKey, decimal reservedUsd, CancellationToken ct)
     {
+        if (AuthorizedModel(model) != model) throw new AiProviderException("GEMINI_NOT_CONFIGURED");
         if (reservedUsd < MinimumReservationUsd) throw new AiProviderException("GEMINI_RESERVATION_REQUIRED");
         if (string.IsNullOrWhiteSpace(apiKey) || apiKey.Length > 256 ||
             !Regex.IsMatch(apiKey, @"\A[A-Za-z0-9_.-]+\z", RegexOptions.CultureInvariant))
@@ -84,7 +92,7 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client)
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         using var request = new HttpRequestMessage(HttpMethod.Post,
-            "https://generativelanguage.googleapis.com/v1beta/models/" + Model + ":generateContent");
+            "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
         request.Headers.Add("x-goog-api-key", apiKey);
         request.Content = JsonContent.Create(new {
             systemInstruction = new { parts = new[] { new { text = Instructions } } },
@@ -111,7 +119,7 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client)
         {
             using var document = JsonDocument.Parse(bounded.ToArray());
             var root = document.RootElement;
-            if (root.GetProperty("modelVersion").GetString() != Model)
+            if (root.GetProperty("modelVersion").GetString() != model)
                 throw new AiProviderException("GEMINI_MODEL_MISMATCH");
             var candidates = root.GetProperty("candidates");
             if (candidates.GetArrayLength() != 1) throw new AiProviderException("GEMINI_INVALID_OUTPUT");
@@ -144,10 +152,10 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client)
             if (input < 0 || input > 8192 || output < 0 || thoughts < 0 ||
                 (long)output + thoughts > MaxOutputTokens)
                 throw new AiProviderException("GEMINI_USAGE_INVALID");
-            // Standard paid-tier text rates, Google published pricing reviewed
-            // 2026-12-03: $0.25 input / $1.50 output incl. thinking per million.
-            // Conservatively bill all input as uncached; not an invoice receipt.
-            var cost = Math.Ceiling((input * .25m + (output + thoughts) * 1.50m)) / 1_000_000m;
+            // Model-specific standard paid-tier text estimates, Google pricing
+            // reviewed 2026-12-03. Free tier eligibility is not an invoice receipt.
+            var (inputRate, outputRate) = model == AlternateModel ? (.30m, 2.50m) : (.25m, 1.50m);
+            var cost = Math.Ceiling(input * inputRate + (output + thoughts) * outputRate) / 1_000_000m;
             if (cost > reservedUsd) throw new AiProviderException("GEMINI_OVER_RESERVATION");
             var id = root.GetProperty("responseId").GetString() ?? "";
             if (id.Contains(apiKey, StringComparison.Ordinal) || !Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{1,180}\z", RegexOptions.CultureInvariant))
