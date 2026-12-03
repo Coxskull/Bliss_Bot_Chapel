@@ -34,5 +34,11 @@ public sealed class CommercialMarriageAssessmentTests
         var affiliatePath=new PathString("/api/internal/commercial-proposal/affiliate");
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST",affiliatePath));
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST",affiliatePath,staffCreativePreparationEnabled:true));
+        var renderAuthorization=new PathString("/api/internal/starter-video/render-authorization");
+        var renderDispatch=new PathString("/api/internal/starter-video/render-dispatch");
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST",renderAuthorization));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST",renderDispatch));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST",renderAuthorization,staffCreativePreparationEnabled:true));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST",renderDispatch,staffCreativePreparationEnabled:true));
     }
 }
