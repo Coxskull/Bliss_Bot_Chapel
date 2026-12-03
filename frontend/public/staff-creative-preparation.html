@@ -12,7 +12,7 @@
 <button type="button" id="commercial-matches-load">Load verified matches</button><p id="commercial-matches-status" role="status"></p>
 <label for="commercial-match">Merchant and creator match</label><select id="commercial-match" disabled></select><div id="commercial-models"></div>
 <label for="commercial-quote">Existing approved Economics quote</label><select id="commercial-quote" disabled></select>
-<label for="commercial-model">Proposal model</label><select id="commercial-model"><option value="SPONSORED_PARTNERSHIP">Sponsored partnership</option><option value="HYBRID_PARTNERSHIP">Hybrid partnership</option><option value="AFFILIATE_PARTNERSHIP">Affiliate partnership</option><option value="LEAD_GENERATION_PARTNERSHIP">Lead generation partnership</option></select>
+<label for="commercial-model">Proposal model</label><select id="commercial-model"><option value="SPONSORED_PARTNERSHIP">Sponsored partnership</option><option value="HYBRID_PARTNERSHIP">Hybrid partnership</option><option value="AFFILIATE_PARTNERSHIP">Affiliate partnership</option><option value="LEAD_GENERATION_PARTNERSHIP">Lead generation partnership</option><option value="FLEET_PARTNERSHIP">Fleet partnership</option></select>
 <label for="commercial-scope">Reviewed scope</label><textarea id="commercial-scope" maxlength="500"></textarea>
 <label for="commercial-evidence">Private scope evidence SHA-256</label><input id="commercial-evidence" maxlength="64">
 <label><input type="checkbox" id="commercial-scope-reviewed"> Exact scope, supporting terms, and any applicable quote/inventory reviewed</label>
@@ -27,6 +27,10 @@
 <label for="commercial-lead-rate-evidence">Rate and attribution evidence SHA-256</label><input id="commercial-lead-rate-evidence" maxlength="64">
 <label for="commercial-lead-permission-evidence">Collection permission evidence SHA-256</label><input id="commercial-lead-permission-evidence" maxlength="64">
 <label><input type="checkbox" id="commercial-lead-reviewed"> All lead terms and collection permission reviewed</label></div>
+<div id="commercial-fleet" hidden><p>Choose an existing approved package quote for distinct creator placements. Candidates are not bookings; each placement and total is revalidated on submission.</p>
+<label for="commercial-fleet-quote">Approved multi-creator package quote</label><select id="commercial-fleet-quote" disabled></select>
+<label for="commercial-fleet-evidence">Reviewed coordinated market and inventory plan evidence SHA-256</label><input id="commercial-fleet-evidence" maxlength="64">
+<label><input type="checkbox" id="commercial-fleet-reviewed"> Exact creator placements, market plan, available inventory and consolidated price reviewed</label></div>
 <button type="button" id="commercial-proposal-prepare" disabled>Record private proposal draft</button><p id="commercial-proposal-status" role="status"></p></details>
 <details id="economics-panel"><summary>Illustration cost and unit economics simulator</summary>
 <p>Planning estimates only. This is a separate implementation of the visible owner blueprint requirements, not a replacement for the original Gemini simulator, a provider quote, a billing receipt, or spending authorization.</p>
