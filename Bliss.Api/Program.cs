@@ -199,6 +199,10 @@ builder.Services.AddHttpClient<IControlledAiProvider, ConfiguredControlledAiProv
 {
     client.Timeout = Timeout.InfiniteTimeSpan;
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient<StarterLivePaymentReadback>(client =>
+{
+    client.Timeout = Timeout.InfiniteTimeSpan;
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<CreativeGenerationService>();
 builder.Services.AddScoped<CreativeAcceptanceVoyageService>();
 builder.Services.AddScoped<MissionControlEvidenceService>();
