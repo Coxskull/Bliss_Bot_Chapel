@@ -72,7 +72,8 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
         if(await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x=>x.Id==StarterPackageEvidence.Id(request.OfferId)
             ||x.Id==StarterPackageEvidence.RevisionId(request.OfferId),ct))return null;
         var manifest=StarterVideoManifest.Build(accepted,run,request.VideoPreparation);
-        if(manifest is null||ControlledAiService.Hash(StarterVideoManifest.Serialize(manifest))!=request.ManifestSha256)return null;
+        if(manifest is null||ControlledAiService.Hash(StarterVideoManifest.Serialize(manifest))!=request.ManifestSha256
+            ||!StarterVideoRenderAuthorization.MatchesManifest(manifest))return null;
         var paymentHash=ControlledAiService.Hash(JsonSerializer.Serialize(receipt,Json));
         return (accepted,run,manifest,receipt,paymentHash);
     }
@@ -102,6 +103,8 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             if(sourceReceipt is null)return StatusCode(503,new{error="Exact original artwork not held by Factory."});
             var status=await StarterFactoryVideoTransfer.Default.ReadStatus(verified.Manifest,ct);
             if(status is null||status.State!="SOURCE_HELD")return Conflict(new{error="Factory must confirm exact SOURCE_HELD state before render authorization."});
+            var paymentAfterSource=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(verified.PaymentReceipt,ct);
+            if(!paymentAfterSource.Verified)return Conflict(new{error="Current settled payment readback changed during source custody verification."});
             var sourceHash=ControlledAiService.Hash(sourceReceipt.Value.GetRawText());
             var authorization=StarterVideoRenderAuthorization.Build(verified.Manifest,sourceHash,
                 verified.PaymentReceiptSha256,User.FindFirst("sub")!.Value,DateTimeOffset.UtcNow);
@@ -157,6 +160,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                     request.WorkspaceId,parsed)||parsed.ManifestSha256!=request.ManifestSha256
                     ||StarterVideoRenderAuthorization.Digest(parsed)!=request.AuthorizationSha256
                     ||parsed.SourceRunId!=request.SourceRunId||parsed.SourceArtworkSha256!=request.SourceArtworkSha256
+                    ||parsed.AuthorizedBy!=User.FindFirst("sub")?.Value
                     ||parsed.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
                     return Conflict(new{error="Current immutable owner render authorization required."});
                 authorization=parsed;
@@ -170,7 +174,9 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 return Conflict(new{error="Factory source custody receipt differs from the owner authorization."});
             var status=await StarterFactoryVideoTransfer.Default.ReadStatus(verified.Manifest,ct);
             if(status is null)return StatusCode(503,new{error="Factory status unavailable; no render request sent."});
-            if(status.State is "RENDERED" or "RENDER_FAILED")
+            var paymentAfterSource=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(verified.PaymentReceipt,ct);
+            if(!paymentAfterSource.Verified)return Conflict(new{error="Current settled payment readback changed during source custody verification."});
+            if(status.State is "RENDER_QUEUED" or "RENDERED" or "RENDER_FAILED")
                 return Ok(new{status,renderRequestSent=false,automaticRetry=false,delivery="NOT_SENT",release="HELD"});
             if(status.State!="SOURCE_HELD")return Conflict(new{error="Factory is not in SOURCE_HELD state."});
             var render=await StarterFactoryVideoTransfer.Default.Render(authorization,ct);

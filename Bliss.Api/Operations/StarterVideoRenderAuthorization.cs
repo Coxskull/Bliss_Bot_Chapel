@@ -31,7 +31,9 @@ public static class StarterVideoRenderAuthorization
         if(a is null||a.Schema!=Schema||a.AuthorizationId!=Id(a.ManifestSha256,a.RevisionRound)
             ||new[]{a.OfferId,a.CampaignId,a.WorkspaceId,a.ReconciliationId,a.SourceRunId,a.SourceQaId,a.BriefId}.Any(x=>x==Guid.Empty)
             ||!Hash(a.SourceArtworkSha256)||!Hash(a.BriefSha256)||!Hash(a.RecipeSha256)||!Hash(a.ManifestSha256)
-            ||a.SpecSha256!=StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264"))||a.RevisionRound!=0||a.TreatmentSha256!=TreatmentSha256||a.TreatmentJson!=TreatmentJson
+            ||a.SpecSha256!=StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264"))
+            ||a.SourceQaId!=PaidStarterArtworkReview.Id(a.SourceRunId)||a.RevisionRound!=0
+            ||a.TreatmentSha256!=TreatmentSha256||a.TreatmentJson!=TreatmentJson
             ||!Hash(a.SourceCustodyReceiptSha256)||!Hash(a.PaymentReceiptSha256)||a.CostBasis!=CostBasis
             ||a.MaxIncrementalProviderCostUsd!=0m||a.RenderLimit!=1||a.Status!="AUTHORIZED_ONE_RENDER"
             ||a.Release!="HELD"||a.Delivery!="NOT_SENT"||!a.RenderAuthorized||a.DispatchAuthorized||a.PaymentAuthorized
@@ -45,6 +47,9 @@ public static class StarterVideoRenderAuthorization
         catch(JsonException){return null;}
     }
     public static string Digest(Authorization a)=>ControlledAiService.Hash(Canonical(a)??throw new ArgumentException("Invalid render authorization."));
+    public static bool MatchesManifest(StarterVideoManifest.Manifest? m)=>m is not null&&m.RevisionRound==0
+        &&m.VideoSpec==new StarterVideoManifest.Spec(1080,1920,10000,"h264")
+        &&m.SpecSha256==StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264"));
     public static byte[] RenderBody(Authorization a)
     {
         if(Canonical(a) is null)throw new ArgumentException("Invalid render authorization.");
