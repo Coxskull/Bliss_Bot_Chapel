@@ -340,13 +340,13 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
                         renderAuthorized=true,dispatchAuthorized=false,paymentAuthorized=false,providerCostUsd=0m,
                         renderLimit=1,release=authorization.Release,delivery=authorization.Delivery,replay=false});
                 }
-                if(sourceStatus.State=="RENDER_FAILED")return Conflict(new{error="Render failed. Automatic retries are disabled; do not repeat the render."});
-                if(sourceStatus.State is "RENDER_QUEUED" or "RENDERED")
-                    return Ok(new{status=sourceStatus.State,manifestSha256=manifestHash,treatmentSha256=priorAuthorization!.TreatmentSha256,
-                        renderAuthorized=true,dispatchAuthorized=false,paymentAuthorized=false,release="HELD",delivery="NOT_SENT",replay=true});
-                if(sourceStatus.State!="SOURCE_HELD"||sourceReceiptSha256!=priorAuthorization!.SourceCustodyReceiptSha256
+                if(sourceReceiptSha256!=priorAuthorization!.SourceCustodyReceiptSha256
                     ||paymentReceiptSha256!=priorAuthorization.PaymentReceiptSha256)
                     return Conflict(new{error="Source custody or current payment receipt differs from the owner authorization."});
+                if(sourceStatus.State=="RENDER_FAILED")return Conflict(new{error="Render failed. Automatic retries are disabled; do not repeat the render."});
+                if(sourceStatus.State is "RENDER_QUEUED" or "RENDERED")
+                    return Ok(new{status=sourceStatus.State,manifestSha256=manifestHash,treatmentSha256=priorAuthorization.TreatmentSha256,
+                        renderAuthorized=true,dispatchAuthorized=false,paymentAuthorized=false,release="HELD",delivery="NOT_SENT",replay=true});
                 await using(var verifyTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct)){
                     if(!await VideoEvidenceCurrent(request,manifestHash,request.RenderAuthorizationSha256,ct))
                         return Conflict(new{error="Order, payer, consent, artwork or owner authorization changed before render dispatch."});
