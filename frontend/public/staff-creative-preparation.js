@@ -496,6 +496,91 @@
         button(slot,"Store original in private package",async()=>{if(!approved.checked)throw Error("Confirm current payment and private copy approval.");const csrf=await session();if(!still())return;const ev=order.packageEvidence;const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:manifest.campaignId,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId,sourceRunId:run.runId,currentPaymentReviewed:true,privateCopyApproved:true})});if(!response.ok)throw Error("Original custody unavailable (HTTP "+response.status+").");const receipt=await response.json();if(!still())return;if(receipt.outputId!==outputId||receipt.sha256!==run.artworkSha256||receipt.evidenceId!==ev.evidenceId||receipt.status!=="PRIVATE_COPY_STORED"||receipt.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");notice.textContent="Exact original stored. Customer receipt remains separate.";approved.checked=false;});
       }
     }
+
+    // Owner-selected Treatment C: exact 1080x1920, 10 s, 24 fps H.264.
+    // Local FFmpeg only; no paid provider calls, no text/logo/audio, no customer release.
+    if(order.milestone==="RECONCILIATION_RECORDED"&&uuid.test(order.reconciliationId||"")
+      &&uuid.test(order.paidConsentReceiptId||"")){
+      const video=document.createElement("div"),heading=document.createElement("h4");
+      heading.textContent="Starter video — owner-selected Treatment C";video.appendChild(heading);section.appendChild(video);
+      const explanation=document.createElement("p");
+      explanation.textContent="Vertical 1080×1920 · 10 seconds · 24 fps H.264 · silent · no added text or logo. Uses one exact PASS-approved square artwork. One local FFmpeg render only; no paid provider call. Render remains held and is not customer delivery.";
+      video.appendChild(explanation);
+      const eligible=records.filter(r=>["static_or_carousel_creative_1","static_or_carousel_creative_2"].includes(r.outputId)
+        &&r.status==="SUCCEEDED_PENDING_REVIEW"&&r.qualityDecision==="PASS"
+        &&uuid.test(r.runId||"")&&uuid.test(r.briefId||"")&&r.briefSha256===manifest.briefSha256&&hex.test(r.artworkSha256||""));
+      if(!eligible.length){video.append("Await one original static artwork with recorded PASS QA.");}
+      else{
+        const source=field(video,"Approved source artwork","select");
+        eligible.forEach(r=>{const o=document.createElement("option");o.value=r.runId;o.textContent=r.outputId+" — "+r.artworkSha256.slice(0,12);source.appendChild(o);});
+        let selected=eligible[0],videoManifest=null,videoManifestSha256=null,authorization=null;
+        source.value=selected.runId;
+        source.addEventListener("change",()=>{selected=eligible.find(r=>r.runId===source.value)||eligible[0];videoManifest=null;videoManifestSha256=null;authorization=null;});
+        const spec={width:1080,height:1920,durationMilliseconds:10000,codec:"h264"};
+        const videoPreparation={spec,reviewedAgainstApprovedBrief:true};
+        const payload=(action,extra={})=>({...manifest,workspaceId:target.workspaceId,briefId:selected.briefId,
+          offerId:order.offerId,reconciliationId:order.reconciliationId,outputId:selected.outputId,
+          runId:selected.runId,artworkSha256:selected.artworkSha256,consentReceiptId:order.paidConsentReceiptId,
+          operatorBudgetApproved:false,completeIntakeReviewed:false,action,videoPreparation,
+          ...(videoManifestSha256?{videoManifestSha256}:{}),...extra});
+        button(video,"Prepare exact video manifest (held)",async()=>{
+          const result=await(await call(payload("PREPARE_STARTER_VIDEO"))).json();
+          if(result.manifest?.schema!=="alpha-starter-video-preparation/v1"||result.manifest.sourceRunId!==selected.runId
+            ||result.manifest.sourceArtworkSha256!==selected.artworkSha256||result.manifest.videoSpec?.width!==1080
+            ||result.manifest.videoSpec?.height!==1920||result.manifest.videoSpec?.durationMilliseconds!==10000
+            ||result.manifest.videoSpec?.codec!=="h264"||result.manifest.revisionRound!==0
+            ||!hex.test(result.manifestSha256||"")||result.renderAuthorized!==false||result.dispatchAuthorized!==false
+            ||result.delivery!=="NOT_SENT")throw Error("Unexpected or changed video preparation receipt.");
+          videoManifest=result.manifest;videoManifestSha256=result.manifestSha256;authorization=null;
+          notice.textContent="Exact video manifest prepared: "+videoManifestSha256+". No source transfer or render.";
+        });
+        button(video,"Admit approved source to private Factory custody",async()=>{
+          if(!videoManifest)throw Error("Prepare the exact video manifest first.");
+          const result=await(await call(payload("ADMIT_STARTER_VIDEO_SOURCE",{videoSourceTransferApproved:true}))).json();
+          if(result.status!=="HELD_SOURCE_STORED"||result.manifestSha256!==videoManifestSha256
+            ||result.release!=="HELD"||result.delivery!=="NOT_SENT"||result.renderAuthorized!==false
+            ||result.dispatchAuthorized!==false||result.paymentAuthorized!==false)throw Error("Exact private source custody not confirmed.");
+          notice.textContent="Factory source custody confirmed and held. No render started.";
+        });
+        button(video,"Read exact Factory video status",async()=>{
+          if(!videoManifest)throw Error("Prepare the exact video manifest first.");
+          const result=await(await call(payload("READ_STARTER_VIDEO_STATUS"))).json();
+          if(result.manifestSha256!==videoManifestSha256||result.release!=="HELD"||result.delivery!=="NOT_SENT"
+            ||!["SOURCE_HELD","RENDER_QUEUED","RENDERED","RENDER_FAILED"].includes(result.state))throw Error("Unexpected Factory status.");
+          notice.textContent="Factory video status: "+result.state+". Release HELD; delivery NOT_SENT.";
+        });
+        const approve=field(video,"I approve one render of this exact treatment, using local FFmpeg only and no paid provider calls");
+        approve.type="checkbox";
+        button(video,"Record owner one-render authorization",async()=>{
+          if(!videoManifest||!approve.checked)throw Error("Prepare the manifest and explicitly approve this exact one-render authorization.");
+          const result=await(await call(payload("AUTHORIZE_STARTER_VIDEO_RENDER",{renderAuthorizationReviewed:true}))).json();
+          if(!uuid.test(result.authorizationId||"")||!hex.test(result.authorizationSha256||"")
+            ||result.manifestSha256!==videoManifestSha256||result.treatmentSha256!=="6b2324319a305bebabb9b4c3b50548c4326d8db28dd1a10a17199b27fcdf2449"
+            ||result.status!=="AUTHORIZED_ONE_RENDER"||result.renderAuthorized!==true||result.dispatchAuthorized!==false
+            ||result.paymentAuthorized!==false||result.providerCostUsd!==0||result.renderLimit!==1
+            ||result.release!=="HELD"||result.delivery!=="NOT_SENT")throw Error("Owner render authorization was not recorded exactly.");
+          authorization={id:result.authorizationId,sha256:result.authorizationSha256};
+          notice.textContent="One-render authorization recorded: "+authorization.id+". This action did not dispatch rendering.";
+          approve.checked=false;
+        });
+        const dispatchApproval=field(video,"I separately approve dispatch of this exact one-render authorization now");
+        dispatchApproval.type="checkbox";
+        button(video,"Dispatch the authorized one render",async()=>{
+          if(!videoManifest||!authorization||!dispatchApproval.checked)throw Error("Record the authorization and explicitly approve its one-time dispatch.");
+          const result=await(await call(payload("DISPATCH_STARTER_VIDEO_RENDER",{renderAuthorizationReviewed:true,
+            renderAuthorizationId:authorization.id,renderAuthorizationSha256:authorization.sha256}))).json();
+          const receipt=result.renderReceipt;
+          if(result.status==="RENDER_QUEUED"||result.status==="RENDERED"){notice.textContent="Factory status: "+result.status+". No customer release.";return;}
+          if(!receipt||receipt.authorizationId!==authorization.id||receipt.authorizationSha256!==authorization.sha256
+            ||receipt.manifestSha256!==videoManifestSha256||receipt.treatmentSha256!=="6b2324319a305bebabb9b4c3b50548c4326d8db28dd1a10a17199b27fcdf2449"
+            ||receipt.renderAttempt!==1||!["RENDER_QUEUED","RENDERED","RENDER_FAILED"].includes(receipt.state)
+            ||receipt.release!=="HELD"||receipt.delivery!=="NOT_SENT"||receipt.dispatchAuthorized!==false
+            ||receipt.paymentAuthorized!==false)throw Error("Factory did not return the exact one-render receipt.");
+          notice.textContent="Render receipt: "+receipt.state+". Render attempt 1; release HELD; delivery NOT_SENT.";
+          dispatchApproval.checked=false;
+        });
+      }
+    }
   }
   function clearImage(target) {
     imageTarget = target; imageGrant = null; imagePanel.hidden = !target;
