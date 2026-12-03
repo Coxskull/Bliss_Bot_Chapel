@@ -91,20 +91,38 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                 return previous.Topic == request.Topic
                     ? Ok(new { receipt = previous, replay = true, providerCall = false, executionAuthorized = false })
                     : Conflict();
-            // Permit exactly one independently authorized follow-up for one named
-            // UNKNOWN receipt. Both full reservations remain in the shared ledgers.
-            // This is not settlement, a retry, or permission to ignore a RESERVED
-            // receipt, another unknown, or an actual/estimated overrun.
+            // One exact independently authorized follow-up can retain up to two
+            // explicitly named UNKNOWN reservations. Never settle or release them,
+            // ignore a RESERVED receipt, or overlook an actual/estimated overrun.
             var allowedUnknown = Guid.Empty;
+            var allowedSecondUnknown = Guid.Empty;
             if (Guid.TryParse(config["GEMINI_SECOND_OPINION_FOLLOWUP_PERMIT_ID"], out var followup)
                 && followup == permit
                 && Guid.TryParse(config["GEMINI_SECOND_OPINION_FOLLOWUP_UNKNOWN_ID"], out var priorUnknown)
                 && priorUnknown != Guid.Empty && priorUnknown != permit)
+            {
                 allowedUnknown = priorUnknown;
+                var second = config["GEMINI_SECOND_OPINION_FOLLOWUP_SECOND_UNKNOWN_ID"];
+                if (!string.IsNullOrEmpty(second))
+                {
+                    if (model != GeminiSecondOpinionProvider.AlternateModel
+                        || !Guid.TryParse(second, out allowedSecondUnknown)
+                        || allowedSecondUnknown == Guid.Empty || allowedSecondUnknown == permit
+                        || allowedSecondUnknown == allowedUnknown)
+                        return Conflict(new { error = "GEMINI_EXACT_RECOVERY_PERMIT_REQUIRED", providerCall = false });
+                    var namedUnknowns = await db.Database.SqlQuery<int>($"""
+                        SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                        WHERE "Id" IN ({allowedUnknown}, {allowedSecondUnknown}) AND "Status" = 'UNKNOWN'
+                            AND "ReservedUsd" = {reserve} AND "ActualUsd" IS NULL
+                        """).SingleAsync(ct);
+                    if (namedUnknowns != 2)
+                        return Conflict(new { error = "AI_COST_RECONCILIATION_REQUIRED", providerCall = false });
+                }
+            }
             var unresolved = await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
                 WHERE ("ActualUsd" IS NULL AND ("Status" <> 'ANSWERED' OR "MeteredEstimateUsd" IS NULL)
-                       AND NOT ("Status" = 'UNKNOWN' AND "Id" = {allowedUnknown} AND "ReservedUsd" = {reserve}))
+                       AND NOT ("Status" = 'UNKNOWN' AND "Id" IN ({allowedUnknown}, {allowedSecondUnknown}) AND "ReservedUsd" = {reserve}))
                     OR "ActualUsd" > "ReservedUsd"
                     OR "MeteredEstimateUsd" > "ReservedUsd"
                 """).SingleAsync(ct);
@@ -122,9 +140,9 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                 && daily is not null && total is not null
                 && await db.Database.SqlQuery<int>($"""
                     SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
-                    WHERE "Id" = {allowedUnknown} AND "Status" = 'UNKNOWN'
+                    WHERE "Id" IN ({allowedUnknown}, {allowedSecondUnknown}) AND "Status" = 'UNKNOWN'
                         AND "ReservedUsd" = {reserve} AND "ActualUsd" IS NULL
-                    """).SingleAsync(ct) == 1;
+                    """).SingleAsync(ct) == (allowedSecondUnknown == Guid.Empty ? 1 : 2);
             if (!options.Enabled)
                 return Conflict(new { error = "AI_BUDGET_UNAVAILABLE", reason = "CONTROLLED_AI_DISABLED", providerCall = false });
             if (!ownerCapacityException && ((daily?.Calls ?? 0) >= options.MaxCallsPerDay
