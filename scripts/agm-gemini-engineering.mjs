@@ -102,6 +102,21 @@ function pullEvidence(repository, number, readGitHub) {
     source: `https://github.com/${pr.base.repo.full_name}/pull/${pr.number}` };
 }
 
+// A bounded reference to an existing Factory receipt, not proof of its
+// authenticity. The Factory adapter must read it from the canonical store
+// and the exact packet still requires server-side authorization.
+export function factoryReceiptReference(value) {
+  const fields = ['mission_id', 'job_id', 'run_id', 'receipt_id', 'evidence_sha256'];
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+      || Object.keys(value).length !== fields.length
+      || fields.some(key => typeof value[key] !== 'string')
+      || !/^[A-Za-z0-9_-]{8,120}$/.test(value.mission_id)
+      || ['job_id', 'run_id', 'receipt_id'].some(key => !uuid.test(value[key]) || value[key] === '00000000-0000-0000-0000-000000000000')
+      || !/^[0-9a-f]{64}$/.test(value.evidence_sha256))
+    throw new Error('Invalid Factory receipt reference');
+  return Object.fromEntries(fields.map(key => [key, value[key]]));
+}
+
 export function buildPacket([phase, correlationId, repository, number, ...extra], readGitHub = github) {
   const pull = pullEvidence(repository, number, readGitHub);
   if (phase === 'recommend' && extra.length === 0) {
@@ -114,8 +129,13 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
     return snapshot(recommendation, correlationId, { pull, checks,
       checkCount: total ?? runs.length, checksTruncated: (total ?? runs.length) > checks.length });
   }
-  if (phase !== 'review' || extra.length < 2) throw new Error('Review requires a recommendation receipt and required check names');
-  const [priorPath, ...required] = extra;
+  const withFactory = phase === 'review-factory';
+  if ((!withFactory && phase !== 'review') || extra.length < (withFactory ? 3 : 2))
+    throw new Error('Review requires a recommendation receipt and required check names');
+  const [priorPath, ...rest] = extra;
+  const factoryReceipt = withFactory
+    ? factoryReceiptReference(JSON.parse(readFileSync(rest[0], 'utf8'))) : null;
+  const required = withFactory ? rest.slice(1) : rest;
   const { packet: prior, receipt } = JSON.parse(readFileSync(priorPath, 'utf8'));
   if (prior.topic !== recommendation || receipt.topic !== recommendation || receipt.status !== 'ANSWERED'
       || digest(prior.evidence) !== receipt.evidenceSha256 || !uuid.test(receipt.id) || !receipt.providerResponseId)
@@ -132,7 +152,8 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
       throw new Error(`Required check missing or unsuccessful: ${name}`);
     return { name, id: matches[0].id, conclusion: 'success' };
   });
-  return snapshot(resultReview, correlationId, { pull, checks, recommendation: {
+  return snapshot(resultReview, correlationId, { pull, checks,
+    ...(factoryReceipt ? { factoryReceipt } : {}), recommendation: {
     receiptId: receipt.id, providerResponseId: receipt.providerResponseId,
     originalHeadSha: original.pull.headSha, originalObservedAt: original.observedAt ?? null,
     evidenceSha256: receipt.evidenceSha256, advice: receipt.advice
@@ -190,7 +211,7 @@ async function main([command, ...args]) {
     const packet = JSON.parse(readFileSync(packetPath, 'utf8'));
     return { packet, receipt: await advise(process.env.BLISS_ORIGIN, process.env.BLISS_STAFF_TOKEN, permit, packet) };
   }
-  throw new Error('Use snapshot-file <output> recommend|review or advise-workload-file|read-workload-file <packet> <permit> <output>');
+  throw new Error('Use snapshot-file <output> recommend|review|review-factory or advise-workload-file|read-workload-file <packet> <permit> <output>');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

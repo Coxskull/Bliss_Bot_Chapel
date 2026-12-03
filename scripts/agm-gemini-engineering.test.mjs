@@ -54,6 +54,21 @@ test('recommendation and exact-commit CI review share evidence and correlation',
   assert.throws(() => buildPacket(['review', correlation, repository, '43', path, 'focused-tests'], endpoint => ({
     ...pull(resultHead), number: 43
   })), /Recommendation belongs to another engineering cycle/);
+  const factoryPath = join(directory, 'factory-receipt.json');
+  const factory = { mission_id: 'held-discoveries-PH-advertiser_scout',
+    job_id: '10000000-0000-4000-8000-000000000001',
+    run_id: '10000000-0000-4000-8000-000000000002',
+    receipt_id: '10000000-0000-4000-8000-000000000003',
+    evidence_sha256: 'd'.repeat(64) };
+  const factoryArgs = ['review-factory', correlation, repository, '42', path, factoryPath, 'focused-tests'];
+  writeFileSync(factoryPath, JSON.stringify(factory));
+  const linked = buildPacket(factoryArgs, readChecks(resultHead));
+  assert.deepEqual(JSON.parse(linked.evidence).factoryReceipt, factory);
+  assert.throws(() => buildPacket(factoryArgs, readChecks(originalHead)), /Required check missing or unsuccessful/);
+  writeFileSync(factoryPath, JSON.stringify({ ...factory, merchant: 'not permitted' }));
+  assert.throws(() => buildPacket(factoryArgs, readChecks(resultHead)), /Invalid Factory receipt reference/);
+  writeFileSync(factoryPath, JSON.stringify({ ...factory, evidence_sha256: 'invalid' }));
+  assert.throws(() => buildPacket(factoryArgs, readChecks(resultHead)), /Invalid Factory receipt reference/);
   const result = buildPacket(args, readChecks(resultHead));
   const evidence = JSON.parse(result.evidence);
   assert.equal(evidence.correlationId, correlation);
