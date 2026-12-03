@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { advise, buildPacket } from './agm-gemini-engineering.mjs';
+import { advise, buildPacket, engineeringWorkloadToken, engineeringAudience } from './agm-gemini-engineering.mjs';
 
 const correlation = '62b577c9-d92b-4fb8-81f7-84233b4a58d2';
 const recommendationPermit = 'a2b577c9-d92b-4fb8-81f7-84233b4a58d2';
@@ -67,4 +67,28 @@ test('recommendation and exact-commit CI review share evidence and correlation',
   await assert.rejects(advise('https://bliss.example', 'fixture-token', reviewPermit,
     { ...result, evidence: result.evidence + ' ' }, stub(result, reviewPermit, 'unused')), /invalid permit or evidence/);
   assert.equal(calls, 2);
+});
+
+test('engineering workload token uses separate audience and pinned identity origins', async () => {
+  const env = {
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'https://pipelines.actions.githubusercontent.com/token?api-version=2.0',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'fixture-only'
+  };
+  let calls = 0;
+  const stub = async (url, options) => {
+    calls++;
+    assert.equal(url.searchParams.get('audience'), engineeringAudience);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.authorization, 'Bearer fixture-only');
+    return Response.json({ value: 'header.claims.signature' });
+  };
+  assert.equal(await engineeringWorkloadToken(env, stub), 'header.claims.signature');
+  for (const origin of ['https://pipelines.actions.githubusercontent.com.evil.example/token',
+    'http://pipelines.actions.githubusercontent.com/token', 'https://user@pipelines.actions.githubusercontent.com/token',
+    'https://pipelines.actions.githubusercontent.com:444/token']) {
+    await assert.rejects(engineeringWorkloadToken({ ...env, ACTIONS_ID_TOKEN_REQUEST_URL: origin }, stub), /origin not allowed/);
+  }
+  await assert.rejects(engineeringWorkloadToken({}, stub), /unavailable/);
+  await assert.rejects(engineeringWorkloadToken(env, async () => Response.json({ value: 'invalid-token' })), /Invalid GitHub/);
+  assert.equal(calls, 1);
 });
