@@ -1,0 +1,78 @@
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
+
+namespace Bliss.Api.Operations;
+
+// Existing restricted Stripe key only, no payment mutation and no PII returned.
+// Payer identity requires separate authoritative order evidence; a public quote
+// reference or an email from Stripe alone does not prove who accepted the order.
+public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration config)
+{
+    public const string Merchant = "acct_1UOn7hH6jUXn6bh";
+    public const string Price = "price_1UfWONH6XjUXn6bhPYLJNax5";
+    public const string Product = "prod_VguCvW3SA1yQUM";
+    public sealed record Evidence(bool Verified, string Status, DateTimeOffset? VerifiedAt);
+    private static Evidence Refused => new(false,"REFUSED_OR_UNAVAILABLE",null);
+    private static bool Id(string? value,string prefix) => value is not null && value.Length <= 128
+        && value.StartsWith(prefix,StringComparison.Ordinal) && Regex.IsMatch(value[prefix.Length..],"^[A-Za-z0-9_]+$");
+    private static string? S(JsonElement x,string key) => x.ValueKind==JsonValueKind.Object && x.TryGetProperty(key,out var v) && v.ValueKind==JsonValueKind.String ? v.GetString():null;
+    private static bool B(JsonElement x,string key,bool expected) => x.ValueKind==JsonValueKind.Object && x.TryGetProperty(key,out var v)
+        && v.ValueKind==(expected?JsonValueKind.True:JsonValueKind.False);
+    private static bool N(JsonElement x,string key,long expected) => x.ValueKind==JsonValueKind.Object && x.TryGetProperty(key,out var v)
+        && v.ValueKind==JsonValueKind.Number && v.TryGetInt64(out var n) && n==expected;
+    public async Task<Evidence> Read(StarterStripeReceipt receipt,CancellationToken ct)
+    {
+        var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"];
+        if(string.IsNullOrEmpty(key)||!key.StartsWith("rk_live_",StringComparison.Ordinal)||key.Length<20)
+            return new(false,"RESTRICTED_READ_NOT_CONFIGURED",null);
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        return await Verify(receipt,async(path,token)=>{
+            using var request=new HttpRequestMessage(HttpMethod.Get,"https://api.stripe.com"+path);
+            request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
+            using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);
+            response.EnsureSuccessStatusCode();
+            await using var stream=await response.Content.ReadAsStreamAsync(token);
+            using var buffer=new MemoryStream();var chunk=new byte[8192];
+            while(true){var count=await stream.ReadAsync(chunk.AsMemory(),token);if(count==0)break;
+                if(buffer.Length+count>256*1024)throw new InvalidDataException("Stripe response limit");
+                buffer.Write(chunk,0,count);}
+            using var doc=JsonDocument.Parse(buffer.ToArray(),new JsonDocumentOptions{MaxDepth=32});
+            return doc.RootElement.Clone();
+        },timeout.Token);
+    }
+    public static async Task<Evidence> Verify(StarterStripeReceipt receipt,Func<string,CancellationToken,Task<JsonElement>> read,CancellationToken ct)
+    {
+        if(!Id(receipt.SessionId,"cs_live_")||!Id(receipt.PaymentIntentId,"pi_")||receipt.AmountCents!=14900||receipt.Currency!="usd"
+            ||string.IsNullOrEmpty(receipt.QuoteReference)||!Guid.TryParse(receipt.QuoteReference,out _))return Refused;
+        try
+        {
+            var account=await read("/v1/account",ct);
+            if(S(account,"object")!="account"||S(account,"id")!=Merchant||S(account,"country")!="US"||S(account,"default_currency")!="usd")return Refused;
+            var session=await read("/v1/checkout/sessions/"+receipt.SessionId,ct);
+            if(S(session,"object")!="checkout.session"||S(session,"id")!=receipt.SessionId||!B(session,"livemode",true)
+                ||S(session,"payment_link")!=StarterStripeReceipt.PaymentLinkId||S(session,"client_reference_id")!=receipt.QuoteReference
+                ||S(session,"mode")!="payment"||S(session,"status")!="complete"||S(session,"payment_status")!="paid"
+                ||S(session,"currency")!="usd"||!N(session,"amount_total",14900)||!N(session,"amount_subtotal",14900)
+                ||S(session,"payment_intent")!=receipt.PaymentIntentId)return Refused;
+            var items=await read("/v1/checkout/sessions/"+receipt.SessionId+"/line_items?limit=2",ct);
+            if(!B(items,"has_more",false)||!items.TryGetProperty("data",out var data)||data.ValueKind!=JsonValueKind.Array||data.GetArrayLength()!=1)return Refused;
+            var item=data[0];
+            if(!N(item,"quantity",1)||!N(item,"amount_total",14900)||S(item,"currency")!="usd"
+                ||!item.TryGetProperty("price",out var price)||S(price,"id")!=Price||S(price,"product")!=Product||!N(price,"unit_amount",14900))return Refused;
+            var intent=await read("/v1/payment_intents/"+receipt.PaymentIntentId,ct);var chargeId=S(intent,"latest_charge");
+            if(S(intent,"id")!=receipt.PaymentIntentId||!B(intent,"livemode",true)||S(intent,"status")!="succeeded"
+                ||S(intent,"currency")!="usd"||!N(intent,"amount_received",14900)||!Id(chargeId,"ch_"))return Refused;
+            var charge=await read("/v1/charges/"+chargeId,ct);
+            if(S(charge,"id")!=chargeId||!B(charge,"livemode",true)||S(charge,"payment_intent")!=receipt.PaymentIntentId
+                ||S(charge,"currency")!="usd"||!N(charge,"amount",14900)||!N(charge,"amount_captured",14900)
+                ||S(charge,"status")!="succeeded"||!B(charge,"paid",true)||!B(charge,"captured",true)
+                ||!B(charge,"refunded",false)||!N(charge,"amount_refunded",0)||!B(charge,"disputed",false))return Refused;
+            return new(true,"MERCHANT_TRANSACTION_VERIFIED_AT_READ_TIME",DateTimeOffset.UtcNow);
+        }
+        catch(Exception ex) when(ex is HttpRequestException or IOException or JsonException or InvalidOperationException or OperationCanceledException)
+        {return Refused;}
+    }
+}
