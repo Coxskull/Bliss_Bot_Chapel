@@ -19,7 +19,17 @@ test('recommendation and exact-commit CI review share evidence and correlation',
   const directory = mkdtempSync(join(tmpdir(), 'agm-gemini-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, 'recommendation.json');
-  const start = buildPacket(['recommend', correlation, repository, '42'], () => pull(originalHead));
+  const start = buildPacket(['recommend', correlation, repository, '42'], endpoint => endpoint.includes('/check-runs')
+    ? { total_count: 1, check_runs: [{ name: 'focused-tests', id: 9, status: 'completed', conclusion: 'failure', head_sha: originalHead }] }
+    : pull(originalHead));
+  const initial = JSON.parse(start.evidence);
+  assert.equal(initial.checks[0].conclusion, 'failure');
+  assert.equal(initial.pull.source, 'https://github.com/example/bliss/pull/42');
+  assert.ok(Number.isFinite(Date.parse(initial.observedAt)));
+  assert.equal(initial.checksTruncated, false);
+  assert.throws(() => buildPacket(['recommend', correlation, repository, '42'], endpoint => endpoint.includes('/check-runs')
+    ? { check_runs: [{ name: 'focused-tests', head_sha: resultHead }] }
+    : pull(originalHead)), /Invalid initial CI provenance/);
 
   let calls = 0;
   function stub(packet, permit, advice) {
@@ -41,11 +51,16 @@ test('recommendation and exact-commit CI review share evidence and correlation',
     ? { check_runs: [{ name: 'focused-tests', id: 10, conclusion: 'success', head_sha: head }] }
     : pull(resultHead);
   assert.throws(() => buildPacket(args, readChecks(originalHead)), /Required check missing or unsuccessful/);
+  assert.throws(() => buildPacket(['review', correlation, repository, '43', path, 'focused-tests'], endpoint => ({
+    ...pull(resultHead), number: 43
+  })), /Recommendation belongs to another engineering cycle/);
   const result = buildPacket(args, readChecks(resultHead));
   const evidence = JSON.parse(result.evidence);
   assert.equal(evidence.correlationId, correlation);
   assert.equal(evidence.pull.headSha, resultHead);
   assert.equal(evidence.recommendation.receiptId, recommendationPermit);
+  assert.equal(evidence.recommendation.originalHeadSha, originalHead);
+  assert.equal(evidence.recommendation.originalObservedAt, initial.observedAt);
   const review = await advise('https://bliss.example', 'fixture-token', reviewPermit, result,
     stub(result, reviewPermit, 'The required check passed for the reported commit.'));
   assert.equal(review.evidenceSha256, result.evidenceSha256);
