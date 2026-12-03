@@ -165,6 +165,38 @@ public sealed class ControlledAiPostgresTests
             Assert.Equal("fixture-response", receipt.ProviderResponseId);
             Assert.Equal(.000070m, receipt.MeteredEstimateUsd);
             Assert.Null(receipt.ActualUsd);
+            // A fully reserved ANSWERED receipt with pending actual billing does not
+            // consume a second authorization or release its original reservation.
+            var nextPermit = Guid.NewGuid();
+            config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = nextPermit.ToString();
+            var capped = Assert.IsType<ConflictObjectResult>(await Submit(authorization: nextPermit));
+            Assert.Contains("AI_BUDGET_UNAVAILABLE", System.Text.Json.JsonSerializer.Serialize(capped.Value));
+            Assert.Equal(1, calls);
+            // Increase only the synthetic fixture limits, never production limits.
+            runtime.ControlledAi.MaxCallsPerDay = 2;
+            runtime.ControlledAi.DailyBudgetUsd = .02m;
+            runtime.ControlledAi.TotalBudgetUsd = .02m;
+            Assert.IsType<OkObjectResult>(await Submit(authorization: nextPermit));
+            Assert.Equal(2, calls);
+            await verify.Entry(await verify.ControlledAiBudgetLedgers.SingleAsync()).ReloadAsync();
+            Assert.Equal(.02m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
+            Assert.Equal(2, await verify.Database.SqlQuery<int>($"""
+                SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                WHERE "ActualUsd" IS NULL AND "Status" = 'ANSWERED'
+                """).SingleAsync());
+            // Unknown unresolved dispatch remains a hard blocker even with capacity.
+            await verify.Database.ExecuteSqlInterpolatedAsync($"""
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'UNKNOWN'
+                WHERE "Id" = {nextPermit}
+                """);
+            runtime.ControlledAi.MaxCallsPerDay = 3;
+            runtime.ControlledAi.DailyBudgetUsd = .03m;
+            runtime.ControlledAi.TotalBudgetUsd = .03m;
+            var thirdPermit = Guid.NewGuid();
+            config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = thirdPermit.ToString();
+            var blocked = Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            Assert.Contains("AI_COST_RECONCILIATION_REQUIRED", System.Text.Json.JsonSerializer.Serialize(blocked.Value));
+            Assert.Equal(2, calls);
         }
         finally
         {
