@@ -37,6 +37,8 @@ public sealed class StarterVideoRenderAuthorizationTests
         Assert.Equal(a.AuthorizationId,body.RootElement.GetProperty("authorizationId").GetGuid());
         Assert.Equal(StarterVideoRenderAuthorization.Digest(a),body.RootElement.GetProperty("authorizationSha256").GetString());
         Assert.Equal(StarterVideoRenderAuthorization.TreatmentSha256,body.RootElement.GetProperty("treatmentSha256").GetString());
+        Assert.Equal(5,body.RootElement.EnumerateObject().Count());
+        Assert.False(body.RootElement.TryGetProperty("schema",out _));
         Assert.Equal(StarterVideoRenderAuthorization.TreatmentJson,body.RootElement.GetProperty("treatment").GetRawText());
     }
     [Fact] public void Source_and_payment_receipt_digests_are_stable(){

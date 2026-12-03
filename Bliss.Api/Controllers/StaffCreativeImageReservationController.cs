@@ -343,15 +343,15 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
                 if(sourceReceiptSha256!=priorAuthorization!.SourceCustodyReceiptSha256
                     ||paymentReceiptSha256!=priorAuthorization.PaymentReceiptSha256)
                     return Conflict(new{error="Source custody or current payment receipt differs from the owner authorization."});
-                if(sourceStatus.State=="RENDER_FAILED")return Conflict(new{error="Render failed. Automatic retries are disabled; do not repeat the render."});
-                if(sourceStatus.State is "RENDER_QUEUED" or "RENDERED")
-                    return Ok(new{status=sourceStatus.State,manifestSha256=manifestHash,treatmentSha256=priorAuthorization.TreatmentSha256,
-                        renderAuthorized=true,dispatchAuthorized=false,paymentAuthorized=false,release="HELD",delivery="NOT_SENT",replay=true});
                 await using(var verifyTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct)){
                     if(!await VideoEvidenceCurrent(request,manifestHash,request.RenderAuthorizationSha256,ct))
                         return Conflict(new{error="Order, payer, consent, artwork or owner authorization changed before render dispatch."});
                     await verifyTx.CommitAsync(ct);
                 }
+                if(sourceStatus.State=="RENDER_FAILED")return Conflict(new{error="Render failed. Automatic retries are disabled; do not repeat the render."});
+                if(sourceStatus.State is "RENDER_QUEUED" or "RENDERED")
+                    return Ok(new{status=sourceStatus.State,manifestSha256=manifestHash,treatmentSha256=priorAuthorization.TreatmentSha256,
+                        renderAuthorized=true,dispatchAuthorized=false,paymentAuthorized=false,release="HELD",delivery="NOT_SENT",replay=true});
                 var render=await StarterFactoryVideoTransfer.Default.Render(priorAuthorization,ct);
                 if(render is null)return StatusCode(503,new{error="Factory render endpoint did not return the exact signed one-render receipt; no success is claimed."});
                 var dispatchDetail=System.Text.Json.JsonSerializer.Serialize(render,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));

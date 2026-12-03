@@ -65,7 +65,7 @@ public static class StarterVideoRenderAuthorization
     {
         if(Canonical(a) is null)throw new ArgumentException("Invalid render authorization.");
         using var treatment=JsonDocument.Parse(TreatmentJson);
-        return JsonSerializer.SerializeToUtf8Bytes(new{schema=Schema,authorizationId=a.AuthorizationId,
+        return JsonSerializer.SerializeToUtf8Bytes(new{authorizationId=a.AuthorizationId,
             authorizationSha256=Digest(a),manifestSha256=a.ManifestSha256,treatmentSha256=TreatmentSha256,
             treatment=treatment.RootElement},Json);
     }
