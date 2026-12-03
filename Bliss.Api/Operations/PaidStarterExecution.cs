@@ -16,6 +16,12 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
     BlissAuthenticationOptions auth,IControlledAiProvider provider,StarterLivePaymentReadback stripe)
 {
     public const string Running="RUNNING_PAID_STARTER";
+    private static long nextPreflightTicks;
+    private static bool PreflightDue()
+    {
+        var now=DateTime.UtcNow.Ticks;var next=Interlocked.Read(ref nextPreflightTicks);
+        return now>=next&&Interlocked.CompareExchange(ref nextPreflightTicks,now+TimeSpan.FromSeconds(30).Ticks,next)==next;
+    }
     public sealed record OrderBinding(Guid OfferId,Guid ReconciliationId,Guid CampaignId,string CampaignDigest,
         Guid BriefId,string OutputId,Guid ConsentReceiptId,string RecipeDigest,string Recipe);
     private sealed record Readback(OrderBinding Binding,StarterStripeReceipt Receipt,string ProviderInput);
@@ -96,7 +102,7 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
             run.Status="UNKNOWN";run.FailureCode="PAID_STARTER_EXECUTION_DEADLINE_EXPIRED";run.FinishedAt=DateTime.UtcNow;
             Event(run,"UNKNOWN");await db.SaveChangesAsync(ct);return true;
         }
-        if(run.Status!=PaidStarterReservation.Held||run.ReservedUsd!=options.ImageReservationUsd)return false;
+        if(run.Status!=PaidStarterReservation.Held||run.ReservedUsd!=options.ImageReservationUsd||!PreflightDue())return false;
         var preflight=await Current(run,ct);if(preflight is null)return false;
         var payment=await stripe.Read(preflight.Receipt,ct);
         if(!payment.Verified||payment.VerifiedAt is null)return false;
@@ -123,7 +129,11 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
             try
             {
                 result=await adapter.ExecutePaidStarterAsync(new AiProviderRequest(run.Id,"IMAGE",run.Model,preflight.ProviderInput,options.MaxOutputTokens),timeout.Token).WaitAsync(timeout.Token);
-                status="SUCCEEDED_PENDING_REVIEW";failure="";requestId=result.RequestId;
+                requestId=result.RequestId;
+                if(result.Image is not {Length:>=24} image||System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(16,4))!=1024
+                    ||System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(image.AsSpan(20,4))!=1024)
+                    failure="PAID_STARTER_ARTWORK_DIMENSIONS_INVALID";
+                else {status="SUCCEEDED_PENDING_REVIEW";failure="";}
             }
             catch(AiProviderException e){failure=e.Code;requestId=e.ProviderRequestId??"";}
             catch(OperationCanceledException){failure="PAID_STARTER_CALL_INTERRUPTED";}
@@ -134,10 +144,11 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
         await db.Entry(run).ReloadAsync(CancellationToken.None);
         if(run.Status!=Running)return true;
         run.Status=status;run.FailureCode=failure;run.FinishedAt=DateTime.UtcNow;run.ProviderRequestId=requestId;
-        if(result is not null&&result.Image is not null)
+        if(result is not null)
         {
-            run.OutputImage=result.Image;run.OutputSha256=Convert.ToHexString(SHA256.HashData(result.Image)).ToLowerInvariant();
             run.InputTokens=result.InputTokens;run.OutputTokens=result.OutputTokens;
+            if(status=="SUCCEEDED_PENDING_REVIEW"&&result.Image is not null)
+            {run.OutputImage=result.Image;run.OutputSha256=Convert.ToHexString(SHA256.HashData(result.Image)).ToLowerInvariant();}
         }
         run.ActualUsd=null;run.CostStatus="UNRECORDED";
         Event(run,status);await db.SaveChangesAsync(CancellationToken.None);return true;
