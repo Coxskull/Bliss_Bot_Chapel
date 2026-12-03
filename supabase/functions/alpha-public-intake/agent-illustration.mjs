@@ -1,4 +1,4 @@
-import {verifyBatchInput,normalizeBatchResults,readBatchFile,buildBatchInput,providerJson,maxTransportBytes,maxFileBytes} from "./illustration-batch-results.mjs";
+import {verifyBatchInput,normalizeBatchRecords,readBatchFile,buildBatchInput,providerJson,maxTransportBytes,streamBatchRecords} from "./illustration-batch-results.mjs";
 import {handleIllustration,illustrationReadiness} from "./ask-alpha-illustration.mjs";
 const agents=new Set(["codex","github","devin","chatgpt"]);
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
@@ -28,6 +28,7 @@ export async function authenticateAgentIllustration(req,env=k=>Deno.env.get(k),n
    if(p.operation==="FIND_BATCH")return keys==="inputDigest,operation,requestId,schema,tenant"&&typeof p.inputDigest==="string"&&/^[a-f0-9]{64}$/.test(p.inputDigest)?p:null;
    if(p.operation==="CREATE_BATCH")return keys==="inputDigest,items,model,operation,quality,requestId,schema,tenant"&&p.model==="gpt-image-2.6-flare"&&p.quality==="medium"&&typeof p.inputDigest==="string"&&/^[a-f0-9]{64}$/.test(p.inputDigest)&&Array.isArray(p.items)&&p.items.length>=1&&p.items.length<=20?p:null;
    if(["BATCH_STATUS","BATCH_RESULTS"].includes(p.operation))return keys==="operation,providerBatchId,requestId,schema,tenant"&&typeof p.providerBatchId==="string"&&/^batch_[A-Za-z0-9_-]{4,120}$/.test(p.providerBatchId)?p:null;
+   if(p.operation==="BATCH_ARTWORK")return keys==="customId,operation,providerBatchId,requestId,schema,tenant"&&typeof p.providerBatchId==="string"&&/^batch_[A-Za-z0-9_-]{4,120}$/.test(p.providerBatchId)&&typeof p.customId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(p.customId)?p:null;
    return null;
   }
   if(p?.schema==="alpha.agent-model-readback/v1"){
@@ -43,7 +44,7 @@ export async function executeAgentIllustration({req,client,out,env=k=>Deno.env.g
  if(p.schema==="alpha.agent-illustration-batch/v1"){
   if(p.operation==="FIND_BATCH")return batchFind({p,client,out,env});
   if(p.operation==="BATCH_STATUS")return batchStatus({p,req,client,out,env,providerFetch});
-  if(p.operation==="BATCH_RESULTS")return batchResults({p,req,client,out,env,providerFetch});
+  if(["BATCH_RESULTS","BATCH_ARTWORK"].includes(p.operation))return batchResults({p,req,client,out,env,providerFetch});
   if(p.operation==="CREATE_BATCH")return batchCreate({p,req,client,out,env,providerFetch});
   return batchEligibilityReadback({p,req,out,env,providerFetch});
  }
@@ -152,13 +153,17 @@ async function batchResults({p,req,client,out,env,providerFetch}){
   if(!info?.row)return out(null,{error:"BATCH_RESULTS_UNVERIFIED"},info?.statusCode||503);
   const {row,result,status,counts}=info;
   if(!["COMPLETED","FAILED","EXPIRED","CANCELLED"].includes(status)||counts.completed+counts.failed!==counts.total)return out(null,{error:"BATCH_RESULTS_NOT_COMPLETE"},409);
-  const expected=await verifyBatchInput(await readBatchFile(result.input_file_id,env,providerFetch,128*1024),row.input_digest,row.item_count);
-  const output=result.output_file_id==null?"":await readBatchFile(result.output_file_id,env,providerFetch,maxFileBytes);
-  const errors=result.error_file_id==null?"":await readBatchFile(result.error_file_id,env,providerFetch,maxFileBytes);
-  const normalized=await normalizeBatchResults(output,errors,expected,counts);
+  const artwork=p.operation==="BATCH_ARTWORK";
+  if(artwork&&(!["REVIEW_REQUIRED","SETTLED"].includes(row.state)||typeof row.result_manifest_sha256!=="string"))return out(null,{error:"BATCH_MANIFEST_REQUIRED"},409);
+  const expected=await verifyBatchInput(await readBatchFile(result.input_file_id,env,providerFetch,128*1024),row.input_digest,row.item_count,result.metadata?.alpha_generations);
+  async function* records(){yield* streamBatchRecords(result.output_file_id,env,providerFetch);yield* streamBatchRecords(result.error_file_id,env,providerFetch);}
+  const normalized=await normalizeBatchRecords(records(),expected,counts,artwork?p.customId:null);
+  if(artwork){
+   if(row.result_manifest_sha256!==normalized.manifestSha256||!normalized.artwork)return out(null,{error:"BATCH_ARTWORK_UNVERIFIED"},409);
+   return out(null,{schema:"alpha.agent-illustration-batch/v1-result",operation:"BATCH_ARTWORK",requestId:p.requestId,providerBatchId:p.providerBatchId,...normalized.artwork,release:"HELD",delivery:"NOT_SENT",paidGenerationCalls:0},200);
+  }
   const data={schema:"alpha.agent-illustration-batch/v1-result",operation:"BATCH_RESULTS",requestId:p.requestId,providerBatchId:p.providerBatchId,items:normalized.items,manifestSha256:normalized.manifestSha256,costBasis:normalized.costBasis,ledgerState:"REVIEW_REQUIRED",paidGenerationCalls:0,reservationCreated:false,dispatchAuthorized:false};
-  // Existing Factory v1 transport caps the complete response at 512 KiB.
-  // Never truncate artwork or settle a manifest that cannot be transmitted.
+  // Metadata-only response fits the Factory limit; individual artwork is retrieved separately.
   if(enc.encode(JSON.stringify(data)).byteLength>maxTransportBytes)return out(null,{error:"BATCH_RESULT_TRANSPORT_LIMIT"},413);
   const settled=await client.rpc("alpha_ask_batch_settle",{p_input_digest:row.input_digest,p_provider_batch_id:p.providerBatchId,p_terminal_status:status,p_result_count:expected.length,p_manifest_sha256:normalized.manifestSha256,p_actual_cost_micro_usd:null,p_cost_basis:normalized.costBasis});
   if(settled.error||settled.data!=="REVIEW_REQUIRED")return out(null,{error:"BATCH_RECONCILIATION_UNVERIFIED"},503);
@@ -189,8 +194,8 @@ async function batchCreate({p,req,client,out,env,providerFetch}){
   const form=new FormData();form.set("purpose","batch");form.set("file",new Blob([input],{type:"application/jsonl"}),"alpha-"+p.inputDigest+".jsonl");
   const file=await providerJson(await providerFetch("https://api.openai.com/v1/files",{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers,body:form}));
   if(file.object!=="file"||file.purpose!=="batch"||typeof file.id!=="string"||!/^file-[A-Za-z0-9_-]{4,120}$/.test(file.id))throw Error("BATCH_FILE_UNVERIFIED");
-  const created=await providerJson(await providerFetch("https://api.openai.com/v1/batches",{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({input_file_id:file.id,endpoint:"/v1/images/generations",completion_window:"24h",metadata:{alpha_input_digest:p.inputDigest}})}));
-  if(created.object!=="batch"||typeof created.id!=="string"||!/^batch_[A-Za-z0-9_-]{4,120}$/.test(created.id)||created.input_file_id!==file.id||created.endpoint!=="/v1/images/generations"||created.metadata?.alpha_input_digest!==p.inputDigest)throw Error("BATCH_CREATE_UNVERIFIED");
+  const created=await providerJson(await providerFetch("https://api.openai.com/v1/batches",{method:"POST",redirect:"error",signal:AbortSignal.timeout(20000),headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({input_file_id:file.id,endpoint:"/v1/images/generations",completion_window:"24h",metadata:{alpha_input_digest:p.inputDigest,alpha_generations:p.items.map(x=>x.generation).join(",")}})}));
+  if(created.object!=="batch"||typeof created.id!=="string"||!/^batch_[A-Za-z0-9_-]{4,120}$/.test(created.id)||created.input_file_id!==file.id||created.endpoint!=="/v1/images/generations"||created.metadata?.alpha_input_digest!==p.inputDigest||created.metadata?.alpha_generations!==p.items.map(x=>x.generation).join(","))throw Error("BATCH_CREATE_UNVERIFIED");
   const bound=await client.rpc("alpha_ask_batch_bind",{p_input_digest:p.inputDigest,p_request_key:p.requestId,p_provider_batch_id:created.id});
   if(bound.error||bound.data!==true)throw Error("BATCH_BIND_UNVERIFIED");
   return out(null,{schema:"alpha.agent-illustration-batch/v1-result",operation:"CREATE_BATCH",requestId:p.requestId,providerBatchId:created.id,isReplay:false,reservationCreated:true,release:"HELD",delivery:"NOT_SENT"},200);
