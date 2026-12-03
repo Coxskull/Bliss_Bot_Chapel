@@ -94,6 +94,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/creative-preparation/starter-checkout", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/affiliate", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-proposal/fleet", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/lead-generation", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-authorization", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-dispatch", StringComparison.OrdinalIgnoreCase))) return true;
