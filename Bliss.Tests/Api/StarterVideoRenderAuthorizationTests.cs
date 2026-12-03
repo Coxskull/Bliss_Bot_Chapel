@@ -13,8 +13,9 @@ public sealed class StarterVideoRenderAuthorizationTests
         Assert.Contains("\"addedLogo\":\"NONE\"",StarterVideoRenderAuthorization.TreatmentJson);
     }
     [Fact] public void Render_body_contains_exact_owner_treatment_and_immutable_authorization_hash(){
+        var sourceRunId=Guid.NewGuid();
         var manifest=new StarterVideoManifest.Manifest(StarterVideoManifest.Schema,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),
-            Guid.NewGuid(),Guid.NewGuid(),new string('a',64),Guid.NewGuid(),Guid.NewGuid(),new string('b',64),new string('c',64),
+            Guid.NewGuid(),sourceRunId,new string('a',64),PaidStarterArtworkReview.Id(sourceRunId),Guid.NewGuid(),new string('b',64),new string('c',64),
             StarterVideoManifest.OutputId,0,new(1080,1920,10000,"h264"),"8d7b75f65de2ae7b33bb588acaaa2f9955d3fe8fd07ad02079a8b024e2419eac",
             "PREPARATION_ONLY","HELD","NOT_SENT",false,false);
         var a=StarterVideoRenderAuthorization.Build(manifest,new string('d',64),new string('e',64),"owner-subject",DateTimeOffset.Parse("2026-12-03T10:00:00Z"));
