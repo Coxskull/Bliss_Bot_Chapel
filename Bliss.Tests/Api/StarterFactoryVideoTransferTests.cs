@@ -6,7 +6,7 @@ namespace Bliss.Tests.Api;
 public sealed class StarterFactoryVideoTransferTests
 {
     private static StarterVideoManifest.Manifest Manifest(byte[] png){
-        var spec=new StarterVideoManifest.Spec(1080,1920,8000,"h264");
+        var spec=new StarterVideoManifest.Spec(1080,1920,10000,"h264");
         return new(StarterVideoManifest.Schema,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),
             StarterFactoryVideoTransfer.Hash(png),Guid.NewGuid(),Guid.NewGuid(),new string('a',64),new string('b',64),
             StarterVideoManifest.OutputId,0,spec,StarterVideoManifest.SpecDigest(spec),"PREPARATION_ONLY","HELD","NOT_SENT",false,false);
@@ -28,13 +28,19 @@ public sealed class StarterFactoryVideoTransferTests
     public void Rendered_status_requires_exact_measured_spec_and_receipt_hash()
     {
         var m=Manifest([]);var video=new string('c',64);
-        var qa=new StarterFactoryVideoTransfer.Qa(1080,1920,"h264",8000,240,1000,video);
+        var qa=new StarterFactoryVideoTransfer.Qa(1080,1920,"h264",10000,240,1000,video);
         var hash=ControlledAiService.Hash(System.Text.Json.JsonSerializer.Serialize(qa,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
-        var s=new StarterFactoryVideoTransfer.Status("alpha.henry-ford.starter-video-status/v1",ControlledAiService.Hash(StarterVideoManifest.Serialize(m)),m.SpecSha256,"RENDERED",video,1000,hash,qa,"HELD","NOT_SENT");
+        var s=new StarterFactoryVideoTransfer.Status("alpha.henry-ford.starter-video-status/v1",ControlledAiService.Hash(StarterVideoManifest.Serialize(m)),m.SpecSha256,"RENDERED",video,1000,hash,qa,"HELD","NOT_SENT",StarterVideoRenderAuthorization.TreatmentSha256);
         Assert.True(StarterFactoryVideoTransfer.ValidStatus(m,s));
+        Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{TreatmentSha256=null}));
+        Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{TreatmentSha256=new string('e',64)}));
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{QaReceipt=qa with{Width=1920}}));
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{QaReceiptSha256=new string('d',64)}));
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{State="SOURCE_HELD"}));
-        Assert.True(StarterFactoryVideoTransfer.ValidStatus(m,s with{State="SOURCE_HELD",VideoSha256=null,VideoBytes=null,QaReceiptSha256=null,QaReceipt=null}));
+        Assert.True(StarterFactoryVideoTransfer.ValidStatus(m,s with{State="SOURCE_HELD",VideoSha256=null,VideoBytes=null,QaReceiptSha256=null,QaReceipt=null,TreatmentSha256=null}));
+        var queued=s with{State="RENDER_QUEUED",VideoSha256=null,VideoBytes=null,QaReceiptSha256=null,QaReceipt=null};
+        Assert.True(StarterFactoryVideoTransfer.ValidStatus(m,queued));
+        Assert.True(StarterFactoryVideoTransfer.ValidStatus(m,queued with{State="RENDER_FAILED"}));
+        Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,queued with{TreatmentSha256=null}));
     }
 }
