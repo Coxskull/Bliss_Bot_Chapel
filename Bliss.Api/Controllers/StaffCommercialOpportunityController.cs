@@ -13,19 +13,21 @@ namespace Bliss.Api.Controllers;
 public sealed class StaffCommercialOpportunityController(BlissDbContext db,BlissAuthenticationOptions auth):ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> Read([FromQuery] Guid? opportunityId,[FromQuery] int limit=20,CancellationToken ct=default)
+    public async Task<IActionResult> Read([FromQuery] Guid? opportunityId,[FromQuery] Guid? matchId,[FromQuery] int limit=20,CancellationToken ct=default)
     {
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
-        if(limit is <1 or >100||opportunityId==Guid.Empty)return BadRequest();
+        if(limit is <1 or >100||opportunityId==Guid.Empty||matchId==Guid.Empty)return BadRequest();
         // Exclude known synthetic fixtures and unverified records from candidate
         // results. Query only existing records; no new research or match formation.
         var query=db.BlissMatches.AsNoTracking().Where(m=>m.Creator.AuthorityStatus=="VERIFIED"
             &&m.AdvertiserOpportunity.AuthorityStatus=="VERIFIED"&&m.AdvertiserOpportunity.Status=="ACTIVE"
             &&m.AdvertiserOpportunity.AdvertiserProgram.Status=="ACTIVE");
         if(opportunityId.HasValue)query=query.Where(m=>m.AdvertiserOpportunityId==opportunityId);
+        if(matchId.HasValue)query=query.Where(m=>m.Id==matchId);
         var rows=await query.OrderByDescending(m=>m.OverallScore).ThenByDescending(m=>m.ConfidenceScore).ThenBy(m=>m.Id)
             .Take(limit).Select(m=>new{matchId=m.Id,creatorId=m.CreatorId,opportunityId=m.AdvertiserOpportunityId,
+                creatorName=m.Creator.Name,opportunityName=m.AdvertiserOpportunity.Name,advertiserName=m.AdvertiserOpportunity.AdvertiserProgram.Advertiser.Name,
                 programId=m.AdvertiserOpportunity.AdvertiserProgramId,advertiserId=m.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId,
                 m.Status,m.OverallScore,m.ConfidenceScore,market=m.AdvertiserOpportunity.MarketCountryCode,language=m.AdvertiserOpportunity.Language,
                 commissionPercentage=m.AdvertiserOpportunity.CommissionPercentage,affiliateFixedFee=m.AdvertiserOpportunity.FixedFee,
@@ -34,21 +36,47 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                     &&!m.AdvertiserOpportunity.AdvertiserProgram.ProgramAccesses.Any(a=>a.Status!="APPROVED"),
                 networkAccess=m.AdvertiserOpportunity.AdvertiserProgram.Advertiser.NetworkAccesses.Any(a=>a.Status=="APPROVED"&&a.ApprovedAt!=null)
                     &&!m.AdvertiserOpportunity.AdvertiserProgram.Advertiser.NetworkAccesses.Any(a=>a.Status!="APPROVED"),
-                evaluation=db.MatchEvaluationRuns.Where(e=>e.BlissMatchId==m.Id&&e.Status=="COMPLETED").OrderByDescending(e=>e.CompletedAt)
-                    .ThenByDescending(e=>e.Id).Select(e=>new{e.Id,e.RuleVersionId}).FirstOrDefault(),
-                review=db.MatchReviewDecisions.Where(e=>e.BlissMatchId==m.Id&&e.Status=="COMPLETED").OrderByDescending(e=>e.CompletedAt)
-                    .ThenByDescending(e=>e.Id).Select(e=>new{e.MatchEvaluationRunId,e.Decision,e.ResultingMatchStatus}).FirstOrDefault(),
-                m.RuleVersionId}).ToListAsync(ct);
+                evaluation=db.MatchEvaluationRuns.Where(e=>e.BlissMatchId==m.Id).OrderByDescending(e=>e.StartedAt)
+                    .ThenByDescending(e=>e.Id).Select(e=>new{e.Id,e.RuleVersionId,e.Status,e.CompletedAt,e.CreatorId}).FirstOrDefault(),
+                review=db.MatchReviewDecisions.Where(e=>e.BlissMatchId==m.Id).OrderByDescending(e=>e.CompletedAt)
+                    .ThenByDescending(e=>e.Id).Select(e=>new{e.MatchEvaluationRunId,e.Decision,e.ResultingMatchStatus,e.Status,e.CompletedAt,e.CreatorId}).FirstOrDefault(),
+                m.RuleVersionId,ruleActive=m.RuleVersion.IsActive}).ToListAsync(ct);
         var items=rows.Select(m=>{
-            var currentApproval=m.Status=="APPROVED"&&m.evaluation is not null&&m.evaluation.RuleVersionId==m.RuleVersionId
-                &&m.review?.MatchEvaluationRunId==m.evaluation.Id&&m.review.Decision=="APPROVE"&&m.review.ResultingMatchStatus=="APPROVED";
-            return new{m.matchId,m.creatorId,m.opportunityId,m.programId,m.advertiserId,m.Status,m.OverallScore,m.ConfidenceScore,m.market,m.language,
+            var currentApproval=m.Status=="APPROVED"&&m.ruleActive&&m.evaluation is not null&&m.evaluation.Status=="COMPLETED"&&m.evaluation.CompletedAt!=null
+                &&m.evaluation.RuleVersionId==m.RuleVersionId&&m.evaluation.CreatorId==m.creatorId
+                &&m.review?.MatchEvaluationRunId==m.evaluation.Id&&m.review.Status=="COMPLETED"&&m.review.CreatorId==m.creatorId
+                &&m.review.CompletedAt>=m.evaluation.CompletedAt&&m.review.Decision=="APPROVE"&&m.review.ResultingMatchStatus=="APPROVED";
+            return new{m.matchId,m.creatorId,m.opportunityId,m.programId,m.advertiserId,m.creatorName,m.opportunityName,m.advertiserName,m.Status,m.OverallScore,m.ConfidenceScore,m.market,m.language,
                 currentApproval,affiliateTerms=new{m.commissionPercentage,m.affiliateFixedFee,m.commissionType,
                     fixedFeeCurrency=(string?)null,programAccessRecorded=m.programAccess,networkAccessRecorded=m.networkAccess},
                 models=CommercialMarriageAssessment.Assess(new(true,true,true,true,m.programAccess,m.networkAccess,currentApproval,
                     m.commissionPercentage,m.affiliateFixedFee,m.commissionType,m.market,m.language))};
         }).ToArray();
-        return Ok(new{recordsReturned=items.Length,distinctCreators=items.Select(x=>x.creatorId).Distinct().Count(),
+        // Only load candidate quote choices for a single explicitly selected current match.
+        object[] quoteOptions=[];Guid? workspaceId=null;
+        if(matchId.HasValue&&items.Length==1&&items[0].currentApproval){
+            var m=items[0];
+            var workspaces=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>w.AdvertiserId==m.advertiserId&&w.IsPrimary&&w.Status=="ACTIVE")
+                .Select(w=>w.Id).Take(2).ToArrayAsync(ct);
+            if(workspaces.Length==1){
+                workspaceId=workspaces[0];
+                var choices=await db.Quotes.AsNoTracking().Where(q=>q.AdvertiserOpportunityId==m.opportunityId&&q.Status=="APPROVED")
+                    .SelectMany(q=>q.Versions.Where(v=>v.VersionNumber==q.CurrentVersionNumber&&v.TotalAmount>0&&v.CurrencyCode==q.CurrencyCode&&v.LineItems.Count==1),
+                        (q,v)=>new{q,v})
+                    .SelectMany(x=>x.v.LineItems,(x,l)=>new{x.q,x.v,l})
+                    .Where(x=>x.l.Quantity==1&&x.l.LineAmount==x.v.TotalAmount&&x.l.UnitAmount==x.l.LineAmount&&x.l.CurrencyCode==x.v.CurrencyCode
+                        &&x.l.RateRecommendation.CreatorId==m.creatorId&&x.l.RateRecommendation.BlissMatchId==m.matchId
+                        &&x.l.RateRecommendation.AdvertiserOpportunityId==m.opportunityId&&x.l.RateRecommendation.CurrencyCode==x.v.CurrencyCode
+                        &&x.l.RateRecommendation.GeographicMarket.IsActive&&x.l.RateRecommendation.GeographicMarket.CountryCode==m.market
+                        &&x.l.RateRecommendation.AdInventorySlotId!=null&&x.l.RateRecommendation.AdInventorySlot!.IsAvailable
+                        &&x.l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==m.creatorId)
+                    .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
+                    .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,inventorySlotId=x.l.RateRecommendation.AdInventorySlotId})
+                    .ToArrayAsync(ct);
+                quoteOptions=choices.Cast<object>().ToArray();
+            }
+        }
+        return Ok(new{workspaceId,quoteOptions,recordsReturned=items.Length,distinctCreators=items.Select(x=>x.creatorId).Distinct().Count(),
             distinctOpportunities=items.Select(x=>x.opportunityId).Distinct().Count(),items,
             scope="EXISTING_VERIFIED_MATCHES_ONLY",limit,proposalPrepared=false,agreementEstablished=false,
             paymentAuthorized=false,deliveryAuthorized=false,revenueRecognized=false});
