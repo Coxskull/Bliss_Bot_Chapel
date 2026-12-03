@@ -250,7 +250,7 @@
     packageFiles.forEach((f,i)=>{f.disabled=busy||sources[i]!==null;f.title=sources[i]?"Approved generated original — no upload needed":"";});el("package-payment").disabled=el("package-delivered").disabled=busy;
     el("package-record").disabled=busy||restoredOrder?.packageRevisionDelivered===true||!manifest||!review.checked||!packageReady()||!el("package-payment").checked||!el("package-delivered").checked||!readyToRecord;
     el("checkout-issue").disabled=busy || !manifest || !offerWorkspace || !review.checked
-        || (restoredOrder!==null && (restoredOrder.milestone!=="AWAITING_PAYMENT_INSTRUCTIONS" || el("checkout-offer-id").value.trim()!==restoredOrder.offerId))
+        || (restoredOrder!==null && (!["AWAITING_PAYMENT_INSTRUCTIONS","PAYMENT_INSTRUCTIONS_RECORDED"].includes(restoredOrder.milestone) || el("checkout-offer-id").value.trim()!==restoredOrder.offerId))
         || !uuid.test(el("checkout-offer-id").value.trim()) || !el("checkout-merchant").checked || !el("checkout-clear").checked;
     el("offer-save").disabled=busy || !manifest || !offerWorkspace || !review.checked || !el("offer-approved").checked
         || restoredOrder!==null
@@ -421,7 +421,7 @@
         el("checkout-merchant").checked=el("checkout-clear").checked=false;
         el("checkout-url").value="";
         el("offer-status").textContent="Existing immutable offer: "+order.offerId;
-        el("checkout-status").textContent=({AWAITING_ACCEPTANCE:"Await customer acceptance.",AWAITING_PAYMENT_INSTRUCTIONS:"Accepted order; independently check Stripe before preparing instructions.",PAYMENT_INSTRUCTIONS_RECORDED:"Instructions already recorded. Do not issue another.",RECONCILIATION_RECORDED:"Reconciliation recorded. Continue creative preparation; verify current payment before release.",REVIEW_REQUIRED:"Resolve order discrepancies before proceeding."})[order.milestone];
+        el("checkout-status").textContent=({AWAITING_ACCEPTANCE:"Await customer acceptance.",AWAITING_PAYMENT_INSTRUCTIONS:"Accepted order; independently check Stripe before preparing instructions.",PAYMENT_INSTRUCTIONS_RECORDED:"Instructions already recorded. After checking current Stripe status, recover the same private link if needed.",RECONCILIATION_RECORDED:"Reconciliation recorded. Continue creative preparation; verify current payment before release.",REVIEW_REQUIRED:"Resolve order discrepancies before proceeding."})[order.milestone];
       }
       // Prefill only a new empty offer; never replace saved scope or staff edits.
       if(!restoredOrder && !el("offer-scope").value.trim()){
@@ -844,10 +844,11 @@
       const result=await response.json();if(current!==epoch)return;
       const url=new URL(result.paymentUrl);
       if(result.offerId!==id||result.campaignId!==campaign||result.amountCents!==14900||result.currency!=="usd"
-          ||result.paymentInitiated!==false||result.fulfillmentAuthorized!==false||result.status!=="INSTRUCTIONS_ISSUED"
+          ||result.paymentInitiated!==false||result.fulfillmentAuthorized!==false||result.release!=="HELD"||!uuid.test(result.instructionsId||"")
+          ||!((result.status==="INSTRUCTIONS_ISSUED"&&result.replay===false)||(result.status==="INSTRUCTIONS_RECOVERED"&&result.replay===true))
           ||url.protocol!=="https:"||url.hostname!=="buy.stripe.com"||url.pathname!=="/14A00j8fN6El79Q8Df0Jq00"
           ||url.searchParams.get("client_reference_id")!==id)throw Error("Invalid payment instructions receipt.");
-      el("checkout-url").value=url.href;el("checkout-status").textContent="Instructions recorded. Send privately only to the accepted customer. No payment initiated.";
+      el("checkout-url").value=url.href;el("checkout-status").textContent=(result.replay?"Original instructions recovered. No additional issuance.":"Instructions recorded.")+" Send privately only to the accepted customer. No payment initiated.";
       el("checkout-merchant").checked=el("checkout-clear").checked=false;
     }catch(e){if(current===epoch)el("checkout-status").textContent=e.message;}finally{busy=false;sync();}
   });
