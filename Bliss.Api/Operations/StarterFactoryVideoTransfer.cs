@@ -18,7 +18,7 @@ public sealed class StarterFactoryVideoTransfer(HttpClient client)
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     public sealed record Qa(int Width,int Height,string Codec,int DurationMilliseconds,int FrameCount,int Bytes,string VideoSha256);
     public sealed record Status(string Schema,string ManifestSha256,string SpecSha256,string State,string? VideoSha256,
-        int? VideoBytes,string? QaReceiptSha256,Qa? QaReceipt,string Release,string Delivery);
+        int? VideoBytes,string? QaReceiptSha256,Qa? QaReceipt,string Release,string Delivery,string? TreatmentSha256=null);
     public static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     public static byte[]? SourceBody(StarterVideoManifest.Manifest manifest,byte[] png)
     {
@@ -63,9 +63,12 @@ public sealed class StarterFactoryVideoTransfer(HttpClient client)
     {
         if(s is null||s.Schema!="alpha.henry-ford.starter-video-status/v1"||s.ManifestSha256!=ControlledAiService.Hash(StarterVideoManifest.Serialize(m))
             ||s.SpecSha256!=m.SpecSha256||s.Release!="HELD"||s.Delivery!="NOT_SENT")return false;
-        if(s.State is "SOURCE_HELD" or "RENDER_FAILED")return s.VideoSha256 is null&&s.VideoBytes is null&&s.QaReceiptSha256 is null&&s.QaReceipt is null;
+        if(s.State=="SOURCE_HELD")return s.TreatmentSha256 is null&&s.VideoSha256 is null&&s.VideoBytes is null&&s.QaReceiptSha256 is null&&s.QaReceipt is null;
+        if(s.State is "RENDER_QUEUED" or "RENDER_FAILED")return s.TreatmentSha256==StarterVideoRenderAuthorization.TreatmentSha256
+            &&s.VideoSha256 is null&&s.VideoBytes is null&&s.QaReceiptSha256 is null&&s.QaReceipt is null;
         var qa=s.QaReceipt;
-        return s.State=="RENDERED"&&qa is not null&&CreatorCompensationProposal.ValidDocumentHash(s.VideoSha256)
+        return s.State=="RENDERED"&&s.TreatmentSha256==StarterVideoRenderAuthorization.TreatmentSha256
+            &&qa is not null&&CreatorCompensationProposal.ValidDocumentHash(s.VideoSha256)
             &&s.VideoBytes is >=12 and <=StarterVideoManifest.MaxVideoBytes&&qa.Bytes==s.VideoBytes
             &&qa.VideoSha256==s.VideoSha256&&qa.FrameCount>0&&qa.Width==m.VideoSpec.Width&&qa.Height==m.VideoSpec.Height
             &&qa.Codec==m.VideoSpec.Codec&&qa.DurationMilliseconds==m.VideoSpec.DurationMilliseconds
@@ -142,7 +145,8 @@ public sealed class StarterFactoryVideoTransfer(HttpClient client)
             if(res.StatusCode!=HttpStatusCode.OK||res.Content.Headers.ContentType?.MediaType!="video/mp4"
                 ||res.Content.Headers.ContentLength!=status.VideoBytes||res.Headers.CacheControl?.Private!=true||res.Headers.CacheControl?.NoStore!=true
                 ||!Header("X-Content-Type-Options","nosniff")||!Header("X-Alpha-Manifest-Sha256",status.ManifestSha256)
-                ||!Header("X-Alpha-Spec-Sha256",m.SpecSha256)||!Header("X-Alpha-Video-Sha256",status.VideoSha256!)
+                ||!Header("X-Alpha-Spec-Sha256",m.SpecSha256)||!Header("X-Alpha-Treatment-Sha256",StarterVideoRenderAuthorization.TreatmentSha256)
+                ||!Header("X-Alpha-Video-Sha256",status.VideoSha256!)
                 ||!Header("X-Alpha-QA-Receipt-Sha256",status.QaReceiptSha256!)||!Header("X-Alpha-Revision-Round",m.RevisionRound.ToString(CultureInfo.InvariantCulture)))return null;
             var bytes=await Bounded(res.Content,StarterVideoManifest.MaxVideoBytes,deadline.Token);
             return bytes is {Length:>=12}&&bytes.Length==status.VideoBytes&&bytes.AsSpan(4,4).SequenceEqual("ftyp"u8)&&Hash(bytes)==status.VideoSha256?bytes:null;

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Globalization;
 using Bliss.Domain.Entities;
 namespace Bliss.Api.Operations;
 
@@ -20,6 +21,19 @@ public static class StarterVideoRenderAuthorization
         bool RenderAuthorized,bool DispatchAuthorized,bool PaymentAuthorized,string AuthorizedBy,DateTimeOffset AuthorizedAt);
     private static bool Hash(string? s)=>s is {Length:64}&&s.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f');
     public static Guid Id(string manifestSha256,int revisionRound)=>StarterArtworkDelivery.StableId(Action,manifestSha256+":"+revisionRound.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    public static string SourceReceiptSha256(JsonElement receipt)
+    {
+        if(receipt.ValueKind!=JsonValueKind.Object||receipt.GetProperty("status").GetString()!="HELD_SOURCE_STORED"
+            ||receipt.GetProperty("release").GetString()!="HELD"||receipt.GetProperty("delivery").GetString()!="NOT_SENT")
+            throw new ArgumentException("Invalid source custody receipt.");
+        return ControlledAiService.Hash(receipt.GetRawText());
+    }
+    public static string PaymentReceiptSha256(StarterStripeReceipt receipt)=>ControlledAiService.Hash(string.Join("\n",
+        receipt.EventId,receipt.SessionId,receipt.PaymentIntentId,receipt.QuoteReference??"",
+        receipt.AmountCents.ToString(CultureInfo.InvariantCulture),receipt.Currency,receipt.EventType));
+    public static bool MatchesManifest(StarterVideoManifest.Manifest? manifest)=>manifest is not null
+        &&manifest.RevisionRound==0&&manifest.VideoSpec==new StarterVideoManifest.Spec(1080,1920,10000,"h264")
+        &&manifest.SpecSha256==StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264"));
     public static Authorization Build(StarterVideoManifest.Manifest m,string sourceReceiptSha256,string paymentReceiptSha256,string subject,DateTimeOffset now)
         =>new(Schema,Id(ControlledAiService.Hash(StarterVideoManifest.Serialize(m)),m.RevisionRound),m.OfferId,m.CampaignId,
             m.WorkspaceId,m.ReconciliationId,m.SourceRunId,m.SourceArtworkSha256,m.SourceQaId,m.BriefId,m.BriefSha256,
@@ -31,7 +45,9 @@ public static class StarterVideoRenderAuthorization
         if(a is null||a.Schema!=Schema||a.AuthorizationId!=Id(a.ManifestSha256,a.RevisionRound)
             ||new[]{a.OfferId,a.CampaignId,a.WorkspaceId,a.ReconciliationId,a.SourceRunId,a.SourceQaId,a.BriefId}.Any(x=>x==Guid.Empty)
             ||!Hash(a.SourceArtworkSha256)||!Hash(a.BriefSha256)||!Hash(a.RecipeSha256)||!Hash(a.ManifestSha256)
-            ||!Hash(a.SpecSha256)||a.RevisionRound!=0||a.TreatmentSha256!=TreatmentSha256||a.TreatmentJson!=TreatmentJson
+            ||!Hash(a.SpecSha256)||a.SpecSha256!=StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264"))
+            ||a.SourceQaId!=PaidStarterArtworkReview.Id(a.SourceRunId)||a.RevisionRound!=0
+            ||a.TreatmentSha256!=TreatmentSha256||a.TreatmentJson!=TreatmentJson
             ||!Hash(a.SourceCustodyReceiptSha256)||!Hash(a.PaymentReceiptSha256)||a.CostBasis!=CostBasis
             ||a.MaxIncrementalProviderCostUsd!=0m||a.RenderLimit!=1||a.Status!="AUTHORIZED_ONE_RENDER"
             ||a.Release!="HELD"||a.Delivery!="NOT_SENT"||!a.RenderAuthorized||a.DispatchAuthorized||a.PaymentAuthorized
