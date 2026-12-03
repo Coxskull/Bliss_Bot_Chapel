@@ -57,7 +57,7 @@ public static class StarterArtworkDelivery
         return audit.Id == key && audit.Detail == $"quote:{versionId:N}:{campaignId:N}:{digest}";
     }
 
-    private static async Task<StarterStripeReceipt?> FindSignedReceipt(BlissDbContext db, string eventId, CancellationToken ct)
+    internal static async Task<StarterStripeReceipt?> FindSignedReceipt(BlissDbContext db, string eventId, CancellationToken ct)
     {
         // Both release and download use a single database transaction. Do not
         // fall back to a second connection or an unbound historical read.
