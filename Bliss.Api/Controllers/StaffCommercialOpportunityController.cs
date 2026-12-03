@@ -53,7 +53,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                     m.commissionPercentage,m.affiliateFixedFee,m.commissionType,m.market,m.language))};
         }).ToArray();
         // Only load candidate quote choices for a single explicitly selected current match.
-        object[] quoteOptions=[];Guid? workspaceId=null;
+        object[] quoteOptions=[],fleetQuoteOptions=[];Guid? workspaceId=null;
         if(matchId.HasValue&&items.Length==1&&items[0].currentApproval){
             var m=items[0];
             var workspaces=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>w.AdvertiserId==m.advertiserId&&w.IsPrimary&&w.Status=="ACTIVE")
@@ -74,9 +74,23 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                     .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,inventorySlotId=x.l.RateRecommendation.AdInventorySlotId})
                     .ToArrayAsync(ct);
                 quoteOptions=choices.Cast<object>().ToArray();
+                // Bounded candidate packages only; the POST revalidates every
+                // current match, quote approval, placement and package amount.
+                var fleet=await db.Quotes.AsNoTracking().Where(q=>q.AdvertiserOpportunityId==m.opportunityId&&q.Status=="APPROVED")
+                    .SelectMany(q=>q.Versions.Where(v=>v.VersionNumber==q.CurrentVersionNumber&&v.TotalAmount>0&&v.CurrencyCode==q.CurrencyCode
+                        &&v.LineItems.Count>=2&&v.LineItems.Count<=10),(q,v)=>new{q,v})
+                    .Where(x=>x.v.LineItems.Any(l=>l.RateRecommendation.BlissMatchId==m.matchId)
+                        &&x.v.LineItems.All(l=>l.Quantity==1&&l.LineAmount>0&&l.UnitAmount==l.LineAmount&&l.CurrencyCode==x.v.CurrencyCode
+                            &&l.RateRecommendation.AdvertiserOpportunityId==m.opportunityId&&l.RateRecommendation.CurrencyCode==x.v.CurrencyCode
+                            &&l.RateRecommendation.GeographicMarket.IsActive&&l.RateRecommendation.GeographicMarket.CountryCode==m.market
+                            &&l.RateRecommendation.AdInventorySlotId!=null&&l.RateRecommendation.AdInventorySlot!.IsAvailable))
+                    .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
+                    .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,placementCount=x.v.LineItems.Count})
+                    .ToArrayAsync(ct);
+                fleetQuoteOptions=fleet.Cast<object>().ToArray();
             }
         }
-        return Ok(new{workspaceId,quoteOptions,recordsReturned=items.Length,distinctCreators=items.Select(x=>x.creatorId).Distinct().Count(),
+        return Ok(new{workspaceId,quoteOptions,fleetQuoteOptions,recordsReturned=items.Length,distinctCreators=items.Select(x=>x.creatorId).Distinct().Count(),
             distinctOpportunities=items.Select(x=>x.opportunityId).Distinct().Count(),items,
             scope="EXISTING_VERIFIED_MATCHES_ONLY",limit,proposalPrepared=false,agreementEstablished=false,
             paymentAuthorized=false,deliveryAuthorized=false,revenueRecognized=false});
