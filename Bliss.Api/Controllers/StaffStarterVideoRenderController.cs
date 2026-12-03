@@ -37,7 +37,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
     {
         return r.CampaignId!=Guid.Empty&&r.OfferId!=Guid.Empty&&r.WorkspaceId!=Guid.Empty&&r.ReconciliationId!=Guid.Empty
             &&r.SourceRunId!=Guid.Empty&&r.BriefId!=Guid.Empty
-            &&r.SourceOutputId is "static_or_carousel_creative_1" or "static_or_carousel_creative_2"
+            &&(r.SourceOutputId is "static_or_carousel_creative_1" or "static_or_carousel_creative_2")
             &&CreatorCompensationProposal.ValidDocumentHash(r.SourceArtworkSha256)
             &&CreatorCompensationProposal.ValidDocumentHash(r.BriefSha256)
             &&CreatorCompensationProposal.ValidDocumentHash(r.ManifestSha256)
@@ -48,7 +48,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 :r.AuthorizationId is null&&r.AuthorizationSha256 is null);
     }
     private async Task<(StarterServiceOffer.Accepted Accepted,ControlledAiRun Run,StarterVideoManifest.Manifest Manifest,
-        object PaymentReceipt,string PaymentReceiptSha256)?> VerifyOrder(Request request,CancellationToken ct)
+        StarterStripeReceipt PaymentReceipt,string PaymentReceiptSha256)?> VerifyOrder(Request request,CancellationToken ct)
     {
         var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
         if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return null;
@@ -144,7 +144,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
         if(!ValidRequest(request,true))return BadRequest();
         try{
             StarterVideoRenderAuthorization.Authorization authorization;
-            (StarterServiceOffer.Accepted Accepted,ControlledAiRun Run,StarterVideoManifest.Manifest Manifest,object PaymentReceipt,string PaymentReceiptSha256) verified;
+            (StarterServiceOffer.Accepted Accepted,ControlledAiRun Run,StarterVideoManifest.Manifest Manifest,StarterStripeReceipt PaymentReceipt,string PaymentReceiptSha256) verified;
             await using(var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct)){
                 var current=await VerifyOrder(request,ct);
                 if(current is null)return Conflict(new{error="Exact accepted order and current payment evidence required."});
@@ -164,6 +164,8 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             if(!payment.Verified)return Conflict(new{error="Current settled payment readback required before render dispatch."});
             var sourceReceipt=await StarterFactoryVideoTransfer.Default.Admit(verified.Manifest,verified.Run.OutputImage??[],ct);
             if(sourceReceipt is null)return StatusCode(503,new{error="Factory source custody could not be reconfirmed."});
+            if(ControlledAiService.Hash(sourceReceipt.Value.GetRawText())!=authorization.SourceCustodyReceiptSha256)
+                return Conflict(new{error="Factory source custody receipt differs from the owner authorization."});
             var status=await StarterFactoryVideoTransfer.Default.ReadStatus(verified.Manifest,ct);
             if(status is null)return StatusCode(503,new{error="Factory status unavailable; no render request sent."});
             if(status.State is "RENDERED" or "RENDER_FAILED")
