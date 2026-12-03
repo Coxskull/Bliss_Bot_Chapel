@@ -224,6 +224,19 @@ public sealed class ControlledAiPostgresTests
                 UPDATE "InternalGeminiAdvisoryReceipts" SET "ActualUsd" = NULL WHERE "Id" = {nextPermit}
                 """);
             Assert.Equal(2, calls);
+            // All three shared caps are exhausted; the owner may authorize only
+            // the exact follow-up, while the shared ledger continues counting it.
+            runtime.ControlledAi.MaxCallsPerDay = 2;
+            runtime.ControlledAi.DailyBudgetUsd = .02m;
+            runtime.ControlledAi.TotalBudgetUsd = .02m;
+            config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"] = Guid.NewGuid().ToString();
+            Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"] = thirdPermit.ToString();
+            runtime.ControlledAi.Enabled = false;
+            var disabled = Assert.IsType<ConflictObjectResult>(await Submit(authorization: thirdPermit));
+            Assert.Contains("CONTROLLED_AI_DISABLED", System.Text.Json.JsonSerializer.Serialize(disabled.Value));
+            Assert.Equal(2, calls);
+            runtime.ControlledAi.Enabled = true;
             Assert.IsType<OkObjectResult>(await Submit(authorization: thirdPermit));
             Assert.IsType<OkObjectResult>(await Submit(authorization: thirdPermit));
             Assert.Equal(3, calls);
