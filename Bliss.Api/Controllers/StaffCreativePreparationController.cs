@@ -323,15 +323,27 @@ public sealed class StaffCreativePreparationController(
         if(!StarterPackageFileCustody.Enabled||!auth.StarterArtworkDeliveryRequested||!auth.StarterServiceOfferRequested
             ||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
             ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        var video=request.VideoRunId.HasValue||request.VideoSourceOutputId is not null
+            ||request.VideoManifestSha256 is not null||request.VideoPreparation is not null;
         if(request.CampaignId==Guid.Empty||request.OfferId==Guid.Empty||request.EvidenceId==Guid.Empty
             ||!request.CurrentPaymentReviewed||!request.PrivateCopyApproved
             ||(request.SourceRunId.HasValue&&request.SourceCopyId.HasValue)
-            ||(request.SourceRunId.HasValue||request.SourceCopyId.HasValue
+            ||request.OutputId is null||StarterPackageFileCustody.MediaType(request.OutputId) is null)return BadRequest();
+        if(video){
+            if(request.OutputId!="short_vertical_or_social_video"||request.VideoRunId is not Guid videoRun||videoRun==Guid.Empty
+                ||request.VideoSourceOutputId is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
+                ||request.VideoManifestSha256 is not {Length:64}||!CreatorCompensationProposal.ValidDocumentHash(request.VideoManifestSha256)
+                ||request.VideoPreparation is null||!request.VideoPreparation.ReviewedAgainstApprovedBrief
+                ||!StarterVideoManifest.ValidSpec(request.VideoPreparation.Spec)||request.ContentBase64 is not null
+                ||request.SourceRunId.HasValue||request.SourceCopyId.HasValue)return BadRequest();
+        }else if((request.SourceRunId.HasValue||request.SourceCopyId.HasValue
                 ?request.SourceRunId==Guid.Empty||request.SourceCopyId==Guid.Empty||request.ContentBase64 is not null
                 :request.ContentBase64 is not {Length:>0 and <=11184812})
-            ||request.OutputId is null||StarterPackageFileCustody.MediaType(request.OutputId) is null)return BadRequest();
+            ||request.VideoRunId.HasValue||request.VideoSourceOutputId is not null||request.VideoManifestSha256 is not null
+            ||request.VideoPreparation is not null)return BadRequest();
         byte[]? bytes=null;
-        if(!request.SourceRunId.HasValue&&!request.SourceCopyId.HasValue)try{bytes=Convert.FromBase64String(request.ContentBase64!);}catch(FormatException){return BadRequest();}
+        if(!video&&!request.SourceRunId.HasValue&&!request.SourceCopyId.HasValue)
+            try{bytes=Convert.FromBase64String(request.ContentBase64!);}catch(FormatException){return BadRequest();}
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
@@ -339,8 +351,9 @@ public sealed class StaffCreativePreparationController(
             var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==request.OfferId,ct);
             var terms=StarterServiceOffer.Parse(offer.Detail);
             var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
-            if(terms is null||progress.ReconciliationId is not Guid rid
-                ||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,rid,ct) is null)return Conflict();
+            if(terms is null||progress.ReconciliationId is not Guid rid)return Conflict();
+            var reconciliation=await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,rid,ct);
+            if(reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId))return Conflict();
             var original=await StarterPackageEvidence.Recorded(db,terms,accepted,rid,ct);
             if(original is null)return Conflict();
             var revision=await StarterPackageEvidence.RecordedRevision(db,accepted,original,ct);
@@ -350,6 +363,51 @@ public sealed class StaffCreativePreparationController(
             var output=current.Outputs.SingleOrDefault(x=>x.Id==request.OutputId);
             if(current.EvidenceId!=request.EvidenceId||current.ManifestSha256!=request.ManifestSha256||output is null)
                 return Conflict(new{error="Exact current handoff required."});
+            if(video){
+                var receipt=await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
+                if(receipt is null||!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation,accepted.VersionId,request.CampaignId,receipt)
+                    ||!await StarterPayerEvidence.Recorded(db,accepted,rid,receipt,ct))return Conflict(new{error="Exact signed payment and recorded payer evidence required."});
+                if(revised is not null)return Conflict(new{error="Starter video revision requires a separately bound revision manifest."});
+                var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rid,request.VideoSourceOutputId!,ct);
+                var binding=run is null?null:PaidStarterExecution.Parse(run);
+                if(run is null||run.Id!=request.VideoRunId||!PaidStarterArtworkReview.ValidArtwork(run)
+                    ||!await PaidStarterArtworkReview.Passed(db,accepted,run,ct))return Conflict(new{error="Exact original PASS artwork required."});
+                var grant=await CampaignImageAuthorization.Current(db,accepted.WorkspaceId,binding!.BriefId,ct,accepted.VersionId);
+                if(grant is null||grant.CampaignDigest!=binding.CampaignDigest||grant.RecipeDigest!=binding.RecipeDigest
+                    ||grant.ReceiptId!=binding.ConsentReceiptId)return Conflict(new{error="Current approved recipe and consent required."});
+                var manifest=StarterVideoManifest.Build(accepted,run,request.VideoPreparation);
+                if(manifest is null||manifest.SourceRunId!=request.VideoRunId
+                    ||ControlledAiService.Hash(StarterVideoManifest.Serialize(manifest))!=request.VideoManifestSha256)
+                    return Conflict(new{error="Exact current video manifest required."});
+                await tx.CommitAsync(ct);await tx.DisposeAsync();
+                // Network operations happen outside the database transaction.
+                var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(receipt,ct);
+                if(!payment.Verified)return Conflict(new{error="Current settled payment readback required."});
+                var status=await StarterFactoryVideoTransfer.Default.ReadStatus(manifest,ct);
+                if(status is null||status.State!="RENDERED"||status.VideoSha256!=output.Sha256
+                    ||status.VideoBytes is not int size||size>StarterPackageFileCustody.MaxBytes)
+                    return Conflict(new{error="Exact rendered MP4 and matching package hash required."});
+                bytes=await StarterFactoryVideoTransfer.Default.ReadVideo(manifest,status,ct);
+                if(bytes is null||!StarterPackageFileCustody.Valid(output.Id,output.Sha256,bytes))
+                    return Conflict(new{error="Private MP4 readback failed custody validation."});
+                await using var verifyTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                var verifyAccepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
+                if(verifyAccepted is null||verifyAccepted.AdvertiserId!=accepted.AdvertiserId||verifyAccepted.WorkspaceId!=accepted.WorkspaceId)return Conflict();
+                var verifyOriginal=await StarterPackageEvidence.Recorded(db,terms,verifyAccepted,rid,ct);
+                var verifyRevision=verifyOriginal is null?null:await StarterPackageEvidence.RecordedRevision(db,verifyAccepted,verifyOriginal,ct);
+                var verifyRevised=verifyRevision is null||verifyOriginal is null?null:await StarterPackageEvidence.RecordedRevised(db,terms,verifyAccepted,rid,verifyOriginal,ct);
+                var verifyCurrent=verifyRevised??verifyOriginal;
+                var verifyOutput=verifyCurrent?.Outputs.SingleOrDefault(x=>x.Id==request.OutputId);
+                if(verifyCurrent is null||verifyRevision is not null||verifyCurrent.EvidenceId!=request.EvidenceId
+                    ||verifyCurrent.ManifestSha256!=request.ManifestSha256||verifyOutput?.Sha256!=status.VideoSha256)
+                    return Conflict(new{error="Package evidence changed during private retrieval."});
+                if(!await StarterPackageFileCustody.Store(verifyAccepted.VersionId,verifyCurrent.EvidenceId,output.Id,output.Sha256,bytes,ct))
+                    return StatusCode(503);
+                await verifyTx.CommitAsync(ct);
+                return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,evidenceId=verifyCurrent.EvidenceId,
+                    outputId=output.Id,sha256=output.Sha256,status="PRIVATE_COPY_STORED",deliveryExecuted=false,
+                    factoryManifestSha256=request.VideoManifestSha256,qaReceiptSha256=status.QaReceiptSha256});
+            }
             if(request.SourceRunId.HasValue){
                 if(revised is not null||output.Id is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2"))return Conflict();
                 var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rid,output.Id,ct);
@@ -362,7 +420,8 @@ public sealed class StaffCreativePreparationController(
                 var copy=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.SourceCopyId,ct);
                 bytes=StarterPackageCopySource.Read(copy,accepted,current.EvidenceId,output.Id,output.Sha256);
             }
-            if(bytes is null||!StarterPackageFileCustody.Valid(output.Id,output.Sha256,bytes))return Conflict(new{error="Exact original file exceeds custody capacity or failed verification; no truncation."});
+            if(bytes is null||!StarterPackageFileCustody.Valid(output.Id,output.Sha256,bytes))
+                return Conflict(new{error="Exact original file exceeds custody capacity or failed verification; no truncation."});
             if(!await StarterPackageFileCustody.Store(accepted.VersionId,current.EvidenceId,output.Id,output.Sha256,bytes,ct))return StatusCode(503);
             await tx.CommitAsync(ct);
             return Ok(new{campaignId=request.CampaignId,offerId=request.OfferId,evidenceId=current.EvidenceId,outputId=output.Id,
@@ -371,7 +430,7 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
-    [HttpPost("starter-package-evidence")]
+        [HttpPost("starter-package-evidence")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(16384)]
     public async Task<IActionResult> RecordPackageEvidence([FromBody] StaffStarterPackageEvidenceRequest request,CancellationToken ct)
@@ -700,6 +759,6 @@ public sealed record StaffStarterCheckoutRequest(Guid CampaignId,Guid OfferId,bo
 
 public sealed record StaffStarterPackageEvidenceRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,StarterPackageEvidence.Output[]? Outputs,bool CurrentPaymentReviewed,bool ActualHandoffReviewed,Guid? RevisionId=null,StarterPackageCopySource.Input[]? ApprovedCopySets=null);
 
-public sealed record StaffStarterPackageFileRequest(Guid CampaignId,Guid OfferId,Guid EvidenceId,string? ManifestSha256,string? OutputId,string? ContentBase64,bool CurrentPaymentReviewed,bool PrivateCopyApproved,Guid? SourceRunId=null,Guid? SourceCopyId=null);
+public sealed record StaffStarterPackageFileRequest(Guid CampaignId,Guid OfferId,Guid EvidenceId,string? ManifestSha256,string? OutputId,string? ContentBase64,bool CurrentPaymentReviewed,bool PrivateCopyApproved,Guid? SourceRunId=null,Guid? SourceCopyId=null,Guid? VideoRunId=null,string? VideoSourceOutputId=null,string? VideoManifestSha256=null,StarterVideoManifest.Request? VideoPreparation=null);
 
 public sealed record StaffStarterClosureRequest(Guid CampaignId,Guid OfferId,Guid ReconciliationId,Guid ApprovalId,StarterOrderCompletion.Costs? Costs,string? EvidenceReference,bool AllActualCostsReviewed,bool CurrentPaymentReviewed,bool NoOpenDisputeOrRefundRequest,string? CountryCode=null,bool TerritoryVerified=false);
