@@ -44,8 +44,8 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
 
-    protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, CancellationToken ct) =>
-        new GeminiSecondOpinionProvider(Client).ReviewAsync(prompt, key, reserve, ct);
+    protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, string model, CancellationToken ct) =>
+        new GeminiSecondOpinionProvider(Client, model).ReviewAsync(prompt, key, reserve, ct);
 
     // Read the currently configured permit's receipt without a provider call or budget mutation.
     // Keep the same staff boundary even when generation has been disabled.
@@ -72,6 +72,8 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"]);
         if (request.AuthorizationId == Guid.Empty || prompt is null) return BadRequest();
         var key = config["GEMINI_API_KEY"];
+        var model = GeminiSecondOpinionProvider.AuthorizedModel(config["GEMINI_SECOND_OPINION_AUTHORIZED_MODEL"]);
+        if (model is null) return Conflict(new { error = "GEMINI_MODEL_NOT_AUTHORIZED", providerCall = false });
         if (config["GEMINI_SECOND_OPINION_ENABLED"] != "YES"
             || !Guid.TryParse(config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"], out var permit) || permit != request.AuthorizationId
             || config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] != request.Topic
@@ -135,7 +137,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             total.Calls++; total.ReservedUsd += reserve; total.Revision++;
             await db.Database.ExecuteSqlInterpolatedAsync($"""
                 INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt")
-                VALUES ({permit},{request.Topic},{GeminiSecondOpinionProvider.Model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow})
+                VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow})
                 """, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
@@ -147,7 +149,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         // Failure or process loss retains the reservation and never retries.
         GeminiAdvisoryResult? result = null;
         string? failureCode = null;
-        try { result = await DispatchAsync(prompt, key, reserve, ct); }
+        try { result = await DispatchAsync(prompt, key, reserve, model, ct); }
         catch (Exception ex)
         {
             failureCode = GeminiSecondOpinionProvider.SafeFailureCode(ex, ct.IsCancellationRequested);

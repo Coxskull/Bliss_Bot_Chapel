@@ -20,7 +20,8 @@ public sealed class StaffGeminiReadinessController(BlissAuthenticationOptions au
     { Timeout = Timeout.InfiniteTimeSpan };
     private bool Allowed() => StaffCreativeReadinessController.IsStaff(User, auth);
     private string? Key => configuration["GEMINI_API_KEY"];
-    private bool PermitConfigured => configuration["GEMINI_SECOND_OPINION_ENABLED"] == "YES"
+    private string? SelectedModel => GeminiSecondOpinionProvider.AuthorizedModel(configuration["GEMINI_SECOND_OPINION_AUTHORIZED_MODEL"]);
+    private bool PermitConfigured => SelectedModel is not null && configuration["GEMINI_SECOND_OPINION_ENABLED"] == "YES"
         && Guid.TryParse(configuration["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"], out var permit) && permit != Guid.Empty
         && GeminiSecondOpinionProvider.PromptForTopic(configuration["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] ?? "") is not null;
     private static bool ValidKey(string? key) => !string.IsNullOrWhiteSpace(key) && key.Length <= 256 &&
@@ -32,7 +33,7 @@ public sealed class StaffGeminiReadinessController(BlissAuthenticationOptions au
     {
         NoStore();
         if (!Allowed()) return StatusCode(403);
-        return Ok(new { credentialConfigured = ValidKey(Key), model = GeminiSecondOpinionProvider.Model,
+        return Ok(new { credentialConfigured = ValidKey(Key), model = SelectedModel,
             generationRequested = PermitConfigured, scope = "INTERNAL_ADVISORY_ONLY", liveGenerationVerifiedByThisCheck = false });
     }
 
@@ -43,25 +44,27 @@ public sealed class StaffGeminiReadinessController(BlissAuthenticationOptions au
         NoStore();
         if (!Allowed()) return StatusCode(403);
         var key = Key;
+        var model = SelectedModel;
+        if (model is null) return StatusCode(409, new { error = "GEMINI_MODEL_NOT_AUTHORIZED" });
         if (!ValidKey(key)) return StatusCode(503, new { error = "GEMINI_NOT_CONFIGURED" });
         try
         {
-            var verified = await VerifyModelAsync(Client, key!, ct);
+            var verified = await VerifyModelAsync(Client, key!, ct, model);
             if (!verified) return StatusCode(503, new { error = "GEMINI_MODEL_METADATA_UNVERIFIED" });
-            return Ok(new { model = GeminiSecondOpinionProvider.Model, metadataVerified = true,
+            return Ok(new { model, metadataVerified = true,
                 generateContentAdvertised = true, generationRequested = PermitConfigured, liveGenerationVerifiedByThisCheck = false });
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException or JsonException or InvalidOperationException)
         { return StatusCode(503, new { error = "GEMINI_METADATA_UNAVAILABLE" }); }
     }
 
-    public static async Task<bool> VerifyModelAsync(HttpClient client, string apiKey, CancellationToken ct)
+    public static async Task<bool> VerifyModelAsync(HttpClient client, string apiKey, CancellationToken ct, string model = GeminiSecondOpinionProvider.Model)
     {
-        if (!ValidKey(apiKey)) return false;
+        if (!ValidKey(apiKey) || GeminiSecondOpinionProvider.AuthorizedModel(model) != model) return false;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
         using var req = new HttpRequestMessage(HttpMethod.Get,
-            "https://generativelanguage.googleapis.com/v1beta/models/" + GeminiSecondOpinionProvider.Model);
+            "https://generativelanguage.googleapis.com/v1beta/models/" + model);
         req.Headers.Add("x-goog-api-key", apiKey);
         using var res = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         if (!res.IsSuccessStatusCode || res.Content.Headers.ContentLength > 32000) return false;
@@ -78,7 +81,7 @@ public sealed class StaffGeminiReadinessController(BlissAuthenticationOptions au
         var root = doc.RootElement;
         return root.ValueKind == JsonValueKind.Object &&
             root.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String &&
-            name.GetString() == "models/" + GeminiSecondOpinionProvider.Model &&
+            name.GetString() == "models/" + model &&
             root.TryGetProperty("supportedGenerationMethods", out var methods) &&
             methods.ValueKind == JsonValueKind.Array &&
             methods.EnumerateArray().Any(m => m.ValueKind == JsonValueKind.String && m.GetString() == "generateContent");

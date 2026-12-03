@@ -82,7 +82,7 @@ public sealed class ControlledAiPostgresTests
         BlissRuntimeOptions runtime, IConfiguration config, Func<Task<GeminiAdvisoryResult>> dispatch)
         : StaffGeminiAdvisoryController(db, auth, runtime, config)
     {
-        protected override Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, CancellationToken ct) => dispatch();
+        protected override Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, string model, CancellationToken ct) => dispatch();
     }
 
     [CampaignAuthorityPostgresFact]
