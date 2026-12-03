@@ -26,6 +26,8 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         Response.Headers.CacheControl = "no-store";
         if (!auth.StaffCreativePreparationRequested || !auth.AdvertiserCreativeProviderConsentRequested
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
+        if(request.Action=="RECONCILE_PAID_ARTWORK_COST")return await ReconcileCost(request,ct);
+        if(request.CostEvidence is not null)return BadRequest();
         if(request.Action is "PREVIEW_PAID_ARTWORK" or "RECORD_PAID_ARTWORK_QA")return await ReviewOutput(request,ct);
         if(request.RunId.HasValue||request.ArtworkSha256 is not null||request.ArtworkReview is not null)return BadRequest();
         if (request.CampaignId == Guid.Empty || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty
@@ -177,6 +179,49 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    private async Task<IActionResult> ReconcileCost(StaffImageReservationRequest request,CancellationToken ct)
+    {
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested)return StatusCode(403);
+        if(request.CampaignId==Guid.Empty||request.WorkspaceId==Guid.Empty||request.BriefId==Guid.Empty
+            ||request.OfferId is not Guid offer||offer==Guid.Empty||request.ReconciliationId is not Guid rec||rec==Guid.Empty
+            ||request.RunId is not Guid runId||runId==Guid.Empty||request.CostEvidence is null
+            ||request.OutputId is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
+            ||request.OperatorBudgetApproved||request.CompleteIntakeReviewed||request.ArtworkReview is not null)return BadRequest();
+        var subject=User.FindFirst("sub")?.Value;if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,offer,ct);
+            if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return Conflict();
+            var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+            if(progress.ReconciliationId!=rec||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,rec,ct) is null)return Conflict();
+            var run=await db.ControlledAiRuns.SingleOrDefaultAsync(x=>x.Id==runId&&x.WorkspaceId==accepted.WorkspaceId,ct);
+            var binding=run is null?null:PaidStarterExecution.Parse(run);
+            if(run is null||binding is null||binding.OfferId!=offer||binding.ReconciliationId!=rec||binding.CampaignId!=request.CampaignId
+                ||binding.BriefId!=request.BriefId||binding.CampaignDigest!=request.BriefSha256||binding.OutputId!=request.OutputId)return Conflict();
+            var input=request.CostEvidence;var detail=PaidStarterCostReconciliation.Detail(run,input);
+            if(detail is null)return Conflict(new{error="Exact terminal provider request and reviewed billing evidence required; unknown cost is not zero."});
+            if(await db.ControlledAiRuns.AsNoTracking().AnyAsync(x=>x.Id!=run.Id&&x.Provider==run.Provider&&x.ProviderRequestId==run.ProviderRequestId,ct))
+                return Conflict(new{error="Provider request is already bound to a different run."});
+            var id=PaidStarterCostReconciliation.Id(run.Id);
+            var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            if(prior is not null){
+                if(!PaidStarterCostReconciliation.Matches(prior,accepted,run,input))return Conflict(new{error="Immutable reconciliation differs; use financial adjustment."});
+            }else{
+                if(run.ActualUsd is not null||run.CostStatus!="UNRECORDED")return Conflict();
+                run.ActualUsd=input.ActualUsd;run.CostStatus=PaidStarterCostReconciliation.Status(input.ActualUsd!.Value,run.ReservedUsd);
+                db.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
+                    Action=PaidStarterCostReconciliation.Action,ActorType="OPERATOR",ActorLabel=subject,
+                    Outcome=run.CostStatus,Detail=detail,OccurredAt=DateTime.UtcNow});
+                db.Add(new ControlledAiEvent{Id=Guid.NewGuid(),RunId=run.Id,Action=PaidStarterCostReconciliation.Action,ActorLabel=subject,CreatedAt=DateTime.UtcNow});
+                await db.SaveChangesAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+            return Ok(new{runId=run.Id,reconciliationEvidenceId=id,outputId=binding.OutputId,reservedUsd=run.ReservedUsd,actualUsd=run.ActualUsd,
+                costStatus=run.CostStatus,providerReported=false,operatorReviewedExternalEvidence=true,reservationReleased=false,
+                dispatchAuthorized=false,release="HELD",delivery="NOT_SENT"});
+        }catch(DbUpdateException){return Conflict();}catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
     private async Task<IActionResult> ReviewOutput(StaffImageReservationRequest request,CancellationToken ct)
     {
         if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested)return StatusCode(403);
@@ -222,4 +267,4 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
 }
 public sealed record StaffImageReservationRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId,
     Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved,
-    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null);
+    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null, PaidStarterCostReconciliation.Input? CostEvidence = null);
