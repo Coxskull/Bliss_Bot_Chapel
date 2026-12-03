@@ -41,8 +41,9 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     private bool ApprovedStaff() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
         SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-            "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256"
-        FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" = {id}
+            "ProviderResponseId","InputTokens","OutputTokens","Advice",
+            to_jsonb(r)->>'EvidenceSha256' AS "EvidenceSha256"
+        FROM "InternalGeminiAdvisoryReceipts" r WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
 
     protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, string model, CancellationToken ct) =>
@@ -98,6 +99,16 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                     && (!GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic) || previous.EvidenceSha256 == evidenceSha256)
                     ? Ok(new { receipt = previous, replay = true, providerCall = false, executionAuthorized = false })
                     : Conflict();
+            // Legacy advisory receipts remain available before the additive rollout.
+            // Engineering topics must not reserve or dispatch until their schema exists.
+            if (receiptEvidence is not null && !await db.Database.SqlQuery<bool>($"""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_attribute
+                    WHERE attrelid = to_regclass('"InternalGeminiAdvisoryReceipts"')
+                        AND attname = 'EvidenceSha256' AND attnum > 0 AND NOT attisdropped
+                ) AS "Value"
+                """).SingleAsync(ct))
+                return Conflict(new { error = "GEMINI_ENGINEERING_SCHEMA_REQUIRED", providerCall = false });
             // One exact independently authorized follow-up can retain up to two
             // explicitly named UNKNOWN reservations. Never settle or release them,
             // ignore a RESERVED receipt, or overlook an actual/estimated overrun.
@@ -160,10 +171,16 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             if (total is null) { total = new ControlledAiBudgetLedger(); db.Add(total); }
             daily.Calls++; daily.ReservedUsd += reserve; daily.Revision++;
             total.Calls++; total.ReservedUsd += reserve; total.Revision++;
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt","EvidenceSha256")
-                VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow},{receiptEvidence})
-                """, ct);
+            if (receiptEvidence is null)
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt")
+                    VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow})
+                    """, ct);
+            else
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt","EvidenceSha256")
+                    VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow},{receiptEvidence})
+                    """, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
