@@ -89,13 +89,20 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                 return previous.Topic == request.Topic
                     ? Ok(new { receipt = previous, replay = true, providerCall = false, executionAuthorized = false })
                     : Conflict();
-            // Confirmed, metered answers may accrue while Google billing catches up.
-            // The entire reservation remains counted in both shared budget ledgers.
-            // Never treat an estimate as actual billing, release a reservation here,
-            // or proceed past an unresolved dispatch or any known/estimated overrun.
+            // Permit exactly one independently authorized follow-up for one named
+            // UNKNOWN receipt. Both full reservations remain in the shared ledgers.
+            // This is not settlement, a retry, or permission to ignore a RESERVED
+            // receipt, another unknown, or an actual/estimated overrun.
+            var allowedUnknown = Guid.Empty;
+            if (Guid.TryParse(config["GEMINI_SECOND_OPINION_FOLLOWUP_PERMIT_ID"], out var followup)
+                && followup == permit
+                && Guid.TryParse(config["GEMINI_SECOND_OPINION_FOLLOWUP_UNKNOWN_ID"], out var priorUnknown)
+                && priorUnknown != Guid.Empty && priorUnknown != permit)
+                allowedUnknown = priorUnknown;
             var unresolved = await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
-                WHERE ("ActualUsd" IS NULL AND ("Status" <> 'ANSWERED' OR "MeteredEstimateUsd" IS NULL))
+                WHERE ("ActualUsd" IS NULL AND ("Status" <> 'ANSWERED' OR "MeteredEstimateUsd" IS NULL)
+                       AND NOT ("Status" = 'UNKNOWN' AND "Id" = {allowedUnknown} AND "ReservedUsd" = {reserve}))
                     OR "ActualUsd" > "ReservedUsd"
                     OR "MeteredEstimateUsd" > "ReservedUsd"
                 """).SingleAsync(ct);
