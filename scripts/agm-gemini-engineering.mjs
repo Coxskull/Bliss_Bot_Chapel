@@ -11,7 +11,7 @@ const digest = text => createHash('sha256').update(text).digest('hex');
 
 export function snapshot(topic, correlationId, facts) {
   if (!uuid.test(correlationId)) throw new Error('Invalid correlation ID');
-  const evidence = JSON.stringify({ correlationId, ...facts });
+  const evidence = JSON.stringify({ ...facts, correlationId, observedAt: new Date().toISOString() });
   if (Buffer.byteLength(evidence) > 4000) throw new Error('Evidence exceeds Bliss limit');
   return { topic, evidence, evidenceSha256: digest(evidence) };
 }
@@ -47,17 +47,26 @@ function pullEvidence(repository, number, readGitHub) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^[1-9][0-9]{0,8}$/.test(number))
     throw new Error('Specify the existing repository and pull request number');
   const pr = readGitHub(`repos/${repository}/pulls/${number}`);
-  if (pr.base.repo.full_name.toLowerCase() !== repository.toLowerCase()
+  if (pr.number !== Number(number) || pr.base.repo.full_name.toLowerCase() !== repository.toLowerCase()
       || !sha.test(pr.base.sha) || !sha.test(pr.head.sha))
     throw new Error('Invalid pull request provenance');
   return { repository: pr.base.repo.full_name, pullRequest: pr.number,
-    baseSha: pr.base.sha, headSha: pr.head.sha, state: pr.merged ? 'merged' : pr.state };
+    baseSha: pr.base.sha, headSha: pr.head.sha, state: pr.merged ? 'merged' : pr.state,
+    source: `https://github.com/${pr.base.repo.full_name}/pull/${pr.number}` };
 }
 
 export function buildPacket([phase, correlationId, repository, number, ...extra], readGitHub = github) {
   const pull = pullEvidence(repository, number, readGitHub);
-  if (phase === 'recommend' && extra.length === 0)
-    return snapshot(recommendation, correlationId, { pull });
+  if (phase === 'recommend' && extra.length === 0) {
+    const { check_runs: runs, total_count: total } = readGitHub(`repos/${repository}/commits/${pull.headSha}/check-runs?per_page=100`);
+    if (!Array.isArray(runs) || runs.some(run => run.head_sha !== pull.headSha))
+      throw new Error('Invalid initial CI provenance');
+    // Bounded metadata only: no logs, diffs, credentials or untrusted free-form text.
+    const checks = runs.slice(0, 12).map(run => ({ name: String(run.name).slice(0, 100), id: run.id,
+      status: run.status ?? null, conclusion: run.conclusion ?? null }));
+    return snapshot(recommendation, correlationId, { pull, checks,
+      checkCount: total ?? runs.length, checksTruncated: (total ?? runs.length) > checks.length });
+  }
   if (phase !== 'review' || extra.length < 2) throw new Error('Review requires a recommendation receipt and required check names');
   const [priorPath, ...required] = extra;
   const { packet: prior, receipt } = JSON.parse(readFileSync(priorPath, 'utf8'));
@@ -65,7 +74,8 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
       || digest(prior.evidence) !== receipt.evidenceSha256 || !uuid.test(receipt.id) || !receipt.providerResponseId)
     throw new Error('Missing bound recommendation receipt');
   const original = JSON.parse(prior.evidence);
-  if (original.correlationId !== correlationId || original.pull.repository !== pull.repository)
+  if (original.correlationId !== correlationId || original.pull.repository !== pull.repository
+      || original.pull.pullRequest !== pull.pullRequest)
     throw new Error('Recommendation belongs to another engineering cycle');
   if (new Set(required).size !== required.length) throw new Error('Required check names must be distinct');
   const { check_runs: runs } = readGitHub(`repos/${repository}/commits/${pull.headSha}/check-runs?per_page=100`);
@@ -77,6 +87,7 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
   });
   return snapshot(resultReview, correlationId, { pull, checks, recommendation: {
     receiptId: receipt.id, providerResponseId: receipt.providerResponseId,
+    originalHeadSha: original.pull.headSha, originalObservedAt: original.observedAt ?? null,
     evidenceSha256: receipt.evidenceSha256, advice: receipt.advice
   } });
 }
