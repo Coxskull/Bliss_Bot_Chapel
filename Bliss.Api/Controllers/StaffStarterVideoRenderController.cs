@@ -94,33 +94,33 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 verified=current.Value;
                 await tx.CommitAsync(ct);
             }
-            var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(verified.Value.PaymentReceipt,ct);
+            var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(verified.PaymentReceipt,ct);
             if(!payment.Verified)return Conflict(new{error="Current settled payment readback required."});
-            var sourceReceipt=await StarterFactoryVideoTransfer.Default.Admit(verified.Value.Manifest,
-                verified.Value.Run.OutputImage??[],ct);
+            var sourceReceipt=await StarterFactoryVideoTransfer.Default.Admit(verified.Manifest,
+                verified.Run.OutputImage??[],ct);
             if(sourceReceipt is null)return StatusCode(503,new{error="Exact original artwork not held by Factory."});
-            var status=await StarterFactoryVideoTransfer.Default.ReadStatus(verified.Value.Manifest,ct);
+            var status=await StarterFactoryVideoTransfer.Default.ReadStatus(verified.Manifest,ct);
             if(status is null||status.State!="SOURCE_HELD")return Conflict(new{error="Factory must confirm exact SOURCE_HELD state before render authorization."});
             var sourceHash=ControlledAiService.Hash(sourceReceipt.Value.GetRawText());
-            var authorization=StarterVideoRenderAuthorization.Build(verified.Value.Manifest,sourceHash,
-                verified.Value.PaymentReceiptSha256,User.FindFirst("sub")!.Value,DateTimeOffset.UtcNow);
+            var authorization=StarterVideoRenderAuthorization.Build(verified.Manifest,sourceHash,
+                verified.PaymentReceiptSha256,User.FindFirst("sub")!.Value,DateTimeOffset.UtcNow);
             var detail=StarterVideoRenderAuthorization.Canonical(authorization);
             if(detail is null)return Conflict();
             var id=authorization.AuthorizationId;
             await using var tx2=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var reverified=await VerifyOrder(request,ct);
-            if(reverified is null||reverified.Value.PaymentReceiptSha256!=verified.Value.PaymentReceiptSha256)
+            if(reverified is null||reverified.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
                 return Conflict(new{error="Order/payment evidence changed before authorization record."});
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
             if(prior is not null){
                 var existing=StarterVideoRenderAuthorization.Parse(prior.Detail);
-                if(existing is null||!StarterVideoRenderAuthorization.Matches(prior,reverified.Value.Accepted.AdvertiserId,
+                if(existing is null||!StarterVideoRenderAuthorization.Matches(prior,reverified.Accepted.AdvertiserId,
                     request.WorkspaceId,existing)||existing.ManifestSha256!=request.ManifestSha256
-                    ||existing.SourceCustodyReceiptSha256!=sourceHash||existing.PaymentReceiptSha256!=verified.Value.PaymentReceiptSha256)
+                    ||existing.SourceCustodyReceiptSha256!=sourceHash||existing.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
                     return Conflict(new{error="A different one-render authorization already exists for this manifest round."});
                 authorization=existing;detail=prior.Detail;
             }else{
-                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=reverified.Value.Accepted.AdvertiserId,
+                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=reverified.Accepted.AdvertiserId,
                     WorkspaceId=request.WorkspaceId,Action=StarterVideoRenderAuthorization.Action,ActorType="OWNER_ADMIN",
                     ActorLabel=authorization.AuthorizedBy,Outcome="AUTHORIZED_ONE_RENDER",Detail=detail,OccurredAt=DateTime.UtcNow});
                 await db.SaveChangesAsync(ct);
