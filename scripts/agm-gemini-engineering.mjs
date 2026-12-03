@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, openSync, writeFileSync, fsyncSync, closeSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const recommendation = 'ENGINEERING_RECOMMENDATION';
@@ -139,7 +139,41 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
   } });
 }
 
+// Reserve the private output before invoking any producer. A failed or
+// interrupted dispatch leaves the file in place; use a distinct recovery
+// output with read-workload-file, never repeat a generation automatically.
+export async function saveHandoff(path, produce) {
+  const fd = openSync(path, 'wx', 0o600);
+  try {
+    const result = await produce();
+    writeFileSync(fd, JSON.stringify(result, null, 2) + '\n', 'utf8');
+    fsyncSync(fd);
+    return result;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 async function main([command, ...args]) {
+  if (command === 'snapshot-file' && args.length >= 5) {
+    const [output, ...snapshotArgs] = args;
+    const packet = await saveHandoff(output, () => buildPacket(snapshotArgs));
+    return { topic: packet.topic, evidenceSha256: packet.evidenceSha256, saved: true };
+  }
+  if (['advise-workload-file', 'read-workload-file'].includes(command) && args.length === 3) {
+    const [packetPath, permit, output] = args;
+    const packet = JSON.parse(readFileSync(packetPath, 'utf8'));
+    if (process.env.BLISS_GITHUB_ENGINEERING_AUTH_ENABLED !== 'YES')
+      throw new Error('Hosted engineering workload authentication is not enabled');
+    const operation = command === 'read-workload-file' ? readEngineeringReceipt : advise;
+    const { receipt } = await saveHandoff(output, async () => {
+      const token = await engineeringWorkloadToken();
+      return { packet, receipt: await operation(process.env.BLISS_ORIGIN, token, permit, packet) };
+    });
+    // The full packet and response stay in the private handoff file, not stdout.
+    return { permit: receipt.id, topic: receipt.topic, evidenceSha256: receipt.evidenceSha256,
+      status: receipt.status, saved: true };
+  }
   if (command === 'snapshot') return buildPacket(args);
   // Explicit machine mode; do not fall back to exporting a human session.
   if (['advise-workload', 'read-workload'].includes(command) && args.length === 2) {
@@ -156,7 +190,7 @@ async function main([command, ...args]) {
     const packet = JSON.parse(readFileSync(packetPath, 'utf8'));
     return { packet, receipt: await advise(process.env.BLISS_ORIGIN, process.env.BLISS_STAFF_TOKEN, permit, packet) };
   }
-  throw new Error('Use snapshot recommend|review or advise-workload|read-workload with the exact permit');
+  throw new Error('Use snapshot-file <output> recommend|review or advise-workload-file|read-workload-file <packet> <permit> <output>');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

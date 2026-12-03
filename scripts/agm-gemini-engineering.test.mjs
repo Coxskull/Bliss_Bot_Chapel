@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { advise, readEngineeringReceipt, buildPacket, engineeringWorkloadToken, engineeringAudience } from './agm-gemini-engineering.mjs';
+import { advise, readEngineeringReceipt, buildPacket, engineeringWorkloadToken, engineeringAudience, saveHandoff } from './agm-gemini-engineering.mjs';
 
 const correlation = '62b577c9-d92b-4fb8-81f7-84233b4a58d2';
 const recommendationPermit = 'a2b577c9-d92b-4fb8-81f7-84233b4a58d2';
@@ -112,4 +112,25 @@ test('machine recovery reads the exact persisted answer without a provider reque
   await assert.rejects(readEngineeringReceipt('https://bliss.example', 'fixture-token', recommendationPermit, packet,
     async () => Response.json({ receipt, executionAuthorized: false, providerCall: true })), /No matching answered receipt/);
   assert.equal(calls, 2);
+});
+
+test('private handoff persists exact bytes and refuses duplicate dispatch before invoking producer', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'agm-handoff-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'receipt.json');
+  const data = { packet: { evidence: '{"example":true}' }, receipt: { advice: 'private fixture' } };
+  let calls = 0;
+  assert.deepEqual(await saveHandoff(path, async () => { calls++; return data; }), data);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), data);
+  if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o077, 0);
+  await assert.rejects(saveHandoff(path, async () => { calls++; return {}; }), { code: 'EEXIST' });
+  assert.equal(calls, 1);
+  const interrupted = join(directory, 'interrupted.json');
+  await assert.rejects(saveHandoff(interrupted, async () => { throw new Error('response lost'); }), /response lost/);
+  assert.equal(statSync(interrupted).size, 0);
+  await assert.rejects(saveHandoff(interrupted, async () => { calls++; return {}; }), { code: 'EEXIST' });
+  assert.equal(calls, 1);
+  const recovered = join(directory, 'recovered.json');
+  await saveHandoff(recovered, async () => data);
+  assert.deepEqual(JSON.parse(readFileSync(recovered, 'utf8')), data);
 });
