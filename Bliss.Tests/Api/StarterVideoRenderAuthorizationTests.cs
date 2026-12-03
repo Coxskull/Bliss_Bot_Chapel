@@ -28,5 +28,8 @@ public sealed class StarterVideoRenderAuthorizationTests
         Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{RenderLimit=2}));
         Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{TreatmentSha256=new string('f',64)}));
         Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{SpecSha256=new string('f',64)}));
+        Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{SourceQaId=Guid.NewGuid()}));
+        Assert.True(StarterVideoRenderAuthorization.MatchesManifest(manifest));
+        Assert.False(StarterVideoRenderAuthorization.MatchesManifest(manifest with{VideoSpec=new(720,1280,10000,"h264")}));
     }
 }
