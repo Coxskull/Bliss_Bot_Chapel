@@ -120,7 +120,7 @@ public sealed class ControlledAiPostgresTests
                 ["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = "MERCHANT_QUALIFICATION"
             }).Build();
             var calls = 0;
-            async Task<IActionResult> Submit(string role = "bliss.operator", string subject = "staff", string? issuer = null, Guid? authorization = null)
+            async Task<IActionResult> Submit(string role = "bliss.operator", string subject = "staff", string? issuer = null, Guid? authorization = null, bool readOnly = false)
             {
                 await using var db = new BlissDbContext(options);
                 var controller = new AdvisoryFixture(db, auth, runtime, config, async () => {
@@ -132,17 +132,26 @@ public sealed class ControlledAiPostgresTests
                     User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", subject),
                         new Claim("roles", role, ClaimValueTypes.String, issuer ?? auth.Authority, issuer ?? auth.Authority) }, "test", "name", "roles"))
                 }};
-                return await controller.Advise(new(authorization ?? permit, "MERCHANT_QUALIFICATION"), default);
+                return readOnly ? await controller.ReadReceipt(default) : await controller.Advise(new(authorization ?? permit, "MERCHANT_QUALIFICATION"), default);
             }
             Assert.Equal(403, Assert.IsType<StatusCodeResult>(await Submit("bliss.advertiser")).StatusCode);
             Assert.Equal(403, Assert.IsType<StatusCodeResult>(await Submit(subject: "unapproved")).StatusCode);
             Assert.Equal(403, Assert.IsType<StatusCodeResult>(await Submit(issuer: "https://untrusted.example")).StatusCode);
             Assert.IsType<ConflictObjectResult>(await Submit(authorization: Guid.NewGuid()));
+            Assert.IsType<OkObjectResult>(await Submit(readOnly: true));
+            Assert.Equal(403, Assert.IsType<StatusCodeResult>(await Submit(subject: "unapproved", readOnly: true)).StatusCode);
             Assert.Equal(0, calls);
             await Task.WhenAll(Submit(), Submit());
             Assert.Equal(1, calls);
             Assert.IsType<OkObjectResult>(await Submit());
             Assert.IsType<OkObjectResult>(await Submit("bliss.admin"));
+            var read = Assert.IsType<OkObjectResult>(await Submit(readOnly: true));
+            var payload = System.Text.Json.JsonSerializer.SerializeToElement(read.Value,
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            Assert.False(payload.GetProperty("providerCall").GetBoolean());
+            Assert.False(payload.GetProperty("executionAuthorized").GetBoolean());
+            Assert.Equal("ANSWERED", payload.GetProperty("receipt").GetProperty("status").GetString());
+            Assert.Equal("fixture-response", payload.GetProperty("receipt").GetProperty("providerResponseId").GetString());
             Assert.Equal(1, calls);
             await using var verify = new BlissDbContext(options);
             Assert.Empty(await verify.ControlledAiRuns.ToListAsync());

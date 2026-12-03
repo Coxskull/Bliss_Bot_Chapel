@@ -116,6 +116,36 @@
   queueFilter.addEventListener("change",filterQueue);
   const unchanged = () => brandState && JSON.stringify(readBrand()) === JSON.stringify(brandState.fields);
   const get = path => fetch(path,{credentials:"same-origin",cache:"no-store",headers:{"Accept":"application/json"}});
+  // Read-only advisory: never call the paid dispatch endpoint from this viewer.
+  const geminiRead=el("gemini-receipt-load"),geminiStatus=el("gemini-receipt-status"),geminiContent=el("gemini-receipt-content");
+  if(geminiRead&&geminiStatus&&geminiContent){
+    let generation=0;
+    geminiRead.addEventListener("click",async()=>{
+      const current=++generation;
+      geminiRead.disabled=true;geminiContent.hidden=true;geminiContent.textContent="";geminiStatus.textContent="Reading existing advisory…";
+      try{
+        const response=await get("/api/internal/gemini-second-opinion/receipt");
+        if(!response.ok)throw Error("Advisory read unavailable (HTTP "+response.status+").");
+        const data=await response.json();
+        if(current!==generation)return;
+        if(data.providerCall!==false||data.executionAuthorized!==false)throw Error("Unexpected receipt response.");
+        const r=data.receipt;
+        if(!r){geminiStatus.textContent="No receipt exists for the configured authorization.";return;}
+        if(!uuid.test(r.id||"")||!["RESERVED","ANSWERED","UNKNOWN"].includes(r.status))throw Error("Invalid advisory receipt.");
+        const money=v=>v==null?"Not reconciled":String(v)+" USD";
+        geminiContent.textContent=[
+          "Status: "+r.status,"Receipt: "+r.id,"Topic: "+r.topic,"Model: "+r.model,
+          "Provider response: "+(r.providerResponseId??"Not available"),
+          "Input tokens: "+(r.inputTokens??"Not available"),"Output tokens: "+(r.outputTokens??"Not available"),
+          "Reservation: "+money(r.reservedUsd),"Metered estimate (not actual billing): "+money(r.meteredEstimateUsd),
+          "Actual provider charge: "+money(r.actualUsd),"",r.advice??"No confirmed advisory text."
+        ].join("\n");
+        geminiContent.hidden=false;geminiStatus.textContent="Existing receipt loaded. No provider call or execution.";
+      }catch(e){if(current===generation)geminiStatus.textContent=e.message;}
+      finally{if(current===generation)geminiRead.disabled=false;}
+    });
+    window.addEventListener("pagehide",()=>{generation++;geminiContent.textContent="";geminiContent.hidden=true;geminiStatus.textContent="";geminiRead.disabled=false;});
+  }
   async function session() {
     const s = await get("/api/auth/session");
     if (!s.ok) throw Error("Sign in with an authorized operator account.");
