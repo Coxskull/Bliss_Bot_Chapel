@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { advise, buildPacket, engineeringWorkloadToken, engineeringAudience } from './agm-gemini-engineering.mjs';
+import { advise, readEngineeringReceipt, buildPacket, engineeringWorkloadToken, engineeringAudience } from './agm-gemini-engineering.mjs';
 
 const correlation = '62b577c9-d92b-4fb8-81f7-84233b4a58d2';
 const recommendationPermit = 'a2b577c9-d92b-4fb8-81f7-84233b4a58d2';
@@ -91,4 +91,25 @@ test('engineering workload token uses separate audience and pinned identity orig
   await assert.rejects(engineeringWorkloadToken({}, stub), /unavailable/);
   await assert.rejects(engineeringWorkloadToken(env, async () => Response.json({ value: 'invalid-token' })), /Invalid GitHub/);
   assert.equal(calls, 1);
+});
+
+test('machine recovery reads the exact persisted answer without a provider request', async () => {
+  const packet = buildPacket(['recommend', correlation, repository, '42'], endpoint =>
+    endpoint.includes('/check-runs') ? { check_runs: [] } : pull(originalHead));
+  const receipt = { id: recommendationPermit, topic: packet.topic,
+    evidenceSha256: packet.evidenceSha256, status: 'ANSWERED',
+    providerResponseId: 'fixture-response', advice: 'Review the evidence.' };
+  let calls = 0;
+  const stub = async (url, request) => {
+    calls++;
+    assert.equal(url.href, 'https://bliss.example/api/internal/gemini-second-opinion/receipt');
+    assert.equal(request.method, 'GET');
+    assert.equal(request.body, undefined);
+    return Response.json({ receipt, executionAuthorized: false, providerCall: false });
+  };
+  assert.deepEqual(await readEngineeringReceipt('https://bliss.example', 'fixture-token', recommendationPermit, packet, stub), receipt);
+  await assert.rejects(readEngineeringReceipt('https://bliss.example', 'fixture-token', reviewPermit, packet, stub), /No matching answered receipt/);
+  await assert.rejects(readEngineeringReceipt('https://bliss.example', 'fixture-token', recommendationPermit, packet,
+    async () => Response.json({ receipt, executionAuthorized: false, providerCall: true })), /No matching answered receipt/);
+  assert.equal(calls, 2);
 });
