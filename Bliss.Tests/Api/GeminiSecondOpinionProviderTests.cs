@@ -24,8 +24,25 @@ public sealed class GeminiSecondOpinionProviderTests
         }
     }
     private const string Valid = """
-        {"responseId":"fixture-response","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Check the deployment receipt."}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"thoughtsTokenCount":10}}
+        {"modelVersion":"gemini-3.1-flash-lite","responseId":"fixture-response","candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Check the deployment receipt."}]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"thoughtsTokenCount":10}}
         """;
+    [Fact]
+    public void Initial_topics_are_bounded_and_non_customer_specific()
+    {
+        Assert.NotNull(GeminiSecondOpinionProvider.PromptForTopic("STARTER_FULFILLMENT"));
+        Assert.NotNull(GeminiSecondOpinionProvider.PromptForTopic("MERCHANT_QUALIFICATION"));
+        Assert.NotNull(GeminiSecondOpinionProvider.PromptForTopic("CREATIVE_REVIEW"));
+        Assert.Null(GeminiSecondOpinionProvider.PromptForTopic("arbitrary customer context"));
+    }
+    [Fact]
+    public async Task Mismatched_response_model_is_rejected()
+    {
+        var handler = new Handler(Valid.Replace("gemini-3.1-flash-lite", "other-model"));
+        using var client = new HttpClient(handler);
+        var error = await Assert.ThrowsAsync<AiProviderException>(() => new GeminiSecondOpinionProvider(client).ReviewAsync("Review", "fixture-key", .01m, default));
+        Assert.Equal("GEMINI_MODEL_MISMATCH", error.Code);
+        Assert.Equal(1, handler.Calls);
+    }
     [Fact]
     public async Task Returns_advisory_text_and_conservative_metered_cost()
     {
@@ -61,8 +78,8 @@ public sealed class GeminiSecondOpinionProviderTests
     }
     [Theory]
     [InlineData("{}")]
-    [InlineData("{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}")]
-    [InlineData("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{}}]}}]}")]
+    [InlineData("{\"modelVersion\":\"gemini-3.1-flash-lite\",\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}")]
+    [InlineData("{\"modelVersion\":\"gemini-3.1-flash-lite\",\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{}}]}}]}")]
     public async Task Incomplete_or_non_text_response_is_rejected(string body)
     {
         var handler = new Handler(body);
