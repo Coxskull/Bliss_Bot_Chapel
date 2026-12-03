@@ -7,6 +7,12 @@
 <p><a href="/api/auth/login?returnUrl=%2Fstaff-creative-preparation.html">Operator sign-in</a> · <a href="/advertiser-operator-review.html">Advertiser review</a></p>
 <p id="status" role="status" aria-live="polite">Checking staff access…</p>
 <section id="panel" hidden>
+<details id="gemini-receipt-panel"><summary>Gemini internal advisory</summary>
+<p>Read the current authorized advisory receipt and its recommendations. This action makes no AI request and does not authorize execution or settle billing.</p>
+<button type="button" id="gemini-receipt-load">Read existing Gemini advisory</button>
+<p id="gemini-receipt-status" role="status" aria-live="polite"></p>
+<pre id="gemini-receipt-content" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre>
+</details>
 <details id="commercial-matches-panel"><summary>Commercial marriage and proposal desk</summary>
 <p>Review existing verified matches. Candidate quotes are not commitments. The server revalidates the selected quote, scope and inventory before recording a private draft.</p>
 <button type="button" id="commercial-matches-load">Load verified matches</button><p id="commercial-matches-status" role="status"></p>
