@@ -51,11 +51,12 @@ public static class GeminiSecondOpinion
         var usage=root.GetProperty("usageMetadata");
         var input=Token(usage,"promptTokenCount");
         var output=Token(usage,"candidatesTokenCount")+Token(usage,"thoughtsTokenCount",true);
+        if(input>8192||output>MaxOutputTokens)throw new AiProviderException("GEMINI_USAGE_INVALID");
         // Published standard list-rate estimate, NOT an invoice or provider-reported actual USD.
         // No caching, grounding or tool use is requested.
         var estimate=Math.Ceiling((input*0.30m+output*2.50m))/1000000m;
         var id=root.TryGetProperty("responseId",out var idNode)&&idNode.ValueKind==JsonValueKind.String?idNode.GetString()??"":"";
-        if(!Regex.IsMatch(id,@"\A[A-Za-z0-9_-]{1,128}\z"))id="";
+        if(!Regex.IsMatch(id,@"\A[A-Za-z0-9_-]{1,128}\z"))throw new AiProviderException("GEMINI_RESPONSE_ID_INVALID");
         return new(answer,id,input,output,estimate);
     }
     public static async Task<Reply> Execute(string prompt,string key,CancellationToken ct)
@@ -63,7 +64,7 @@ public static class GeminiSecondOpinion
         if(string.IsNullOrWhiteSpace(key)||prompt.Length>1000)throw new AiProviderException("GEMINI_NOT_CONFIGURED");
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        using var client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false});
+        using var client=new HttpClient(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false});
         using var request=new HttpRequestMessage(HttpMethod.Post,Endpoint);
         request.Headers.Add("x-goog-api-key",key);
         request.Content=JsonContent.Create(new { contents=new[]{new{role="user",parts=new[]{new{text=prompt}}}},
@@ -79,6 +80,8 @@ public static class GeminiSecondOpinion
             bounded.Write(buffer,0,count);
         }
         using var doc=JsonDocument.Parse(bounded.ToArray());
-        return Parse(doc.RootElement);
+        var reply=Parse(doc.RootElement);
+        if(reply.Text.Contains(key,StringComparison.Ordinal)||reply.ResponseId.Contains(key,StringComparison.Ordinal))throw new AiProviderException("GEMINI_OUTPUT_INVALID");
+        return reply;
     }
 }
