@@ -12,11 +12,11 @@
 <button type="button" id="commercial-matches-load">Load verified matches</button><p id="commercial-matches-status" role="status"></p>
 <label for="commercial-match">Merchant and creator match</label><select id="commercial-match" disabled></select><div id="commercial-models"></div>
 <label for="commercial-quote">Existing approved Economics quote</label><select id="commercial-quote" disabled></select>
-<label for="commercial-model">Proposal model</label><select id="commercial-model"><option value="SPONSORED_PARTNERSHIP">Sponsored partnership</option><option value="HYBRID_PARTNERSHIP">Hybrid partnership</option></select>
+<label for="commercial-model">Proposal model</label><select id="commercial-model"><option value="SPONSORED_PARTNERSHIP">Sponsored partnership</option><option value="HYBRID_PARTNERSHIP">Hybrid partnership</option><option value="AFFILIATE_PARTNERSHIP">Affiliate partnership</option></select>
 <label for="commercial-scope">Reviewed scope</label><textarea id="commercial-scope" maxlength="500"></textarea>
 <label for="commercial-evidence">Private scope evidence SHA-256</label><input id="commercial-evidence" maxlength="64">
 <label><input type="checkbox" id="commercial-scope-reviewed"> Exact scope, quote and inventory reviewed</label>
-<div id="commercial-affiliate" hidden><label for="commercial-affiliate-evidence">Private affiliate terms evidence SHA-256</label><input id="commercial-affiliate-evidence" maxlength="64"><label><input type="checkbox" id="commercial-affiliate-reviewed"> Current percentage commission, program terms and attribution reviewed</label></div>
+<div id="commercial-affiliate" hidden><p>Affiliate proposals require current approved program and network access, percentage commission terms, and reviewed attribution evidence. Fixed-fee terms are not used without separately verified currency.</p><label for="commercial-affiliate-evidence">Private affiliate terms evidence SHA-256</label><input id="commercial-affiliate-evidence" maxlength="64"><label><input type="checkbox" id="commercial-affiliate-reviewed"> Current percentage commission, program terms and attribution reviewed</label></div>
 <button type="button" id="commercial-proposal-prepare" disabled>Record private proposal draft</button><p id="commercial-proposal-status" role="status"></p></details>
 <details id="economics-panel"><summary>Illustration cost and unit economics simulator</summary>
 <p>Planning estimates only. This is a separate implementation of the visible owner blueprint requirements, not a replacement for the original Gemini simulator, a provider quote, a billing receipt, or spending authorization.</p>
