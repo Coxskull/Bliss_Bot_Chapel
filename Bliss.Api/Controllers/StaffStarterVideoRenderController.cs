@@ -87,12 +87,13 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             return StatusCode(403);
         if(!ValidRequest(request,false))return BadRequest();
         try{
+            (StarterServiceOffer.Accepted Accepted,ControlledAiRun Run,StarterVideoManifest.Manifest Manifest,StarterStripeReceipt PaymentReceipt,string PaymentReceiptSha256) verified;
             await using(var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct)){
-                if(await VerifyOrder(request,ct) is null)return Conflict(new{error="Exact accepted order, signed payment, current consent and original PASS artwork required."});
+                var current=await VerifyOrder(request,ct);
+                if(current is null)return Conflict(new{error="Exact accepted order, signed payment, current consent and original PASS artwork required."});
+                verified=current.Value;
                 await tx.CommitAsync(ct);
             }
-            var verified=await VerifyOrder(request,ct);
-            if(verified is null)return Conflict();
             var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(verified.Value.PaymentReceipt,ct);
             if(!payment.Verified)return Conflict(new{error="Current settled payment readback required."});
             var sourceReceipt=await StarterFactoryVideoTransfer.Default.Admit(verified.Value.Manifest,

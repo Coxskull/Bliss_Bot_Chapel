@@ -27,5 +27,6 @@ public sealed class StarterVideoRenderAuthorizationTests
         Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{MaxIncrementalProviderCostUsd=0.01m}));
         Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{RenderLimit=2}));
         Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{TreatmentSha256=new string('f',64)}));
+        Assert.Null(StarterVideoRenderAuthorization.Canonical(a with{SpecSha256=new string('f',64)}));
     }
 }
