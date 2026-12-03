@@ -603,6 +603,7 @@ if (app.Environment.IsDevelopment() && !runtime.RestrictedPreview)
 
 app.UseHttpsRedirection();
 app.UseAuthentication();
+app.Use((context, next) => GeminiEngineeringWorkload.AuthenticateAsync(context, next, app.Configuration));
 app.Use(async (context, next) =>
 {
     await next();
@@ -686,7 +687,8 @@ app.Use(async (context, next) =>
         && !HttpMethods.IsOptions(context.Request.Method)
         && !HttpMethods.IsTrace(context.Request.Method);
 
-    if (unsafeApiRequest)
+    if (unsafeApiRequest && !(GeminiEngineeringWorkload.IsEngineeringRequest(context)
+        && GeminiEngineeringWorkload.IsVerified(context)))
     {
         try
         {
