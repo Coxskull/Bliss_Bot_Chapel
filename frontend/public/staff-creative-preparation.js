@@ -935,7 +935,17 @@
     const fleet=el("commercial-fleet"),fleetQuote=el("commercial-fleet-quote"),fleetEvidence=el("commercial-fleet-evidence"),fleetReviewed=el("commercial-fleet-reviewed");
     const ratesLoad=el("fleet-rates-load"),ratesList=el("fleet-rate-candidates"),ratesTotal=el("fleet-rate-total"),
       quotePlan=el("fleet-quote-plan"),quoteReviewed=el("fleet-quote-reviewed"),quoteCreate=el("fleet-quote-create"),quoteResult=el("fleet-quote-result");
-    let entries=[],selected=null,options=[],fleetOptions=[],workspace=null,version=0,pending=false,rates=[];
+    const reviewLoad=el("fleet-review-load"),reviewQuote=el("fleet-review-quote"),reviewDetails=el("fleet-review-details"),
+      reviewDecision=el("fleet-review-decision"),reviewReason=el("fleet-review-reason"),reviewConfirm=el("fleet-review-confirm"),
+      reviewSubmit=el("fleet-review-submit"),reviewResult=el("fleet-review-result");
+    let entries=[],selected=null,options=[],fleetOptions=[],workspace=null,version=0,pending=false,rates=[],reviewQuotes=[];
+    const resetQuoteReview=()=>{reviewQuotes=[];reviewQuote.replaceChildren();reviewDetails.replaceChildren();reviewDecision.value="";reviewReason.value="";reviewConfirm.checked=false;reviewResult.textContent="";};
+    const syncQuoteReview=()=>{
+      const active=model.value==="FLEET_PARTNERSHIP"&&selected?.currentApproval&&uuid.test(workspace||"");
+      reviewLoad.disabled=pending||!active;reviewQuote.disabled=pending||!active||!reviewQuotes.length;
+      reviewSubmit.disabled=pending||!active||!reviewQuotes.some(q=>q.quoteVersionId===reviewQuote.value)
+        ||!["APPROVED","REJECTED"].includes(reviewDecision.value)||!reviewReason.value.trim()||reviewReason.value.length>1000||!reviewConfirm.checked;
+    };
     const selectedRates=()=>rates.filter(r=>r.control.checked);
     const validRates=rs=>rs.length>=2&&rs.length<=10&&rs.some(r=>r.matchId===selected?.matchId)
       &&new Set(rs.map(r=>r.creatorId)).size===rs.length&&new Set(rs.map(r=>r.inventorySlotId)).size===rs.length
@@ -949,13 +959,13 @@
     };
     const resetReview=()=>{reviewed.checked=false;affiliateReviewed.checked=false;leadReviewed.checked=false;fleetReviewed.checked=false;result.textContent="";};
     const opt=(select,value,label)=>{const o=document.createElement("option");o.value=value;o.textContent=label;select.appendChild(o);};
-    const clearSelection=()=>{resetRates();selected=null;options=[];fleetOptions=[];workspace=null;quote.replaceChildren();fleetQuote.replaceChildren();fleetEvidence.value="";models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";Object.values(leadFields).forEach(f=>f.value="");resetReview();};
+    const clearSelection=()=>{resetQuoteReview();resetRates();selected=null;options=[];fleetOptions=[];workspace=null;quote.replaceChildren();fleetQuote.replaceChildren();fleetEvidence.value="";models.replaceChildren();scope.value=evidence.value=affiliateEvidence.value="";Object.values(leadFields).forEach(f=>f.value="");resetReview();};
     const syncDesk=()=>{
       const affiliateModel=model.value==="AFFILIATE_PARTNERSHIP",hybrid=model.value==="HYBRID_PARTNERSHIP",needsAffiliate=affiliateModel||hybrid,leadModel=model.value==="LEAD_GENERATION_PARTNERSHIP",fleetModel=model.value==="FLEET_PARTNERSHIP";
       affiliate.hidden=!needsAffiliate;lead.hidden=!leadModel;fleet.hidden=!fleetModel;
       load.disabled=pending;match.disabled=pending||!entries.length;quote.disabled=pending||!options.length||affiliateModel||leadModel||fleetModel;
       fleetQuote.disabled=pending||!fleetOptions.length||!fleetModel;
-      syncRates();
+      syncRates();syncQuoteReview();
       submitDraft.disabled=pending||!selected?.currentApproval||!uuid.test(workspace||"")||(!affiliateModel&&!leadModel&&!fleetModel&&!options.some(q=>q.quoteId===quote.value))
         ||(fleetModel&&(!fleetOptions.some(q=>q.quoteId===fleetQuote.value)||!fleetReviewed.checked||!hex.test(fleetEvidence.value.trim())))
         ||!scope.value.trim()||scope.value.length>500||!hex.test(evidence.value.trim())||!reviewed.checked
@@ -991,6 +1001,43 @@
         opt(fleetQuote,"","Select approved package quote");for(const q of fleetOptions)opt(fleetQuote,q.quoteId,q.currency+" "+q.amount+" | "+q.placementCount+" placements | "+q.quoteVersionId);
         notice.textContent=options.length+" individual and "+fleetOptions.length+" package quote candidates. Final eligibility is checked on preparation.";
       }catch(e){if(token===version)notice.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
+    });
+    reviewLoad.addEventListener("click",async()=>{
+      if(reviewLoad.disabled)return;const token=version;resetQuoteReview();pending=true;syncDesk();
+      try{await session();const r=await get("/api/internal/commercial-fleet-quote/review?opportunityId="+encodeURIComponent(selected.opportunityId)+"&workspaceId="+encodeURIComponent(workspace));
+        if(!r.ok)throw Error("Economics review unavailable (HTTP "+r.status+"). Authorized reviewer access required.");
+        const data=await r.json();if(token!==version)return;
+        if(data.scope!=="FLEET_QUOTE_DRAFTS_ONLY"||data.opportunityId!==selected.opportunityId||data.workspaceId!==workspace
+          ||data.inventoryReserved!==false||data.paymentAuthorized!==false||!Array.isArray(data.items)||data.items.length>20)throw Error("Unexpected review readback.");
+        reviewQuotes=data.items.filter(q=>uuid.test(q.quoteId||"")&&uuid.test(q.quoteVersionId||"")&&/^[A-Z]{3}$/.test(q.currency||"")&&Number.isFinite(q.amount)&&q.amount>0
+          &&typeof q.plan==="string"&&Array.isArray(q.placements)&&q.placements.length>=2&&q.placements.length<=10
+          &&q.placements.every(p=>[p.recommendationId,p.creatorId,p.inventorySlotId].every(v=>uuid.test(v||""))&&Number.isFinite(p.amount)&&p.amount>0));
+        opt(reviewQuote,"","Select exact draft version");reviewQuotes.forEach(q=>opt(reviewQuote,q.quoteVersionId,q.currency+" "+q.amount+" | "+q.placements.length+" placements | "+q.quoteVersionId));
+        reviewResult.textContent=reviewQuotes.length+" Fleet draft quotes available for review.";
+      }catch(e){if(token===version)reviewResult.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
+    });
+    reviewQuote.addEventListener("change",()=>{
+      reviewDetails.replaceChildren();reviewConfirm.checked=false;reviewDecision.value="";reviewReason.value="";reviewResult.textContent="";
+      const q=reviewQuotes.find(x=>x.quoteVersionId===reviewQuote.value);
+      if(q){for(const value of [q.plan,...q.placements.map(p=>(p.creatorName||p.creatorId)+" | "+q.currency+" "+p.amount+" | "+p.inventorySlotId)]){
+        const line=document.createElement("p");line.textContent=value;reviewDetails.appendChild(line);}}
+      syncQuoteReview();
+    });
+    [reviewDecision,reviewReason].forEach(f=>f.addEventListener("input",()=>{reviewConfirm.checked=false;syncQuoteReview();}));
+    reviewConfirm.addEventListener("change",syncQuoteReview);
+    reviewSubmit.addEventListener("click",async()=>{
+      if(reviewSubmit.disabled)return;const token=version,q=reviewQuotes.find(x=>x.quoteVersionId===reviewQuote.value);
+      const body={opportunityId:selected.opportunityId,workspaceId:workspace,quoteId:q.quoteId,quoteVersionId:q.quoteVersionId,
+        decision:reviewDecision.value,rationale:reviewReason.value.trim(),termsReviewed:true};
+      pending=true;syncDesk();
+      try{const csrf=await session();if(token!==version)return;
+        const r=await fetch("/api/internal/commercial-fleet-quote/review",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});
+        if(!r.ok)throw Error("Economics decision not recorded (HTTP "+r.status+").");
+        const data=await r.json();if(token!==version)return;
+        if(data.quoteId!==q.quoteId||data.quoteVersionId!==q.quoteVersionId||!uuid.test(data.decisionId||"")||data.status!==body.decision
+          ||data.currency!==q.currency||data.amount!==q.amount||data.inventoryReserved!==false||data.paymentAuthorized!==false||data.revenueRecognized!==false)throw Error("Unexpected decision receipt.");
+        resetQuoteReview();reviewResult.textContent="Economics decision "+data.status+" recorded for "+q.quoteVersionId+". Reload the match to see approved package choices.";
+      }catch(e){if(token===version)reviewResult.textContent=e.message;}finally{if(token===version){pending=false;syncDesk();}}
     });
     ratesLoad.addEventListener("click",async()=>{
       if(ratesLoad.disabled)return;const token=version;resetRates();pending=true;syncDesk();
