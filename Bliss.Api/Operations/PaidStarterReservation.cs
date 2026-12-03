@@ -44,7 +44,9 @@ public static class PaidStarterReservation
             return(existing,true);
         }
         if(await db.ControlledAiRuns.AnyAsync(x=>x.CostStatus=="OVER_RESERVATION"
-            ||x.Model==AdvertiserCampaignDraftsController.PaidStarterConsentModel&&x.Status!="HELD_PAID_STARTER"&&x.CostStatus!="PROVIDER_REPORTED",ct))
+            ||(x.Model==AdvertiserCampaignDraftsController.PaidStarterConsentModel&&x.Status!="HELD_PAID_STARTER"&&x.CostStatus!="PROVIDER_REPORTED")
+            ||(options.ImagePilotEnabled&&x.Kind=="IMAGE"&&x.Model=="gpt-image-2.5-flare"
+                &&x.Status!="QUEUED"&&x.Status!="RUNNING"&&x.CostStatus!="PROVIDER_REPORTED"),ct))
             throw new AiQuotaException("Unresolved paid artwork billing.");
         var day=DateTime.UtcNow.Date;
         var daily=await db.ControlledAiDailyUsage.SingleOrDefaultAsync(x=>x.Day==day,ct);
