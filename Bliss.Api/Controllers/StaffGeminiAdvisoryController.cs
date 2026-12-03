@@ -47,6 +47,19 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, CancellationToken ct) =>
         new GeminiSecondOpinionProvider(Client).ReviewAsync(prompt, key, reserve, ct);
 
+    // Read the currently configured permit's receipt without a provider call or budget mutation.
+    // Keep the same staff boundary even when generation has been disabled.
+    [HttpGet("receipt")]
+    public async Task<IActionResult> ReadReceipt(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!ApprovedStaff()) return StatusCode(403);
+        if (!Guid.TryParse(config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"], out var permit) || permit == Guid.Empty)
+            return Ok(new { receipt = (Receipt?)null, providerCall = false, executionAuthorized = false });
+        var receipt = await Find(permit, ct);
+        return Ok(new { receipt, providerCall = false, executionAuthorized = false });
+    }
+
     [HttpPost("advise")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(1024)]
