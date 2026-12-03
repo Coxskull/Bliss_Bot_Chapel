@@ -1,3 +1,11 @@
+using System.Security.Claims;
+using Bliss.Api.Controllers;
+using Bliss.Api.Security;
+using Bliss.Infrastructure.Migrations;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Microsoft.EntityFrameworkCore.Migrations.Operations;
 using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
 using Bliss.Domain.Entities;
@@ -68,5 +76,87 @@ public sealed class ControlledAiPostgresTests
             Assert.Single(await verify.ControlledAiEvents.Where(x => x.Action == "SUCCEEDED_PENDING_REVIEW").ToListAsync());
         }
         finally { await using var drop = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", admin); await drop.ExecuteNonQueryAsync(); }
+    }
+
+    private sealed class AdvisoryFixture(BlissDbContext db, BlissAuthenticationOptions auth,
+        BlissRuntimeOptions runtime, IConfiguration config, Func<Task<GeminiAdvisoryResult>> dispatch)
+        : StaffGeminiAdvisoryController(db, auth, runtime, config)
+    {
+        protected override Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, CancellationToken ct) => dispatch();
+    }
+
+    [CampaignAuthorityPostgresFact]
+    public async Task Gemini_concurrent_permit_is_charged_once_and_never_creates_customer_run()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var schema = "gemini_test_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(connection);
+        await admin.OpenAsync();
+        await using (var command = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", admin)) await command.ExecuteNonQueryAsync();
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>()
+                .UseNpgsql(new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema }.ConnectionString).Options;
+            await using (var db = new BlissDbContext(options))
+            {
+                await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
+                var migration = new InternalGeminiAdvisoryReceipts();
+                foreach (var operation in migration.UpOperations.Cast<SqlOperation>())
+                    await db.Database.ExecuteSqlRawAsync(operation.Sql);
+            }
+            var auth = new BlissAuthenticationOptions {
+                Enabled = true, SupabaseEnabled = true, Authority = "https://issuer.example",
+                StaffCreativeReadinessRequested = true, StaffCreativePreparationRequested = true,
+                ApprovedTestSubjects = ["staff"], ApprovedRegistrationOperatorSubjects = ["staff"]
+            };
+            var runtime = ControlledAiProviderTests.Runtime();
+            runtime.ControlledAi.MaxCallsPerDay = 1;
+            runtime.ControlledAi.DailyBudgetUsd = .01m;
+            runtime.ControlledAi.TotalBudgetUsd = .01m;
+            var permit = Guid.NewGuid();
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
+                ["GEMINI_API_KEY"] = "fixture-key", ["GEMINI_SECOND_OPINION_ENABLED"] = "YES",
+                ["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = permit.ToString(),
+                ["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = "MERCHANT_QUALIFICATION"
+            }).Build();
+            var calls = 0;
+            async Task<IActionResult> Submit(string role = "bliss.admin")
+            {
+                await using var db = new BlissDbContext(options);
+                var controller = new AdvisoryFixture(db, auth, runtime, config, async () => {
+                    Interlocked.Increment(ref calls);
+                    await Task.Delay(25);
+                    return new GeminiAdvisoryResult("Review the evidence.", "fixture-response", 100, 30, .000070m);
+                });
+                controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "staff"),
+                        new Claim("roles", role, ClaimValueTypes.String, auth.Authority, auth.Authority) }, "test", "name", "roles"))
+                }};
+                return await controller.Advise(new(permit, "MERCHANT_QUALIFICATION"), default);
+            }
+            Assert.Equal(403, Assert.IsType<StatusCodeResult>(await Submit("bliss.operator")).StatusCode);
+            Assert.Equal(0, calls);
+            await Task.WhenAll(Submit(), Submit());
+            Assert.Equal(1, calls);
+            Assert.IsType<OkObjectResult>(await Submit());
+            Assert.Equal(1, calls);
+            await using var verify = new BlissDbContext(options);
+            Assert.Empty(await verify.ControlledAiRuns.ToListAsync());
+            Assert.Equal(1, (await verify.ControlledAiDailyUsage.SingleAsync()).Calls);
+            Assert.Equal(.01m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
+            var receipt = await verify.Database.SqlQuery<StaffGeminiAdvisoryController.Receipt>($"""
+                SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
+                    "ProviderResponseId","InputTokens","OutputTokens","Advice" FROM "InternalGeminiAdvisoryReceipts"
+                """).SingleAsync();
+            Assert.Equal("ANSWERED", receipt.Status);
+            Assert.Equal("fixture-response", receipt.ProviderResponseId);
+            Assert.Equal(.000070m, receipt.MeteredEstimateUsd);
+            Assert.Null(receipt.ActualUsd);
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 }
