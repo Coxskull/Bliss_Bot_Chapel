@@ -939,6 +939,39 @@
       reviewed=el("commercial-scope-reviewed"),affiliate=el("commercial-affiliate"),affiliateEvidence=el("commercial-affiliate-evidence"),
       affiliateReviewed=el("commercial-affiliate-reviewed"),submitDraft=el("commercial-proposal-prepare"),
       notice=el("commercial-matches-status"),result=el("commercial-proposal-status"),models=el("commercial-models");
+    const savedWorkspace=el("commercial-drafts-workspace"),savedLoad=el("commercial-drafts-load"),
+      savedStatus=el("commercial-drafts-status"),savedList=el("commercial-drafts-list");
+    let savedVersion=0;
+    const clearSaved=()=>{savedVersion++;savedList.replaceChildren();savedStatus.textContent="";savedLoad.disabled=false;};
+    savedWorkspace.addEventListener("input",clearSaved);
+    savedLoad.addEventListener("click",async()=>{
+      const id=savedWorkspace.value.trim(),token=++savedVersion;
+      savedList.replaceChildren();
+      if(!uuid.test(id)){savedStatus.textContent="Enter an existing workspace ID.";return;}
+      savedLoad.disabled=true;savedStatus.textContent="Reading recorded private proposals…";
+      try{
+        await session();const response=await get("/api/internal/commercial-proposal/drafts?workspaceId="+encodeURIComponent(id)+"&limit=50");
+        if(!response.ok)throw Error("Saved proposals unavailable (HTTP "+response.status+").");
+        const data=await response.json();
+        if(token!==savedVersion||savedWorkspace.value.trim()!==id)return;
+        if(data.workspaceId!==id||data.scope!=="HISTORICAL_PRIVATE_DRAFTS"||data.status!=="DRAFT_HELD"
+          ||data.delivery!=="NOT_SENT"||data.currentEligibilityVerified!==false||data.agreementEstablished!==false
+          ||data.paymentAuthorized!==false||data.revenueRecognized!==false||!Array.isArray(data.items)||data.items.length>50
+          ||data.recordsReturned!==data.items.length||!Number.isInteger(data.rejectedRecords)||data.rejectedRecords<0||typeof data.hasMore!=="boolean")throw Error("Unexpected saved proposal readback.");
+        const allowed=["SPONSORED_PARTNERSHIP","HYBRID_PARTNERSHIP","AFFILIATE_PARTNERSHIP","LEAD_GENERATION_PARTNERSHIP","FLEET_PARTNERSHIP"];
+        for(const item of data.items){
+          if(!uuid.test(item.proposalId||"")||item.workspaceId!==id||item.proposal?.basis?.workspaceId!==id||!allowed.includes(item.proposal?.model)||!hex.test(item.proposal?.evidenceSha256||""))throw Error("Unexpected proposal identity.");
+        }
+        for(const item of data.items){
+          const card=document.createElement("details"),heading=document.createElement("summary"),body=document.createElement("pre");
+          heading.textContent=item.proposal.model+" | "+item.proposalId+" | "+item.recordedAt;
+          body.textContent=JSON.stringify(item.proposal,null,2);body.style.whiteSpace="pre-wrap";body.style.overflowWrap="anywhere";
+          card.append(heading,body);savedList.appendChild(card);
+        }
+        savedStatus.textContent=data.items.length+" historical private drafts; "+data.rejectedRecords+" rejected records in bounded result."+(data.hasMore?" More records exist.":"")+" Revalidate current terms before any subsequent action.";
+      }catch(e){if(token===savedVersion){savedList.replaceChildren();savedStatus.textContent=e.message;}}
+      finally{if(token===savedVersion)savedLoad.disabled=false;}
+    });
     const lead=el("commercial-lead"),leadReviewed=el("commercial-lead-reviewed"),leadFields={
       payableLeadDefinition:el("commercial-lead-definition"),rate:el("commercial-lead-rate"),currency:el("commercial-lead-currency"),
       attributionTerms:el("commercial-lead-attribution"),collectionMethod:el("commercial-lead-method"),
@@ -1006,7 +1039,7 @@
       try{if(!entries.some(x=>x.matchId===id))return;
         const data=await read("/api/internal/commercial-opportunities?limit=1&matchId="+encodeURIComponent(id));
         if(token!==version)return;const item=data.items[0];if(data.items.length!==1||item.matchId!==id)throw Error("Match changed; reload.");
-        selected=item;workspace=data.workspaceId;
+        selected=item;workspace=data.workspaceId;if(uuid.test(workspace||"")){clearSaved();savedWorkspace.value=workspace;};
         for(const m of Array.isArray(item.models)?item.models:[]){const line=document.createElement("p");line.textContent=m.type+" — "+m.status+": "+(Array.isArray(m.missingEvidence)?m.missingEvidence.join(", "):"");models.appendChild(line);}
         const affiliateSummary=document.createElement("p"),terms=item.affiliateTerms||{};
         affiliateSummary.textContent="Affiliate terms: "+(terms.commissionType||"not recorded")+" "+(terms.commissionPercentage??"")+"%; program access "+(terms.programAccessRecorded?"approved":"missing")+"; network access "+(terms.networkAccessRecorded?"approved":"missing")+". Fixed fee currency: "+(terms.fixedFeeCurrency||"not verified")+".";
