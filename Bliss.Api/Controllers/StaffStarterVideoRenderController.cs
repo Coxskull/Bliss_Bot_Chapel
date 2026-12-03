@@ -1,0 +1,182 @@
+using System.Data;
+using System.Security.Claims;
+using System.Text.Json;
+using Bliss.Api.Operations;
+using Bliss.Api.Security;
+using Bliss.Domain.Entities;
+using Bliss.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+
+namespace Bliss.Api.Controllers;
+
+[ApiController]
+[Authorize]
+[Route("api/internal/starter-video")]
+public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAuthenticationOptions auth):ControllerBase
+{
+    private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
+    public sealed record Request(Guid CampaignId,Guid OfferId,Guid WorkspaceId,Guid ReconciliationId,
+        Guid SourceRunId,string SourceOutputId,string SourceArtworkSha256,Guid BriefId,string BriefSha256,
+        string ManifestSha256,StarterVideoManifest.Request VideoPreparation,bool OwnerApprovedSingleRender,
+        bool NoPaidProviderCallsApproved,Guid? AuthorizationId=null,string? AuthorizationSha256=null);
+
+    private bool OwnerAdmin()
+    {
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return false;
+        var roles=User.Claims.Where(c=>string.Equals(c.Type,auth.RoleClaimType,StringComparison.OrdinalIgnoreCase)
+            ||string.Equals(c.Type,ClaimTypes.Role,StringComparison.OrdinalIgnoreCase)
+            ||string.Equals(c.Type,"role",StringComparison.OrdinalIgnoreCase)
+            ||string.Equals(c.Type,"roles",StringComparison.OrdinalIgnoreCase)).ToArray();
+        return roles.Length==1&&roles[0].Type==auth.RoleClaimType&&roles[0].Issuer==auth.Authority
+            &&roles[0].OriginalIssuer==auth.Authority&&roles[0].Value==auth.AdminRole;
+    }
+    private static bool ValidRequest(Request r,bool dispatch)
+    {
+        return r.CampaignId!=Guid.Empty&&r.OfferId!=Guid.Empty&&r.WorkspaceId!=Guid.Empty&&r.ReconciliationId!=Guid.Empty
+            &&r.SourceRunId!=Guid.Empty&&r.BriefId!=Guid.Empty
+            &&r.SourceOutputId is "static_or_carousel_creative_1" or "static_or_carousel_creative_2"
+            &&CreatorCompensationProposal.ValidDocumentHash(r.SourceArtworkSha256)
+            &&CreatorCompensationProposal.ValidDocumentHash(r.BriefSha256)
+            &&CreatorCompensationProposal.ValidDocumentHash(r.ManifestSha256)
+            &&r.VideoPreparation is {ReviewedAgainstApprovedBrief:true}
+            &&r.VideoPreparation.Spec==new StarterVideoManifest.Spec(1080,1920,10000,"h264")
+            &&r.OwnerApprovedSingleRender&&r.NoPaidProviderCallsApproved
+            &&(dispatch?r.AuthorizationId is Guid id&&id!=Guid.Empty&&CreatorCompensationProposal.ValidDocumentHash(r.AuthorizationSha256)
+                :r.AuthorizationId is null&&r.AuthorizationSha256 is null);
+    }
+    private async Task<(StarterServiceOffer.Accepted Accepted,ControlledAiRun Run,StarterVideoManifest.Manifest Manifest,
+        object PaymentReceipt,string PaymentReceiptSha256)?> VerifyOrder(Request request,CancellationToken ct)
+    {
+        var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,request.OfferId,ct);
+        if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return null;
+        var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+        var reconciliation=await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,
+            request.CampaignId,request.ReconciliationId,ct);
+        if(progress.ReconciliationId!=request.ReconciliationId||reconciliation is null
+            ||string.IsNullOrWhiteSpace(reconciliation.RequestId))return null;
+        var receipt=await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
+        if(receipt is null||!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation,accepted.VersionId,request.CampaignId,receipt)
+            ||!await StarterPayerEvidence.Recorded(db,accepted,request.ReconciliationId,receipt,ct))return null;
+        var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,request.ReconciliationId,request.SourceOutputId,ct);
+        var binding=run is null?null:PaidStarterExecution.Parse(run);
+        if(run is null||binding is null||run.Id!=request.SourceRunId||run.OutputSha256!=request.SourceArtworkSha256
+            ||binding.BriefId!=request.BriefId||binding.CampaignDigest!=request.BriefSha256
+            ||!PaidStarterArtworkReview.ValidArtwork(run)||!await PaidStarterArtworkReview.Passed(db,accepted,run,ct))return null;
+        var grant=await CampaignImageAuthorization.Current(db,accepted.WorkspaceId,binding.BriefId,ct,request.OfferId);
+        if(grant is null||grant.CampaignDigest!=binding.CampaignDigest||grant.RecipeDigest!=binding.RecipeDigest
+            ||grant.ReceiptId!=binding.ConsentReceiptId)return null;
+        if(await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x=>x.Id==StarterPackageEvidence.Id(request.OfferId)
+            ||x.Id==StarterPackageEvidence.RevisionId(request.OfferId),ct))return null;
+        var manifest=StarterVideoManifest.Build(accepted,run,request.VideoPreparation);
+        if(manifest is null||ControlledAiService.Hash(StarterVideoManifest.Serialize(manifest))!=request.ManifestSha256)return null;
+        var paymentHash=ControlledAiService.Hash(JsonSerializer.Serialize(receipt,Json));
+        return (accepted,run,manifest,receipt,paymentHash);
+    }
+
+    [HttpPost("render-authorization")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(4096)]
+    public async Task<IActionResult> Authorize([FromBody] Request request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!OwnerAdmin())return StatusCode(403);
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StarterArtworkDeliveryRequested)
+            return StatusCode(403);
+        if(!ValidRequest(request,false))return BadRequest();
+        try{
+            await using(var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct)){
+                if(await VerifyOrder(request,ct) is null)return Conflict(new{error="Exact accepted order, signed payment, current consent and original PASS artwork required."});
+                await tx.CommitAsync(ct);
+            }
+            var verified=await VerifyOrder(request,ct);
+            if(verified is null)return Conflict();
+            var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(verified.Value.PaymentReceipt,ct);
+            if(!payment.Verified)return Conflict(new{error="Current settled payment readback required."});
+            var sourceReceipt=await StarterFactoryVideoTransfer.Default.Admit(verified.Value.Manifest,
+                verified.Value.Run.OutputImage??[],ct);
+            if(sourceReceipt is null)return StatusCode(503,new{error="Exact original artwork not held by Factory."});
+            var status=await StarterFactoryVideoTransfer.Default.ReadStatus(verified.Value.Manifest,ct);
+            if(status is null||status.State!="SOURCE_HELD")return Conflict(new{error="Factory must confirm exact SOURCE_HELD state before render authorization."});
+            var sourceHash=ControlledAiService.Hash(sourceReceipt.Value.GetRawText());
+            var authorization=StarterVideoRenderAuthorization.Build(verified.Value.Manifest,sourceHash,
+                verified.Value.PaymentReceiptSha256,User.FindFirst("sub")!.Value,DateTimeOffset.UtcNow);
+            var detail=StarterVideoRenderAuthorization.Canonical(authorization);
+            if(detail is null)return Conflict();
+            var id=authorization.AuthorizationId;
+            await using var tx2=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var reverified=await VerifyOrder(request,ct);
+            if(reverified is null||reverified.Value.PaymentReceiptSha256!=verified.Value.PaymentReceiptSha256)
+                return Conflict(new{error="Order/payment evidence changed before authorization record."});
+            var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            if(prior is not null){
+                var existing=StarterVideoRenderAuthorization.Parse(prior.Detail);
+                if(existing is null||!StarterVideoRenderAuthorization.Matches(prior,reverified.Value.Accepted.AdvertiserId,
+                    request.WorkspaceId,existing)||existing.ManifestSha256!=request.ManifestSha256
+                    ||existing.SourceCustodyReceiptSha256!=sourceHash||existing.PaymentReceiptSha256!=verified.Value.PaymentReceiptSha256)
+                    return Conflict(new{error="A different one-render authorization already exists for this manifest round."});
+                authorization=existing;detail=prior.Detail;
+            }else{
+                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=reverified.Value.Accepted.AdvertiserId,
+                    WorkspaceId=request.WorkspaceId,Action=StarterVideoRenderAuthorization.Action,ActorType="OWNER_ADMIN",
+                    ActorLabel=authorization.AuthorizedBy,Outcome="AUTHORIZED_ONE_RENDER",Detail=detail,OccurredAt=DateTime.UtcNow});
+                await db.SaveChangesAsync(ct);
+            }
+            await tx2.CommitAsync(ct);
+            return Ok(new{authorization,authorizationSha256=StarterVideoRenderAuthorization.Digest(authorization),
+                status="AUTHORIZED_ONE_RENDER",renderDispatched=false,renderAuthorized=true,dispatchAuthorized=false,
+                paymentAuthorized=false,release="HELD",delivery="NOT_SENT",costBasis=StarterVideoRenderAuthorization.CostBasis,
+                maxIncrementalProviderCostUsd=0m});
+        }catch(DbUpdateException){return Conflict();}catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
+    [HttpPost("render-dispatch")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(4096)]
+    public async Task<IActionResult> Dispatch([FromBody] Request request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!OwnerAdmin())return StatusCode(403);
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StarterArtworkDeliveryRequested)
+            return StatusCode(403);
+        if(!ValidRequest(request,true))return BadRequest();
+        try{
+            StarterVideoRenderAuthorization.Authorization authorization;
+            (StarterServiceOffer.Accepted Accepted,ControlledAiRun Run,StarterVideoManifest.Manifest Manifest,object PaymentReceipt,string PaymentReceiptSha256) verified;
+            await using(var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct)){
+                var current=await VerifyOrder(request,ct);
+                if(current is null)return Conflict(new{error="Exact accepted order and current payment evidence required."});
+                verified=current.Value;
+                var row=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.AuthorizationId,ct);
+                var parsed=row is null?null:StarterVideoRenderAuthorization.Parse(row.Detail);
+                if(row is null||parsed is null||!StarterVideoRenderAuthorization.Matches(row,verified.Accepted.AdvertiserId,
+                    request.WorkspaceId,parsed)||parsed.ManifestSha256!=request.ManifestSha256
+                    ||StarterVideoRenderAuthorization.Digest(parsed)!=request.AuthorizationSha256
+                    ||parsed.SourceRunId!=request.SourceRunId||parsed.SourceArtworkSha256!=request.SourceArtworkSha256
+                    ||parsed.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
+                    return Conflict(new{error="Current immutable owner render authorization required."});
+                authorization=parsed;
+                await tx.CommitAsync(ct);
+            }
+            var payment=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(verified.PaymentReceipt,ct);
+            if(!payment.Verified)return Conflict(new{error="Current settled payment readback required before render dispatch."});
+            var sourceReceipt=await StarterFactoryVideoTransfer.Default.Admit(verified.Manifest,verified.Run.OutputImage??[],ct);
+            if(sourceReceipt is null)return StatusCode(503,new{error="Factory source custody could not be reconfirmed."});
+            var status=await StarterFactoryVideoTransfer.Default.ReadStatus(verified.Manifest,ct);
+            if(status is null)return StatusCode(503,new{error="Factory status unavailable; no render request sent."});
+            if(status.State is "RENDERED" or "RENDER_FAILED")
+                return Ok(new{status,renderRequestSent=false,automaticRetry=false,delivery="NOT_SENT",release="HELD"});
+            if(status.State!="SOURCE_HELD")return Conflict(new{error="Factory is not in SOURCE_HELD state."});
+            var render=await StarterFactoryVideoTransfer.Default.Render(authorization,ct);
+            if(render is null)return StatusCode(503,new{authorizationId=authorization.AuthorizationId,
+                authorizationSha256=StarterVideoRenderAuthorization.Digest(authorization),
+                renderRequestSent="UNKNOWN_OR_NOT_ACCEPTED",automaticRetry=false,
+                nextAction="Read Factory status before any further action."});
+            return Ok(new{authorizationId=authorization.AuthorizationId,authorizationSha256=StarterVideoRenderAuthorization.Digest(authorization),
+                renderReceipt=render,renderRequestSent=true,automaticRetry=false,release="HELD",delivery="NOT_SENT",
+                dispatchAuthorized=false,paymentAuthorized=false});
+        }catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+}
