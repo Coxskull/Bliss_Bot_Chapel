@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Bliss.Api.Controllers;
 
@@ -239,7 +240,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         if(!authorize&&!dispatch&&(request.RenderAuthorizationReviewed||request.RenderAuthorizationId.HasValue
             ||request.RenderAuthorizationSha256 is not null))return BadRequest();
         if(authorize&&(request.RenderAuthorizationId.HasValue||request.RenderAuthorizationSha256 is not null)
-            ||dispatch&&(request.RenderAuthorizationId is not Guid authId||authId==Guid.Empty
+            ||dispatch&&(request.RenderAuthorizationId is not Guid renderAuthorizationId||renderAuthorizationId==Guid.Empty
                 ||!CreatorCompensationProposal.ValidDocumentHash(request.RenderAuthorizationSha256)))return BadRequest();
         if(request.CampaignId==Guid.Empty||request.WorkspaceId==Guid.Empty||request.BriefId==Guid.Empty
             ||request.OfferId is not Guid offer||offer==Guid.Empty||request.ReconciliationId is not Guid rec||rec==Guid.Empty
