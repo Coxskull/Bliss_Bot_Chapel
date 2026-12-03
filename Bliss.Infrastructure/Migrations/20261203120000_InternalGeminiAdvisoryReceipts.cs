@@ -37,12 +37,11 @@ public sealed class InternalGeminiAdvisoryReceipts : Migration
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
         LOCK TABLE "InternalGeminiAdvisoryReceipts" IN ACCESS EXCLUSIVE MODE;
-        DO $
-        BEGIN
+        DO 'BEGIN
             IF EXISTS (SELECT 1 FROM "InternalGeminiAdvisoryReceipts") THEN
-                RAISE EXCEPTION 'Internal advisory accounting evidence cannot be dropped automatically.';
+                RAISE EXCEPTION ''Internal advisory accounting evidence cannot be dropped automatically.'';
             END IF;
-        END $;
+        END';
         DROP TABLE "InternalGeminiAdvisoryReceipts";
         """);
 }
