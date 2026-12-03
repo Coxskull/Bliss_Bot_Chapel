@@ -17,7 +17,7 @@ namespace Bliss.Api.Controllers;
 [Authorize]
 [Route("api/internal/gemini-second-opinion")]
 public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticationOptions auth,
-    BlissRuntimeOptions runtime, IConfiguration config) : ControllerBase
+    BlissRuntimeOptions runtime, IConfiguration config, ILogger<StaffGeminiAdvisoryController>? logger = null) : ControllerBase
 {
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     { Timeout = Timeout.InfiniteTimeSpan };
@@ -125,8 +125,15 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         // Dispatch only after the durable shared budget reservation commits.
         // Failure or process loss retains the reservation and never retries.
         GeminiAdvisoryResult? result = null;
+        string? failureCode = null;
         try { result = await DispatchAsync(prompt, key, reserve, ct); }
-        catch (Exception) { /* Redact all upstream failure details. */ }
+        catch (Exception ex)
+        {
+            failureCode = GeminiSecondOpinionProvider.SafeFailureCode(ex, ct.IsCancellationRequested);
+            // Persist only a fixed category and existing permit correlation in existing
+            // application logs. Never log the exception object, message, key, prompt or body.
+            logger?.LogWarning("Gemini advisory {AuthorizationId} did not produce an accepted answer: {FailureCode}", permit, failureCode);
+        }
 
         try
         {
@@ -146,7 +153,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                     """, settle.Token);
             if (rows != 1) return StatusCode(503, new { authorizationId = permit, status = "RECONCILIATION_REQUIRED", automaticRetry = false });
             var receipt = await Find(permit, settle.Token);
-            return Ok(new { receipt, providerCall = "ATTEMPTED", automaticRetry = false, executionAuthorized = false });
+            return Ok(new { receipt, providerCall = "ATTEMPTED", automaticRetry = false, executionAuthorized = false, failureCode });
         }
         catch (Exception e) when (e is DbException or DbUpdateException or InvalidOperationException or OperationCanceledException)
         { return StatusCode(503, new { authorizationId = permit, status = "RECONCILIATION_REQUIRED", automaticRetry = false }); }
