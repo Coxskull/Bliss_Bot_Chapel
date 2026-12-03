@@ -187,6 +187,7 @@ builder.Services.AddScoped<CreativeHandoffService>();
 builder.Services.AddScoped<AskAlphaLineagePreflightService>();
 builder.Services.AddScoped<CampaignMeasurementService>();
 builder.Services.AddScoped<ControlledAiService>();
+builder.Services.AddScoped<PaidStarterExecution>();
 if (!runtime.RestrictedPreview || (runtime.PublicAdvertiserRegistrationOnly
     && authentication.Enabled && authentication.SupabaseEnabled
     && authentication.StaffCreativeReadinessRequested && authentication.StaffCreativePreparationRequested

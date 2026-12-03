@@ -103,15 +103,18 @@
           if (current === generation) status.textContent = "Creative QA handoff unavailable; no external action was taken.";
         } finally {if (current === generation && preview.isConnected) preview.disabled = false;}
       });
+      function recipeConsent(container, starterOfferId=null) {
+      const paid=starterOfferId!==null;
       const consentButton = document.createElement("button"); consentButton.type = "button";
-      consentButton.textContent = "Review prepared recipe and AI consent"; card.appendChild(consentButton);
-      const consentPanel = document.createElement("section"); card.appendChild(consentPanel);
+      consentButton.textContent = paid ? "Review Starter Package Sunburst High recipe and AI consent" : "Review prepared recipe and AI consent"; container.appendChild(consentButton);
+      const consentPanel = document.createElement("section"); container.appendChild(consentPanel);
       async function consent(action, prior) {
-        if (!csrf || panel.hidden || consentButton.disabled) return;
+        if (!csrf || panel.hidden || consentButton.disabled || !consentButton.isConnected || !card.isConnected) return;
         const current = generation; consentButton.disabled = true;
         for (const button of consentPanel.querySelectorAll("button")) button.disabled = true;
         try {
           const payload = {campaignId:row.campaignId,action};
+          if(paid)payload.starterOfferId=starterOfferId;
           if (action !== "REVIEW") Object.assign(payload,{scopeSha256:prior.scopeSha256,noticeVersion:prior.noticeVersion,
             expectedReceiptId:prior.receiptId,requestKey:crypto.randomUUID()});
           const response = await fetch(endpoint+"/creative-provider-consent",{method:"POST",credentials:"same-origin",cache:"no-store",
@@ -119,25 +122,32 @@
           if (current !== generation) return;
           if (!response.ok) throw Error("Prepared recipe unavailable or changed. No provider call was requested.");
           const result = await response.json();
-          if (current !== generation || !card.isConnected) return;
-          if (result.campaignId !== row.campaignId || result.provider !== "OpenAI" || result.model !== "gpt-image-2.5-flare"
-              || result.noticeVersion !== "alpha-creative-provider-consent-v1" || !/^[0-9a-f]{64}$/.test(result.scopeSha256)
+          if (current !== generation || !card.isConnected || !consentButton.isConnected) return;
+          if (result.campaignId !== row.campaignId || result.provider !== "OpenAI" || result.model !== (paid?"gpt-image-2.6-sunburst":"gpt-image-2.5-flare")
+              || result.noticeVersion !== (paid?"alpha-starter-sunburst-consent-v1":"alpha-creative-provider-consent-v1")
+              || (paid ? result.starterOfferId!==starterOfferId || result.quality!=="high" || result.execution!=="STANDARD" : result.starterOfferId!=null)
+              || !/^[0-9a-f]{64}$/.test(result.scopeSha256)
               || typeof result.generationRecipe !== "string" || result.dispatchAuthorized !== false
               || result.billingAuthorization !== "NOT_GRANTED" || result.providerCall !== "NOT_REQUESTED" || result.release !== "HELD"
               || !["NOT_COLLECTED","GRANTED","REVOKED"].includes(result.consentStatus)) throw Error("Unexpected consent response.");
           consentPanel.replaceChildren();
           const title = document.createElement("h4"); title.textContent = "AI image recipe — " + result.consentStatus; consentPanel.appendChild(title);
           const recipe = document.createElement("p"); recipe.textContent = result.generationRecipe; consentPanel.appendChild(recipe);
-          const notice = document.createElement("p"); notice.textContent = "Optional: permit ALPHA to send the displayed recipe to OpenAI for one image-generation request using "+result.model+". Do not approve if it includes information you do not want shared. Approval does not authorize a payment or start generation. You can withdraw before future processing; withdrawal cannot undo processing already performed."; consentPanel.appendChild(notice);
+          const notice = document.createElement("p"); notice.textContent = (paid
+            ? "Optional: permit ALPHA to send the displayed recipe to OpenAI using "+result.model+" (High quality, standard execution) for the two static/carousel creatives included in your accepted Starter Package. This consent does not authorize additional charges or start generation."
+            : "Optional: permit ALPHA to send the displayed recipe to OpenAI for one image-generation request using "+result.model+". Approval does not authorize a payment or start generation.")
+            +" Do not approve if it includes information you do not want shared. You can withdraw before future processing; withdrawal cannot undo processing already performed."; consentPanel.appendChild(notice);
           const approve = document.createElement("button"); approve.type="button"; approve.textContent="Allow this recipe to be sent to OpenAI";
           const revoke = document.createElement("button"); revoke.type="button"; revoke.textContent="Withdraw AI provider consent";
           if (result.consentStatus === "GRANTED") consentPanel.appendChild(revoke); else consentPanel.appendChild(approve);
           approve.addEventListener("click",()=>consent("GRANT",result)); revoke.addEventListener("click",()=>consent("REVOKE",result));
           status.textContent = "Recipe consent: " + result.consentStatus + ". No image generated and no charge authorized.";
-        } catch(e) { if (current === generation) {consentPanel.replaceChildren();status.textContent=e.message;} }
-        finally { if(current===generation) consentButton.disabled=false; }
+        } catch(e) { if (current === generation && consentButton.isConnected) {consentPanel.replaceChildren();status.textContent=e.message;} }
+        finally { if(current===generation && consentButton.isConnected) consentButton.disabled=false; }
       }
       consentButton.addEventListener("click",()=>consent("REVIEW"));
+      }
+      recipeConsent(card);
       const artButton = document.createElement("button"); artButton.type="button"; artButton.textContent="Review prepared artwork"; card.appendChild(artButton);
       const artPanel = document.createElement("section"); card.appendChild(artPanel);
       const assetSummary=document.createElement("p");assetSummary.textContent="Private artwork: not yet checked.";card.appendChild(assetSummary);
@@ -366,6 +376,31 @@
             const progress=document.createElement("p");progress.setAttribute("role","status");
             progress.textContent=progressLabels[result.orderProgress] || "Order progress unavailable. Contact ALPHA before making any payment.";
             offerPanel.appendChild(progress);
+            if(result.package?.version==="starter-2026-11-30"){
+              recipeConsent(offerPanel,result.offerId);
+              if(result.orderProgress==="RECONCILIATION_RECORDED"){
+                const verify=document.createElement("button");verify.type="button";verify.textContent="Verify my existing payment identity";
+                const evidence=document.createElement("p");evidence.setAttribute("role","status");
+                verify.addEventListener("click",async()=>{
+                  if(!csrf||current!==generation||!verify.isConnected||offerButton.disabled||verify.disabled)return;
+                  verify.disabled=true;evidence.textContent="Checking the existing payment. No new charge.";
+                  try{
+                    const response=await fetch(endpoint+"/starter-offer",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},
+                      body:JSON.stringify({campaignId:row.campaignId,action:"VERIFY_PAYMENT_IDENTITY",offerId:result.offerId,offerSha256:result.offerSha256})});
+                    if(current!==generation||!verify.isConnected)return;
+                    if(!response.ok)throw Error("Payment identity could not be matched. Contact ALPHA support; do not pay again.");
+                    const receipt=await response.json();
+                    if(current!==generation||!verify.isConnected)return;
+                    if(receipt.campaignId!==row.campaignId||receipt.offerId!==result.offerId||!uuid.test(receipt.reconciliationId||"")
+                      ||receipt.payerMatchRecorded!==true||receipt.currentStripeStatusVerified!==true||receipt.cardholderIdentityVerified!==false
+                      ||receipt.paymentAuthorized!==false||receipt.dispatchAuthorized!==false||receipt.release!=="HELD"
+                      ||!Number.isFinite(Date.parse(receipt.payerMatchedAt)))throw Error("Unexpected payment identity receipt.");
+                    evidence.textContent="Payment email matched and existing transaction verified at "+new Date(receipt.payerMatchedAt).toLocaleString()+". No additional payment taken.";
+                  }catch(e){if(current===generation&&verify.isConnected)evidence.textContent=e.message;}
+                  finally{if(current===generation&&verify.isConnected)verify.disabled=false;}
+                });offerPanel.appendChild(verify);offerPanel.appendChild(evidence);
+              }
+            }
             if(result.packageEvidence!=null){
               const ev=result.packageEvidence,ack=result.packageReceipt;
               const sha=x=>typeof x==="string"&&/^[0-9a-f]{64}$/.test(x);

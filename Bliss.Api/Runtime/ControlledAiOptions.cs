@@ -8,6 +8,12 @@ public sealed class ControlledAiOptions
     // Separate paid Starter adapter capability. This never enables the general
     // image worker or authorizes dispatch; the commercial reservation owns that.
     public bool PaidStarterImageEnabled { get; set; }
+    // Evidence of actual project/model entitlement, not public documentation alone.
+    public string PaidStarterEligibilityEvidenceSha256 { get; set; } = "";
+    public bool PaidStarterDispatchConfigured => PaidStarterImageConfigured
+        && RestrictedImageRun.Configured && RestrictedImageRun.DispatchRequested && RestrictedImageRun.ExternalBillingReconciled
+        && PaidStarterEligibilityEvidenceSha256 is {Length:64}
+        && PaidStarterEligibilityEvidenceSha256.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f');
     public bool PaidStarterImageConfigured => Enabled && PaidStarterImageEnabled
         && Protocol == "OpenAI" && string.Equals(Provider,"OpenAI",StringComparison.OrdinalIgnoreCase)
         && ImageEndpoint == "https://api.openai.com/v1/images/generations"

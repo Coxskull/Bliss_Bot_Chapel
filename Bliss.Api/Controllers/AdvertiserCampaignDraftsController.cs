@@ -364,6 +364,13 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
     public const string ProviderConsentNotice = "alpha-creative-provider-consent-v1";
     public const string ProviderConsentModel = "gpt-image-2.5-flare";
     public const string ProviderConsentAction = "CREATIVE_PROVIDER_CONSENT";
+    public const string PaidStarterConsentNotice = "alpha-starter-sunburst-consent-v1";
+    public const string PaidStarterConsentModel = "gpt-image-2.6-sunburst";
+    public const string PaidStarterConsentQuality = "high";
+    public const string PaidStarterConsentExecution = "STANDARD";
+
+    public static string PaidStarterConsentScope(Guid campaignId,string campaignDigest,Guid recipeId,string recipeDigest,Guid offerId) =>
+        ControlledAiService.Hash($"{PaidStarterConsentNotice}\nOpenAI\n{PaidStarterConsentModel}\n{PaidStarterConsentQuality}\n{PaidStarterConsentExecution}\n{campaignId:D}\n{campaignDigest}\n{recipeId:D}\n{recipeDigest}\n{offerId:D}");
 
     public static string ProviderConsentScope(Guid campaignId, string campaignDigest, Guid recipeId, string recipeDigest) =>
         Bliss.Api.Operations.ControlledAiService.Hash($"{ProviderConsentNotice}\nOpenAI\n{ProviderConsentModel}\n{campaignId:D}\n{campaignDigest}\n{recipeId:D}\n{recipeDigest}");
@@ -550,9 +557,12 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
         Response.Headers.CacheControl = "no-store";
         if (!auth.AdvertiserCreativeProviderConsentRequested || request.CampaignId == Guid.Empty)
             return StatusCode(403);
+        var paidStarter = request.StarterOfferId.HasValue;
+        var notice = paidStarter ? PaidStarterConsentNotice : ProviderConsentNotice;
         if (request.Action is not ("REVIEW" or "GRANT" or "REVOKE")
+            || (paidStarter && (!auth.StarterServiceOfferRequested || request.StarterOfferId == Guid.Empty))
             || (request.Action != "REVIEW" && (request.RequestKey is null || request.RequestKey == Guid.Empty
-                || request.ScopeSha256 is not { Length: 64 } || request.NoticeVersion != ProviderConsentNotice)))
+                || request.ScopeSha256 is not { Length: 64 } || request.NoticeVersion != notice)))
             return BadRequest(new { error = "Exact recipe consent action and notice version required." });
         var subject = User.FindFirst("sub")?.Value;
         if (string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
@@ -588,7 +598,21 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             var recipe = json.RootElement.GetProperty("generationRecipe").GetString();
             if (string.IsNullOrWhiteSpace(recipe) || Bliss.Api.Operations.ControlledAiService.Hash(recipe) != prepared.RecipeSha256)
                 return Conflict(new { error = "Production recipe integrity check failed." });
-            var scope = ProviderConsentScope(draft.CampaignId, digest, prepared.Id, prepared.RecipeSha256);
+            if(paidStarter)
+            {
+                var accepted=await StarterServiceOffer.CurrentAccepted(db,draft.CampaignId,request.StarterOfferId!.Value,ct);
+                if(accepted is null || accepted.AdvertiserId!=id || accepted.WorkspaceId!=prepared.WorkspaceId)
+                    return Conflict(new { error = "Current accepted Starter offer required." });
+                var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==accepted.VersionId,ct);
+                var terms=StarterServiceOffer.Parse(offer.Detail);
+                if(terms is null || StarterServiceOffer.Package(terms) is null || terms.CampaignDigest!=digest)
+                    return Conflict(new { error = "Exact versioned Starter package required." });
+                var acceptance=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==StarterServiceOffer.AcceptanceId(accepted.VersionId),ct);
+                if(acceptance.ActorLabel!=subject)return StatusCode(403);
+            }
+            var scope = paidStarter
+                ? PaidStarterConsentScope(draft.CampaignId,digest,prepared.Id,prepared.RecipeSha256,request.StarterOfferId!.Value)
+                : ProviderConsentScope(draft.CampaignId, digest, prepared.Id, prepared.RecipeSha256);
             var history = db.WeddingPlannerAuditEvents.AsNoTracking().Where(e => e.AdvertiserId == id
                 && e.WorkspaceId == prepared.WorkspaceId && e.Action == ProviderConsentAction && e.Detail == scope
                 && e.ActorType == "ADVERTISER");
@@ -619,8 +643,9 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             }
             await tx.CommitAsync(ct);
             return Ok(new { campaignId = draft.CampaignId, recipeId = prepared.Id, recipeSha256 = prepared.RecipeSha256,
-                scopeSha256 = scope, noticeVersion = ProviderConsentNotice, provider = "OpenAI", model = ProviderConsentModel,
-                generationRecipe = recipe, consentStatus = latest?.Outcome ?? "NOT_COLLECTED", receiptId = latest?.Id,
+                scopeSha256 = scope, noticeVersion = notice, provider = "OpenAI", model = paidStarter ? PaidStarterConsentModel : ProviderConsentModel,
+                quality = paidStarter ? PaidStarterConsentQuality : null, execution = paidStarter ? PaidStarterConsentExecution : null,
+                starterOfferId = request.StarterOfferId, generationRecipe = recipe, consentStatus = latest?.Outcome ?? "NOT_COLLECTED", receiptId = latest?.Id,
                 consentRecordedAt = latest?.OccurredAt, billingAuthorization = "NOT_GRANTED",
                 providerCall = "NOT_REQUESTED", dispatchAuthorized = false, release = "HELD" });
         }
@@ -686,7 +711,7 @@ public sealed record CampaignDraftSummary(Guid CampaignId, string Name, string B
 public sealed record CreativeHandoffPreviewRequest(Guid CampaignId);
 
 public sealed record CampaignProviderConsentRequest(Guid CampaignId, string Action, string? ScopeSha256,
-    string? NoticeVersion, Guid? RequestKey, Guid? ExpectedReceiptId);
+    string? NoticeVersion, Guid? RequestKey, Guid? ExpectedReceiptId, Guid? StarterOfferId = null);
 
 public sealed record CampaignArtworkRequest(Guid CampaignId, string Action, Guid? CandidateId, Guid? ReviewId,
     string? ImageSha256, int? ExpectedVersion, Guid? RequestKey, string? Rationale,

@@ -3,6 +3,7 @@ using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
 using Bliss.Domain.WeddingPlanner;
+using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -26,12 +27,12 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         if (!auth.StaffCreativePreparationRequested || !auth.AdvertiserCreativeProviderConsentRequested
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
         if (request.CampaignId == Guid.Empty || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty
-            || request.BriefSha256 is not { Length: 64 } || request.Action is not ("REVIEW" or "RESERVE" or "REVIEW_PAID_STARTER")
+            || request.BriefSha256 is not { Length: 64 } || request.Action is not ("REVIEW" or "RESERVE" or "REVIEW_PAID_STARTER" or "RESERVE_PAID_STARTER")
             || (request.Action == "RESERVE" && (request.ConsentReceiptId is null || request.ConsentReceiptId == Guid.Empty
                 || !request.OperatorBudgetApproved))) return BadRequest();
-        if (request.Action == "REVIEW_PAID_STARTER")
+        if (request.Action is "REVIEW_PAID_STARTER" or "RESERVE_PAID_STARTER")
             return await ReviewPaidStarter(request, ct);
-        if (request.OfferId.HasValue || request.ReconciliationId.HasValue || request.OutputId is not null)
+        if (request.OfferId.HasValue || request.ReconciliationId.HasValue || request.OutputId is not null || request.CompleteIntakeReviewed)
             return BadRequest(new { error = "Paid Starter references require the dedicated read-only review action." });
         var grant = await CampaignImageAuthorization.Current(db, request.WorkspaceId, request.BriefId, ct);
         if (grant is null || grant.CampaignId != request.CampaignId || grant.CampaignDigest != request.BriefSha256)
@@ -76,7 +77,11 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         request.Action == "REVIEW_PAID_STARTER" && request.OfferId is Guid offer && offer != Guid.Empty
         && request.ReconciliationId is Guid payment && payment != Guid.Empty
         && request.OutputId is ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
-        && request.ConsentReceiptId is Guid receipt && receipt != Guid.Empty && !request.OperatorBudgetApproved;
+        && request.ConsentReceiptId is Guid receipt && receipt != Guid.Empty && !request.OperatorBudgetApproved && !request.CompleteIntakeReviewed;
+
+    public static bool ValidPaidStarterReservation(StaffImageReservationRequest request) =>
+        request.Action == "RESERVE_PAID_STARTER" && request.OperatorBudgetApproved && request.CompleteIntakeReviewed
+        && ValidPaidStarterReview(request with {Action="REVIEW_PAID_STARTER",OperatorBudgetApproved=false,CompleteIntakeReviewed=false});
 
     public static string PaidStarterPreparationKey(Guid offer, Guid reconciliation, string output) =>
         ControlledAiService.Hash($"starter-paid-artwork-preparation/v1\\n{offer:N}\\n{reconciliation:N}\\n{output}\\n0");
@@ -84,11 +89,12 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
     private async Task<IActionResult> ReviewPaidStarter(StaffImageReservationRequest request, CancellationToken ct)
     {
         if (!auth.StarterServiceOfferRequested || !auth.StarterPaymentReconciliationRequested) return StatusCode(403);
-        if (!ValidPaidStarterReview(request)) return BadRequest();
+        var reserve=request.Action=="RESERVE_PAID_STARTER";
+        if (reserve ? !ValidPaidStarterReservation(request) : !ValidPaidStarterReview(request)) return BadRequest();
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-            var grant = await CampaignImageAuthorization.Current(db, request.WorkspaceId, request.BriefId, ct);
+            var grant = await CampaignImageAuthorization.Current(db, request.WorkspaceId, request.BriefId, ct, request.OfferId);
             if (grant is null || grant.CampaignId != request.CampaignId || grant.CampaignDigest != request.BriefSha256
                 || grant.ReceiptId != request.ConsentReceiptId)
                 return Conflict(new { error = "Current recipe and exact active provider consent required." });
@@ -119,16 +125,42 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             if (await db.ControlledAiRuns.AsNoTracking().AnyAsync(x => x.WorkspaceId == request.WorkspaceId && x.IdempotencyKey == runKey, ct))
                 return Conflict(new { error = "Existing image run requires duplicate review; no new preparation." });
             var payerMatchRecorded=await StarterPayerEvidence.Recorded(db,accepted,request.ReconciliationId!.Value,signedReceipt,ct);
-            await tx.CommitAsync(ct);
+            await tx.CommitAsync(ct);await tx.DisposeAsync();
             // Never keep a database transaction open across remote network reads.
             // This is a point-in-time readback, not a durable dispatch grant.
             var payment = await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(signedReceipt, ct);
+            if(reserve)
+            {
+                if(!payment.Verified||!payerMatchRecorded)return Conflict(new {error="Current settled payment and recorded accepting-customer email match required."});
+                // A paid reservation is not a dispatch grant. Recheck every local
+                // order binding inside the same transaction as the existing ledger.
+                await using var reserveTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                var currentGrant=await CampaignImageAuthorization.Current(db,request.WorkspaceId,request.BriefId,ct,request.OfferId);
+                var currentOrder=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,accepted.VersionId,ct);
+                if(currentGrant!=grant||currentOrder!=accepted)return Conflict(new{error="Current order or consent changed."});
+                var currentProgress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+                var currentReceipt=await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId!,ct);
+                if(currentProgress.ReconciliationId!=request.ReconciliationId||currentReceipt!=signedReceipt
+                    ||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,request.ReconciliationId!.Value,ct) is null
+                    ||!await StarterPayerEvidence.Recorded(db,accepted,request.ReconciliationId.Value,signedReceipt,ct)
+                    ||await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x=>x.Id==originalId||x.Id==revisionId||x.Id==revisedId,ct)
+                    ||await db.ControlledAiRuns.AsNoTracking().AnyAsync(x=>x.WorkspaceId==request.WorkspaceId&&x.IdempotencyKey==runKey,ct))
+                    return Conflict(new{error="Current reconciliation or production state changed."});
+                var options=HttpContext.RequestServices.GetRequiredService<BlissRuntimeOptions>().ControlledAi;
+                var subject=User.FindFirst("sub")!.Value;
+                var reserved=await PaidStarterReservation.Reserve(db,options,accepted,grant,request.BriefId,request.ReconciliationId.Value,request.OutputId!,subject,ct);
+                await reserveTx.CommitAsync(ct);
+                return StatusCode(reserved.Replay?200:202,new{runId=reserved.Run.Id,outputId=request.OutputId,revisionRound=0,
+                    reservationKey=reserved.Run.IdempotencyKey,reservedUsd=reserved.Run.ReservedUsd,status=reserved.Run.Status,
+                    budgetReserved=true,staffIntakeReviewed=true,completeIntakeIndependentlyVerified=false,providerEligibilityVerified=false,
+                    dispatchAuthorized=false,release="HELD",delivery="NOT_SENT"});
+            }
             return Ok(new { campaignId = request.CampaignId, offerId = accepted.VersionId, workspaceId = accepted.WorkspaceId,
                 briefId = request.BriefId, briefSha256 = grant.CampaignDigest, recipeSha256 = grant.RecipeDigest,
                 consentReceiptId = grant.ReceiptId, reconciliationId = request.ReconciliationId,
                 outputId = request.OutputId, revisionRound = 0,
                 preparationKey = PaidStarterPreparationKey(accepted.VersionId, request.ReconciliationId.Value, request.OutputId!),
-                model = "gpt-image-2.6-sunburst", quality = "high", execution = "STANDARD",
+                model = AdvertiserCampaignDraftsController.PaidStarterConsentModel, quality = AdvertiserCampaignDraftsController.PaidStarterConsentQuality, execution = AdvertiserCampaignDraftsController.PaidStarterConsentExecution,
                 status = "CURRENT_ORDER_AND_SIGNED_RECEIPT_BOUND",
                 currentStripeStatusVerified = payment.Verified, currentStripeStatus = payment.Status,
                 stripeVerifiedAt = payment.VerifiedAt, payerEmailMatchRecorded = payerMatchRecorded,
@@ -137,6 +169,9 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
                 budgetReserved = false, providerEligibilityVerified = false,
                 dispatchAuthorized = false, release = "HELD", delivery = "NOT_SENT" });
         }
+        catch (AiQuotaException) { return StatusCode(429,new{error="Configured reservation capacity unavailable."}); }
+        catch (WeddingPlannerConflictException) { return Conflict(new{error="Existing reservation differs; no new reservation."}); }
+        catch (DbUpdateException) { return Conflict(new{error="Reservation changed concurrently; refresh the exact order."}); }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
@@ -146,4 +181,4 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
 }
 public sealed record StaffImageReservationRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId,
     Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved,
-    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null);
+    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false);

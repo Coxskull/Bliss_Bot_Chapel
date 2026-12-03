@@ -69,6 +69,8 @@ public sealed class ControlledAiService(BlissDbContext db, BlissRuntimeOptions r
     {
         var kind = (request.Kind ?? "").Trim().ToUpperInvariant(); var prompt = (request.Prompt ?? "").Trim();
         var key = (request.IdempotencyKey ?? "").Trim();
+        if (key.StartsWith(PaidStarterReservation.Prefix,StringComparison.Ordinal))
+            throw new InvalidOperationException("Paid Starter reservation keys are reserved for the dedicated staff order route.");
         if (kind is not ("TEXT" or "IMAGE") || key.Length is 0 or > 128 || !request.ConsentToShare || prompt.Length > 2000)
             throw new InvalidOperationException("A supported role, request key, bounded message, and explicit data-sharing consent are required.");
         if (kind == "TEXT")
@@ -320,6 +322,7 @@ public sealed class ControlledAiWorker(IServiceScopeFactory scopes, ILogger<Cont
                 try
                 {
                     using var scope = scopes.CreateScope();
+                    if (await scope.ServiceProvider.GetRequiredService<PaidStarterExecution>().RunOne(stoppingToken)) continue;
                     if (await scope.ServiceProvider.GetRequiredService<ControlledAiService>().RunOne(stoppingToken)) continue;
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
