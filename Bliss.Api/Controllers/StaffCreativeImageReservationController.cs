@@ -26,6 +26,8 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         Response.Headers.CacheControl = "no-store";
         if (!auth.StaffCreativePreparationRequested || !auth.AdvertiserCreativeProviderConsentRequested
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
+        if(request.Action=="PREPARE_STARTER_VIDEO")return await PrepareVideo(request,ct);
+        if(request.VideoPreparation is not null)return BadRequest();
         if(request.Action=="RECONCILE_PAID_ARTWORK_COST")return await ReconcileCost(request,ct);
         if(request.CostEvidence is not null)return BadRequest();
         if(request.Action is "PREVIEW_PAID_ARTWORK" or "RECORD_PAID_ARTWORK_QA")return await ReviewOutput(request,ct);
@@ -179,6 +181,46 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    private async Task<IActionResult> PrepareVideo(StaffImageReservationRequest request,CancellationToken ct)
+    {
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested)return StatusCode(403);
+        if(request.CampaignId==Guid.Empty||request.WorkspaceId==Guid.Empty||request.BriefId==Guid.Empty
+            ||request.OfferId is not Guid offer||offer==Guid.Empty||request.ReconciliationId is not Guid rec||rec==Guid.Empty
+            ||request.RunId is not Guid runId||runId==Guid.Empty||request.ArtworkSha256 is not {Length:64}
+            ||request.OutputId is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
+            ||request.OperatorBudgetApproved||request.CompleteIntakeReviewed||request.ArtworkReview is not null||request.CostEvidence is not null
+            ||request.VideoPreparation is null||!request.VideoPreparation.ReviewedAgainstApprovedBrief
+            ||!StarterVideoManifest.ValidSpec(request.VideoPreparation.Spec))return BadRequest();
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,request.CampaignId,offer,ct);
+            if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return Conflict();
+            var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
+            var reconciliation=await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,rec,ct);
+            if(progress.ReconciliationId!=rec||reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId))return Conflict();
+            var receipt=await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
+            if(receipt is null||!await StarterPayerEvidence.Recorded(db,accepted,rec,receipt,ct))return Conflict();
+            var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rec,request.OutputId,ct);
+            var binding=run is null?null:PaidStarterExecution.Parse(run);
+            if(run is null||binding is null||run.Id!=runId||run.OutputSha256!=request.ArtworkSha256
+                ||binding.BriefId!=request.BriefId||binding.CampaignDigest!=request.BriefSha256
+                ||!await PaidStarterArtworkReview.Passed(db,accepted,run,ct))return Conflict(new{error="Exact approved original artwork required."});
+            var grant=await CampaignImageAuthorization.Current(db,accepted.WorkspaceId,binding.BriefId,ct,offer);
+            if(grant is null||grant.CampaignDigest!=binding.CampaignDigest||grant.RecipeDigest!=binding.RecipeDigest
+                ||grant.ReceiptId!=binding.ConsentReceiptId)return Conflict(new{error="Current approved recipe and consent required."});
+            var packageId=StarterPackageEvidence.Id(offer);var revisionId=StarterPackageEvidence.RevisionId(offer);
+            if(await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x=>x.Id==packageId||x.Id==revisionId,ct))
+                return Conflict(new{error="Original package already recorded; revised video requires separate revision binding."});
+            var manifest=StarterVideoManifest.Build(accepted,run,request.VideoPreparation);
+            if(manifest is null)return Conflict();
+            var serialized=StarterVideoManifest.Serialize(manifest);
+            await tx.CommitAsync(ct);
+            return Ok(new{manifest,manifestSha256=ControlledAiService.Hash(serialized),canonicalManifest=serialized,
+                maxVideoBytes=StarterVideoManifest.MaxVideoBytes,sourceBytesTransferred=false,
+                currentStripeStatusVerified=false,renderAuthorized=false,dispatchAuthorized=false,delivery="NOT_SENT"});
+        }catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
     private async Task<IActionResult> ReconcileCost(StaffImageReservationRequest request,CancellationToken ct)
     {
         if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested)return StatusCode(403);
@@ -267,4 +309,4 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
 }
 public sealed record StaffImageReservationRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId,
     Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved,
-    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null, PaidStarterCostReconciliation.Input? CostEvidence = null);
+    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null, PaidStarterCostReconciliation.Input? CostEvidence = null, StarterVideoManifest.Request? VideoPreparation = null);
