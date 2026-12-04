@@ -1,0 +1,35 @@
+name: ALPHA Creator Scout Readback — Offline Contract
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/alpha-creator-scout-readback-ci.yml'
+      - 'supabase/functions/alpha-creator-scout-readback/**'
+      - 'tests/alpha-creator-scout-readback.test.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: alpha-creator-scout-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Workload identity, consented projection and HTTP boundary with fictional rows
+        run: |
+          for f in workload projection http-handler; do node --check supabase/functions/alpha-creator-scout-readback/$f.mjs; done
+          node --test tests/alpha-creator-scout-readback.test.mjs
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Type-check the Edge entry point without deployment
+        run: deno check supabase/functions/alpha-creator-scout-readback/index.ts
+      - name: Source-only
+        run: echo 'SOURCE_ONLY — NOT DEPLOYED, NO LIVE READ, NO CONTACT DATA, NO CONTACT'
