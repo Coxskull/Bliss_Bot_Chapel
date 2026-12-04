@@ -735,6 +735,7 @@ public sealed class StaffCreativePreparationController(
                             var assessment=PaidStarterArtworkReview.Read(qa,accepted,run);
                             paidArtwork.Add(new{runId=run.Id,outputId,briefId=binding.BriefId,briefSha256=binding.CampaignDigest,
                                 status=run.Status,artworkSha256=run.OutputSha256,qualityDecision=assessment?.Review.Decision,
+                                rejectionCodes=assessment?.Review.RejectionCodes,
                                 reservedUsd=run.ReservedUsd,costStatus=run.CostStatus});
                         }
                     }

@@ -12,15 +12,28 @@ namespace Bliss.Api.Operations;
 public static class PaidStarterArtworkReview
 {
     public const string Action="STARTER_PAID_ARTWORK_QA";
+    // RejectionCodes (ACA-6): why a purchased output did not pass, from the Academy's fixed taxonomy, so a rejected
+    // output teaches QA instead of becoming a reference. Omitted from stored JSON when absent, so every review
+    // recorded before this field existed still round-trips byte-for-byte.
     public sealed record Judgment(string Decision,string Customization,string QualityParity,string Originality,
-        string GeographicAuthenticity,bool CriticalDefect,string Rationale);
+        string GeographicAuthenticity,bool CriticalDefect,string Rationale,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        string[]? RejectionCodes=null);
+    public const int MaxDetailLength=2000;
+    public const int MaxRejectionCodes=6;
+    // A newly recorded REVISE or FAIL must name at least one reason; PASS never carries one.
+    public static bool ValidForRecording(Judgment? review)=>Valid(review)
+        &&(review!.Decision=="PASS"?review.RejectionCodes is null:review.RejectionCodes is {Length:>0});
     public sealed record Evidence(Guid RunId,string OutputId,string ArtworkSha256,Judgment Review);
     public static Guid Id(Guid runId)=>StarterArtworkDelivery.StableId(Action,runId.ToString("N"));
     public static bool Valid(Judgment? review) =>
         review is not null&&review.Decision is ("PASS" or "REVISE" or "FAIL")
         &&new[]{review.Customization,review.QualityParity,review.Originality,review.GeographicAuthenticity}.All(x=>x is "PASS" or "FAIL")
         &&review.Rationale is {Length:>0 and <=400}&&!string.IsNullOrWhiteSpace(review.Rationale)&&!review.Rationale.Any(char.IsControl)
-        &&(review.Decision!="PASS"||!review.CriticalDefect&&new[]{review.Customization,review.QualityParity,review.Originality,review.GeographicAuthenticity}.All(x=>x=="PASS"));
+        &&(review.Decision!="PASS"||!review.CriticalDefect&&new[]{review.Customization,review.QualityParity,review.Originality,review.GeographicAuthenticity}.All(x=>x=="PASS"))
+        &&(review.RejectionCodes is null||review.Decision!="PASS"&&review.RejectionCodes.Length is >0 and <=MaxRejectionCodes
+            &&review.RejectionCodes.All(c=>c is not null&&ReferenceLibrary.DoNotProduce.Contains(c,StringComparer.Ordinal))
+            &&review.RejectionCodes.Distinct(StringComparer.Ordinal).Count()==review.RejectionCodes.Length);
     public static bool ValidArtwork(ControlledAiRun run)
     {
         if(run.Status!="SUCCEEDED_PENDING_REVIEW"||PaidStarterExecution.Parse(run) is null
