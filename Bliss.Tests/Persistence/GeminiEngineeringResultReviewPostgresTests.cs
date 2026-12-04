@@ -289,12 +289,15 @@ public sealed class GeminiEngineeringResultReviewPostgresTests
             Assert.Equal(beforeOther, (calls, await Receipts()));
             config["GEMINI_SECOND_OPINION_FOLLOWUP_PERMIT_ID"] = review.ToString();
             // Every named receipt must still be an unsettled UNKNOWN at its original reservation.
+            var finished = await verify.Database.SqlQuery<DateTime>($"""
+                SELECT "FinishedAt" AS "Value" FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" = {unknowns[2]}
+                """).SingleAsync();
             await verify.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'RESERVED' WHERE "Id" = {unknowns[2]}
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'RESERVED', "FinishedAt" = NULL WHERE "Id" = {unknowns[2]}
                 """);
             await Denied("AI_COST_RECONCILIATION_REQUIRED", review, exact);
             await verify.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'UNKNOWN', "ActualUsd" = .02 WHERE "Id" = {unknowns[2]}
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'UNKNOWN', "FinishedAt" = {finished}, "ActualUsd" = .02 WHERE "Id" = {unknowns[2]}
                 """);
             await Denied("AI_COST_RECONCILIATION_REQUIRED", review, exact);
             await verify.Database.ExecuteSqlInterpolatedAsync($"""
