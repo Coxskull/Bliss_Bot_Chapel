@@ -5,7 +5,10 @@ Production is preview-locked. Both preview gates (`RestrictedPreviewGate` and
 with 503 before the health endpoint runs, so a 503 on `/health/ready` from outside the container
 is the gate's answer and says nothing about the database. That is why the platform healthcheck in
 `railway.json` is `/health/live` (the same value already live on the service). Database readiness
-is accepted separately, by the step below, after every guarded schema change.
+is accepted separately, by the step below, after every guarded schema change. This is catalog
+acceptance: it proves from the catalog what `DatabaseReadinessHealthCheck` would report (no pending
+migration). It is not a direct HTTP `/health/ready` result, which the preview gates make
+unobservable from outside.
 
 Nothing here changes deploy, registration, signup flags or the advertiser/global STOP controls.
 
@@ -35,11 +38,13 @@ no credentials, no customer data. Paste its output to the bridge.
 | Line | Required |
 |---|---|
 | `MIGRATION_HISTORY` | exactly two rows: `20261204120000_GeminiFailureCode` and `20261204130000_InternalGeminiAdvisoryReconciliations` |
-| `LATEST_MIGRATION` | the last migration ID in the deployed image (today `20261204130000_InternalGeminiAdvisoryReconciliations`), so no migration is pending and `DatabaseReadinessHealthCheck` is Healthy |
+| `LATEST_MIGRATION` | the last migration ID in the deployed image (today `20261204130000_InternalGeminiAdvisoryReconciliations`) |
+| `MIGRATION_HISTORY_PARITY` | `missing=none extra=none`, with `applied` equal to `expected` (56 today). The expected list is every `[Migration]` ID in source, kept equal by Task3B, so this is exact parity with the image: no pending migration |
 | `PUBLIC_TABLES` | the pre-migration backup baseline plus one (103 → 104 for this rollout) |
 | `FAILURE_CODE_COLUMN` | `character varying(48) NULL` |
-| `FAILURE_CODE_CONSTRAINT` | passes `GeminiIncrementalMigration.FailureCodeConstraintMatches`: `FailureCode` null, or `Status = 'UNKNOWN'` and the code is one of the 29 codes in `GeminiSecondOpinionProvider.FailureCodes`, in that order |
-| `RECONCILIATION_TRIGGER` | `gemini_advisory_reconciliations_immutable` and `gemini_advisory_reconciliations_no_truncate`, both `enabled=O` |
+| `FAILURE_CODE_CONSTRAINT` | the raw `pg_get_constraintdef` text, for the record |
+| `FAILURE_CODE_CONSTRAINT_MATCH` | `exact=true validated=true type=c md5=91a46d0753af84b4ee8de9a2b7c0043d`. It uses the same normalisation as `GeminiIncrementalMigration.FailureCodeConstraintMatches`: `FailureCode` null, or `Status = 'UNKNOWN'` and one of the 29 codes of `GeminiSecondOpinionProvider.FailureCodes`, in that order. A reordered, shortened or extended list gives `exact=false` |
+| `RECONCILIATION_TRIGGER` | `gemini_advisory_reconciliations_immutable` (BEFORE DELETE OR UPDATE, FOR EACH ROW) and `gemini_advisory_reconciliations_no_truncate` (BEFORE TRUNCATE), both `enabled=O`, each naming its guard function |
 | `RECONCILIATION_ROWS` | `0` unless a reconciliation was deliberately recorded after the migration |
 | `RECEIPT` | the same IDs, statuses, created and finished times as the pre-migration readback, and `failureCode=null` on every receipt that existed before the migration |
 

@@ -84,6 +84,12 @@ jobs:
               assert not re.search(rf"\b{verb}\b", code, re.IGNORECASE), f"Readiness readback must not contain {verb}"
           for field in ('"Advice"', '"ActorHash"', '"Detail"'):
               assert field not in code, f"Readiness readback must not print {field}"
+          source_ids = sorted(re.findall(r'\[Migration\("([^"]+)"\)\]', "".join(p.read_text() for p in Path("Bliss.Infrastructure/Migrations").rglob("*.cs"))))
+          parity = code.split("WITH expected", 1)[1].split("SELECT 'MIGRATION_HISTORY_PARITY'", 1)[0]
+          assert sorted(re.findall(r"\('(\d{14}_\w+)'\)", parity)) == source_ids, "Readback history parity list must equal every source migration ID"
+          match = code.split("FAILURE_CODE_CONSTRAINT_MATCH", 1)[1]
+          migration_codes = re.findall(r"'(GEMINI_[A-Z0-9_]+)'", Path("Bliss.Infrastructure/Migrations/20261204120000_GeminiFailureCode.cs").read_text())
+          assert len(migration_codes) == 29 and re.findall(r"''(GEMINI_[A-Z0-9_]+)''", match) == migration_codes, "Readback constraint list must equal the migration's ordered 29 codes"
           acceptance = Path("docs/gemini-postmigration-readiness-acceptance.md").read_text()
           assert "scripts/gemini-postmigration-readback.sql" in acceptance and "GEMINI_ENGINEERING_SCHEMA_MIGRATION=PASS" in acceptance
           print("TASK3B_READINESS_ACCEPTANCE_READBACK_PASS")
