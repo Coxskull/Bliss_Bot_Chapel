@@ -100,6 +100,14 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client, string model 
         _ => "GEMINI_UNCLASSIFIED_FAILURE"
     };
 
+    // Single source of the per-request metered estimate, shared by the
+    // advisory path and the bounded engineering-inspection loop.
+    public static decimal EstimateUsd(string model, long inputTokens, long outputAndThoughtTokens)
+    {
+        var (inputRate, outputRate) = model == AlternateModel ? (.30m, 2.50m) : (.25m, 1.50m);
+        return Math.Ceiling(inputTokens * inputRate + outputAndThoughtTokens * outputRate) / 1_000_000m;
+    }
+
     public async Task<GeminiAdvisoryResult> ReviewAsync(string prompt, string apiKey, decimal reservedUsd, CancellationToken ct)
     {
         if (AuthorizedModel(model) != model) throw new AiProviderException("GEMINI_NOT_CONFIGURED");
@@ -176,8 +184,7 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client, string model 
                 throw new AiProviderException("GEMINI_USAGE_INVALID");
             // Model-specific standard paid-tier text estimates, Google pricing
             // reviewed 2026-12-03. Free tier eligibility is not an invoice receipt.
-            var (inputRate, outputRate) = model == AlternateModel ? (.30m, 2.50m) : (.25m, 1.50m);
-            var cost = Math.Ceiling(input * inputRate + (output + thoughts) * outputRate) / 1_000_000m;
+            var cost = EstimateUsd(model, input, output + thoughts);
             if (cost > reservedUsd) throw new AiProviderException("GEMINI_OVER_RESERVATION");
             var id = root.GetProperty("responseId").GetString() ?? "";
             if (id.Contains(apiKey, StringComparison.Ordinal) || !Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{1,180}\z", RegexOptions.CultureInvariant))
