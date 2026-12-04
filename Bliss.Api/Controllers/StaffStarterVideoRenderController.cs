@@ -108,7 +108,8 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             var sourceHash=ControlledAiService.Hash(sourceReceipt.Value.GetRawText());
             var authorization=StarterVideoRenderAuthorization.Build(verified.Manifest,sourceHash,
                 verified.PaymentReceiptSha256,User.FindFirst("sub")!.Value,DateTimeOffset.UtcNow);
-            var detail=StarterVideoRenderAuthorization.Canonical(authorization);
+            // Stored compactly (treatment by SHA-256 reference); the canonical form and digest are unchanged.
+            var detail=StarterVideoRenderAuthorization.StoredDetail(authorization);
             if(detail is null)return Conflict();
             var id=authorization.AuthorizationId;
             await using var tx2=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
@@ -117,7 +118,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 return Conflict(new{error="Order/payment evidence changed before authorization record."});
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
             if(prior is not null){
-                var existing=StarterVideoRenderAuthorization.Parse(prior.Detail);
+                var existing=StarterVideoRenderAuthorization.ParseStored(prior.Detail);
                 if(existing is null||!StarterVideoRenderAuthorization.Matches(prior,reverified.Value.Accepted.AdvertiserId,
                     request.WorkspaceId,existing)||existing.ManifestSha256!=request.ManifestSha256
                     ||existing.SourceCustodyReceiptSha256!=sourceHash||existing.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
@@ -155,7 +156,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 if(current is null)return Conflict(new{error="Exact accepted order and current payment evidence required."});
                 verified=current.Value;
                 var row=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.AuthorizationId,ct);
-                var parsed=row is null?null:StarterVideoRenderAuthorization.Parse(row.Detail);
+                var parsed=row is null?null:StarterVideoRenderAuthorization.ParseStored(row.Detail);
                 if(row is null||parsed is null||!StarterVideoRenderAuthorization.Matches(row,verified.Accepted.AdvertiserId,
                     request.WorkspaceId,parsed)||parsed.ManifestSha256!=request.ManifestSha256
                     ||StarterVideoRenderAuthorization.Digest(parsed)!=request.AuthorizationSha256

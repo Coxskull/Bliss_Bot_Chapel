@@ -47,6 +47,32 @@ public static class StarterVideoRenderAuthorization
         catch(JsonException){return null;}
     }
     public static string Digest(Authorization a)=>ControlledAiService.Hash(Canonical(a)??throw new ArgumentException("Invalid render authorization."));
+
+    // Storage form for WeddingPlannerAuditEvents.Detail (varchar(2000)). The full
+    // canonical authorization (~2.4k chars: the Web encoder escapes the embedded
+    // treatment quotes) does not fit, so the stored form replaces only TreatmentJson
+    // with a fixed reference bound to TreatmentSha256. Every other field is stored
+    // verbatim. Loading rebuilds the exact canonical authorization and re-verifies
+    // the treatment checksum; Canonical(), Digest() and RenderBody() are unchanged.
+    public const string StoredTreatmentReference="BY_TREATMENT_SHA256";
+    public const int MaxStoredDetailLength=2000;
+    public static string? StoredDetail(Authorization? a)
+    {
+        if(Canonical(a) is null)return null;
+        var stored=JsonSerializer.Serialize(a! with{TreatmentJson=StoredTreatmentReference},Json);
+        return stored.Length<=MaxStoredDetailLength?stored:null;
+    }
+    public static Authorization? ParseStored(string? detail)
+    {
+        if(string.IsNullOrWhiteSpace(detail)||detail.Length>MaxStoredDetailLength
+            ||ControlledAiService.Hash(TreatmentJson)!=TreatmentSha256)return null;
+        try{
+            var stored=JsonSerializer.Deserialize<Authorization>(detail,Json);
+            if(stored is null||stored.TreatmentJson!=StoredTreatmentReference||stored.TreatmentSha256!=TreatmentSha256)return null;
+            var full=stored with{TreatmentJson=TreatmentJson};
+            return Canonical(full) is not null&&StoredDetail(full)==detail?full:null;
+        }catch(JsonException){return null;}
+    }
     public static bool MatchesManifest(StarterVideoManifest.Manifest? m)=>m is not null&&m.RevisionRound==0
         &&m.VideoSpec==new StarterVideoManifest.Spec(1080,1920,10000,"h264")
         &&m.SpecSha256==StarterVideoManifest.SpecDigest(new StarterVideoManifest.Spec(1080,1920,10000,"h264"));
@@ -60,7 +86,7 @@ public static class StarterVideoRenderAuthorization
     }
     public static bool Matches(WeddingPlannerAuditEvent row,Guid advertiserId,Guid workspaceId,Authorization a)
     {
-        var detail=Canonical(a);
+        var detail=StoredDetail(a);
         return detail is not null&&row.Id==a.AuthorizationId&&row.AdvertiserId==advertiserId&&row.WorkspaceId==workspaceId
             &&row.Action==Action&&row.ActorType=="OWNER_ADMIN"&&row.Outcome=="AUTHORIZED_ONE_RENDER"
             &&row.ActorLabel==a.AuthorizedBy&&row.Detail==detail;
