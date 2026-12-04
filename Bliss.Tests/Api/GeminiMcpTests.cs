@@ -1,3 +1,6 @@
+using System.Security.Claims;
+using Bliss.Api.Controllers;
+using Bliss.Api.Security;
 using System.Text.Json.Nodes;
 using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
@@ -14,6 +17,48 @@ public sealed class GeminiMcpTests
     private const string Relay = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-fixture";
     private static readonly IDataProtectionProvider Keys = new EphemeralDataProtectionProvider();
     private static GeminiMcpAuthority Authority(string version = "1") => new(Keys, Origin, version, "owner-sub");
+
+    [Fact]
+    public void Configured_verified_owner_can_inspect_without_registration_review_membership()
+    {
+        const string owner = "11111111-1111-4111-8111-111111111111";
+        const string other = "22222222-2222-4222-8222-222222222222";
+        const string issuer = "https://issuer.example";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Runtime:GeminiMcp:Enabled"] = "true",
+            ["Runtime:GeminiMcp:PublicOrigin"] = Origin,
+            ["Runtime:GeminiMcp:OwnerSubject"] = owner
+        }).Build();
+        var auth = new BlissAuthenticationOptions
+        {
+            Enabled = true, SupabaseEnabled = true, StaffCreativeReadinessRequested = true,
+            Authority = issuer, ApprovedTestSubjects = [owner, other],
+            ApprovedRegistrationOperatorSubjects = [other]
+        };
+        ClaimsPrincipal Principal(string subject = owner, string verified = "true",
+            string role = "bliss.operator", string roleIssuer = issuer, bool tenantClaim = false)
+        {
+            var claims = new List<Claim>
+            {
+                new("sub", subject),
+                new("email_verified", verified),
+                new(auth.RoleClaimType, role, ClaimValueTypes.String, roleIssuer, roleIssuer)
+            };
+            if (tenantClaim) claims.Add(new(auth.AdvertiserIdClaimType, other));
+            return new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
+        }
+        Assert.True(GeminiMcpController.IsEnabled(config, auth));
+        Assert.True(GeminiMcpController.IsApprovedOwner(Principal(), config, auth));
+        Assert.False(GeminiMcpController.IsApprovedOwner(Principal(other), config, auth));
+        Assert.False(GeminiMcpController.IsApprovedOwner(Principal(verified: "false"), config, auth));
+        Assert.False(GeminiMcpController.IsApprovedOwner(Principal(role: "bliss.viewer"), config, auth));
+        Assert.False(GeminiMcpController.IsApprovedOwner(Principal(roleIssuer: "https://untrusted.example"), config, auth));
+        Assert.False(GeminiMcpController.IsApprovedOwner(Principal(tenantClaim: true), config, auth));
+        Assert.False(StaffCreativeReadinessController.IsStaff(Principal(), auth));
+        auth.ApprovedAdvertiserSubjects = [owner];
+        Assert.False(GeminiMcpController.IsEnabled(config, auth));
+    }
 
     [Theory]
     [InlineData(Relay, true)]
