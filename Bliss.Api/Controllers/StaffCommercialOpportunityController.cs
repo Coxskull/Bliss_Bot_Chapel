@@ -94,7 +94,26 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                             &&l.RateRecommendation.GeographicMarket.IsActive&&l.RateRecommendation.GeographicMarket.CountryCode==m.market
                             &&l.RateRecommendation.AdInventorySlotId!=null&&l.RateRecommendation.AdInventorySlot!.IsAvailable
                             &&l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==l.RateRecommendation.CreatorId
-                            &&(l.RateRecommendation.ContentItemId==null||l.RateRecommendation.AdInventorySlot.ContentItemId==l.RateRecommendation.ContentItemId)))
+                            &&(l.RateRecommendation.ContentItemId==null||l.RateRecommendation.AdInventorySlot.ContentItemId==l.RateRecommendation.ContentItemId)
+                            // Every placement: verified current approved match for this opportunity
+                            // whose newest evaluation is approved by the newest review.
+                            &&l.RateRecommendation.BlissMatch!=null&&l.RateRecommendation.BlissMatch.Status=="APPROVED"
+                            &&l.RateRecommendation.BlissMatch.RuleVersion.IsActive&&l.RateRecommendation.BlissMatch.Creator.AuthorityStatus=="VERIFIED"
+                            &&l.RateRecommendation.BlissMatch.CreatorId==l.RateRecommendation.CreatorId
+                            &&l.RateRecommendation.BlissMatch.AdvertiserOpportunityId==m.opportunityId
+                            &&db.MatchEvaluationRuns.Where(e=>e.BlissMatchId==l.RateRecommendation.BlissMatchId)
+                                .OrderByDescending(e=>e.StartedAt).ThenByDescending(e=>e.Id).Take(1)
+                                .Any(e=>e.Status=="COMPLETED"&&e.CompletedAt!=null&&e.RuleVersionId==l.RateRecommendation.BlissMatch.RuleVersionId
+                                    &&e.CreatorId==l.RateRecommendation.CreatorId
+                                    &&db.MatchReviewDecisions.Where(r=>r.BlissMatchId==e.BlissMatchId)
+                                        .OrderByDescending(r=>r.CompletedAt).ThenByDescending(r=>r.Id).Take(1)
+                                        .Any(r=>r.MatchEvaluationRunId==e.Id&&r.Status=="COMPLETED"&&r.CreatorId==e.CreatorId
+                                            &&r.CompletedAt>=e.CompletedAt&&r.Decision=="APPROVE"&&r.ResultingMatchStatus=="APPROVED")))
+                        // FleetProposalDraft.Canonical: distinct creators, matches and slots; lines reconcile to the total.
+                        &&x.v.LineItems.Select(l=>l.RateRecommendation.CreatorId).Distinct().Count()==x.v.LineItems.Count
+                        &&x.v.LineItems.Select(l=>l.RateRecommendation.BlissMatchId).Distinct().Count()==x.v.LineItems.Count
+                        &&x.v.LineItems.Select(l=>l.RateRecommendation.AdInventorySlotId).Distinct().Count()==x.v.LineItems.Count
+                        &&x.v.LineItems.Sum(l=>l.LineAmount)==x.v.TotalAmount)
                     .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
                     .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,placementCount=x.v.LineItems.Count})
                     .ToArrayAsync(ct);
