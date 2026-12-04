@@ -331,3 +331,23 @@ test('executed-source provenance: pull_request skips are never proven from the h
   assert.match(evidence.dispositionLegend, /not proof/);
   assert.ok(Buffer.byteLength(packet.evidence) <= 4000);
 });
+
+test('executed-source provenance: only push is positive proof; unknown and future events stay unverified', () => {
+  const classify = event =>
+    checkContextReader(repository, originalHead, contextGitHub({ runs: [], event, source: gatedWorkflow }))(check('export', 'skipped'));
+  // Real events that execute a revision other than (or not provably equal to) the head file, plus invented ones.
+  for (const event of ['merge_group', 'workflow_run', 'schedule', 'repository_dispatch', 'release', 'issue_comment',
+    'pull_request_review', 'dynamic', 'some_future_event', 'PUSH', 'push ', '']) {
+    const result = classify(event);
+    assert.equal(result.disposition, 'SKIPPED_UNEXPLAINED', event);
+    assert.equal(result.reason, 'EXECUTED_SOURCE_UNVERIFIED', event);
+    assert.equal(result.headFileEventGate, true, event);
+  }
+  // The positive path is exactly push; workflow_dispatch keeps its existing outcome and can never prove a gate.
+  assert.equal(classify('push').disposition, 'INTENTIONAL_EVENT_GATE');
+  assert.deepEqual([classify('workflow_dispatch').disposition, classify('workflow_dispatch').reason], ['SKIPPED_UNEXPLAINED', 'NO_EVENT_GATE']);
+  const packet = buildPacket(['recommend', correlation, repository, '42'],
+    contextGitHub({ runs: [check('offline', 'success'), check('export', 'skipped')], event: 'some_future_event' }));
+  assert.ok(!evidenceOf(packet).checks.some(c => c.disposition === 'INTENTIONAL_EVENT_GATE'));
+  assert.match(evidenceOf(packet).dispositionLegend, /only push runs are proven/);
+});

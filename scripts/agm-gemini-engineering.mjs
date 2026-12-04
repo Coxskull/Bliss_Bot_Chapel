@@ -120,13 +120,16 @@ export function factoryReceiptReference(value) {
 export const DISPOSITIONS = ['PASSED', 'FAILED', 'NEUTRAL', 'PENDING', 'INTENTIONAL_EVENT_GATE', 'SKIPPED_UNEXPLAINED', 'EXTERNAL_CHECK'];
 export const DISPOSITION_LEGEND = 'INTENTIONAL_EVENT_GATE: the workflow file of the executed revision requires workflow_dispatch '
   + '(directly or through skipped needs) and the run event differs, so the skip is by design, not a defect. '
-  + 'SKIPPED_UNEXPLAINED: skipped without that proof. EXECUTED_SOURCE_UNVERIFIED: pull_request runs execute an unrecorded '
-  + 'merge revision; headFileEventGate describes only the reviewed head file and is not proof. '
+  + 'SKIPPED_UNEXPLAINED: skipped without that proof. EXECUTED_SOURCE_UNVERIFIED: only push runs are proven to execute '
+  + 'the head_sha workflow file; pull_request, pull_request_target and any other or unknown event are not, and '
+  + 'headFileEventGate describes only the reviewed head file and is not proof. '
   + 'EXTERNAL_CHECK: not a GitHub Actions job. conclusion is the raw GitHub value.';
-// Events whose executed workflow file is not the run's head_sha commit: pull_request runs execute the
-// refs/pull/N/merge revision and pull_request_target runs execute the base branch; neither revision is
-// recorded on the run (pull_requests[].base.sha is the PR's stored base and is cleared after merge).
-const UNRECORDED_SOURCE_EVENTS = ['pull_request', 'pull_request_target'];
+// Positive proof only: a push run executes the workflow file of its head_sha commit. Every other event is
+// unverified unless explicitly added here after review - pull_request runs execute the unrecorded
+// refs/pull/N/merge revision, pull_request_target runs execute the base branch, and unknown or future
+// events are never assumed to be safe. workflow_dispatch keeps its existing path: it can never prove a
+// dispatch gate, so it ends in NO_EVENT_GATE (or JOB_NOT_RESOLVED) either way.
+const SOURCE_PROVEN_EVENTS = Object.freeze(['push']);
 const FAILED = ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale'];
 const DISPATCH_GATE = /^github\.event_name\s*==\s*'workflow_dispatch'\s*&&/;
 const NEEDS_ESCAPE = /\b(?:always|failure|cancelled)\s*\(/;
@@ -210,7 +213,7 @@ export function checkContextReader(repository, headSha, readGitHub) {
       return { disposition: 'SKIPPED_UNEXPLAINED', reason: 'WORKFLOW_RUN_UNVERIFIED' };
     const base = { event: workflowRun.event.slice(0, 40), workflow: workflowRun.path };
     // Only a run whose executed revision is its head_sha (already equal to the reviewed head) can prove a gate.
-    const executedAtHead = !UNRECORDED_SOURCE_EVENTS.includes(workflowRun.event);
+    const executedAtHead = SOURCE_PROVEN_EVENTS.includes(workflowRun.event) || workflowRun.event === 'workflow_dispatch';
     const jobs = read(sources, workflowRun.path, () => {
       const file = readGitHub(`repos/${repository}/contents/${workflowRun.path}?ref=${headSha}`);
       if (file?.encoding !== 'base64' || typeof file.content !== 'string') return null;
