@@ -148,34 +148,62 @@
     });
     window.addEventListener("pagehide",()=>{generation++;geminiContent.textContent="";geminiContent.hidden=true;geminiStatus.textContent="";geminiRead.disabled=false;});
   }
+  // Pure view of the Bliss aggregate order envelope (kept separate for scripts/commercial-order-ledger-view.test.mjs).
+  // Throws on any malformed, inconsistent or non-fresh envelope; never turns unknown into zero.
+  const ORDER_LEDGER_MAX_AGE_MS=5*60*1000;
+  function orderLedgerView(d,nowMs){
+    const counts=["created","accepted","paid","fulfilled","refunded"],amounts=["contracted","paid","refunded"];
+    const nn=v=>v===null||Number.isSafeInteger(v)&&v>=0;
+    const keys=o=>o&&typeof o==="object"&&!Array.isArray(o)?Object.keys(o).sort().join(","):"";
+    if(keys(d)!=="amounts_usd_cents,authority,environment,excluded_test_or_fixture_orders,generated_utc,ledger_status,orders,schema"
+      ||d.schema!=="alpha.bliss-commercial-orders-readback/v1"||!["live","test"].includes(d.environment)
+      ||!["CONNECTED","UNAVAILABLE"].includes(d.ledger_status)
+      ||keys(d.orders)!==[...counts].sort().join(",")||!counts.every(k=>nn(d.orders[k]))
+      ||keys(d.amounts_usd_cents)!==[...amounts].sort().join(",")||!amounts.every(k=>nn(d.amounts_usd_cents[k]))
+      ||!nn(d.excluded_test_or_fixture_orders)
+      ||keys(d.authority)!=="fulfillment,outreach,payment"||d.authority.payment!==false||d.authority.outreach!==false||d.authority.fulfillment!==false)
+      throw Error("Unexpected order ledger response.");
+    if(typeof d.generated_utc!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(d.generated_utc))throw Error("Order ledger timestamp invalid.");
+    const generated=Date.parse(d.generated_utc);
+    if(!Number.isFinite(generated)||generated>nowMs+60000||nowMs-generated>ORDER_LEDGER_MAX_AGE_MS)throw Error("Order ledger snapshot is not current. Read again.");
+    const values=[...counts.map(k=>d.orders[k]),...amounts.map(k=>d.amounts_usd_cents[k]),d.excluded_test_or_fixture_orders];
+    if(d.ledger_status==="UNAVAILABLE"&&values.some(v=>v!==null))throw Error("Unexpected order ledger response.");
+    const o=d.orders,a=d.amounts_usd_cents;
+    if(o.refunded!==null||a.refunded!==null||(o.accepted!==null&&o.created!==null&&o.accepted>o.created)
+      ||(o.paid!==null&&o.accepted!==null&&o.paid>o.accepted)||(o.fulfilled!==null&&o.paid!==null&&o.fulfilled>o.paid)
+      ||(a.paid!==null&&o.paid!==null&&a.paid!==o.paid*14900)||(a.contracted!==null&&(o.accepted===null||a.contracted!==o.accepted*14900)))
+      throw Error("Order ledger figures are inconsistent.");
+    const shown=v=>v===null?"Unknown":String(v),usd=v=>v===null?"Unknown":"USD "+(v/100).toFixed(2);
+    const state=d.ledger_status==="UNAVAILABLE"?"UNAVAILABLE":d.environment==="test"?"TEST":"LIVE";
+    const label={LIVE:"Live production ledger",TEST:"TEST DATA — not production revenue",UNAVAILABLE:"Unavailable — no figures are known"}[state];
+    return {state,staleAt:generated+ORDER_LEDGER_MAX_AGE_MS,rows:[["Ledger",label],["Generated (UTC)",d.generated_utc],
+      ["Offers created",shown(o.created)],["Offers accepted",shown(o.accepted)],["Paid orders (historically reconciled)",shown(o.paid)],
+      ["Fulfilled orders",shown(o.fulfilled)],["Refunded orders",shown(o.refunded)],
+      ["Contracted",usd(a.contracted)],["Reconciled payments (not net cash)",usd(a.paid)],
+      ["Test or fixture orders excluded",shown(d.excluded_test_or_fixture_orders)]],
+      note:state==="UNAVAILABLE"?"The Bliss ledger could not be read. Nothing is shown as zero."
+        :state==="TEST"?"Test environment figures. Never report these as production revenue."
+        :o.created===null?"Created and accepted are unknown while unpaid offers cannot be told apart from test records.":"Read-only. No payment, outreach or fulfillment authority."};
+  }
   const ordersButton=el("commercial-orders-load"),ordersStatus=el("commercial-orders-status"),ordersContent=el("commercial-orders-content");
   if(ordersButton&&ordersStatus&&ordersContent){
-    let ordersGeneration=0;
-    const shown=v=>v===null?"Unknown":String(v);
-    const usd=v=>v===null?"Unknown":"USD "+(v/100).toFixed(2);
+    let ordersGeneration=0,staleTimer=null;
+    const clearOrders=()=>{if(staleTimer)clearTimeout(staleTimer);staleTimer=null;ordersContent.replaceChildren();ordersContent.hidden=true;};
     ordersButton.addEventListener("click",async()=>{
-      const current=++ordersGeneration;ordersButton.disabled=true;ordersContent.hidden=true;ordersContent.replaceChildren();ordersStatus.textContent="Reading the Bliss order ledger…";
+      const current=++ordersGeneration;ordersButton.disabled=true;clearOrders();ordersStatus.textContent="Reading the Bliss order ledger…";
       try{
         await session();const response=await get("/api/internal/commercial-opportunities/orders");
         if(!response.ok)throw Error("Order ledger unavailable (HTTP "+response.status+").");
-        const d=await response.json();if(current!==ordersGeneration)return;
-        const counts=["created","accepted","paid","fulfilled","refunded"],amounts=["contracted","paid","refunded"];
-        const valid=n=>n===null||Number.isSafeInteger(n)&&n>=0;
-        if(d.schema!=="alpha.bliss-commercial-orders-readback/v1"||!["CONNECTED","UNAVAILABLE"].includes(d.ledger_status)
-          ||!d.orders||!counts.every(k=>valid(d.orders[k]))||!d.amounts_usd_cents||!amounts.every(k=>valid(d.amounts_usd_cents[k]))
-          ||!d.authority||d.authority.payment!==false||d.authority.outreach!==false||d.authority.fulfillment!==false)throw Error("Unexpected order ledger response.");
-        const rows=[["Ledger",d.ledger_status+" ("+d.environment+")"],["Generated (UTC)",d.generated_utc],
-          ["Offers created",shown(d.orders.created)],["Offers accepted",shown(d.orders.accepted)],["Paid orders (historically reconciled)",shown(d.orders.paid)],
-          ["Fulfilled orders",shown(d.orders.fulfilled)],["Refunded orders",shown(d.orders.refunded)],
-          ["Contracted",usd(d.amounts_usd_cents.contracted)],["Reconciled payments (not net cash)",usd(d.amounts_usd_cents.paid)],
-          ["Test or fixture orders excluded",shown(d.excluded_test_or_fixture_orders)]];
-        for(const [k,v] of rows){const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=v;ordersContent.append(dt,dd);}
-        ordersContent.hidden=false;
-        ordersStatus.textContent=d.orders.created===null?"Created and accepted are unknown while unpaid offers cannot be told apart from test records.":"Read-only. No payment, outreach or fulfillment authority.";
-      }catch(e){if(current===ordersGeneration)ordersStatus.textContent=e.message;}
+        const view=orderLedgerView(await response.json(),Date.now());if(current!==ordersGeneration)return;
+        for(const [k,v] of view.rows){const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=v;ordersContent.append(dt,dd);}
+        ordersContent.dataset.state=view.state;ordersContent.hidden=false;ordersStatus.textContent=view.note;
+        // An aged snapshot is never presented as current: hide it and require a fresh read.
+        staleTimer=setTimeout(()=>{if(current!==ordersGeneration)return;clearOrders();ordersStatus.textContent="Order ledger snapshot is more than five minutes old. Read again for current figures.";},
+          Math.max(0,view.staleAt-Date.now()));
+      }catch(e){if(current===ordersGeneration){clearOrders();ordersStatus.textContent=e.message;}}
       finally{if(current===ordersGeneration)ordersButton.disabled=false;}
     });
-    window.addEventListener("pagehide",()=>{ordersGeneration++;ordersContent.replaceChildren();ordersContent.hidden=true;ordersStatus.textContent="";ordersButton.disabled=false;});
+    window.addEventListener("pagehide",()=>{ordersGeneration++;clearOrders();ordersStatus.textContent="";ordersButton.disabled=false;});
   }
   async function session() {
     const s = await get("/api/auth/session");
