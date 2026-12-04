@@ -553,7 +553,9 @@ if (runtime.RestrictedPreview)
         app.Use((context, next) => PublicAdvertiserRegistrationGate.InvokeAsync(context, next,
             authentication.Enabled && authentication.SupabaseEnabled && authentication.CreatorRegistrationRequested,
             authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested,
-            authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested && authentication.StaffCreativePreparationRequested));
+            authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested && authentication.StaffCreativePreparationRequested,
+            // Same switch as StarterStripeWebhookController; the controller still verifies the signing secret.
+            app.Configuration.GetValue<bool>("Runtime:StarterStripeWebhook:Enabled")));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }
