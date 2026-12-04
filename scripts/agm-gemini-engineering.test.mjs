@@ -198,7 +198,7 @@ jobs:
     if: \${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'y' }}
 `;
 const workflowPath = '.github/workflows/gemini-engineering-review.yml';
-function contextGitHub({ event = 'pull_request', runHead = originalHead, runs, source = gatedWorkflow, contentsError = false } = {}) {
+function contextGitHub({ event = 'push', runHead = originalHead, runs, source = gatedWorkflow, contentsError = false } = {}) {
   const calls = [];
   const read = path => {
     calls.push(path);
@@ -219,7 +219,7 @@ const check = (name, conclusion, extra = {}) => ({ name, id: name.length, status
   head_sha: originalHead, app: { slug: 'github-actions' }, check_suite: { id: 77 }, ...extra });
 const evidenceOf = packet => JSON.parse(packet.evidence);
 
-test('PR run: offline success and mode-gated skips are labelled intentional, raw conclusions kept', () => {
+test('push run (executed revision = reviewed head): mode-gated skips are labelled intentional, raw conclusions kept', () => {
   const runs = [check('offline', 'success'), check('export', 'skipped'), check('prepare', 'skipped'),
     check('dispatch', 'skipped'), check('publish', 'skipped')];
   const gh = contextGitHub({ runs });
@@ -229,7 +229,7 @@ test('PR run: offline success and mode-gated skips are labelled intentional, raw
     ['offline', 'success', 'PASSED'], ['export', 'skipped', 'INTENTIONAL_EVENT_GATE'],
     ['prepare', 'skipped', 'INTENTIONAL_EVENT_GATE'], ['dispatch', 'skipped', 'INTENTIONAL_EVENT_GATE'],
     ['publish', 'skipped', 'INTENTIONAL_EVENT_GATE']]);
-  assert.equal(evidence.checks[1].event, 'pull_request');
+  assert.equal(evidence.checks[1].event, 'push');
   assert.equal(evidence.checks[1].workflow, workflowPath);
   assert.match(evidence.dispositionLegend, /by design, not a defect/);
   // Canonical hashing and the Bliss size bound are unchanged.
@@ -298,4 +298,36 @@ test('result review still binds a dispositioned recommendation, and older packet
       rmSync(handoff);
     }
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+// Devin 7409255055: pull_request runs execute refs/pull/N/merge, so a gate present at the PR head may be gone
+// from the file that actually ran. GitHub records no merge revision on the run, so no PR-run skip is proven.
+test('executed-source provenance: pull_request skips are never proven from the head file', () => {
+  const classify = (event, source = gatedWorkflow) =>
+    checkContextReader(repository, originalHead, contextGitHub({ runs: [], event, source }))(check('export', 'skipped'));
+  // Base removed the gate after the branch was cut: the head file still shows it, so this must not be intentional.
+  assert.deepEqual(classify('pull_request'), { event: 'pull_request', workflow: workflowPath,
+    disposition: 'SKIPPED_UNEXPLAINED', reason: 'EXECUTED_SOURCE_UNVERIFIED', headFileEventGate: true });
+  // Base added a gate the head file lacks: still unexplained, and the hint says the head file has no gate.
+  const ungated = gatedWorkflow.replace("github.event_name == 'workflow_dispatch' && inputs.mode == 'export' &&", "inputs.mode == 'export' &&");
+  assert.deepEqual(classify('pull_request', ungated), { event: 'pull_request', workflow: workflowPath,
+    disposition: 'SKIPPED_UNEXPLAINED', reason: 'EXECUTED_SOURCE_UNVERIFIED', headFileEventGate: false });
+  // pull_request_target executes the base branch file.
+  assert.equal(classify('pull_request_target').reason, 'EXECUTED_SOURCE_UNVERIFIED');
+  // The same job on a run whose executed revision is the reviewed head is proven either way.
+  assert.equal(classify('push').disposition, 'INTENTIONAL_EVENT_GATE');
+  assert.equal(classify('push', ungated).reason, 'NO_EVENT_GATE');
+  // Missing provenance: an unreadable or unresolved file gives no hint and no proof.
+  const missing = checkContextReader(repository, originalHead, contextGitHub({ runs: [], event: 'pull_request', contentsError: true }))(check('export', 'skipped'));
+  assert.deepEqual([missing.disposition, missing.reason, missing.headFileEventGate], ['SKIPPED_UNEXPLAINED', 'EXECUTED_SOURCE_UNVERIFIED', false]);
+  const noEvent = path => path.includes('/actions/runs?') ? { workflow_runs: [{ head_sha: originalHead, path: workflowPath }] } : null;
+  assert.equal(checkContextReader(repository, originalHead, noEvent)(check('export', 'skipped')).reason, 'WORKFLOW_RUN_UNVERIFIED');
+  // In a whole packet the legend explains that the hint is not proof.
+  const packet = buildPacket(['recommend', correlation, repository, '42'],
+    contextGitHub({ runs: [check('offline', 'success'), check('export', 'skipped')], event: 'pull_request' }));
+  const evidence = evidenceOf(packet);
+  assert.equal(evidence.checks[1].disposition, 'SKIPPED_UNEXPLAINED');
+  assert.ok(!evidence.checks.some(c => c.disposition === 'INTENTIONAL_EVENT_GATE'));
+  assert.match(evidence.dispositionLegend, /not proof/);
+  assert.ok(Buffer.byteLength(packet.evidence) <= 4000);
 });
