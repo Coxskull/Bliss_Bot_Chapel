@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using Bliss.Api.Controllers;
 using Bliss.Api.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -167,5 +168,26 @@ public sealed class GeminiEngineeringWorkloadTests
         Assert.Contains("\"ledger_status\":\"UNAVAILABLE\"", unknown);
         Assert.Contains("\"created\":null", unknown);
         Assert.Contains("\"contracted\":null", unknown);
+    }
+
+    [Fact]
+    public void Commercial_order_feed_counts_only_provable_orders()
+    {
+        var C = (IReadOnlyCollection<CommercialOrdersReadbackController.OfferState> x) => CommercialOrdersReadbackController.Aggregate(x);
+        // Empty authoritative ledger proves zero.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(0, 0, 0, 0), C([]));
+        // Unaccepted or accepted-unpaid offers have no provenance: created/accepted unknown, paid/fulfilled exact.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 0, 0), C([new(false, false, false)]));
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 1, 1), C([new(true, false, false), new(true, true, true)]));
+        // Every offer proven by a signed live receipt: exact counts; fulfilled only for paid accepted orders.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(2, 2, 2, 1), C([new(true, true, true), new(true, true, false)]));
+        // Inconsistent states (paid/fulfilled without acceptance) are never counted.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 0, 0), C([new(false, true, true)]));
+        var test = System.Text.Json.JsonSerializer.Serialize(CommercialOrdersReadbackController.Project(
+            new(null, null, 1, 0), DateTimeOffset.UnixEpoch, live: false));
+        Assert.Contains("\"environment\":\"test\"", test);
+        Assert.Contains("\"accepted\":null", test);
+        Assert.Contains("\"contracted\":null", test);
+        Assert.Contains("\"paid\":14900", test);
     }
 }
