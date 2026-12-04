@@ -36,6 +36,8 @@ public sealed class StarterVideoRenderAuthorizationPostgresTests
             await using (var db = new BlissDbContext(options))
             {
                 await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
+                db.Advertisers.Add(new Advertiser { Id = advertiser, Name = "Video authorization fixture", CreatedAt = DateTime.UtcNow });
+                await db.SaveChangesAsync();
                 // The previous behaviour: the full canonical form cannot be stored.
                 db.WeddingPlannerAuditEvents.Add(Row(Guid.NewGuid(), StarterVideoRenderAuthorization.Canonical(a)!));
                 var refused = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());

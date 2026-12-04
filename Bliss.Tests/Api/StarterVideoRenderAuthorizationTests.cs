@@ -59,7 +59,12 @@ public sealed class StarterVideoRenderAuthorizationTests
         Assert.Equal(StarterVideoRenderAuthorization.RenderBody(a),StarterVideoRenderAuthorization.RenderBody(loaded!));
         // Every stored field remains evidence: any edit, a different treatment
         // reference or digest, or the unstored full form is refused.
-        Assert.Null(StarterVideoRenderAuthorization.ParseStored(stored.Replace(new string('e',64),new string('f',64))));
+        // A different well-formed value loads as different evidence: its digest no longer
+        // matches the authorizationSha256 that dispatch and the Factory request bind to.
+        var edited=StarterVideoRenderAuthorization.ParseStored(stored.Replace(new string('e',64),new string('f',64)));
+        Assert.NotNull(edited);
+        Assert.NotEqual(StarterVideoRenderAuthorization.Digest(a),StarterVideoRenderAuthorization.Digest(edited!));
+        Assert.Null(StarterVideoRenderAuthorization.ParseStored(stored.Replace(new string('e',64),new string('E',64))));
         Assert.Null(StarterVideoRenderAuthorization.ParseStored(stored.Replace(StarterVideoRenderAuthorization.StoredTreatmentReference,"INLINE")));
         Assert.Null(StarterVideoRenderAuthorization.ParseStored(stored.Replace(StarterVideoRenderAuthorization.TreatmentSha256,new string('0',64))));
         Assert.Null(StarterVideoRenderAuthorization.ParseStored(stored.Replace("\"renderLimit\":1","\"renderLimit\":2")));
