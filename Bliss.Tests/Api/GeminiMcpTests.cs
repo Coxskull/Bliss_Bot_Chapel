@@ -1,0 +1,140 @@
+using System.Text.Json.Nodes;
+using Bliss.Api.Operations;
+using Bliss.Api.Runtime;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+
+namespace Bliss.Tests.Api;
+
+// No network: Railway/Vercel/Stripe readers report missing credentials locally.
+public sealed class GeminiMcpTests
+{
+    private const string Origin = "https://bliss.example";
+    private const string Relay = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-fixture";
+    private static readonly IDataProtectionProvider Keys = new EphemeralDataProtectionProvider();
+    private static GeminiMcpAuthority Authority(string version = "1") => new(Keys, Origin, version);
+
+    [Theory]
+    [InlineData(Relay, true)]
+    [InlineData("https://oauth-redirect-2.googleusercontent.com/r/x", true)]
+    [InlineData("https://evil.example/r/x", false)]
+    [InlineData("http://oauth-redirect.googleusercontent.com/r/x", false)]
+    [InlineData("https://oauth-redirect.googleusercontent.com.evil.example/r", false)]
+    [InlineData("https://user@oauth-redirect.googleusercontent.com/r", false)]
+    [InlineData("https://sites.googleusercontent.com/r", false)]
+    public void Only_the_Gemini_oauth_relay_may_receive_codes(string uri, bool allowed) =>
+        Assert.Equal(allowed, GeminiMcpAuthority.ValidRedirect(uri));
+
+    [Fact]
+    public void Origin_must_be_bare_https()
+    {
+        Assert.Equal(Origin, GeminiMcpAuthority.ValidOrigin(Origin + "/"));
+        Assert.Null(GeminiMcpAuthority.ValidOrigin("http://bliss.example"));
+        Assert.Null(GeminiMcpAuthority.ValidOrigin(Origin + "/path"));
+        Assert.Null(GeminiMcpAuthority.ValidOrigin(null));
+    }
+
+    [Fact]
+    public void Pkce_code_flow_issues_owner_bound_tokens_and_version_rotation_revokes_them()
+    {
+        var a = Authority();
+        Assert.Null(a.Register(new[] { "https://evil.example/cb" }));
+        var clientId = a.Register(new[] { Relay })!;
+        Assert.Equal(new[] { Relay }, a.RedirectsOf(clientId));
+
+        const string verifier = "fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
+        var challenge = GeminiMcpAuthority.ChallengeOf(verifier);
+        Assert.Null(a.Validate("code", clientId, "https://evil.example/cb", challenge, "S256", "s", null, null));
+        Assert.Null(a.Validate("code", clientId, Relay, challenge, "plain", "s", null, null));
+        Assert.Null(a.Validate("code", clientId, Relay, challenge, "S256", "s", null, "https://other.example/mcp"));
+        Assert.Null(a.Validate("code", clientId, Relay, challenge, "S256", "s", "admin", null));
+        var request = a.Validate("code", clientId, Relay, challenge, "S256", "state-1", GeminiMcpAuthority.Scope, Origin + "/mcp")!;
+
+        var ticket = a.Ticket(request, "owner-sub");
+        Assert.Null(a.ReadTicket(ticket, "someone-else"));
+        var (approved, subject) = a.ReadTicket(ticket, "owner-sub")!.Value;
+        var code = a.IssueCode(approved, subject);
+
+        Assert.Null(a.Redeem(code, clientId, Relay, verifier.Replace('f', 'g')));
+        Assert.Null(a.Redeem(code, a.Register(new[] { Relay })! + "x", Relay, verifier));
+        Assert.Null(a.Redeem(code, clientId, Relay + "/other", verifier));
+        var tokens = a.Redeem(code, clientId, Relay, verifier)!;
+        Assert.Equal(3600, tokens.ExpiresIn);
+        Assert.Equal("owner-sub", a.Authenticate("Bearer " + tokens.AccessToken));
+        Assert.Null(a.Authenticate(tokens.AccessToken));
+        Assert.Null(a.Authenticate("Bearer " + tokens.RefreshToken));
+        Assert.Null(new GeminiMcpAuthority(Keys, "https://other.example", "1").Authenticate("Bearer " + tokens.AccessToken));
+
+        var refreshed = a.Refresh(tokens.RefreshToken, clientId)!;
+        Assert.Equal("owner-sub", a.Authenticate("Bearer " + refreshed.AccessToken));
+
+        var rotated = Authority("2");
+        Assert.Null(rotated.Authenticate("Bearer " + tokens.AccessToken));
+        Assert.Null(rotated.Refresh(tokens.RefreshToken, clientId));
+    }
+
+    private static GeminiInspectionTools Tools() => GeminiInspectionTools.WithExistingReaders(new ConfigurationBuilder().Build());
+
+    private static Task<JsonObject?> Rpc(string json) => GeminiMcpServer.HandleAsync(JsonNode.Parse(json), Tools(), CancellationToken.None);
+
+    [Fact]
+    public async Task Initialize_list_and_notifications_follow_mcp()
+    {
+        var init = await Rpc("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"gemini","version":"1"}}}""");
+        Assert.Equal("2025-06-18", init!["result"]!["protocolVersion"]!.GetValue<string>());
+        Assert.False(init["result"]!["capabilities"]!["tools"]!["listChanged"]!.GetValue<bool>());
+        Assert.Null(await Rpc("""{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
+
+        var list = (await Rpc("""{"jsonrpc":"2.0","id":"l","method":"tools/list"}"""))!["result"]!["tools"]!.AsArray();
+        Assert.Equal(GeminiInspectionTools.Names, list.Select(t => t!["name"]!.GetValue<string>()));
+        foreach (var tool in list)
+        {
+            Assert.True(tool!["annotations"]!["readOnlyHint"]!.GetValue<bool>());
+            Assert.Equal("object", tool["inputSchema"]!["type"]!.GetValue<string>());
+            Assert.False(tool["inputSchema"]!["additionalProperties"]!.GetValue<bool>());
+        }
+        var railway = list.Single(t => t!["name"]!.GetValue<string>() == "railway_deployment_status")!;
+        Assert.Equal("string", railway["inputSchema"]!["properties"]!["service_alias"]!["type"]!.GetValue<string>());
+        Assert.DoesNotContain("://", list.ToJsonString());
+
+        Assert.Equal(-32601, (await Rpc("""{"jsonrpc":"2.0","id":2,"method":"resources/list"}"""))!["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(-32600, (await Rpc("""[{"jsonrpc":"2.0","id":3,"method":"ping"}]"""))!["error"]!["code"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task Tool_calls_return_untrusted_observations_and_reject_disallowed_arguments()
+    {
+        var ok = (await Rpc("""{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"vercel_deployment_status","arguments":{"project_alias":"bliss-bot"}}}"""))!["result"]!;
+        Assert.False(ok["isError"]!.GetValue<bool>());
+        var observation = ok["structuredContent"]!["untrusted_observation"]!;
+        Assert.Equal(("UNAVAILABLE", "RUNTIME_CREDENTIAL_NOT_CONFIGURED"),
+            (observation["status"]!.GetValue<string>(), observation["reason"]!.GetValue<string>()));
+        Assert.Equal(ok["structuredContent"]!.ToJsonString(), ok["content"]![0]!["text"]!.GetValue<string>());
+
+        var rejected = (await Rpc("""{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"vercel_deployment_status","arguments":{"project_alias":"https://evil.example"}}}"""))!["result"]!;
+        Assert.True(rejected["isError"]!.GetValue<bool>());
+        Assert.Equal("ARGUMENTS_NOT_ALLOWED", rejected["structuredContent"]!["untrusted_observation"]!["reason"]!.GetValue<string>());
+
+        // #768 Factory channel bound: without FACTORY_CHANNEL_TOKEN_BLISS it is a local, unknown gap.
+        var factory = (await Rpc("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"mission_control_status"}}"""))!["result"]!;
+        var gap = factory["structuredContent"]!["untrusted_observation"]!;
+        Assert.Equal(("UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), (gap["status"]!.GetValue<string>(), gap["reason"]!.GetValue<string>()));
+        Assert.StartsWith("alpha-evidence://", gap["evidence_ref"]!.GetValue<string>());
+
+        Assert.Equal(-32602, (await Rpc("""{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_shell","arguments":{}}}"""))!["error"]!["code"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void Production_gate_opens_mcp_routes_only_when_enabled()
+    {
+        foreach (var (method, path) in new[] { ("GET", "/.well-known/oauth-authorization-server"), ("GET", "/oauth/authorize"),
+                     ("POST", "/oauth/token"), ("POST", "/oauth/register"), ("POST", "/mcp") })
+        {
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path)));
+            Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path), geminiMcpEnabled: true));
+        }
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("DELETE", new PathString("/mcp"), geminiMcpEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/oauth/other"), geminiMcpEnabled: true));
+    }
+}

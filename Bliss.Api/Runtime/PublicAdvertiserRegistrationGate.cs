@@ -82,9 +82,21 @@ public static class PublicAdvertiserRegistrationGate
     // (POST /api/advertisers/operator-review/starter-reconcile) can never find a signed receipt.
     public const string StarterStripeWebhookPath = "/webhooks/stripe/starter";
 
-    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false)
+    // Gemini app MCP connector: OAuth discovery, registration, owner approval, token and JSON-RPC.
+    // Controllers independently require the flag, PKCE, the Gemini relay and an approved staff session.
+    private static readonly HashSet<string> GeminiMcpGetPaths = new(StringComparer.Ordinal)
+    {
+        "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server", "/oauth/authorize", "/oauth/authorize/approve"
+    };
+    private static readonly HashSet<string> GeminiMcpPostPaths = new(StringComparer.Ordinal)
+        { "/oauth/register", "/oauth/token", "/mcp" };
+
+    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false)
     {
         var value = path.Value ?? "";
+        if (geminiMcpEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) ? GeminiMcpGetPaths.Contains(value)
+            : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) && GeminiMcpPostPaths.Contains(value))) return true;
         // Exact POST only, and only while the receiver itself is enabled.
         if (starterStripeWebhookEnabled && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, StarterStripeWebhookPath, StringComparison.Ordinal)) return true;
@@ -163,7 +175,7 @@ public static class PublicAdvertiserRegistrationGate
 
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
-        bool starterStripeWebhookEnabled = false)
+        bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -182,7 +194,7 @@ public static class PublicAdvertiserRegistrationGate
             return;
         }
 
-        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled))
+        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled))
         {
             await next();
             return;

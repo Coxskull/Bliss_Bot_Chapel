@@ -1,0 +1,223 @@
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Bliss.Api.Operations;
+using Bliss.Api.Runtime;
+using Bliss.Api.Security;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+
+namespace Bliss.Api.Controllers;
+
+// AGM-MCIOI-013-15: native MCP endpoint for the owner's Gemini app.
+// Disabled unless Runtime:GeminiMcp:Enabled and a valid https PublicOrigin are
+// configured and OIDC authentication is enabled. Outside /api: these routes use
+// OAuth bearer tokens and PKCE, not browser cookies, except the owner approval
+// page which requires the existing issuer-bound approved staff OIDC session.
+[ApiController]
+[AllowAnonymous]
+public sealed class GeminiMcpController(IConfiguration configuration, IDataProtectionProvider protection,
+    BlissAuthenticationOptions authentication, IServiceProvider services) : ControllerBase
+{
+    public const string EnabledKey = "Runtime:GeminiMcp:Enabled";
+    private const int MaxBodyBytes = 64 * 1024;
+
+    public static bool IsEnabled(IConfiguration configuration, BlissAuthenticationOptions authentication) =>
+        authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested &&
+        configuration.GetValue<bool>(EnabledKey) &&
+        GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"]) is not null;
+
+    private GeminiMcpAuthority? Authority()
+    {
+        if (!IsEnabled(configuration, authentication)) return null;
+        var version = configuration["Runtime:GeminiMcp:TokenVersion"];
+        return new GeminiMcpAuthority(protection, GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"])!,
+            string.IsNullOrWhiteSpace(version) ? "1" : version);
+    }
+
+    // Same issuer-bound, approved-subject operator identity that already gates
+    // ALPHA's staff Gemini and Factory consoles; no new role or account.
+    private bool IsOwner() => StaffCreativeReadinessController.IsStaff(User, authentication);
+
+    private static IActionResult OAuthError(string error, int status = 400) =>
+        new ObjectResult(new { error }) { StatusCode = status };
+
+    // One HTTP attribute per action (the API surface test reflects single attributes).
+    [HttpGet(".well-known/oauth-protected-resource/mcp")]
+    public IActionResult McpProtectedResource() => ProtectedResource();
+
+    [HttpGet(".well-known/oauth-protected-resource")]
+    public IActionResult ProtectedResource()
+    {
+        var a = Authority();
+        if (a is null) return NotFound();
+        return Ok(new Dictionary<string, object>
+        {
+            ["resource"] = a.Resource,
+            ["authorization_servers"] = new[] { a.Origin },
+            ["scopes_supported"] = new[] { GeminiMcpAuthority.Scope },
+            ["bearer_methods_supported"] = new[] { "header" },
+            ["resource_name"] = "ALPHA engineering inspection (read-only)"
+        });
+    }
+
+    [HttpGet(".well-known/oauth-authorization-server")]
+    public IActionResult AuthorizationServer()
+    {
+        var a = Authority();
+        if (a is null) return NotFound();
+        return Ok(new Dictionary<string, object>
+        {
+            ["issuer"] = a.Origin,
+            ["authorization_endpoint"] = a.Origin + "/oauth/authorize",
+            ["token_endpoint"] = a.Origin + "/oauth/token",
+            ["registration_endpoint"] = a.Origin + "/oauth/register",
+            ["scopes_supported"] = new[] { GeminiMcpAuthority.Scope },
+            ["response_types_supported"] = new[] { "code" },
+            ["grant_types_supported"] = new[] { "authorization_code", "refresh_token" },
+            ["code_challenge_methods_supported"] = new[] { "S256" },
+            ["token_endpoint_auth_methods_supported"] = new[] { "none" }
+        });
+    }
+
+    [HttpPost("oauth/register")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Authentication)]
+    [RequestSizeLimit(8 * 1024)]
+    public IActionResult Register([FromBody] JsonElement body)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var a = Authority();
+        if (a is null) return NotFound();
+        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("redirect_uris", out var uris) ||
+            uris.ValueKind != JsonValueKind.Array || uris.EnumerateArray().Any(u => u.ValueKind != JsonValueKind.String))
+            return OAuthError("invalid_redirect_uri");
+        if (body.TryGetProperty("token_endpoint_auth_method", out var method) && method.GetString() != "none")
+            return OAuthError("invalid_client_metadata");
+        var redirects = uris.EnumerateArray().Select(u => u.GetString()!).ToList();
+        var clientId = a.Register(redirects);
+        if (clientId is null) return OAuthError("invalid_redirect_uri");
+        return StatusCode(201, new Dictionary<string, object>
+        {
+            ["client_id"] = clientId,
+            ["client_id_issued_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["redirect_uris"] = redirects,
+            ["token_endpoint_auth_method"] = "none",
+            ["grant_types"] = new[] { "authorization_code", "refresh_token" },
+            ["response_types"] = new[] { "code" },
+            ["scope"] = GeminiMcpAuthority.Scope
+        });
+    }
+
+    [HttpGet("oauth/authorize")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Authentication)]
+    public IActionResult Authorize([FromQuery(Name = "response_type")] string? responseType,
+        [FromQuery(Name = "client_id")] string? clientId, [FromQuery(Name = "redirect_uri")] string? redirectUri,
+        [FromQuery(Name = "code_challenge")] string? codeChallenge, [FromQuery(Name = "code_challenge_method")] string? codeChallengeMethod,
+        [FromQuery] string? state, [FromQuery] string? scope, [FromQuery] string? resource)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var a = Authority();
+        if (a is null) return NotFound();
+        // Never redirect an unvalidated request anywhere: show an error instead.
+        var request = a.Validate(responseType, clientId, redirectUri, codeChallenge, codeChallengeMethod, state, scope, resource);
+        if (request is null) return BadRequest(new { error = "invalid_request" });
+        if (User.Identity?.IsAuthenticated != true)
+            return Redirect("/api/auth/login?returnUrl=" + Uri.EscapeDataString(Request.Path + Request.QueryString));
+        if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
+        var ticket = a.Ticket(request, User.FindFirstValue("sub")!);
+        var host = new Uri(request.RedirectUri).Host;
+        var approve = "/oauth/authorize/approve?ticket=" + Uri.EscapeDataString(ticket);
+        var html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            + "<title>Approve Gemini read-only access</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
+            + "<h1>Approve Gemini access</h1><p>Gemini (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting <strong>read-only</strong> "
+            + "access to ALPHA engineering inspection: GitHub pull requests, Supabase, Railway, Vercel, Stripe merchant connectivity, Factory receipts and Mission Control status.</p>"
+            + "<p>It cannot change infrastructure, make payments, contact customers or read secrets. Access lasts up to 30 days and is revoked by rotating the token version.</p>"
+            + "<p>Only approve if you started this from your own Gemini app just now.</p>"
+            + "<p><a href=\"" + HtmlEncoder.Default.Encode(approve) + "\" style=\"display:inline-block;padding:.75rem 1.25rem;background:#111;color:#fff;border-radius:.5rem;text-decoration:none\">Approve read-only access</a></p>"
+            + "</body></html>";
+        return Content(html, "text/html; charset=utf-8");
+    }
+
+    [HttpGet("oauth/authorize/approve")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Authentication)]
+    public IActionResult Approve([FromQuery] string? ticket)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var a = Authority();
+        if (a is null) return NotFound();
+        if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
+        var read = a.ReadTicket(ticket, User.FindFirstValue("sub")!);
+        if (read is null) return BadRequest(new { error = "invalid_request" });
+        var (request, subject) = read.Value;
+        var code = a.IssueCode(request, subject);
+        var target = request.RedirectUri + (request.RedirectUri.Contains('?') ? "&" : "?") + "code=" + Uri.EscapeDataString(code)
+            + (request.State is null ? "" : "&state=" + Uri.EscapeDataString(request.State)) + "&iss=" + Uri.EscapeDataString(a.Origin);
+        return Redirect(target);
+    }
+
+    [HttpPost("oauth/token")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Authentication)]
+    [RequestSizeLimit(16 * 1024)]
+    [Consumes("application/x-www-form-urlencoded")]
+    public IActionResult Token([FromForm(Name = "grant_type")] string? grantType, [FromForm] string? code,
+        [FromForm(Name = "redirect_uri")] string? redirectUri, [FromForm(Name = "client_id")] string? clientId,
+        [FromForm(Name = "code_verifier")] string? codeVerifier, [FromForm(Name = "refresh_token")] string? refreshToken,
+        [FromForm] string? resource)
+    {
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers.Pragma = "no-cache";
+        var a = Authority();
+        if (a is null) return NotFound();
+        if (resource is not null && resource != a.Resource) return OAuthError("invalid_target");
+        var tokens = grantType switch
+        {
+            "authorization_code" => a.Redeem(code, clientId, redirectUri, codeVerifier),
+            "refresh_token" => a.Refresh(refreshToken, clientId),
+            _ => null
+        };
+        if (grantType is not ("authorization_code" or "refresh_token")) return OAuthError("unsupported_grant_type");
+        if (tokens is null) return OAuthError("invalid_grant");
+        return Ok(new Dictionary<string, object>
+        {
+            ["access_token"] = tokens.AccessToken,
+            ["token_type"] = "Bearer",
+            ["expires_in"] = tokens.ExpiresIn,
+            ["refresh_token"] = tokens.RefreshToken,
+            ["scope"] = GeminiMcpAuthority.Scope
+        });
+    }
+
+    [HttpPost("mcp")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(MaxBodyBytes)]
+    public async Task<IActionResult> Mcp(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "no-store";
+        var a = Authority();
+        if (a is null) return NotFound();
+        // DNS-rebinding defence: a browser Origin, when present, must be our own.
+        if (Request.Headers.Origin.Count > 0 && Request.Headers.Origin.ToString() != a.Origin) return StatusCode(403);
+        if (a.Authenticate(Request.Headers.Authorization.ToString()) is null)
+        {
+            Response.Headers.WWWAuthenticate = "Bearer resource_metadata=\"" + a.ResourceMetadataUrl + "\", scope=\"" + GeminiMcpAuthority.Scope + "\"";
+            return Unauthorized();
+        }
+        JsonNode? message;
+        try { message = await JsonNode.ParseAsync(Request.Body, cancellationToken: ct); }
+        catch (JsonException) { return BadRequest(new { jsonrpc = "2.0", id = (object?)null, error = new { code = -32700, message = "Parse error" } }); }
+        var config = services.GetRequiredService<IConfiguration>();
+        var tools = GeminiInspectionTools.WithExistingReaders(config, services.GetRequiredService<StarterLivePaymentReadback>());
+        var response = await GeminiMcpServer.HandleAsync(message, tools, ct);
+        if (response is null) return StatusCode(202);
+        return Content(response.ToJsonString(), "application/json");
+    }
+
+    [HttpGet("mcp")]
+    public IActionResult McpStreamNotOffered() => Authority() is null ? NotFound() : StatusCode(405);
+
+    [HttpDelete("mcp")]
+    public IActionResult McpSessionNotOffered() => McpStreamNotOffered();
+}

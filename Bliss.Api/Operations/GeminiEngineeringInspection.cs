@@ -50,18 +50,32 @@ public sealed class GeminiInspectionTools
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? FactoryMissionReceipt { get; init; }
     public Func<CancellationToken, Task<GeminiInspectionObservation>>? MissionControlStatus { get; init; }
 
-    // Binds the existing #764 deployment readers and the #765 restricted Stripe
-    // merchant read; does not duplicate them. Unsupplied readers stay unbound.
+    // Binds the existing #764 deployment readers, the #768 Factory channel readers
+    // and the #765 restricted Stripe merchant read; does not duplicate them.
     public static GeminiInspectionTools WithExistingReaders(IConfiguration config, StarterLivePaymentReadback? stripe = null)
     {
         var reads = new GeminiInfrastructureDeploymentReads(config);
+        var factory = new GeminiFactoryInspectionReads(config);
         return new GeminiInspectionTools
         {
             RailwayStatus = async (service, environment, ct) => FromDeployment(await reads.RailwayAsync(service, environment, ct)),
             VercelStatus = async (project, ct) => FromDeployment(await reads.VercelAsync(project, ct)),
-            StripeStatus = stripe is null ? null : async (_, ct) => FromMerchant(await stripe.ReadMerchantAsync(ct))
+            StripeStatus = stripe is null ? null : async (_, ct) => FromMerchant(await stripe.ReadMerchantAsync(ct)),
+            PullRequest = async (repo, pull, ct) => FromFactory(await factory.GitHubAsync(repo, pull, ct)),
+            SupabaseStatus = async (alias, ct) => FromFactory(await factory.SupabaseAsync(alias, ct)),
+            FactoryMissionReceipt = async (id, ct) => FromFactory(await factory.ReceiptAsync(id, ct)),
+            MissionControlStatus = async ct => FromFactory(await factory.MissionControlAsync(ct))
         };
     }
+
+    // Upstream-verified evidence keeps its digest and reference. A local gap
+    // (no upstream digest) gets only a local envelope digest: nothing upstream is invented.
+    public static GeminiInspectionObservation FromFactory(GeminiFactoryInspectionReads.Observation o) =>
+        o.EvidenceSha256 is null
+            ? Observation(o.Source, o.Resource, o.Status, o.Reason ?? "UNSPECIFIED_GAP")
+            : new(o.Source, o.Resource, o.ObservedAtUtc, o.Status, o.Reason ?? "",
+                o.Data is JsonElement data ? JsonNode.Parse(data.GetRawText()) : null,
+                o.EvidenceSha256, o.EvidenceReference ?? EvidenceReference(o.Source, o.Resource, o.EvidenceSha256));
 
     // Merchant connectivity only: never a payment, order or revenue receipt.
     public static GeminiInspectionObservation FromMerchant(StarterLivePaymentReadback.MerchantObservation o) =>
@@ -138,6 +152,42 @@ public sealed class GeminiInspectionTools
                 { ["receipt_id"] = Str("Receipt UUID in 8-4-4-4-12 hexadecimal form.") }),
             Fn(MissionControl, "Read-only Mission Control status summary."));
     }
+
+    // Shared by the Gemini API loop and the MCP endpoint: never null, never throws
+    // adapter detail. Rejected arguments are answered without invoking an adapter.
+    public async Task<GeminiInspectionObservation> CallAsync(string name, JsonObject args, CancellationToken ct)
+    {
+        GeminiInspectionObservation? observation;
+        try { observation = await InvokeAsync(name, args, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        { observation = Observation(SourceOf(name), "adapter", "ERROR", "ADAPTER_FAILURE"); }
+        observation ??= Observation(SourceOf(name), "rejected-arguments", "FORBIDDEN", "ARGUMENTS_NOT_ALLOWED");
+        if (JsonSerializer.SerializeToUtf8Bytes(Envelope(observation)).Length > GeminiEngineeringInspection.MaxObservationBytes)
+            observation = Observation(observation.Source, observation.Resource, "ERROR", "RESULT_TOO_LARGE");
+        return observation;
+    }
+
+    public static string SourceOf(string name) => name switch
+    {
+        GitHubPullRequest => "github",
+        Supabase => "supabase",
+        Railway => "railway",
+        Vercel => "vercel",
+        Stripe => "stripe",
+        FactoryReceipt => "factory",
+        _ => "mission-control"
+    };
+
+    // Tool output is untrusted data for any model that reads it.
+    public static JsonObject Envelope(GeminiInspectionObservation o) => new()
+    {
+        ["untrusted_observation"] = new JsonObject
+        {
+            ["source"] = o.Source, ["resource"] = o.Resource, ["observed_at_utc"] = o.ObservedAtUtc.ToString("O"),
+            ["status"] = o.Status, ["reason"] = o.Reason, ["data"] = o.Data?.DeepClone(),
+            ["evidence_sha256"] = o.EvidenceSha256, ["evidence_ref"] = o.EvidenceRef
+        }
+    };
 
     // Validates exact argument names and types, then executes host-side.
     // Returns null when the call is not a valid declared invocation.
@@ -352,17 +402,8 @@ public sealed class GeminiEngineeringInspection(HttpClient client, GeminiInspect
             foreach (var (callId, name, args) in calls)
             {
                 var argsSha = Sha(JsonSerializer.SerializeToUtf8Bytes(args));
-                GeminiInspectionObservation? observation;
-                try { observation = await tools.InvokeAsync(name, args, deadline.Token); }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                { observation = GeminiInspectionTools.Observation(SourceOf(name), "adapter", "ERROR", "ADAPTER_FAILURE"); }
-                observation ??= GeminiInspectionTools.Observation(SourceOf(name), "rejected-arguments", "FORBIDDEN", "ARGUMENTS_NOT_ALLOWED");
-                var payload = Payload(observation);
-                if (JsonSerializer.SerializeToUtf8Bytes(payload).Length > MaxObservationBytes)
-                {
-                    observation = GeminiInspectionTools.Observation(observation.Source, observation.Resource, "ERROR", "RESULT_TOO_LARGE");
-                    payload = Payload(observation);
-                }
+                var observation = await tools.CallAsync(name, args, deadline.Token);
+                var payload = GeminiInspectionTools.Envelope(observation);
                 var functionResponse = new JsonObject { ["name"] = name, ["response"] = payload };
                 if (callId is not null) functionResponse["id"] = callId;
                 responses.Add(new JsonObject { ["functionResponse"] = functionResponse });
@@ -374,27 +415,6 @@ public sealed class GeminiEngineeringInspection(HttpClient client, GeminiInspect
         }
         throw new AiProviderException("GEMINI_INCOMPLETE_OUTPUT");
     }
-
-    private static string SourceOf(string name) => name switch
-    {
-        GeminiInspectionTools.GitHubPullRequest => "github",
-        GeminiInspectionTools.Supabase => "supabase",
-        GeminiInspectionTools.Railway => "railway",
-        GeminiInspectionTools.Vercel => "vercel",
-        GeminiInspectionTools.Stripe => "stripe",
-        GeminiInspectionTools.FactoryReceipt => "factory",
-        _ => "mission-control"
-    };
-
-    private static JsonObject Payload(GeminiInspectionObservation o) => new()
-    {
-        ["untrusted_observation"] = new JsonObject
-        {
-            ["source"] = o.Source, ["resource"] = o.Resource, ["observed_at_utc"] = o.ObservedAtUtc.ToString("O"),
-            ["status"] = o.Status, ["reason"] = o.Reason, ["data"] = o.Data?.DeepClone(),
-            ["evidence_sha256"] = o.EvidenceSha256, ["evidence_ref"] = o.EvidenceRef
-        }
-    };
 
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
