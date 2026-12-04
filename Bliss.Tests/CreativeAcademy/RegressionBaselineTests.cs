@@ -67,4 +67,25 @@ public sealed class RegressionBaselineTests
         // Proposals alone never record a baseline.
         Assert.Empty(ReferenceLibrary.ParseRegressionBaselines(text, references));
     }
+
+    [Fact]
+    public void Both_production_images_package_only_the_baseline_file_at_the_prototype_root()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "assets", "alpha-prototypes"))) root = root.Parent;
+        Assert.NotNull(root);
+        foreach (var name in new[] { "Dockerfile.railway", "Dockerfile" })
+        {
+            var docker = System.IO.File.ReadAllText(Path.Combine(root!.FullName, name));
+            // BlueprintPhaseService.PrototypeRoot resolves <content root>/assets/alpha-prototypes; /app/publish becomes /app.
+            Assert.Contains("install -m 0644 /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv", docker);
+            Assert.Contains("cmp /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv", docker);
+            // No other owner authority file is newly packaged.
+            foreach (var other in new[] { "OWNER-GEOMETRY.tsv", "OWNER-AUTHORIZATION.tsv", "OWNER-NEEDS.tsv" })
+                Assert.DoesNotContain(other, docker);
+        }
+        var design = System.IO.File.ReadAllText(Path.Combine(root!.FullName, "docs", "commercial", "STARTER-PAID-ARTWORK-REGENERATION-DESIGN.md"));
+        Assert.Contains("four paid image generations per order at most", design);
+        Assert.DoesNotContain("at most three", design);
+    }
 }

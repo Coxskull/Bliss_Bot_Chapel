@@ -19,8 +19,8 @@ upload a replacement PNG manually, but:
 1. **Eligibility.** The output's latest QA is REVISE or FAIL, carries 1–6 ACA-6 reasons, and the original run is
    `SUCCEEDED_PENDING_REVIEW`. No retry after PASS, none without reasons, none after a retry already exists.
 2. **Key.** The retry uses a separate key `Key(offer, reconciliation, output) + ":retry-1"`. The original run and
-   its QA record stay immutable. Exactly one retry key exists per output, so there are at most three paid image
-   generations per order.
+   its QA record stay immutable. Exactly one retry key exists per output. With two outputs that is at most two
+   originals plus two individually approved retries: **four paid image generations per order at most**.
 3. **Spend.** The retry goes through the existing reservation path unchanged: `operatorBudgetApproved=true` for
    this exact retry, current consent and grant, `ControlledAi` daily and total caps, and the reservation recorded
    before dispatch. No cap is raised, and no automatic retry is made on provider error.
@@ -45,4 +45,5 @@ upload a replacement PNG manually, but:
 ## Cost bound
 
 At most one additional image reservation per output, at the configured `ImageReservationUsd`, and only after
-explicit operator budget approval for that retry. Two outputs make at most two retries per order.
+explicit operator budget approval for that specific retry. Two outputs make at most two retries per order, so an
+order has at most four paid image generations in total (two originals and two retries). Nothing here is activated.
