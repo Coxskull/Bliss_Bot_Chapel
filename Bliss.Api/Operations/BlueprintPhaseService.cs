@@ -52,7 +52,8 @@ public sealed class BlueprintPhaseService(BlissDbContext database, IWebHostEnvir
             ReadOwnerNeeds(),
             ReferenceLibrary.QualityDna,
             ReferenceLibrary.DoNotProduce,
-            ReferenceLibrary.RegressionBriefs);
+            ReferenceLibrary.RegressionBriefs,
+            ReferenceLibrary.ReadRegression(ReferenceLibrary.ParseRegressionBaselines(ReadRegressionBaselines(), references)));
     }
 
     public IReadOnlyList<AcademyReferenceRecord> ReadReferences()
@@ -269,6 +270,12 @@ public sealed class BlueprintPhaseService(BlissDbContext database, IWebHostEnvir
         return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
     }
 
+    private string ReadRegressionBaselines()
+    {
+        var path = Path.Combine(PrototypeRoot(), "OWNER-REGRESSION-BASELINES.tsv");
+        return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
+    }
+
     private string ReadManifest()
     {
         var path = Path.Combine(PrototypeRoot(), "creative-academy", "MANIFEST.tsv");
@@ -374,7 +381,8 @@ public sealed record BlueprintReading(
     IReadOnlyList<OwnerNeed> OwnerNeeds,
     IReadOnlyList<string> QualityDna,
     IReadOnlyList<string> DoNotProduce,
-    IReadOnlyList<string> RegressionBriefs);
+    IReadOnlyList<string> RegressionBriefs,
+    RegressionSuiteResult Regression);
 
 public sealed record UnassignedUpload(string FileName, string Reason);
 

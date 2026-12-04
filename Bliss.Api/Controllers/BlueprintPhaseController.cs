@@ -127,7 +127,9 @@ public sealed class BlueprintPhaseController(BlueprintPhaseService phases) : Con
             qualityDna = reading.QualityDna,
             doNotProduce = reading.DoNotProduce,
             regressionBriefs = reading.RegressionBriefs,
-            regressionStatus = "BASELINE_NOT_RECORDED",
+            regressionStatus = reading.Regression.Status,
+            regression = reading.Regression,
+            regressionBaselineSource = "assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv",
             references = new
             {
                 expected = 50,
