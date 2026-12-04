@@ -148,6 +148,35 @@
     });
     window.addEventListener("pagehide",()=>{generation++;geminiContent.textContent="";geminiContent.hidden=true;geminiStatus.textContent="";geminiRead.disabled=false;});
   }
+  const ordersButton=el("commercial-orders-load"),ordersStatus=el("commercial-orders-status"),ordersContent=el("commercial-orders-content");
+  if(ordersButton&&ordersStatus&&ordersContent){
+    let ordersGeneration=0;
+    const shown=v=>v===null?"Unknown":String(v);
+    const usd=v=>v===null?"Unknown":"USD "+(v/100).toFixed(2);
+    ordersButton.addEventListener("click",async()=>{
+      const current=++ordersGeneration;ordersButton.disabled=true;ordersContent.hidden=true;ordersContent.replaceChildren();ordersStatus.textContent="Reading the Bliss order ledger…";
+      try{
+        await session();const response=await get("/api/internal/commercial-opportunities/orders");
+        if(!response.ok)throw Error("Order ledger unavailable (HTTP "+response.status+").");
+        const d=await response.json();if(current!==ordersGeneration)return;
+        const counts=["created","accepted","paid","fulfilled","refunded"],amounts=["contracted","paid","refunded"];
+        const valid=n=>n===null||Number.isSafeInteger(n)&&n>=0;
+        if(d.schema!=="alpha.bliss-commercial-orders-readback/v1"||!["CONNECTED","UNAVAILABLE"].includes(d.ledger_status)
+          ||!d.orders||!counts.every(k=>valid(d.orders[k]))||!d.amounts_usd_cents||!amounts.every(k=>valid(d.amounts_usd_cents[k]))
+          ||!d.authority||d.authority.payment!==false||d.authority.outreach!==false||d.authority.fulfillment!==false)throw Error("Unexpected order ledger response.");
+        const rows=[["Ledger",d.ledger_status+" ("+d.environment+")"],["Generated (UTC)",d.generated_utc],
+          ["Offers created",shown(d.orders.created)],["Offers accepted",shown(d.orders.accepted)],["Paid orders (historically reconciled)",shown(d.orders.paid)],
+          ["Fulfilled orders",shown(d.orders.fulfilled)],["Refunded orders",shown(d.orders.refunded)],
+          ["Contracted",usd(d.amounts_usd_cents.contracted)],["Reconciled payments (not net cash)",usd(d.amounts_usd_cents.paid)],
+          ["Test or fixture orders excluded",shown(d.excluded_test_or_fixture_orders)]];
+        for(const [k,v] of rows){const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=v;ordersContent.append(dt,dd);}
+        ordersContent.hidden=false;
+        ordersStatus.textContent=d.orders.created===null?"Created and accepted are unknown while unpaid offers cannot be told apart from test records.":"Read-only. No payment, outreach or fulfillment authority.";
+      }catch(e){if(current===ordersGeneration)ordersStatus.textContent=e.message;}
+      finally{if(current===ordersGeneration)ordersButton.disabled=false;}
+    });
+    window.addEventListener("pagehide",()=>{ordersGeneration++;ordersContent.replaceChildren();ordersContent.hidden=true;ordersStatus.textContent="";ordersButton.disabled=false;});
+  }
   async function session() {
     const s = await get("/api/auth/session");
     if (!s.ok) throw Error("Sign in with an authorized operator account.");

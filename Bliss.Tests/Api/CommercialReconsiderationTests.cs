@@ -54,9 +54,13 @@ public sealed class CommercialReconsiderationTests
     }
 
     [Fact]
-    public void Reconsideration_route_is_exact_staff_get_only()
+    public void Reconsideration_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/reconsideration");
+
+    [Fact]
+    public void Order_ledger_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/orders");
+
+    private static void ExactStaffGet(string path)
     {
-        const string path = "/api/internal/commercial-opportunities/reconsideration";
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path)));
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), staffCreativePreparationEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), staffCreativePreparationEnabled: true));

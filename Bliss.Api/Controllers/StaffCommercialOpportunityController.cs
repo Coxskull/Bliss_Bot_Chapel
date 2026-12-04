@@ -134,6 +134,16 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
 
     // #09 latent demand: re-run the active deterministic match rule for retained, unmatched verified demand
     // against verified creators with available inventory. Read-only; forms no match and authorizes nothing.
+    // Owner-facing Commercial Desk: the same canonical aggregate the Factory reads over OIDC (#773),
+    // computed in-process for an issuer-bound staff session. Unknown stays null; paid is historical reconciled.
+    [HttpGet("orders")]
+    public async Task<IActionResult> Orders([FromServices] IHostEnvironment host,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        return Ok(await CommercialOrdersReadbackController.ReadAsync(db,host,ct));
+    }
+
     [HttpGet("reconsideration")]
     public async Task<IActionResult> Reconsider(CancellationToken ct)
     {
