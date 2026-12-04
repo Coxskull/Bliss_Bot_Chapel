@@ -29,7 +29,47 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
             return new(false,"RESTRICTED_READ_NOT_CONFIGURED",null);
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        return await Verify(receipt,async(path,token)=>{
+        return await Verify(receipt,(path,token)=>ReadJson(path,key,token),timeout.Token,verifiedEmail);
+    }
+
+    // Assignment #15: merchant connectivity is not a payment or revenue receipt.
+    // Reuse the existing restricted key, injected HTTP client and fixed account route.
+    public sealed record MerchantObservation(string Source,string Resource,DateTimeOffset ObservedAtUtc,
+        string Status,string Reason,bool? MerchantVerified,string EvidenceSha256);
+    private static MerchantObservation MerchantResult(string status,string reason,bool? verified)
+    {
+        var observedAtUtc=DateTimeOffset.UtcNow;
+        const string source="stripe",resource="alpha-starter-live-merchant";
+        var bytes=JsonSerializer.SerializeToUtf8Bytes(new{source,resource,observedAtUtc,status,reason,merchantVerified=verified});
+        return new(source,resource,observedAtUtc,status,reason,verified,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant());
+    }
+    public async Task<MerchantObservation> ReadMerchantAsync(CancellationToken ct)
+    {
+        var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"];
+        if(string.IsNullOrEmpty(key)||!key.StartsWith("rk_live_",StringComparison.Ordinal)||key.Length<20)
+            return MerchantResult("UNAVAILABLE","RESTRICTED_READ_NOT_CONFIGURED",null);
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            var account=await ReadJson("/v1/account",key,timeout.Token);
+            return IsExpectedMerchant(account)
+                ? MerchantResult("OK","MERCHANT_IDENTITY_VERIFIED_NOT_PAYMENT",true)
+                : MerchantResult("FORBIDDEN","MERCHANT_MISMATCH",false);
+        }
+        catch(HttpRequestException ex) when(ex.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+        {return MerchantResult("FORBIDDEN","PROVIDER_ACCESS_DENIED",null);}
+        catch(OperationCanceledException) when(!ct.IsCancellationRequested)
+        {return MerchantResult("ERROR","PROVIDER_TIMEOUT",null);}
+        catch(Exception ex) when(ex is HttpRequestException or IOException or JsonException or InvalidOperationException or FormatException or ArgumentException)
+        {return MerchantResult("ERROR","PROVIDER_READ_FAILED",null);}
+    }
+    public static bool IsExpectedMerchant(JsonElement account)=>
+        S(account,"object")=="account"&&S(account,"id")==Merchant&&S(account,"country")=="US"&&S(account,"default_currency")=="usd";
+
+    private async Task<JsonElement> ReadJson(string path,string key,CancellationToken token)
+    {
             using var request=new HttpRequestMessage(HttpMethod.Get,"https://api.stripe.com"+path);
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
             using var response=await client.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,token);
@@ -41,7 +81,6 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
                 buffer.Write(chunk,0,count);}
             using var doc=JsonDocument.Parse(buffer.ToArray(),new JsonDocumentOptions{MaxDepth=32});
             return doc.RootElement.Clone();
-        },timeout.Token,verifiedEmail);
     }
     public static async Task<Evidence> Verify(StarterStripeReceipt receipt,Func<string,CancellationToken,Task<JsonElement>> read,CancellationToken ct,string? verifiedEmail=null)
     {
@@ -50,7 +89,7 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
         try
         {
             var account=await read("/v1/account",ct);
-            if(S(account,"object")!="account"||S(account,"id")!=Merchant||S(account,"country")!="US"||S(account,"default_currency")!="usd")return Refused;
+            if(!IsExpectedMerchant(account))return Refused;
             var session=await read("/v1/checkout/sessions/"+receipt.SessionId,ct);
             if(S(session,"object")!="checkout.session"||S(session,"id")!=receipt.SessionId||!B(session,"livemode",true)
                 ||S(session,"payment_link")!=StarterStripeReceipt.PaymentLinkId||S(session,"client_reference_id")!=receipt.QuoteReference
