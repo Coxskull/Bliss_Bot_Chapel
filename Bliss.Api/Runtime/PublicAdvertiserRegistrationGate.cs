@@ -87,10 +87,10 @@ public static class PublicAdvertiserRegistrationGate
     private static readonly HashSet<string> GeminiMcpGetPaths = new(StringComparer.Ordinal)
     {
         "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp",
-        "/.well-known/oauth-authorization-server", "/oauth/authorize", "/oauth/authorize/approve"
+        "/.well-known/oauth-authorization-server", "/oauth/authorize"
     };
     private static readonly HashSet<string> GeminiMcpPostPaths = new(StringComparer.Ordinal)
-        { "/oauth/register", "/oauth/token", "/mcp" };
+        { "/oauth/register", "/oauth/token", "/oauth/authorize/approve", "/mcp" };
 
     public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false)
     {
