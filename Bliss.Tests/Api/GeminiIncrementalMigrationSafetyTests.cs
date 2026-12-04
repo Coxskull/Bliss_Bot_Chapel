@@ -35,16 +35,18 @@ public sealed class GeminiIncrementalMigrationSafetyTests
     [Fact]
     public void Incremental_path_applies_only_an_exact_ordered_suffix_of_the_gemini_sequence()
     {
-        const string evidence = MigrationCommand.GeminiMigrationId, failure = MigrationCommand.GeminiFailureCodeMigrationId;
-        Assert.Equal(new[] { evidence, failure }, MigrationCommand.GeminiIncrementalSequence);
-        Assert.Equal(2, GeminiIncrementalMigration.AppliedBefore([]));
-        Assert.Equal(1, GeminiIncrementalMigration.AppliedBefore([failure]));      // production today: evidence already applied
-        Assert.Equal(0, GeminiIncrementalMigration.AppliedBefore([evidence, failure]));
-        Assert.Null(GeminiIncrementalMigration.AppliedBefore([evidence]));         // failure-code migration ships with it
-        Assert.Null(GeminiIncrementalMigration.AppliedBefore([failure, evidence]));
-        Assert.Null(GeminiIncrementalMigration.AppliedBefore(["20261204130000_Other", failure]));
-        Assert.Null(GeminiIncrementalMigration.AppliedBefore([failure, "20261204130000_Other"]));
-        Assert.Null(GeminiIncrementalMigration.AppliedBefore([evidence, failure, "20261204130000_Other"]));
+        const string evidence = MigrationCommand.GeminiMigrationId, failure = MigrationCommand.GeminiFailureCodeMigrationId,
+            reconciliation = MigrationCommand.GeminiReconciliationMigrationId;
+        Assert.Equal(new[] { evidence, failure, reconciliation }, MigrationCommand.GeminiIncrementalSequence);
+        Assert.Equal(3, GeminiIncrementalMigration.AppliedBefore([]));
+        Assert.Equal(2, GeminiIncrementalMigration.AppliedBefore([reconciliation]));
+        Assert.Equal(1, GeminiIncrementalMigration.AppliedBefore([failure, reconciliation]));
+        Assert.Equal(0, GeminiIncrementalMigration.AppliedBefore([evidence, failure, reconciliation]));
+        Assert.Null(GeminiIncrementalMigration.AppliedBefore([evidence]));
+        Assert.Null(GeminiIncrementalMigration.AppliedBefore([failure]));
+        Assert.Null(GeminiIncrementalMigration.AppliedBefore([failure, evidence, reconciliation]));
+        Assert.Null(GeminiIncrementalMigration.AppliedBefore([failure, "20261204140000_Other"]));
+        Assert.Null(GeminiIncrementalMigration.AppliedBefore([evidence, failure, reconciliation, "20261204140000_Other"]));
         Assert.Null(GeminiIncrementalMigration.AppliedBefore([MigrationCommand.CreatorMigrationId]));
     }
 
