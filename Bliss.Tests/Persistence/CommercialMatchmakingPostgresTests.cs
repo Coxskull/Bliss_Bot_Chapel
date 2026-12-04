@@ -44,7 +44,7 @@ public sealed class CommercialMatchmakingPostgresTests
             Rows.Add(new AdvertiserOpportunity { Id = Opportunity, AdvertiserProgramId = Program, Name = "C06B Opportunity",
                 MarketCountryCode = "PH", Language = "en", Status = "ACTIVE", AuthorityStatus = "VERIFIED" });
             Rows.Add(new RuleVersion { Id = Rule, Version = "c06b-" + Rule.ToString("N"), Name = "C06B rules", IsActive = true, CreatedAt = Now });
-            Rows.Add(new PricingModel { Id = PricingModel, Code = "C06B-" + PricingModel.ToString("N"), Name = "Fixed placement", IsActive = true });
+            Rows.Add(new PricingModel { Id = PricingModel, Code = "C06B-" + PricingModel.ToString("N")[..12], Name = "Fixed placement", IsActive = true });
             Rows.Add(new PricingRuleVersion { Id = PricingRule, Version = "c06b-" + PricingRule.ToString("N"), Name = "C06B pricing",
                 DocumentJson = "{}", IsActive = true, CreatedAt = Now });
             Rows.Add(new GeographicMarket { Id = Market, CountryCode = "PH", CityName = "Manila", MarketCode = "C06B-" + Market.ToString("N"),
