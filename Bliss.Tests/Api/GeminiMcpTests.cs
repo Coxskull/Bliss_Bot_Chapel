@@ -116,8 +116,11 @@ public sealed class GeminiMcpTests
         Assert.True(rejected["isError"]!.GetValue<bool>());
         Assert.Equal("ARGUMENTS_NOT_ALLOWED", rejected["structuredContent"]!["untrusted_observation"]!["reason"]!.GetValue<string>());
 
-        var unbound = (await Rpc("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"mission_control_status"}}"""))!["result"]!;
-        Assert.Equal("ADAPTER_NOT_BOUND", unbound["structuredContent"]!["untrusted_observation"]!["reason"]!.GetValue<string>());
+        // #768 Factory channel bound: without FACTORY_CHANNEL_TOKEN_BLISS it is a local, unknown gap.
+        var factory = (await Rpc("""{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"mission_control_status"}}"""))!["result"]!;
+        var gap = factory["structuredContent"]!["untrusted_observation"]!;
+        Assert.Equal(("UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), (gap["status"]!.GetValue<string>(), gap["reason"]!.GetValue<string>()));
+        Assert.StartsWith("alpha-evidence://", gap["evidence_ref"]!.GetValue<string>());
 
         Assert.Equal(-32602, (await Rpc("""{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_shell","arguments":{}}}"""))!["error"]!["code"]!.GetValue<int>());
     }

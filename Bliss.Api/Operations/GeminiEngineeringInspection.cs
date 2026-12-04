@@ -50,18 +50,32 @@ public sealed class GeminiInspectionTools
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? FactoryMissionReceipt { get; init; }
     public Func<CancellationToken, Task<GeminiInspectionObservation>>? MissionControlStatus { get; init; }
 
-    // Binds the existing #764 deployment readers and the #765 restricted Stripe
-    // merchant read; does not duplicate them. Unsupplied readers stay unbound.
+    // Binds the existing #764 deployment readers, the #768 Factory channel readers
+    // and the #765 restricted Stripe merchant read; does not duplicate them.
     public static GeminiInspectionTools WithExistingReaders(IConfiguration config, StarterLivePaymentReadback? stripe = null)
     {
         var reads = new GeminiInfrastructureDeploymentReads(config);
+        var factory = new GeminiFactoryInspectionReads(config);
         return new GeminiInspectionTools
         {
             RailwayStatus = async (service, environment, ct) => FromDeployment(await reads.RailwayAsync(service, environment, ct)),
             VercelStatus = async (project, ct) => FromDeployment(await reads.VercelAsync(project, ct)),
-            StripeStatus = stripe is null ? null : async (_, ct) => FromMerchant(await stripe.ReadMerchantAsync(ct))
+            StripeStatus = stripe is null ? null : async (_, ct) => FromMerchant(await stripe.ReadMerchantAsync(ct)),
+            PullRequest = async (repo, pull, ct) => FromFactory(await factory.GitHubAsync(repo, pull, ct)),
+            SupabaseStatus = async (alias, ct) => FromFactory(await factory.SupabaseAsync(alias, ct)),
+            FactoryMissionReceipt = async (id, ct) => FromFactory(await factory.ReceiptAsync(id, ct)),
+            MissionControlStatus = async ct => FromFactory(await factory.MissionControlAsync(ct))
         };
     }
+
+    // Upstream-verified evidence keeps its digest and reference. A local gap
+    // (no upstream digest) gets only a local envelope digest: nothing upstream is invented.
+    public static GeminiInspectionObservation FromFactory(GeminiFactoryInspectionReads.Observation o) =>
+        o.EvidenceSha256 is null
+            ? Observation(o.Source, o.Resource, o.Status, o.Reason ?? "UNSPECIFIED_GAP")
+            : new(o.Source, o.Resource, o.ObservedAtUtc, o.Status, o.Reason ?? "",
+                o.Data is JsonElement data ? JsonNode.Parse(data.GetRawText()) : null,
+                o.EvidenceSha256, o.EvidenceReference ?? EvidenceReference(o.Source, o.Resource, o.EvidenceSha256));
 
     // Merchant connectivity only: never a payment, order or revenue receipt.
     public static GeminiInspectionObservation FromMerchant(StarterLivePaymentReadback.MerchantObservation o) =>
