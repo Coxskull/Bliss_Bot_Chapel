@@ -33,7 +33,8 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         configuration.GetValue<bool>(EnabledKey) &&
         Guid.TryParse(configuration["Runtime:GeminiMcp:OwnerSubject"], out var owner) && owner != Guid.Empty &&
         authentication.ApprovedTestSubjects.Contains(configuration["Runtime:GeminiMcp:OwnerSubject"]!, StringComparer.Ordinal) &&
-        authentication.ApprovedRegistrationOperatorSubjects.Contains(configuration["Runtime:GeminiMcp:OwnerSubject"]!, StringComparer.Ordinal) &&
+        !authentication.ApprovedAdvertiserSubjects.Contains(configuration["Runtime:GeminiMcp:OwnerSubject"]!, StringComparer.Ordinal) &&
+        !authentication.ApprovedCreatorSubjects.Contains(configuration["Runtime:GeminiMcp:OwnerSubject"]!, StringComparer.Ordinal) &&
         GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"]) is not null;
 
     private GeminiMcpAuthority? Authority()
@@ -44,10 +45,35 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             string.IsNullOrWhiteSpace(version) ? "1" : version, configuration["Runtime:GeminiMcp:OwnerSubject"]!);
     }
 
-    // Same issuer-bound, approved-subject operator identity that already gates
-    // ALPHA's staff Gemini and Factory consoles; no new role or account.
-    private bool IsOwner() => StaffCreativeReadinessController.IsStaff(User, authentication) &&
-        string.Equals(User.FindFirstValue("sub"), configuration["Runtime:GeminiMcp:OwnerSubject"], StringComparison.Ordinal);
+    // MCP grants inspection only. Registration-review membership is unrelated
+    // and must not be granted merely to enable owner inspection.
+    public static bool IsApprovedOwner(ClaimsPrincipal user, IConfiguration config, BlissAuthenticationOptions auth)
+    {
+        if (!IsEnabled(config, auth) || user.Identity?.IsAuthenticated != true ||
+            string.IsNullOrWhiteSpace(auth.Authority) || string.IsNullOrWhiteSpace(auth.RoleClaimType))
+            return false;
+        var subject = user.Claims.Where(c => string.Equals(c.Type, "sub", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (subject.Length != 1 || subject[0].Type != "sub" ||
+            !string.Equals(subject[0].Value, config["Runtime:GeminiMcp:OwnerSubject"], StringComparison.Ordinal))
+            return false;
+        var forbidden = new[] { BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType,
+            BlissAuthenticationOptions.AdvertiserSelfServiceMarkerClaimType,
+            BlissAuthenticationOptions.CreatorRegistrationPendingMarkerClaimType,
+            auth.AdvertiserIdClaimType, auth.CreatorIdClaimType, auth.ReviewerWorkspaceClaimType };
+        if (user.Claims.Any(c => forbidden.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return false;
+        var emailVerified = user.FindAll("email_verified").ToArray();
+        if (emailVerified.Length != 1 || !string.Equals(emailVerified[0].Value, "true", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var roles = user.Claims.Where(c => string.Equals(c.Type, auth.RoleClaimType, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.Type, ClaimTypes.Role, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.Type, "role", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.Type, "roles", StringComparison.OrdinalIgnoreCase)).ToArray();
+        return roles.Length == 1 && roles[0].Type == auth.RoleClaimType &&
+            roles[0].Issuer == auth.Authority && roles[0].OriginalIssuer == auth.Authority &&
+            (roles[0].Value == auth.OperatorRole || roles[0].Value == auth.AdminRole);
+    }
+
+    private bool IsOwner() => IsApprovedOwner(User, configuration, authentication);
 
     private static IActionResult OAuthError(string error, int status = 400) =>
         new ObjectResult(new { error }) { StatusCode = status };
