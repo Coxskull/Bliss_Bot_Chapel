@@ -41,7 +41,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 review=db.MatchReviewDecisions.Where(e=>e.BlissMatchId==m.Id).OrderByDescending(e=>e.CompletedAt)
                     .ThenByDescending(e=>e.Id).Select(e=>new{e.MatchEvaluationRunId,e.Decision,e.ResultingMatchStatus,e.Status,e.CompletedAt,e.CreatorId}).FirstOrDefault(),
                 m.RuleVersionId,ruleActive=m.RuleVersion.IsActive}).ToListAsync(ct);
-        var items=rows.Select(m=>{
+        var candidates=rows.Select(m=>{
             var currentApproval=m.Status=="APPROVED"&&m.ruleActive&&m.evaluation is not null&&m.evaluation.Status=="COMPLETED"&&m.evaluation.CompletedAt!=null
                 &&m.evaluation.RuleVersionId==m.RuleVersionId&&m.evaluation.CreatorId==m.creatorId
                 &&m.review?.MatchEvaluationRunId==m.evaluation.Id&&m.review.Status=="COMPLETED"&&m.review.CreatorId==m.creatorId
@@ -49,13 +49,13 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             return new{m.matchId,m.creatorId,m.opportunityId,m.programId,m.advertiserId,m.creatorName,m.opportunityName,m.advertiserName,m.Status,m.OverallScore,m.ConfidenceScore,m.market,m.language,
                 currentApproval,affiliateTerms=new{m.commissionPercentage,m.affiliateFixedFee,m.commissionType,
                     fixedFeeCurrency=(string?)null,programAccessRecorded=m.programAccess,networkAccessRecorded=m.networkAccess},
-                models=CommercialMarriageAssessment.Assess(new(true,true,true,true,m.programAccess,m.networkAccess,currentApproval,
-                    m.commissionPercentage,m.affiliateFixedFee,m.commissionType,m.market,m.language))};
+                basis=new CommercialMarriageAssessment.Basis(true,true,true,true,m.programAccess,m.networkAccess,currentApproval,
+                    m.commissionPercentage,m.affiliateFixedFee,m.commissionType,m.market,m.language)};
         }).ToArray();
         // Only load candidate quote choices for a single explicitly selected current match.
         object[] quoteOptions=[],fleetQuoteOptions=[];Guid? workspaceId=null;
-        if(matchId.HasValue&&items.Length==1&&items[0].currentApproval){
-            var m=items[0];
+        if(matchId.HasValue&&candidates.Length==1&&candidates[0].currentApproval){
+            var m=candidates[0];
             var workspaces=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>w.AdvertiserId==m.advertiserId&&w.IsPrimary&&w.Status=="ACTIVE")
                 .Select(w=>w.Id).Take(2).ToArrayAsync(ct);
             if(workspaces.Length==1){
@@ -101,6 +101,12 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 fleetQuoteOptions=fleet.Cast<object>().ToArray();
             }
         }
+        // Options are only loaded for one selected current match, so they can only
+        // advance that match's triage; list reads keep the evidence-required view.
+        var items=candidates.Select(x=>new{x.matchId,x.creatorId,x.opportunityId,x.programId,x.advertiserId,x.creatorName,x.opportunityName,
+            x.advertiserName,x.Status,x.OverallScore,x.ConfidenceScore,x.market,x.language,x.currentApproval,x.affiliateTerms,
+            models=CommercialMarriageAssessment.Assess(x.basis with{ApprovedPlacementQuoteAvailable=quoteOptions.Length>0,
+                ApprovedPackageQuoteAvailable=fleetQuoteOptions.Length>0})}).ToArray();
         return Ok(new{workspaceId,quoteOptions,fleetQuoteOptions,recordsReturned=items.Length,distinctCreators=items.Select(x=>x.creatorId).Distinct().Count(),
             distinctOpportunities=items.Select(x=>x.opportunityId).Distinct().Count(),items,
             scope="EXISTING_VERIFIED_MATCHES_ONLY",limit,proposalPrepared=false,agreementEstablished=false,
