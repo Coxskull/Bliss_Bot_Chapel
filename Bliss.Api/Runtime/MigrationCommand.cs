@@ -13,6 +13,36 @@ public static class MigrationCommand
     public const string CreatorIncrementalAlreadyPresentLine =
         "TASK4_CREATOR_INCREMENTAL_SCHEMA=ALREADY_PRESENT_VERIFIED";
     public const string CreatorMigrationId = "20261107100000_SecureCreatorRegistration";
+    public const string GeminiIncrementalArgument = "--gemini-engineering-incremental";
+    public const string GeminiMigrationId = "20261203180000_GeminiEngineeringEvidence";
+    public const string GeminiIncrementalCompletionLine = "GEMINI_ENGINEERING_SCHEMA=PASS";
+    public const string GeminiIncrementalAlreadyPresentLine = "GEMINI_ENGINEERING_SCHEMA=ALREADY_PRESENT_VERIFIED";
+
+    public static bool GeminiIncrementalRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(GeminiIncrementalArgument, StringComparer.Ordinal);
+
+    public static void ValidateGeminiIncrementalHostedInstall(
+        bool isProduction, string? connectionString, HostedDatabaseDiagnosticResult diagnostic,
+        string? expectedHost, string? expectedDatabase, string? recoveryManifestSha256)
+    {
+        if (!isProduction || !diagnostic.Success || !diagnostic.MigrationHistoryPresent
+            || diagnostic.PublicTableCount < 90)
+            throw new InvalidOperationException("Gemini migration requires populated TLS-verified production catalog.");
+        if (string.IsNullOrWhiteSpace(recoveryManifestSha256)
+            || !System.Text.RegularExpressions.Regex.IsMatch(recoveryManifestSha256, @"\A[0-9a-f]{64}\z"))
+            throw new InvalidOperationException("Gemini migration requires current recovery evidence.");
+        if (string.IsNullOrWhiteSpace(connectionString) || string.IsNullOrWhiteSpace(expectedHost)
+            || string.IsNullOrWhiteSpace(expectedDatabase))
+            throw new InvalidOperationException("Gemini migration requires a pinned target.");
+        NpgsqlConnectionStringBuilder actual;
+        try { actual = new NpgsqlConnectionStringBuilder(connectionString); }
+        catch (ArgumentException) { throw new InvalidOperationException("Gemini migration target invalid."); }
+        if (actual.SslMode != SslMode.VerifyFull || actual.TrustServerCertificate
+            || !string.Equals(actual.Host.Trim().TrimEnd('.'), expectedHost.Trim().TrimEnd('.'), StringComparison.OrdinalIgnoreCase)
+            || actual.Database != "bliss" || actual.Database != expectedDatabase.Trim())
+            throw new InvalidOperationException("Gemini migration target or TLS mismatch.");
+    }
     public const string CompletionLine =
         "Migrations applied. Hosted acceptance was not claimed. Delivery remains NOT_SENT.";
     public const string InitialInstallCompletionLine =

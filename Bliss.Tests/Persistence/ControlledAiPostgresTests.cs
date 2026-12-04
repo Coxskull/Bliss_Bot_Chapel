@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore.Migrations;
 using System.Security.Claims;
 using Bliss.Api.Controllers;
 using Bliss.Api.Security;
@@ -100,9 +101,22 @@ public sealed class ControlledAiPostgresTests
             await using (var db = new BlissDbContext(options))
             {
                 await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
-                var migration = new InternalGeminiAdvisoryReceipts();
-                foreach (var operation in migration.UpOperations.Cast<SqlOperation>())
-                    await db.Database.ExecuteSqlRawAsync(operation.Sql);
+                var migrations = new Migration[] { new InternalGeminiAdvisoryReceipts() };
+                var migrationConnection = db.Database.GetDbConnection();
+                await migrationConnection.OpenAsync();
+                try
+                {
+                    foreach (var operation in migrations.SelectMany(migration => migration.UpOperations).Cast<SqlOperation>())
+                    {
+                        await using var command = migrationConnection.CreateCommand();
+                        command.CommandText = operation.Sql;
+                        await command.ExecuteNonQueryAsync();
+                    }
+                }
+                finally
+                {
+                    await migrationConnection.CloseAsync();
+                }
             }
             var auth = new BlissAuthenticationOptions {
                 Enabled = true, SupabaseEnabled = true, Authority = "https://issuer.example",
@@ -120,7 +134,7 @@ public sealed class ControlledAiPostgresTests
                 ["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = "MERCHANT_QUALIFICATION"
             }).Build();
             var calls = 0;
-            async Task<IActionResult> Submit(string role = "bliss.operator", string subject = "staff", string? issuer = null, Guid? authorization = null, bool readOnly = false)
+            async Task<IActionResult> Submit(string role = "bliss.operator", string subject = "staff", string? issuer = null, Guid? authorization = null, bool readOnly = false, string topic = "MERCHANT_QUALIFICATION", string? evidenceSha = null)
             {
                 await using var db = new BlissDbContext(options);
                 var controller = new AdvisoryFixture(db, auth, runtime, config, async () => {
@@ -132,7 +146,7 @@ public sealed class ControlledAiPostgresTests
                     User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", subject),
                         new Claim("roles", role, ClaimValueTypes.String, issuer ?? auth.Authority, issuer ?? auth.Authority) }, "test", "name", "roles"))
                 }};
-                return readOnly ? await controller.ReadReceipt(default) : await controller.Advise(new(authorization ?? permit, "MERCHANT_QUALIFICATION"), default);
+                return readOnly ? await controller.ReadReceipt(default) : await controller.Advise(new(authorization ?? permit, topic, evidenceSha), default);
             }
             Assert.Equal(403, Assert.IsType<StatusCodeResult>(await Submit("bliss.advertiser")).StatusCode);
             Assert.Equal(403, Assert.IsType<StatusCodeResult>(await Submit(subject: "unapproved")).StatusCode);
@@ -152,19 +166,57 @@ public sealed class ControlledAiPostgresTests
             Assert.False(payload.GetProperty("executionAuthorized").GetBoolean());
             Assert.Equal("ANSWERED", payload.GetProperty("receipt").GetProperty("status").GetString());
             Assert.Equal("fixture-response", payload.GetProperty("receipt").GetProperty("providerResponseId").GetString());
+            var createdAt = payload.GetProperty("receipt").GetProperty("createdAt").GetDateTimeOffset();
+            var finishedAt = payload.GetProperty("receipt").GetProperty("finishedAt").GetDateTimeOffset();
+            Assert.True(createdAt <= finishedAt);
+            Assert.Equal(TimeSpan.Zero, createdAt.Offset);
+            Assert.Equal(TimeSpan.Zero, finishedAt.Offset);
             Assert.Equal(1, calls);
+            // Legacy receipt reads and writes worked before the additive migration.
+            Assert.Equal(System.Text.Json.JsonValueKind.Null, payload.GetProperty("receipt").GetProperty("evidenceSha256").ValueKind);
+            var engineeringPermit = Guid.NewGuid();
+            const string evidence = "Current engineering test evidence.";
+            var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(evidence))).ToLowerInvariant();
+            config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = engineeringPermit.ToString();
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = "ENGINEERING_RECOMMENDATION";
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"] = evidence;
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"] = digest;
+            var missingSchema = Assert.IsType<ConflictObjectResult>(await Submit(authorization: engineeringPermit,
+                topic: "ENGINEERING_RECOMMENDATION", evidenceSha: digest));
+            Assert.Contains("GEMINI_ENGINEERING_SCHEMA_REQUIRED", System.Text.Json.JsonSerializer.Serialize(missingSchema.Value));
+            Assert.Equal(1, calls);
+            config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = permit.ToString();
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = "MERCHANT_QUALIFICATION";
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"] = null;
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"] = null;
             await using var verify = new BlissDbContext(options);
+            // Apply the additive migration only to this disposable test schema.
+            var rolloutConnection = verify.Database.GetDbConnection();
+            await rolloutConnection.OpenAsync();
+            try
+            {
+                foreach (var operation in new Bliss.Infrastructure.Migrations.GeminiEngineeringEvidence().UpOperations.Cast<SqlOperation>())
+                {
+                    await using var command = rolloutConnection.CreateCommand();
+                    command.CommandText = operation.Sql;
+                    await command.ExecuteNonQueryAsync();
+                }
+            }
+            finally { await rolloutConnection.CloseAsync(); }
+            Assert.IsType<OkObjectResult>(await Submit(readOnly: true));
             Assert.Empty(await verify.ControlledAiRuns.ToListAsync());
             Assert.Equal(1, (await verify.ControlledAiDailyUsage.SingleAsync()).Calls);
             Assert.Equal(.01m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
             var receipt = await verify.Database.SqlQuery<StaffGeminiAdvisoryController.Receipt>($"""
                 SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-                    "ProviderResponseId","InputTokens","OutputTokens","Advice" FROM "InternalGeminiAdvisoryReceipts"
+                    "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256","CreatedAt","FinishedAt" FROM "InternalGeminiAdvisoryReceipts"
                 """).SingleAsync();
             Assert.Equal("ANSWERED", receipt.Status);
             Assert.Equal("fixture-response", receipt.ProviderResponseId);
             Assert.Equal(.000070m, receipt.MeteredEstimateUsd);
             Assert.Null(receipt.ActualUsd);
+            Assert.Equal(createdAt.UtcDateTime, receipt.CreatedAt);
+            Assert.Equal(finishedAt.UtcDateTime, receipt.FinishedAt!.Value);
             // A fully reserved ANSWERED receipt with pending actual billing does not
             // consume a second authorization or release its original reservation.
             var nextPermit = Guid.NewGuid();

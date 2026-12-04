@@ -21,7 +21,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
 {
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     { Timeout = Timeout.InfiniteTimeSpan };
-    public sealed record Request(Guid AuthorizationId, string Topic);
+    public sealed record Request(Guid AuthorizationId, string Topic, string? EvidenceSha256 = null);
     public sealed class Receipt
     {
         public Guid Id { get; set; }
@@ -35,13 +35,17 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         public int? InputTokens { get; set; }
         public int? OutputTokens { get; set; }
         public string? Advice { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public DateTime? FinishedAt { get; set; }
+        public string? EvidenceSha256 { get; set; }
     }
     // Existing issuer-bound, doubly allowlisted staff may consume only the separately configured exact permit.
     private bool ApprovedStaff() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
         SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-            "ProviderResponseId","InputTokens","OutputTokens","Advice"
-        FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" = {id}
+            "ProviderResponseId","InputTokens","OutputTokens","Advice","CreatedAt","FinishedAt",
+            to_jsonb(r)->>'EvidenceSha256' AS "EvidenceSha256"
+        FROM "InternalGeminiAdvisoryReceipts" r WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
 
     protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, string model, CancellationToken ct) =>
@@ -53,10 +57,25 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     public async Task<IActionResult> ReadReceipt(CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
-        if (!ApprovedStaff()) return StatusCode(403);
+        var machine = GeminiEngineeringWorkload.IsVerified(HttpContext);
+        if (machine)
+        {
+            if (!auth.StaffCreativeReadinessRequested || !auth.StaffCreativePreparationRequested
+                || !GeminiSecondOpinionProvider.RequiresEngineeringEvidence(config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] ?? ""))
+                return StatusCode(403);
+        }
+        else if (!ApprovedStaff()) return StatusCode(403);
         if (!Guid.TryParse(config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"], out var permit) || permit == Guid.Empty)
             return Ok(new { receipt = (Receipt?)null, providerCall = false, executionAuthorized = false });
         var receipt = await Find(permit, ct);
+        // Never expose historical commercial/staff advice or a different evidence
+        // snapshot to a workload. This path does not reserve, dispatch or retry.
+        if (machine && receipt is not null &&
+            (!GeminiSecondOpinionProvider.RequiresEngineeringEvidence(receipt.Topic)
+                || receipt.Topic != config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"]
+                || string.IsNullOrEmpty(receipt.EvidenceSha256)
+                || receipt.EvidenceSha256 != config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"]))
+            return StatusCode(403);
         return Ok(new { receipt, providerCall = false, executionAuthorized = false });
     }
 
@@ -66,11 +85,22 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
     public async Task<IActionResult> Advise(Request request, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
-        if (!ApprovedStaff()) return StatusCode(403);
+        var machine = GeminiEngineeringWorkload.IsVerified(HttpContext);
+        if (machine)
+        {
+            if (!auth.StaffCreativeReadinessRequested || !auth.StaffCreativePreparationRequested
+                || !GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic))
+                return StatusCode(403);
+        }
+        else if (!ApprovedStaff()) return StatusCode(403);
+        var evidenceSha256 = config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"];
         var prompt = GeminiSecondOpinionProvider.EvidenceBoundPrompt(request.Topic,
             config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"],
-            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"]);
+            evidenceSha256);
         if (request.AuthorizationId == Guid.Empty || prompt is null) return BadRequest();
+        if (GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic)
+            && !string.Equals(request.EvidenceSha256, evidenceSha256, StringComparison.Ordinal))
+            return Conflict(new { error = "GEMINI_EVIDENCE_MISMATCH", providerCall = false });
         var key = config["GEMINI_API_KEY"];
         var model = GeminiSecondOpinionProvider.AuthorizedModel(config["GEMINI_SECOND_OPINION_AUTHORIZED_MODEL"]);
         if (model is null) return Conflict(new { error = "GEMINI_MODEL_NOT_AUTHORIZED", providerCall = false });
@@ -80,6 +110,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             || string.IsNullOrWhiteSpace(key) || key.Length > 256
             || !Regex.IsMatch(key, @"\A[A-Za-z0-9_.-]+\z"))
             return Conflict(new { error = "GEMINI_EXACT_PERMIT_REQUIRED", providerCall = false });
+        var receiptEvidence = GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic) ? evidenceSha256 : null;
         var reserve = GeminiSecondOpinionProvider.MinimumReservationUsd;
         var options = runtime.ControlledAi;
         var actorHash = ControlledAiService.Hash(User.FindFirst("sub")!.Value);
@@ -89,8 +120,32 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             var previous = await Find(permit, ct);
             if (previous is not null)
                 return previous.Topic == request.Topic
+                    && (!GeminiSecondOpinionProvider.RequiresEngineeringEvidence(request.Topic) || previous.EvidenceSha256 == evidenceSha256)
                     ? Ok(new { receipt = previous, replay = true, providerCall = false, executionAuthorized = false })
                     : Conflict();
+            // Legacy advisory receipts remain available before the additive rollout.
+            // Engineering topics must not reserve or dispatch until their schema exists.
+            if (receiptEvidence is not null && !await db.Database.SqlQuery<bool>($"""
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_attribute
+                    WHERE attrelid = to_regclass('"InternalGeminiAdvisoryReceipts"')
+                        AND attname = 'EvidenceSha256' AND attnum > 0 AND NOT attisdropped
+                ) AS "Value"
+                """).SingleAsync(ct))
+                return Conflict(new { error = "GEMINI_ENGINEERING_SCHEMA_REQUIRED", providerCall = false });
+            // Result reviews must refer to a genuine earlier persisted recommendation.
+            // A locally fabricated packet is not accepted just because its digest matches.
+            if (request.Topic == "ENGINEERING_RESULT_REVIEW")
+            {
+                var link = GeminiEngineeringResultLink.Parse(config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"]);
+                if (link is null || link.ReceiptId == permit)
+                    return Conflict(new { error = "GEMINI_RECOMMENDATION_LINK_REQUIRED", providerCall = false });
+                var recommendation = await Find(link.ReceiptId, ct);
+                if (recommendation is null || recommendation.Topic != "ENGINEERING_RECOMMENDATION"
+                    || recommendation.Status != "ANSWERED" || recommendation.EvidenceSha256 != link.EvidenceSha256
+                    || recommendation.ProviderResponseId != link.ProviderResponseId || recommendation.Advice != link.Advice)
+                    return Conflict(new { error = "GEMINI_RECOMMENDATION_LINK_MISMATCH", providerCall = false });
+            }
             // One exact independently authorized follow-up can retain up to two
             // explicitly named UNKNOWN reservations. Never settle or release them,
             // ignore a RESERVED receipt, or overlook an actual/estimated overrun.
@@ -153,10 +208,16 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             if (total is null) { total = new ControlledAiBudgetLedger(); db.Add(total); }
             daily.Calls++; daily.ReservedUsd += reserve; daily.Revision++;
             total.Calls++; total.ReservedUsd += reserve; total.Revision++;
-            await db.Database.ExecuteSqlInterpolatedAsync($"""
-                INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt")
-                VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow})
-                """, ct);
+            if (receiptEvidence is null)
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt")
+                    VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow})
+                    """, ct);
+            else
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT INTO "InternalGeminiAdvisoryReceipts" ("Id","Topic","Model","ActorHash","ReservedUsd","Status","CreatedAt","EvidenceSha256")
+                    VALUES ({permit},{request.Topic},{model},{actorHash},{reserve},'RESERVED',{DateTime.UtcNow},{receiptEvidence})
+                    """, ct);
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
