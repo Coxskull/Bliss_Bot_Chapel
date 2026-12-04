@@ -292,7 +292,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             ||request.RunId is not Guid runId||runId==Guid.Empty||request.ArtworkSha256 is not {Length:64}
             ||request.OutputId is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
             ||request.OperatorBudgetApproved||request.CompleteIntakeReviewed
-            ||(request.Action=="RECORD_PAID_ARTWORK_QA"?!PaidStarterArtworkReview.Valid(request.ArtworkReview):request.ArtworkReview is not null))return BadRequest();
+            ||(request.Action=="RECORD_PAID_ARTWORK_QA"?!PaidStarterArtworkReview.ValidForRecording(request.ArtworkReview):request.ArtworkReview is not null))return BadRequest();
         var subject=User.FindFirst("sub")?.Value;if(string.IsNullOrWhiteSpace(subject))return StatusCode(403);
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
@@ -309,6 +309,9 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             }
             var detail=PaidStarterArtworkReview.Detail(run,request.ArtworkReview);
             if(detail is null)return BadRequest();
+            // The audit record holds at most 2000 characters of escaped JSON; refuse clearly instead of failing the insert.
+            if(detail.Length>PaidStarterArtworkReview.MaxDetailLength)
+                return BadRequest(new{error="Review rationale is too long once encoded; shorten it (accents and quotes count extra)."});
             var id=PaidStarterArtworkReview.Id(run.Id);
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
             if(prior is not null&&(prior.Detail!=detail||PaidStarterArtworkReview.Read(prior,accepted,run) is null))return Conflict(new{error="Immutable output review already recorded."});
