@@ -325,7 +325,7 @@ public sealed class GeminiEngineeringResultReviewPostgresTests
             Assert.Equal(.02m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
             // The policy is exact to this permit: any other new reservation is still blocked.
             runtime.ControlledAi.MaxCallsPerDay = 10;
-            await Denied("AI_COST_RECONCILIATION_REQUIRED", Guid.NewGuid(), ReviewEvidence(recommendation, answer.ResponseId, Digest(original), advice));
+            await Denied("AI_COST_RECONCILIATION_REQUIRED", Guid.NewGuid(), exact);
             Assert.Equal(2, calls);
         }
         finally { await using var drop = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", admin); await drop.ExecuteNonQueryAsync(); }
