@@ -17,7 +17,9 @@ RUN --mount=type=secret,id=proxy_ca \
     if [ -f /run/secrets/proxy_ca ]; then export SSL_CERT_FILE=/run/secrets/proxy_ca; fi; \
     dotnet publish Bliss.Api/Bliss.Api.csproj -c Release -o /app/publish /p:UseAppHost=false \
     && test -s /app/publish/frontend/operations/financial-review/index.html \
-    && sh scripts/package-academy-references.sh /src/assets/alpha-prototypes/creative-academy /app/publish/assets/alpha-prototypes/creative-academy
+    && sh scripts/package-academy-references.sh /src/assets/alpha-prototypes/creative-academy /app/publish/assets/alpha-prototypes/creative-academy \
+    && install -m 0644 /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv \
+    && cmp /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS runtime
 WORKDIR /app

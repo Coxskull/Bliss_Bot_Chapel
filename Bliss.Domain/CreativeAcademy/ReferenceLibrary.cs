@@ -446,6 +446,35 @@ public static class ReferenceLibrary
             "NOT_SENT");
     }
 
+    public const string RegressionBaselineAccepted = "ACCEPTED";
+
+    // OWNER-REGRESSION-BASELINES.tsv: briefId, baselineReference, status, acceptedOn, approvingAuthority, note.
+    // Only an ACCEPTED row with a date and an authority, naming an ACTIVE reference whose file is present,
+    // becomes a baseline. PROPOSED rows are candidates for owner review and are never used.
+    public static IReadOnlyDictionary<string, string> ParseRegressionBaselines(
+        string? tsv, IReadOnlyList<AcademyReferenceRecord> references)
+    {
+        ArgumentNullException.ThrowIfNull(references);
+        var briefIds = RegressionBriefs.Select(brief => brief.Split(' ', 2)[0]).ToHashSet(StringComparer.Ordinal);
+        var usable = references.Where(item => item.Lifecycle == Active && item.AssetPresent)
+            .Select(item => item.ReferenceId).ToHashSet(StringComparer.Ordinal);
+        var accepted = new Dictionary<string, string>(StringComparer.Ordinal);
+        var duplicate = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in (tsv ?? string.Empty).Split('\n').Skip(1))
+        {
+            var cells = line.TrimEnd('\r').Split('\t');
+            if (cells.Length < 5) continue;
+            var (brief, reference, status, on, authority) =
+                (cells[0].Trim(), cells[1].Trim(), cells[2].Trim(), cells[3].Trim(), cells[4].Trim());
+            if (!briefIds.Contains(brief) || status != RegressionBaselineAccepted || !usable.Contains(reference)
+                || !DateOnly.TryParseExact(on, "yyyy-MM-dd", out _) || authority.Length == 0) continue;
+            if (!accepted.TryAdd(brief, reference)) duplicate.Add(brief);
+        }
+        // Two accepted rows for one brief are ambiguous: neither is used.
+        foreach (var brief in duplicate) accepted.Remove(brief);
+        return accepted;
+    }
+
     public static RegressionSuiteResult ReadRegression(IReadOnlyDictionary<string, string>? baselines)
     {
         var stored = baselines ?? new Dictionary<string, string>(StringComparer.Ordinal);
@@ -461,11 +490,21 @@ public static class ReferenceLibrary
                 recorded ? "NOT_COMPARED" : "BASELINE_NOT_RECORDED",
                 false);
         }).ToList();
+        var recordedCount = cases.Count(item => item.BaselineAsset != "BASELINE_NOT_RECORDED");
+        if (recordedCount == 0)
+        {
+            return new RegressionSuiteResult(
+                "BASELINE_NOT_RECORDED",
+                false,
+                cases,
+                "The suite names its briefs. No accepted baseline asset is stored, so the latest run is not passed. An API response is not a quality comparison. Delivery remains NOT_SENT.");
+        }
+
         return new RegressionSuiteResult(
-            "BASELINE_NOT_RECORDED",
+            recordedCount == cases.Count ? "BASELINE_RECORDED_NOT_COMPARED" : "BASELINE_PARTIAL",
             false,
             cases,
-            "The suite names its briefs. No accepted baseline asset is stored, so the latest run is not passed. An API response is not a quality comparison. Delivery remains NOT_SENT.");
+            recordedCount + " of " + cases.Count + " briefs have an owner-accepted baseline. No regression run has been compared with them, so the suite is not passed. An API response is not a quality comparison. Delivery remains NOT_SENT.");
     }
 
     public static AssetProvenance ReadProvenance(AcademyReferenceRecord reference)
