@@ -149,3 +149,153 @@ test('private handoff persists exact bytes and refuses duplicate dispatch before
   await saveHandoff(recovered, async () => data);
   assert.deepEqual(JSON.parse(readFileSync(recovered, 'utf8')), data);
 });
+
+// ---- Source-grounded check dispositions (Factory Issue #383, AGM-MCIOI-013 #15) ----
+// Gemini's first recommendation (receipt c5e8f144) read intentionally mode-gated skips as defects.
+// The workflow below has the same job structure as Factory .github/workflows/gemini-engineering-review.yml.
+import { checkContextReader, workflowJobs, DISPOSITIONS } from './agm-gemini-engineering.mjs';
+import { createHash } from 'node:crypto';
+const gatedWorkflow = `name: ALPHA Gemini engineering review
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node --test
+  export:
+    needs: offline
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'export' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+  prepare:
+    needs: offline
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'prepare' &&
+      github.ref == 'refs/heads/main'
+  dispatch:
+    needs: offline
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.mode == 'read' || (inputs.mode == 'dispatch' && github.run_attempt == 1)) &&
+      github.ref == 'refs/heads/main'
+  publish:
+    needs: dispatch
+    runs-on: ubuntu-latest
+  either:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'x' || github.event_name == 'push'
+  rescue:
+    needs: dispatch
+    if: always()
+  labelled:
+    name: Labelled Job
+    if: \${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'y' }}
+`;
+const workflowPath = '.github/workflows/gemini-engineering-review.yml';
+function contextGitHub({ event = 'pull_request', runHead = originalHead, runs, source = gatedWorkflow, contentsError = false } = {}) {
+  const calls = [];
+  const read = path => {
+    calls.push(path);
+    if (path.includes('/check-runs')) return { total_count: runs.length, check_runs: runs };
+    if (path.includes('/actions/runs?check_suite_id='))
+      return { workflow_runs: [{ head_sha: runHead, event, path: workflowPath }] };
+    if (path.includes('/contents/')) {
+      if (contentsError) throw new Error('403 resource not accessible');
+      assert.ok(path.endsWith(`?ref=${originalHead}`), 'workflow source read at the reviewed head');
+      return { encoding: 'base64', content: Buffer.from(source).toString('base64') };
+    }
+    return pull(originalHead);
+  };
+  read.calls = calls;
+  return read;
+}
+const check = (name, conclusion, extra = {}) => ({ name, id: name.length, status: 'completed', conclusion,
+  head_sha: originalHead, app: { slug: 'github-actions' }, check_suite: { id: 77 }, ...extra });
+const evidenceOf = packet => JSON.parse(packet.evidence);
+
+test('PR run: offline success and mode-gated skips are labelled intentional, raw conclusions kept', () => {
+  const runs = [check('offline', 'success'), check('export', 'skipped'), check('prepare', 'skipped'),
+    check('dispatch', 'skipped'), check('publish', 'skipped')];
+  const gh = contextGitHub({ runs });
+  const packet = buildPacket(['recommend', correlation, repository, '42'], gh);
+  const evidence = evidenceOf(packet);
+  assert.deepEqual(evidence.checks.map(c => [c.name, c.conclusion, c.disposition]), [
+    ['offline', 'success', 'PASSED'], ['export', 'skipped', 'INTENTIONAL_EVENT_GATE'],
+    ['prepare', 'skipped', 'INTENTIONAL_EVENT_GATE'], ['dispatch', 'skipped', 'INTENTIONAL_EVENT_GATE'],
+    ['publish', 'skipped', 'INTENTIONAL_EVENT_GATE']]);
+  assert.equal(evidence.checks[1].event, 'pull_request');
+  assert.equal(evidence.checks[1].workflow, workflowPath);
+  assert.match(evidence.dispositionLegend, /by design, not a defect/);
+  // Canonical hashing and the Bliss size bound are unchanged.
+  assert.equal(packet.evidenceSha256, createHash('sha256').update(packet.evidence).digest('hex'));
+  assert.ok(Buffer.byteLength(packet.evidence) <= 4000);
+  // One workflow-run lookup per suite and one source read per workflow file.
+  assert.equal(gh.calls.filter(p => p.includes('/actions/runs?')).length, 1);
+  assert.equal(gh.calls.filter(p => p.includes('/contents/')).length, 1);
+  assert.ok(evidence.checks.every(c => DISPOSITIONS.includes(c.disposition)));
+});
+
+test('genuine failures stay FAILED and need no extra GitHub reads', () => {
+  const runs = ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale']
+    .map((conclusion, i) => check('job' + i, conclusion));
+  const gh = contextGitHub({ runs: [...runs, { ...check('lint', 'neutral') }, { ...check('slow', null), status: 'in_progress' }] });
+  const evidence = evidenceOf(buildPacket(['recommend', correlation, repository, '42'], gh));
+  assert.deepEqual(evidence.checks.map(c => c.disposition),
+    ['FAILED', 'FAILED', 'FAILED', 'FAILED', 'FAILED', 'FAILED', 'NEUTRAL', 'PENDING']);
+  assert.deepEqual(evidence.checks.map(c => c.conclusion).slice(0, 3), ['failure', 'timed_out', 'cancelled']);
+  assert.equal(gh.calls.filter(p => p.includes('/actions/') || p.includes('/contents/')).length, 0);
+});
+
+test('ambiguous metadata is never presented as intentional', () => {
+  const classify = (run, options = {}) => checkContextReader(repository, originalHead, contextGitHub({ runs: [], ...options }))(run);
+  assert.deepEqual(classify(check('export', 'skipped', { check_suite: undefined })),
+    { disposition: 'SKIPPED_UNEXPLAINED', reason: 'NO_CHECK_SUITE' });
+  assert.equal(classify(check('export', 'skipped'), { runHead: resultHead }).reason, 'WORKFLOW_RUN_UNVERIFIED');
+  assert.equal(classify(check('export', 'skipped'), { contentsError: true }).reason, 'JOB_NOT_RESOLVED');
+  assert.equal(classify(check('missing-job', 'skipped')).reason, 'JOB_NOT_RESOLVED');
+  assert.equal(classify(check('either', 'skipped')).reason, 'NO_EVENT_GATE', 'top-level || makes the gate optional');
+  assert.equal(classify(check('rescue', 'skipped')).reason, 'NO_EVENT_GATE', 'always() can run after skipped needs');
+  assert.equal(classify(check('offline', 'skipped')).reason, 'NO_EVENT_GATE');
+  assert.equal(classify(check('Labelled Job', 'skipped')).disposition, 'INTENTIONAL_EVENT_GATE', 'job name: and ${{ }} if');
+  const duplicate = gatedWorkflow.replace('  rescue:\n', '  rescue:\n    name: export\n');
+  assert.equal(classify(check('export', 'skipped'), { source: duplicate }).reason, 'JOB_NOT_RESOLVED');
+  assert.equal(classify(check('export', 'skipped'), { source: 'on: push\n' }).reason, 'JOB_NOT_RESOLVED');
+  const twoRuns = path => path.includes('/actions/runs?') ? { workflow_runs: [{}, {}] } : null;
+  assert.equal(checkContextReader(repository, originalHead, twoRuns)(check('export', 'skipped')).reason, 'WORKFLOW_RUN_UNVERIFIED');
+  assert.equal(classify(check('export', 'mystery')).reason, 'UNRECOGNIZED_CONCLUSION');
+});
+
+test('non-PR checks: dispatch-run skips are unexplained, push-run skips gated, external checks labelled', () => {
+  assert.equal(checkContextReader(repository, originalHead, contextGitHub({ runs: [], event: 'workflow_dispatch' }))(check('export', 'skipped')).reason,
+    'NO_EVENT_GATE', 'a skip inside a workflow_dispatch run is not explained by the event gate');
+  assert.equal(checkContextReader(repository, originalHead, contextGitHub({ runs: [], event: 'push' }))(check('export', 'skipped')).disposition,
+    'INTENTIONAL_EVENT_GATE');
+  assert.deepEqual(checkContextReader(repository, originalHead, contextGitHub({ runs: [] }))(check('vercel', 'skipped', { app: { slug: 'vercel' } })),
+    { disposition: 'EXTERNAL_CHECK' });
+  assert.deepEqual([...workflowJobs(gatedWorkflow).keys()], ['offline', 'export', 'prepare', 'dispatch', 'publish', 'either', 'rescue', 'labelled']);
+});
+
+test('result review still binds a dispositioned recommendation, and older packets remain reviewable', () => {
+  const runs = [check('offline', 'success'), check('export', 'skipped')];
+  const start = buildPacket(['recommend', correlation, repository, '42'], contextGitHub({ runs }));
+  const directory = mkdtempSync(join(tmpdir(), 'agm-gemini-disp-'));
+  try {
+    const handoff = join(directory, 'handoff.json');
+    for (const packet of [start, { ...start, evidence: JSON.stringify({ ...evidenceOf(start), checks: [{ name: 'offline', id: 1, status: 'completed', conclusion: 'success' }], dispositionLegend: undefined }) }]) {
+      packet.evidenceSha256 = createHash('sha256').update(packet.evidence).digest('hex');
+      writeFileSync(handoff, JSON.stringify({ packet, receipt: { id: recommendationPermit, topic: packet.topic, status: 'ANSWERED',
+        providerResponseId: 'fixture', evidenceSha256: packet.evidenceSha256, advice: 'Keep the gate.' } }));
+      const review = buildPacket(['review', correlation, repository, '42', handoff, 'offline'],
+        path => path.includes('/check-runs') ? { check_runs: [check('offline', 'success')] } : pull(originalHead));
+      assert.equal(review.topic, 'ENGINEERING_RESULT_REVIEW');
+      assert.equal(evidenceOf(review).recommendation.evidenceSha256, packet.evidenceSha256);
+      rmSync(handoff);
+    }
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

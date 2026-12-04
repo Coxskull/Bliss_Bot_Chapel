@@ -117,6 +117,106 @@ export function factoryReceiptReference(value) {
   return Object.fromEntries(fields.map(key => [key, value[key]]));
 }
 
+export const DISPOSITIONS = ['PASSED', 'FAILED', 'NEUTRAL', 'PENDING', 'INTENTIONAL_EVENT_GATE', 'SKIPPED_UNEXPLAINED', 'EXTERNAL_CHECK'];
+export const DISPOSITION_LEGEND = 'INTENTIONAL_EVENT_GATE: the job condition at this commit requires workflow_dispatch '
+  + '(directly or through skipped needs) and the run event differs, so the skip is by design, not a defect. '
+  + 'SKIPPED_UNEXPLAINED: skipped without that proof. EXTERNAL_CHECK: not a GitHub Actions job. '
+  + 'conclusion is the raw GitHub value.';
+const FAILED = ['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure', 'stale'];
+const DISPATCH_GATE = /^github\.event_name\s*==\s*'workflow_dispatch'\s*&&/;
+const NEEDS_ESCAPE = /\b(?:always|failure|cancelled)\s*\(/;
+
+// Top-level `||` (outside parentheses) would make the workflow_dispatch conjunct optional.
+function topLevelOr(text) {
+  let depth = 0;
+  for (let i = 0; i < text.length - 1; i++) {
+    const c = text[i];
+    if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (depth === 0 && c === '|' && text[i + 1] === '|') return true;
+  }
+  return false;
+}
+
+// Minimal reader for the workflow file's top-level jobs: key, optional name, `if` and `needs`.
+// Anything it cannot read exactly yields no job, which classifies as SKIPPED_UNEXPLAINED.
+export function workflowJobs(source) {
+  const lines = String(source).split(/\r?\n/);
+  const start = lines.findIndex(line => /^jobs:\s*$/.test(line));
+  if (start < 0) return null;
+  const jobs = new Map();
+  let job = null, field = null;
+  for (const line of lines.slice(start + 1)) {
+    if (/^\S/.test(line)) break;
+    const key = /^  ([A-Za-z0-9_-]+):\s*$/.exec(line);
+    if (key) { job = { key: key[1], name: key[1], if: null, needs: [] }; jobs.set(job.key, job); field = null; continue; }
+    if (!job) continue;
+    const prop = /^    ([A-Za-z-]+):\s*(.*)$/.exec(line);
+    if (prop) {
+      field = null;
+      const [, name, rawValue] = prop, value = rawValue.trim();
+      if (name === 'name') job.name = value.replace(/^['"]|['"]$/g, '');
+      else if (name === 'needs') job.needs = value.replace(/^\[|\]$/g, '').split(',').map(x => x.trim()).filter(Boolean);
+      else if (name === 'if') {
+        if (/^[>|]-?$/.test(value)) { job.if = ''; field = 'if'; }
+        else job.if = value.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+      }
+      continue;
+    }
+    if (field === 'if' && /^      \S/.test(line)) job.if = (job.if + ' ' + line.trim()).trim();
+    else if (!/^\s*$/.test(line) && !/^      /.test(line)) field = null;
+  }
+  return jobs;
+}
+
+function dispatchGated(job, jobs, seen = new Set()) {
+  if (!job || seen.has(job.key)) return false;
+  seen.add(job.key);
+  const condition = (job.if ?? '').replace(/^\$\{\{\s*|\s*\}\}$/g, '').trim();
+  if (DISPATCH_GATE.test(condition) && !topLevelOr(condition)) return true;
+  // A job skipped only because every job it needs was dispatch-gated is gated too,
+  // unless its condition can run after skipped needs.
+  return job.needs.length > 0 && !NEEDS_ESCAPE.test(condition)
+    && job.needs.every(need => dispatchGated(jobs.get(need), jobs, seen));
+}
+
+// Reads at most one workflow run per check suite and one workflow file per path, cached.
+export function checkContextReader(repository, headSha, readGitHub) {
+  const suites = new Map(), sources = new Map();
+  const read = (cache, key, load) => {
+    if (!cache.has(key)) { try { cache.set(key, load()); } catch { cache.set(key, null); } }
+    return cache.get(key);
+  };
+  return run => {
+    if (run.status !== 'completed') return { disposition: 'PENDING' };
+    if (run.conclusion === 'success') return { disposition: 'PASSED' };
+    if (FAILED.includes(run.conclusion)) return { disposition: 'FAILED' };
+    if (run.conclusion === 'neutral') return { disposition: 'NEUTRAL' };
+    if (run.app?.slug !== undefined && run.app.slug !== 'github-actions') return { disposition: 'EXTERNAL_CHECK' };
+    if (run.conclusion !== 'skipped') return { disposition: 'SKIPPED_UNEXPLAINED', reason: 'UNRECOGNIZED_CONCLUSION' };
+    const suite = run.check_suite?.id;
+    if (!Number.isSafeInteger(suite) || suite <= 0) return { disposition: 'SKIPPED_UNEXPLAINED', reason: 'NO_CHECK_SUITE' };
+    const workflowRun = read(suites, suite, () => {
+      const runs = readGitHub(`repos/${repository}/actions/runs?check_suite_id=${suite}&per_page=2`)?.workflow_runs;
+      return Array.isArray(runs) && runs.length === 1 ? runs[0] : null;
+    });
+    if (!workflowRun || workflowRun.head_sha !== headSha || typeof workflowRun.event !== 'string'
+        || !/^\.github\/workflows\/[\w.-]{1,80}\.ya?ml$/.test(workflowRun.path ?? ''))
+      return { disposition: 'SKIPPED_UNEXPLAINED', reason: 'WORKFLOW_RUN_UNVERIFIED' };
+    const base = { event: workflowRun.event.slice(0, 40), workflow: workflowRun.path };
+    const jobs = read(sources, workflowRun.path, () => {
+      const file = readGitHub(`repos/${repository}/contents/${workflowRun.path}?ref=${headSha}`);
+      if (file?.encoding !== 'base64' || typeof file.content !== 'string') return null;
+      return workflowJobs(Buffer.from(file.content, 'base64').toString('utf8'));
+    });
+    const matches = jobs ? [...jobs.values()].filter(job => job.name === run.name || (job.name === job.key && job.key === run.name)) : [];
+    if (matches.length !== 1) return { ...base, disposition: 'SKIPPED_UNEXPLAINED', reason: 'JOB_NOT_RESOLVED' };
+    if (workflowRun.event !== 'workflow_dispatch' && dispatchGated(matches[0], jobs))
+      return { ...base, disposition: 'INTENTIONAL_EVENT_GATE' };
+    return { ...base, disposition: 'SKIPPED_UNEXPLAINED', reason: 'NO_EVENT_GATE' };
+  };
+}
+
 export function buildPacket([phase, correlationId, repository, number, ...extra], readGitHub = github) {
   const pull = pullEvidence(repository, number, readGitHub);
   if (phase === 'recommend' && extra.length === 0) {
@@ -124,10 +224,14 @@ export function buildPacket([phase, correlationId, repository, number, ...extra]
     if (!Array.isArray(runs) || runs.some(run => run.head_sha !== pull.headSha))
       throw new Error('Invalid initial CI provenance');
     // Bounded metadata only: no logs, diffs, credentials or untrusted free-form text.
+    // Raw name/id/status/conclusion are kept unchanged; `disposition` adds source-grounded context so a
+    // reviewer can tell an intentionally event-gated job from an unexplained skip or a real failure.
+    const context = checkContextReader(repository, pull.headSha, readGitHub);
     const checks = runs.slice(0, 12).map(run => ({ name: String(run.name).slice(0, 100), id: run.id,
-      status: run.status ?? null, conclusion: run.conclusion ?? null }));
+      status: run.status ?? null, conclusion: run.conclusion ?? null, ...context(run) }));
     return snapshot(recommendation, correlationId, { pull, checks,
-      checkCount: total ?? runs.length, checksTruncated: (total ?? runs.length) > checks.length });
+      checkCount: total ?? runs.length, checksTruncated: (total ?? runs.length) > checks.length,
+      dispositionLegend: DISPOSITION_LEGEND });
   }
   const withFactory = phase === 'review-factory';
   if ((!withFactory && phase !== 'review') || extra.length < (withFactory ? 3 : 2))
