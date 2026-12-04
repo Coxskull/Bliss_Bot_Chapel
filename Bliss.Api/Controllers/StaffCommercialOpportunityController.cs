@@ -131,4 +131,31 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             scope="EXISTING_VERIFIED_MATCHES_ONLY",limit,proposalPrepared=false,agreementEstablished=false,
             paymentAuthorized=false,deliveryAuthorized=false,revenueRecognized=false});
     }
+
+    // #09 latent demand: re-run the active deterministic match rule for retained, unmatched verified demand
+    // against verified creators with available inventory. Read-only; forms no match and authorizes nothing.
+    [HttpGet("reconsideration")]
+    public async Task<IActionResult> Reconsider(CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        var rules=await db.RuleVersions.AsNoTracking().Where(r=>r.IsActive).Take(2).ToArrayAsync(ct);
+        if(rules.Length!=1)return Conflict(new{error="Exactly one active match rule version is required.",activeRuleVersions=rules.Length});
+        var demand=await db.AdvertiserOpportunities.AsNoTracking()
+            .Where(o=>o.AuthorityStatus=="VERIFIED"&&o.Status=="ACTIVE"&&o.AdvertiserProgram.Status=="ACTIVE"
+                &&!db.BlissMatches.Any(m=>m.AdvertiserOpportunityId==o.Id&&m.Status=="APPROVED"))
+            .OrderBy(o=>o.Id).Take(CommercialReconsideration.MaxDemand+1).ToArrayAsync(ct);
+        var supply=await db.Creators.AsNoTracking()
+            .Where(c=>c.AuthorityStatus=="VERIFIED"&&db.AdInventorySlots.Any(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id))
+            .OrderBy(c=>c.Id).Take(CommercialReconsideration.MaxSupply+1).ToArrayAsync(ct);
+        if(demand.Length>CommercialReconsideration.MaxDemand||supply.Length>CommercialReconsideration.MaxSupply)
+            return Conflict(new{error="Reconsideration page bound exceeded; nothing evaluated.",demandBound=CommercialReconsideration.MaxDemand,
+                supplyBound=CommercialReconsideration.MaxSupply});
+        var demandIds=demand.Select(o=>o.Id).ToArray();var supplyIds=supply.Select(c=>c.Id).ToArray();
+        var existing=(await db.BlissMatches.AsNoTracking()
+            .Where(m=>demandIds.Contains(m.AdvertiserOpportunityId)&&supplyIds.Contains(m.CreatorId))
+            .Select(m=>new{m.AdvertiserOpportunityId,m.CreatorId}).ToArrayAsync(ct))
+            .Select(x=>(x.AdvertiserOpportunityId,x.CreatorId)).ToHashSet();
+        return Ok(CommercialReconsideration.Reconsider(demand,supply,existing,rules[0]));
+    }
 }
