@@ -21,6 +21,10 @@ on:
       - 'scripts/test_advertiser_registration_receipt_runtime.mjs'
       - 'scripts/railway-entrypoint.sh'
       - 'railway.json'
+      - 'scripts/gemini-postmigration-readback.sql'
+      - 'docs/gemini-postmigration-readiness-acceptance.md'
+      - 'Bliss.Api/Runtime/RestrictedPreviewGate.cs'
+      - 'Bliss.Api/Runtime/PublicAdvertiserRegistrationGate.cs'
       - '.github/workflows/task3b-advertiser-pg18-http-acceptance.yml'
   workflow_dispatch:
 
@@ -63,10 +67,32 @@ jobs:
           import json
           from pathlib import Path
           config = json.loads(Path("railway.json").read_text())
-          assert config["deploy"]["healthcheckPath"] == "/health/ready", "Production must require database-ready check"
-          assert config["environments"]["staging"]["deploy"]["healthcheckPath"] == "/health/live", "Staging preview must check liveness only"
           gate = Path("Bliss.Api/Runtime/RestrictedPreviewGate.cs").read_text()
+          registration_gate = Path("Bliss.Api/Runtime/PublicAdvertiserRegistrationGate.cs").read_text()
           assert '"/health/live"' in gate and '"/health/ready"' not in gate, "Restricted preview route boundary drifted"
+          assert '"/health/live"' in registration_gate and '"/health/ready"' not in registration_gate, "Registration preview route boundary drifted"
+          # Both preview gates answer /health/ready with 503 before the health endpoint runs, so a platform
+          # healthcheck on it could never pass while production is preview-locked. Liveness is the platform
+          # check; database readiness is accepted by the owner-run read-only catalog readback below.
+          assert config["deploy"]["healthcheckPath"] == "/health/live", "Preview-locked production must use liveness for the platform healthcheck"
+          assert config["environments"]["staging"]["deploy"]["healthcheckPath"] == "/health/live", "Staging preview must check liveness only"
+          readback = Path("scripts/gemini-postmigration-readback.sql").read_text()
+          code = "\n".join(line.split("--", 1)[0] for line in readback.splitlines())
+          assert "READ ONLY" in code and code.rstrip().endswith("ROLLBACK;"), "Readiness readback must be a rolled-back read-only transaction"
+          import re
+          for verb in ("INSERT", "UPDATE", "DELETE", "MERGE", "ALTER", "DROP", "TRUNCATE", "CREATE", "GRANT", "REVOKE", "COMMIT", "COPY", "CALL", "DO"):
+              assert not re.search(rf"\b{verb}\b", code, re.IGNORECASE), f"Readiness readback must not contain {verb}"
+          for field in ('"Advice"', '"ActorHash"', '"Detail"'):
+              assert field not in code, f"Readiness readback must not print {field}"
+          source_ids = sorted(re.findall(r'\[Migration\("([^"]+)"\)\]', "".join(p.read_text() for p in Path("Bliss.Infrastructure/Migrations").rglob("*.cs"))))
+          parity = code.split("WITH expected", 1)[1].split("SELECT 'MIGRATION_HISTORY_PARITY'", 1)[0]
+          assert sorted(re.findall(r"\('(\d{14}_\w+)'\)", parity)) == source_ids, "Readback history parity list must equal every source migration ID"
+          match = code.split("FAILURE_CODE_CONSTRAINT_MATCH", 1)[1]
+          migration_codes = re.findall(r"'(GEMINI_[A-Z0-9_]+)'", Path("Bliss.Infrastructure/Migrations/20261204120000_GeminiFailureCode.cs").read_text())
+          assert len(migration_codes) == 29 and re.findall(r"''(GEMINI_[A-Z0-9_]+)''", match) == migration_codes, "Readback constraint list must equal the migration's ordered 29 codes"
+          acceptance = Path("docs/gemini-postmigration-readiness-acceptance.md").read_text()
+          assert "scripts/gemini-postmigration-readback.sql" in acceptance and "GEMINI_ENGINEERING_SCHEMA_MIGRATION=PASS" in acceptance
+          print("TASK3B_READINESS_ACCEPTANCE_READBACK_PASS")
           program = Path("Bliss.Api/Program.cs").read_text()
           assert 'if (!runtime.RestrictedPreview)\n    Directory.CreateDirectory(generatedCreativeRoot);' in program, "Preview must not write generated media to the immutable image"
           assert 'if (!runtime.RestrictedPreview && !Path.GetFullPath(generatedCreativeRoot).StartsWith(' in program, "Preview must not mount generated media outside the operations tree"
