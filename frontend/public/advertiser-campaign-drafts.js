@@ -334,7 +334,7 @@
           const progressLabels = {
             AWAITING_ACCEPTANCE: "Waiting for your acceptance.",
             AWAITING_PAYMENT_INSTRUCTIONS: "Order accepted. Waiting for ALPHA to issue payment instructions.",
-            PAYMENT_INSTRUCTIONS_RECORDED: "Payment instructions recorded by ALPHA. Contact your operator if you have not received them. Do not pay twice.",
+            PAYMENT_INSTRUCTIONS_RECORDED: "Payment instructions recorded by ALPHA. Use the secure payment link below once. Do not pay twice.",
             RECONCILIATION_RECORDED: "Payment reconciliation recorded by ALPHA. This is historical evidence, not confirmation of current Stripe payment or refund status.",
             REVIEW_REQUIRED: "Order needs manual review. Contact ALPHA before making any payment."
           };
@@ -383,6 +383,21 @@
             const progress=document.createElement("p");progress.setAttribute("role","status");
             progress.textContent=progressLabels[result.orderProgress] || "Order progress unavailable. Contact ALPHA before making any payment.";
             offerPanel.appendChild(progress);
+            if(result.orderProgress==="PAYMENT_INSTRUCTIONS_RECORDED"){
+              const pay=document.createElement("p");
+              if(result.paymentNotificationReceived===true){
+                // A signed Stripe notification is not yet a reconciled payment: no link, no second prompt.
+                progress.textContent="Payment notification received from Stripe. ALPHA is reconciling it; this is not yet confirmed payment. Do not pay again.";
+              }else if(typeof result.paymentUrl==="string"&&/^https:\/\/buy\.stripe\.com\/[A-Za-z0-9]+\?client_reference_id=[0-9a-f-]{36}$/.test(result.paymentUrl)
+                &&result.paymentUrl.endsWith("="+result.offerId)){
+                const link=document.createElement("a");link.href=result.paymentUrl;link.rel="noopener noreferrer";link.target="_blank";
+                link.className="submit";link.textContent="Pay USD 149 securely with Stripe";
+                pay.append(link," This link is bound to order "+result.offerId+". Pay once only; ALPHA confirms the payment before production starts.");
+              }else{
+                pay.textContent="Payment is not open yet for this order. Do not pay through any other link; ALPHA will show the secure payment link here when payment can be verified.";
+              }
+              if(pay.childNodes.length)offerPanel.appendChild(pay);
+            }
             if(result.package?.version==="starter-2026-11-30"){
               recipeConsent(offerPanel,result.offerId);
               if(result.orderProgress==="RECONCILIATION_RECORDED"){

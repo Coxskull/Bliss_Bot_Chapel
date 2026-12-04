@@ -176,7 +176,8 @@ public sealed class StaffCreativePreparationController(
     [HttpPost("starter-checkout")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(2048)]
-    public async Task<IActionResult> StarterCheckout([FromBody] StaffStarterCheckoutRequest request,CancellationToken ct)
+    public async Task<IActionResult> StarterCheckout([FromBody] StaffStarterCheckoutRequest request,
+        [FromServices] StarterLivePaymentReadback stripe,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StarterServiceOfferRequested || !auth.StarterCheckoutInstructionsRequested
@@ -185,6 +186,12 @@ public sealed class StaffCreativePreparationController(
         if(request.CampaignId==Guid.Empty || request.OfferId==Guid.Empty
             || !request.MerchantPriceAndTaxVerified || !request.NoPriorOrOpenPaymentVerified)
             return BadRequest(new{error="Review current merchant, price, tax and prior/open checkouts before issuing payment instructions."});
+        // No customer may be sent to pay unless ALPHA can verify the payment: issuance and recovery both
+        // require live merchant identity through the existing restricted read (one read per issuance, not per poll).
+        var merchant=await stripe.ReadMerchantAsync(ct);
+        if(merchant.MerchantVerified!=true)
+            return StatusCode(503,new{error="Payment verification is not ready (Stripe restricted read: "+merchant.Reason+"). Do not issue a payment link.",
+                merchantStatus=merchant.Status,merchantReason=merchant.Reason});
         var subject=User.FindFirst("sub")!.Value;
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);

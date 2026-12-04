@@ -6,7 +6,7 @@ import {createHash} from "node:crypto";
 import {estimateQuote} from "./alpha346-quote-costing.mjs";
 import {replayOrder} from "./alpha346-order-ledger.mjs";
 import {deliverables} from "./alpha346-manual-proposal-gate.mjs";
-const merchant="acct_1UOn7hH6jUXn6bh";
+const merchant="acct_1UOn7hH6XjUXn6bh";
 const link="plink_1UfWXNH6XjUXn6bha65jeI1t", price="price_1UfWONH6XjUXn6bhPYLJNax5", product="prod_VguCvW3SA1yQUM";
 const id=(value,prefix)=>typeof value==="string"&&value.startsWith(prefix)&&/^[A-Za-z0-9_]{8,200}$/.test(value);
 export async function reconcile(input,events,sessionId,read) {
