@@ -200,13 +200,15 @@ async function askAlphaCatalogAnswer(intent) {
 }
 function askAlphaGuideActions(question) {
   const q = question.toLowerCase();
-  if (/privacy|personal|store|save|data|record|transcript/.test(q))
+  if (/privacy|personal data|store|save|data|record|transcript|privacidad|datos personales|confidențialitate|date personale/.test(q))
     return [askAlphaActions.privacy,askAlphaActions.privacyRequest];
-  if (/human|person|representative|contact|call|email|support|meeting|refund|dispute|complaint|cancel|failed delivery|charged twice/.test(q))
+  if (/refund|dispute|complaint|cancel|failed delivery|charged twice|support|reembolso|reclamaci[oó]n|rambursare|reclamație|suport/.test(q))
+    return [askAlphaActions.contact];
+  if (/human|person|representative|contact|call|email|meeting/.test(q))
     return [askAlphaActions.contact,askAlphaActions.advertiser,askAlphaActions.creator];
   if (/price|pricing|cost|quote|budget|fee|payment/.test(q)) return [askAlphaActions.advertiser];
-  if (/creator|podcast|streamer|influenc|channel|earn|monetiz/.test(q)) return [askAlphaActions.creator];
-  if (/advertis|sponsor|brand|campaign|restaurant|product|business|ad placement/.test(q)) return [askAlphaActions.advertiser];
+  if (/creator|podcast|streamer|influenc|channel|earn|monetiz|creador|creatoare|creatori/.test(q)) return [askAlphaActions.creator];
+  if (/advertis|sponsor|brand|campaign|restaurant|product|business|ad placement|publicidad|anunciante|campaña|publicitate|reclamă|campanie/.test(q)) return [askAlphaActions.advertiser];
   return [askAlphaActions.advertiser,askAlphaActions.creator];
 }
 
@@ -261,7 +263,7 @@ function appendAskAlphaMessage(who, body, actions = []) {
   const text = document.createElement("span");
   text.textContent = body;
   bubble.append(heading, text);
-  if (who === "guide") for (const action of actions) {
+  if (who === "guide" || who === "ai") for (const action of actions) {
     if (!Object.values(askAlphaActions).includes(action)) continue;
     const link = document.createElement("a");
     link.className = "ask-alpha-action";
@@ -345,7 +347,8 @@ async function sendAskAlpha(question) {
       } else if (response.ok && result?.status === "ANSWERED" &&
           typeof result.answer === "string" &&
           /^[0-9a-f-]{36}$/i.test(result.receipt_id || "")) {
-        appendAskAlphaMessage("ai",result.answer);
+        // Route from the visitor intent, never from provider-generated URLs or commands.
+        appendAskAlphaMessage("ai",result.answer,askAlphaGuideActions(cleaned));
         askAlphaHistory.push({role:"user",content:cleaned},
           {role:"assistant",content:result.answer.slice(0,400)});
         while (askAlphaHistory.length > 4) askAlphaHistory.shift();
