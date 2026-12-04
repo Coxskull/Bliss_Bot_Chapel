@@ -13,7 +13,7 @@ public sealed class GeminiMcpTests
     private const string Origin = "https://bliss.example";
     private const string Relay = "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-fixture";
     private static readonly IDataProtectionProvider Keys = new EphemeralDataProtectionProvider();
-    private static GeminiMcpAuthority Authority(string version = "1") => new(Keys, Origin, version);
+    private static GeminiMcpAuthority Authority(string version = "1") => new(Keys, Origin, version, "owner-sub");
 
     [Theory]
     [InlineData(Relay, true)]
@@ -36,9 +36,11 @@ public sealed class GeminiMcpTests
     }
 
     [Fact]
-    public void Pkce_code_flow_issues_owner_bound_tokens_and_version_rotation_revokes_them()
+    public async Task Pkce_code_flow_issues_owner_bound_tokens_and_version_rotation_revokes_them()
     {
         var a = Authority();
+        var consumed = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        Task<bool> Consume(string digest, CancellationToken ct) => Task.FromResult(consumed.TryAdd(digest, 0));
         Assert.Null(a.Register(new[] { "https://evil.example/cb" }));
         var clientId = a.Register(new[] { Relay })!;
         Assert.Equal(new[] { Relay }, a.RedirectsOf(clientId));
@@ -56,22 +58,22 @@ public sealed class GeminiMcpTests
         var (approved, subject) = a.ReadTicket(ticket, "owner-sub")!.Value;
         var code = a.IssueCode(approved, subject);
 
-        Assert.Null(a.Redeem(code, clientId, Relay, verifier.Replace('f', 'g')));
-        Assert.Null(a.Redeem(code, a.Register(new[] { Relay })! + "x", Relay, verifier));
-        Assert.Null(a.Redeem(code, clientId, Relay + "/other", verifier));
-        var tokens = a.Redeem(code, clientId, Relay, verifier)!;
+        Assert.Null(await a.RedeemAsync(code, clientId, Relay, verifier.Replace('f', 'g'), Consume, default));
+        Assert.Null(await a.RedeemAsync(code, a.Register(new[] { Relay })! + "x", Relay, verifier, Consume, default));
+        Assert.Null(await a.RedeemAsync(code, clientId, Relay + "/other", verifier, Consume, default));
+        var wrongOwner = new GeminiMcpAuthority(Keys, Origin, "1", "different-owner");
+        Assert.Null(await wrongOwner.RedeemAsync(code, clientId, Relay, verifier, Consume, default));
+        var tokens = (await a.RedeemAsync(code, clientId, Relay, verifier, Consume, default))!;
+        Assert.Null(await a.RedeemAsync(code, clientId, Relay, verifier, Consume, default));
         Assert.Equal(3600, tokens.ExpiresIn);
         Assert.Equal("owner-sub", a.Authenticate("Bearer " + tokens.AccessToken));
         Assert.Null(a.Authenticate(tokens.AccessToken));
-        Assert.Null(a.Authenticate("Bearer " + tokens.RefreshToken));
-        Assert.Null(new GeminiMcpAuthority(Keys, "https://other.example", "1").Authenticate("Bearer " + tokens.AccessToken));
-
-        var refreshed = a.Refresh(tokens.RefreshToken, clientId)!;
-        Assert.Equal("owner-sub", a.Authenticate("Bearer " + refreshed.AccessToken));
+        Assert.Null(new GeminiMcpAuthority(Keys, "https://other.example", "1", "owner-sub").Authenticate("Bearer " + tokens.AccessToken));
+        Assert.Null(wrongOwner.Authenticate("Bearer " + tokens.AccessToken));
 
         var rotated = Authority("2");
         Assert.Null(rotated.Authenticate("Bearer " + tokens.AccessToken));
-        Assert.Null(rotated.Refresh(tokens.RefreshToken, clientId));
+        Assert.Null(await rotated.RedeemAsync(code, clientId, Relay, verifier, Consume, default));
     }
 
     private static GeminiInspectionTools Tools() => GeminiInspectionTools.WithExistingReaders(new ConfigurationBuilder().Build());
@@ -129,12 +131,13 @@ public sealed class GeminiMcpTests
     public void Production_gate_opens_mcp_routes_only_when_enabled()
     {
         foreach (var (method, path) in new[] { ("GET", "/.well-known/oauth-authorization-server"), ("GET", "/oauth/authorize"),
-                     ("POST", "/oauth/token"), ("POST", "/oauth/register"), ("POST", "/mcp") })
+                     ("POST", "/oauth/token"), ("POST", "/oauth/register"), ("POST", "/oauth/authorize/approve"), ("POST", "/mcp") })
         {
             Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path)));
             Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path), geminiMcpEnabled: true));
         }
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("DELETE", new PathString("/mcp"), geminiMcpEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/oauth/other"), geminiMcpEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/oauth/authorize/approve"), geminiMcpEnabled: true));
     }
 }
