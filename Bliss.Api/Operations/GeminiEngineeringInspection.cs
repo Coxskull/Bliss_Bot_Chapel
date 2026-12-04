@@ -40,7 +40,7 @@ public sealed class GeminiInspectionTools
         { GitHubPullRequest, Supabase, Railway, Vercel, Stripe, FactoryReceipt, MissionControl });
 
     public static readonly IReadOnlyList<string> Repositories = Array.AsReadOnly(new[]
-        { "Coxskull/bliss_bot_chapel", "Alpha-Galaxy/alpha-shipping-yard-test" });
+        { "Alpha-Galaxy/alpha-shipping-yard-test", "Coxskull/Bliss_Bot_Chapel" });
 
     public Func<string, int, CancellationToken, Task<GeminiInspectionObservation>>? PullRequest { get; init; }
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? SupabaseStatus { get; init; }
@@ -50,16 +50,24 @@ public sealed class GeminiInspectionTools
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? FactoryMissionReceipt { get; init; }
     public Func<CancellationToken, Task<GeminiInspectionObservation>>? MissionControlStatus { get; init; }
 
-    // Binds the existing #764 readers; does not duplicate them.
-    public static GeminiInspectionTools WithDeploymentReaders(IConfiguration config)
+    // Binds the existing #764 deployment readers and the #765 restricted Stripe
+    // merchant read; does not duplicate them. Unsupplied readers stay unbound.
+    public static GeminiInspectionTools WithExistingReaders(IConfiguration config, StarterLivePaymentReadback? stripe = null)
     {
         var reads = new GeminiInfrastructureDeploymentReads(config);
         return new GeminiInspectionTools
         {
             RailwayStatus = async (service, environment, ct) => FromDeployment(await reads.RailwayAsync(service, environment, ct)),
-            VercelStatus = async (project, ct) => FromDeployment(await reads.VercelAsync(project, ct))
+            VercelStatus = async (project, ct) => FromDeployment(await reads.VercelAsync(project, ct)),
+            StripeStatus = stripe is null ? null : async (_, ct) => FromMerchant(await stripe.ReadMerchantAsync(ct))
         };
     }
+
+    // Merchant connectivity only: never a payment, order or revenue receipt.
+    public static GeminiInspectionObservation FromMerchant(StarterLivePaymentReadback.MerchantObservation o) =>
+        new(o.Source, o.Resource, o.ObservedAtUtc, o.Status, o.Reason,
+            o.MerchantVerified is bool verified ? new JsonObject { ["merchant_verified"] = verified } : null,
+            o.EvidenceSha256, EvidenceReference(o.Source, o.Resource, o.EvidenceSha256));
 
     public static GeminiInspectionObservation FromDeployment(GeminiInfrastructureDeploymentReads.Observation o) =>
         new(o.Source, o.Resource, o.ObservedAtUtc, o.Status, o.Reason,
@@ -116,7 +124,7 @@ public sealed class GeminiInspectionTools
                 ["pull_number"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Pull request number, 1-1000000." }
             }),
             Fn(Supabase, "Read-only engineering status of an approved Supabase project.", new JsonObject
-                { ["project_alias"] = Str("Approved project alias.", "bliss") }),
+                { ["project_alias"] = Str("Approved project alias.", "factory-staging") }),
             Fn(Railway, "Latest deployment attempt for an approved Railway service and environment. Not proof of the active deployment.", new JsonObject
             {
                 ["service_alias"] = Str("Approved service alias.", "bliss-bot", "factory"),
@@ -124,10 +132,10 @@ public sealed class GeminiInspectionTools
             }),
             Fn(Vercel, "Latest production deployment attempt for an approved Vercel project.", new JsonObject
                 { ["project_alias"] = Str("Approved project alias.", "bliss-bot") }),
-            Fn(Stripe, "Read-only Starter payment reconciliation counts. No payment writes.", new JsonObject
+            Fn(Stripe, "Read-only Starter live merchant connectivity. Not evidence of any payment, order or revenue.", new JsonObject
                 { ["scope"] = Str("Approved reconciliation scope.", "starter") }),
             Fn(FactoryReceipt, "Read one Henry Ford Factory mission receipt by identifier.", new JsonObject
-                { ["receipt_id"] = Str("Receipt identifier, 8-80 characters of letters, digits, '-' or '_'.") }),
+                { ["receipt_id"] = Str("Receipt UUID in 8-4-4-4-12 hexadecimal form.") }),
             Fn(MissionControl, "Read-only Mission Control status summary."));
     }
 
@@ -154,8 +162,8 @@ public sealed class GeminiInspectionTools
             }
             case Supabase:
             {
-                if (!Exactly(args, "project_alias") || Text(args, "project_alias") != "bliss") return null;
-                return SupabaseStatus is null ? NotBound("supabase", "bliss") : await SupabaseStatus("bliss", ct);
+                if (!Exactly(args, "project_alias") || Text(args, "project_alias") != "factory-staging") return null;
+                return SupabaseStatus is null ? NotBound("supabase", "factory-staging") : await SupabaseStatus("factory-staging", ct);
             }
             case Railway:
             {
@@ -178,8 +186,8 @@ public sealed class GeminiInspectionTools
             case FactoryReceipt:
             {
                 if (!Exactly(args, "receipt_id")) return null;
-                var id = Text(args, "receipt_id");
-                if (id is null || !Regex.IsMatch(id, @"\A[A-Za-z0-9_-]{8,80}\z", RegexOptions.CultureInvariant)) return null;
+                if (!Guid.TryParseExact(Text(args, "receipt_id"), "D", out var receipt) || receipt == Guid.Empty) return null;
+                var id = receipt.ToString("D");
                 return FactoryMissionReceipt is null ? NotBound("factory", id) : await FactoryMissionReceipt(id, ct);
             }
             case MissionControl:

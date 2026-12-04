@@ -35,7 +35,7 @@ public sealed class GeminiEngineeringInspectionTests
         (signature is null ? "" : ",\"thoughtSignature\":\"" + signature + "\"") + "}";
 
     private static GeminiInspectionTools NoCredentials() =>
-        GeminiInspectionTools.WithDeploymentReaders(new ConfigurationBuilder().Build());
+        GeminiInspectionTools.WithExistingReaders(new ConfigurationBuilder().Build());
 
     private static (GeminiEngineeringInspection Loop, Script Handler) Build(GeminiInspectionTools tools, params string[] responses)
     {
@@ -98,7 +98,7 @@ public sealed class GeminiEngineeringInspectionTests
             Turn("turn-1", "[" +
                 Call("vercel_deployment_status", "{\"project_alias\":\"https://evil.example\"}", "a") + "," +
                 Call("stripe_reconciliation_status", "{\"scope\":\"starter\"}", "b") + "," +
-                Call("github_pull_request_status", "{\"repo\":\"Coxskull/bliss_bot_chapel\",\"pull_number\":1.5}", "c") + "," +
+                Call("github_pull_request_status", "{\"repo\":\"Coxskull/Bliss_Bot_Chapel\",\"pull_number\":1.5}", "c") + "," +
                 Call("mission_control_status", "{}", "d") + "]"),
             Turn("turn-2", "[{\"text\":\"All facts unknown.\"}]"));
 
@@ -109,6 +109,21 @@ public sealed class GeminiEngineeringInspectionTests
                 ("FORBIDDEN", "ARGUMENTS_NOT_ALLOWED"), ("UNAVAILABLE", "ADAPTER_NOT_BOUND") },
             result.ToolReceipts.Select(r => (r.Status, r.Reason)));
         Assert.Equal(4, handler.Requests[1]["contents"]![2]!["parts"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task Stripe_tool_binds_existing_restricted_merchant_read_without_a_key()
+    {
+        var config = new ConfigurationBuilder().Build();
+        var stripe = new StarterLivePaymentReadback(new HttpClient(new Script()), config);
+        var (loop, handler) = Build(GeminiInspectionTools.WithExistingReaders(config, stripe),
+            Turn("turn-1", "[" + Call("stripe_reconciliation_status", "{\"scope\":\"starter\"}", "s") + "," +
+                Call("factory_mission_receipt", "{\"receipt_id\":\"not-a-uuid\"}", "f") + "]"),
+            Turn("turn-2", "[{\"text\":\"Unknown.\"}]"));
+        var result = await loop.InspectAsync("Inspect.", "fixture-key", 0.04m, CancellationToken.None);
+        Assert.Equal(new[] { ("UNAVAILABLE", "RESTRICTED_READ_NOT_CONFIGURED"), ("FORBIDDEN", "ARGUMENTS_NOT_ALLOWED") },
+            result.ToolReceipts.Select(r => (r.Status, r.Reason)));
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Theory]
