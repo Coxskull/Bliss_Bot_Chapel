@@ -62,6 +62,7 @@ jobs:
           test -f Bliss.Tests/Persistence/AskAlphaVisitorSnapshotWithdrawalRacePostgresTests.cs
           test -f Bliss.Tests/Persistence/AskAlphaIdentityWideWithdrawalPostgresTests.cs
           test -f Bliss.Tests/Persistence/CommercialMatchmakingPostgresTests.cs
+          test -f Bliss.Tests/Persistence/StarterVideoRenderAuthorizationPostgresTests.cs
           mkdir -p PlannerEvidence
 
       - name: Install pinned SDK and media test dependencies
@@ -84,7 +85,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          fixture_filter='FullyQualifiedName~Bliss.Tests.Persistence.WeddingPlannerPostgresAppendConcurrencyTests|FullyQualifiedName~Bliss.Tests.Persistence.WeddingPlannerPostgresConcurrencyTests|FullyQualifiedName~Bliss.Tests.Persistence.BrandDnaPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.CreativeHandoffPersistenceTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorOwnershipStagingPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorDbRoleIsolationRehearsalPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorPrivateSnapshotStagingPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorSnapshotWithdrawalRacePostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaIdentityWideWithdrawalPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.CommercialMatchmakingPostgresTests'
+          fixture_filter='FullyQualifiedName~Bliss.Tests.Persistence.WeddingPlannerPostgresAppendConcurrencyTests|FullyQualifiedName~Bliss.Tests.Persistence.WeddingPlannerPostgresConcurrencyTests|FullyQualifiedName~Bliss.Tests.Persistence.BrandDnaPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.CreativeHandoffPersistenceTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorOwnershipStagingPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorDbRoleIsolationRehearsalPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorPrivateSnapshotStagingPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaVisitorSnapshotWithdrawalRacePostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.AskAlphaIdentityWideWithdrawalPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.CommercialMatchmakingPostgresTests|FullyQualifiedName~Bliss.Tests.Persistence.StarterVideoRenderAuthorizationPostgresTests'
 
           for iteration in 1 2; do
             echo "Running disposable PostgreSQL planner iteration $iteration"
