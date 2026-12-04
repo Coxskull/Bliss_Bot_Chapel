@@ -50,11 +50,11 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         FROM "InternalGeminiAdvisoryReceipts" r WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
 
-    // Same fixed pattern as the "gemini_advisory_failure_code" constraint: a value the database would refuse
-    // is never written, so persistence can never turn a settled UNKNOWN back into an unsettled RESERVED.
+    // Only the exact finite SafeFailureCode categories (the same list as the "gemini_advisory_failure_code"
+    // constraint): a value the database would refuse is never written, so persistence can never turn a settled
+    // UNKNOWN back into an unsettled RESERVED.
     public static bool PersistableFailureCode(string? code) =>
-        code is not null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\AGEMINI_[A-Z0-9_]{3,40}\z",
-            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        code is not null && GeminiSecondOpinionProvider.FailureCodes.Contains(code, StringComparer.Ordinal);
 
     // The additive column is optional until the guarded incremental migration has run.
     private Task<bool> FailureCodeColumnAsync(CancellationToken ct) => db.Database.SqlQuery<bool>($"""

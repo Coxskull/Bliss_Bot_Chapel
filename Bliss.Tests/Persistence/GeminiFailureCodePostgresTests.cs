@@ -151,13 +151,22 @@ public sealed class GeminiFailureCodePostgresTests
             $"UPDATE \"InternalGeminiAdvisoryReceipts\" SET \"Status\" = 'ANSWERED', \"ProviderResponseId\" = 'r', \"InputTokens\" = 1, " +
                 $"\"OutputTokens\" = 1, \"MeteredEstimateUsd\" = 0, \"Advice\" = 'a' WHERE \"Id\" = '{other}'",
             $"UPDATE \"InternalGeminiAdvisoryReceipts\" SET \"FailureCode\" = 'provider said: overloaded' WHERE \"Id\" = '{other}'",
-            $"UPDATE \"InternalGeminiAdvisoryReceipts\" SET \"FailureCode\" = 'GEMINI_x' WHERE \"Id\" = '{other}'"
+            $"UPDATE \"InternalGeminiAdvisoryReceipts\" SET \"FailureCode\" = 'GEMINI_x' WHERE \"Id\" = '{other}'",
+            // Plausible, pattern-shaped, but not one of the finite SafeFailureCode categories.
+            $"UPDATE \"InternalGeminiAdvisoryReceipts\" SET \"FailureCode\" = 'GEMINI_FAKE_CODE' WHERE \"Id\" = '{other}'"
         })
         {
             var error = await Assert.ThrowsAsync<PostgresException>(() => db.Database.ExecuteSqlRawAsync(statement));
             Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
             Assert.Equal("gemini_advisory_failure_code", error.ConstraintName);
         }
+        // The incremental runner's semantic postcondition accepts the constraint exactly as PostgreSQL renders it.
+        var definition = await db.Database.SqlQuery<string>($"""
+            SELECT pg_get_constraintdef(oid) AS "Value" FROM pg_constraint
+            WHERE conname = 'gemini_advisory_failure_code' AND conrelid = to_regclass('"InternalGeminiAdvisoryReceipts"')
+            """).SingleAsync();
+        Assert.True(GeminiIncrementalMigration.FailureCodeConstraintMatches(definition), definition);
+        Assert.Equal(GeminiIncrementalMigrationSafetyTests.RenderedConstraint(GeminiSecondOpinionProvider.FailureCodes), definition);
         // A valid fixed category on an UNKNOWN receipt is accepted.
         Assert.Equal(1, await db.Database.ExecuteSqlRawAsync(
             $"UPDATE \"InternalGeminiAdvisoryReceipts\" SET \"FailureCode\" = 'GEMINI_TIMEOUT' WHERE \"Id\" = '{other}'"));
@@ -174,5 +183,32 @@ public sealed class GeminiFailureCodePostgresTests
         Assert.Equal(1, await db.Database.SqlQuery<int>($"""
             SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts" WHERE "Status" = 'UNKNOWN'
             """).SingleAsync());
+    });
+
+    [CampaignAuthorityPostgresFact]
+    public Task Rollback_refuses_while_any_failure_diagnostic_is_stored() => Run(true, async (advise, read, db) =>
+    {
+        var permit = Guid.NewGuid();
+        Assert.Equal("GEMINI_HTTP_503", Receipt(await advise(() => throw new AiProviderException("GEMINI_HTTP_503"), permit))
+            .GetProperty("failureCode").GetString());
+        var down = string.Concat(new GeminiFailureCode().DownOperations.Cast<SqlOperation>().Select(x => x.Sql));
+        async Task RollBack()
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync(down);
+            await tx.CommitAsync();
+        }
+        Task<int> Columns() => db.Database.SqlQuery<int>($"""
+            SELECT count(*)::integer AS "Value" FROM pg_attribute
+            WHERE attrelid = to_regclass('"InternalGeminiAdvisoryReceipts"') AND attname = 'FailureCode' AND NOT attisdropped
+            """).SingleAsync();
+        var refused = await Assert.ThrowsAsync<PostgresException>(RollBack);
+        Assert.Contains("cannot be dropped automatically", refused.MessageText);
+        Assert.Equal(1, await Columns());
+        Assert.Equal("GEMINI_HTTP_503", Receipt(await read(permit)).GetProperty("failureCode").GetString());
+        // Only once no diagnostic remains (an explicit, separate owner action) does rollback proceed.
+        await db.Database.ExecuteSqlRawAsync("UPDATE \"InternalGeminiAdvisoryReceipts\" SET \"FailureCode\" = NULL");
+        await RollBack();
+        Assert.Equal(0, await Columns());
     });
 }
