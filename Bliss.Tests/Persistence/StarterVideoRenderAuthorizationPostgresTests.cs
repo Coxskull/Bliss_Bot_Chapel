@@ -37,6 +37,9 @@ public sealed class StarterVideoRenderAuthorizationPostgresTests
             {
                 await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
                 db.Advertisers.Add(new Advertiser { Id = advertiser, Name = "Video authorization fixture", CreatedAt = DateTime.UtcNow });
+                db.WeddingPlannerWorkspaces.Add(new WeddingPlannerWorkspace { Id = a.WorkspaceId, AdvertiserId = advertiser, IsPrimary = true,
+                    Status = "ACTIVE", SourceSystem = "VIDEO_AUTH_TEST", IdempotencyKey = "video-auth-" + a.WorkspaceId.ToString("N"),
+                    CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
                 await db.SaveChangesAsync();
                 // The previous behaviour: the full canonical form cannot be stored.
                 db.WeddingPlannerAuditEvents.Add(Row(Guid.NewGuid(), StarterVideoRenderAuthorization.Canonical(a)!));
