@@ -42,7 +42,8 @@ public sealed class StarterVideoRenderAuthorizationTests
         return StarterVideoRenderAuthorization.Build(manifest,new string('d',64),new string('e',64),authorizedBy,DateTimeOffset.Parse("2026-12-03T10:00:00Z"));
     }
     [Fact] public void Stored_form_fits_audit_column_and_rebuilds_exact_canonical_authorization(){
-        // Worst case: maximum 128-character owner subject.
+        // Longest plain-ASCII owner subject (128 chars that the Web encoder does not
+        // escape). Escaped subjects are covered by the fail-closed test below.
         var a=Sample(new string('s',128));
         var canonical=StarterVideoRenderAuthorization.Canonical(a)!;
         Assert.True(canonical.Length>2000,"precondition: the full canonical form does not fit varchar(2000)");
@@ -71,5 +72,31 @@ public sealed class StarterVideoRenderAuthorizationTests
         Assert.Null(StarterVideoRenderAuthorization.ParseStored(stored+" "));
         Assert.Null(StarterVideoRenderAuthorization.ParseStored(canonical));
         Assert.Null(StarterVideoRenderAuthorization.StoredDetail(a with{RenderLimit=2}));
+    }
+    [Fact] public void Supabase_uuid_subject_stores_and_round_trips(){
+        // The controller takes AuthorizedBy from the JWT "sub" claim: a Supabase auth user UUID.
+        var a=Sample("3f2b8c1e-6a4d-4e9b-9c7a-1d2e3f4a5b6c");
+        var stored=StarterVideoRenderAuthorization.StoredDetail(a);
+        Assert.NotNull(stored);
+        Assert.True(stored!.Length<=StarterVideoRenderAuthorization.MaxStoredDetailLength,$"stored length {stored.Length}");
+        Assert.Equal(a,StarterVideoRenderAuthorization.ParseStored(stored));
+    }
+    [Fact] public void Subject_that_escapes_past_the_column_limit_fails_closed(){
+        // True worst case: every subject character is escaped by the Web encoder ("<" -> "<",
+        // six chars each). The canonical authorization stays valid, but the stored form no
+        // longer fits varchar(2000), so StoredDetail refuses it instead of truncating.
+        var a=Sample(new string('<',128));
+        Assert.NotNull(StarterVideoRenderAuthorization.Canonical(a));
+        Assert.Contains("\\u003C",StarterVideoRenderAuthorization.Canonical(a)!);
+        Assert.Null(StarterVideoRenderAuthorization.StoredDetail(a));
+    }
+    [Fact] public void Legacy_inline_authorization_could_never_have_been_persisted(){
+        // Shortest possible inline (full canonical) authorization: a one-character subject.
+        // It is still longer than varchar(2000), so every earlier inline insert failed with
+        // PostgreSQL 22001 and no legacy inline rows can exist. ParseStored therefore
+        // needs no legacy branch, and the canonical wire format is unchanged.
+        var canonical=StarterVideoRenderAuthorization.Canonical(Sample("s"))!;
+        Assert.True(canonical.Length>StarterVideoRenderAuthorization.MaxStoredDetailLength,$"canonical length {canonical.Length}");
+        Assert.Null(StarterVideoRenderAuthorization.ParseStored(canonical));
     }
 }

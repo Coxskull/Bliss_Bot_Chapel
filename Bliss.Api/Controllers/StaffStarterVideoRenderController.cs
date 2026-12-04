@@ -110,7 +110,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 verified.PaymentReceiptSha256,User.FindFirst("sub")!.Value,DateTimeOffset.UtcNow);
             // Stored compactly (treatment by SHA-256 reference); the canonical form and digest are unchanged.
             var detail=StarterVideoRenderAuthorization.StoredDetail(authorization);
-            if(detail is null)return Conflict();
+            if(detail is null)return Conflict(new{error="Render authorization does not fit the audit record; nothing was stored."});
             var id=authorization.AuthorizationId;
             await using var tx2=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var reverified=await VerifyOrder(request,ct);
