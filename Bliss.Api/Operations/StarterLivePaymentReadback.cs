@@ -10,7 +10,7 @@ namespace Bliss.Api.Operations;
 // reference or an email from Stripe alone does not prove who accepted the order.
 public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration config)
 {
-    public const string Merchant = "acct_1UOn7hH6jUXn6bh";
+    public const string Merchant = "acct_1UOn7hH6XjUXn6bh";
     public const string Price = "price_1UfWONH6XjUXn6bhPYLJNax5";
     public const string Product = "prod_VguCvW3SA1yQUM";
     public sealed record Evidence(bool Verified, string Status, DateTimeOffset? VerifiedAt, bool PayerMatched = false);
@@ -22,11 +22,17 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
         && v.ValueKind==(expected?JsonValueKind.True:JsonValueKind.False);
     private static bool N(JsonElement x,string key,long expected) => x.ValueKind==JsonValueKind.Object && x.TryGetProperty(key,out var v)
         && v.ValueKind==JsonValueKind.Number && v.TryGetInt64(out var n) && n==expected;
-    public async Task<Evidence> Read(StarterStripeReceipt receipt,CancellationToken ct,string? verifiedEmail=null)
+    // Shared configuration readiness: the same check Read and ReadMerchantAsync apply.
+    // Configuration only; it is not provider connectivity or merchant verification.
+    public static bool RestrictedReadConfigured(IConfiguration config)
     {
         var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"];
-        if(string.IsNullOrEmpty(key)||!key.StartsWith("rk_live_",StringComparison.Ordinal)||key.Length<20)
-            return new(false,"RESTRICTED_READ_NOT_CONFIGURED",null);
+        return !string.IsNullOrEmpty(key)&&key.StartsWith("rk_live_",StringComparison.Ordinal)&&key.Length>=20;
+    }
+    public async Task<Evidence> Read(StarterStripeReceipt receipt,CancellationToken ct,string? verifiedEmail=null)
+    {
+        if(!RestrictedReadConfigured(config))return new(false,"RESTRICTED_READ_NOT_CONFIGURED",null);
+        var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"]!;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         return await Verify(receipt,(path,token)=>ReadJson(path,key,token),timeout.Token,verifiedEmail);
@@ -46,9 +52,8 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
     }
     public async Task<MerchantObservation> ReadMerchantAsync(CancellationToken ct)
     {
-        var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"];
-        if(string.IsNullOrEmpty(key)||!key.StartsWith("rk_live_",StringComparison.Ordinal)||key.Length<20)
-            return MerchantResult("UNAVAILABLE","RESTRICTED_READ_NOT_CONFIGURED",null);
+        if(!RestrictedReadConfigured(config))return MerchantResult("UNAVAILABLE","RESTRICTED_READ_NOT_CONFIGURED",null);
+        var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"]!;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         try

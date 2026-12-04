@@ -80,11 +80,14 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
     // image/Factory QA workflow. This is data, not an executable AI instruction.
     // No customer-provided ID can select another advertiser's campaign.
     // Pure decision, kept separate for tests: only the accepting customer, only after instructions are recorded,
-    // and never once a signed payment notification exists (then: received, awaiting reconciliation; do not pay again).
+    // never once a signed payment notification exists (then: received, awaiting reconciliation; do not pay again),
+    // and never while the restricted payment readback is unconfigured (ALPHA could not verify the payment).
+    // A received notification stays visible even when readback is unconfigured.
     public static (string? PaymentUrl,bool NotificationReceived) CustomerPayment(string milestone,bool acceptingCustomer,
-        bool signedNotificationExists,Guid offerId)=>
+        bool paymentReadbackConfigured,bool signedNotificationExists,Guid offerId)=>
         milestone!="PAYMENT_INSTRUCTIONS_RECORDED"||!acceptingCustomer||offerId==Guid.Empty?(null,false)
-        :signedNotificationExists?(null,true):(StaffCreativePreparationController.CheckoutInstructions(offerId),false);
+        :signedNotificationExists?(null,true)
+        :paymentReadbackConfigured?(StaffCreativePreparationController.CheckoutInstructions(offerId),false):(null,false);
 
     [HttpPost("starter-offer")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
@@ -332,7 +335,9 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                     foreach(var (name,value) in new[]{("d",offerId.ToString("D")),("n",offerId.ToString("N"))}){
                         var param=cmd.CreateParameter();param.ParameterName=name;param.DbType=DbType.String;param.Value=value;cmd.Parameters.Add(param);
                     }
-                    var (url,received)=CustomerPayment(orderProgress,true,await cmd.ExecuteScalarAsync(ct) is true,offerId);
+                    var (url,received)=CustomerPayment(orderProgress,true,
+                        StarterLivePaymentReadback.RestrictedReadConfigured(HttpContext.RequestServices.GetRequiredService<IConfiguration>()),
+                        await cmd.ExecuteScalarAsync(ct) is true,offerId);
                     paymentUrl=url;paymentNotificationReceived=received;
                 }
             }

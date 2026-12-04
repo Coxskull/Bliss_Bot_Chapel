@@ -393,6 +393,8 @@
                 const link=document.createElement("a");link.href=result.paymentUrl;link.rel="noopener noreferrer";link.target="_blank";
                 link.className="submit";link.textContent="Pay USD 149 securely with Stripe";
                 pay.append(link," This link is bound to order "+result.offerId+". Pay once only; ALPHA confirms the payment before production starts.");
+              }else{
+                pay.textContent="Payment is not open yet for this order. Do not pay through any other link; ALPHA will show the secure payment link here when payment can be verified.";
               }
               if(pay.childNodes.length)offerPanel.appendChild(pay);
             }
