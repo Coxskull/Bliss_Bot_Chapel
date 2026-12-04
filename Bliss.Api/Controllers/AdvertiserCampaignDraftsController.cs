@@ -79,6 +79,13 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
     // Source-only export of a customer-owned DRAFT to the existing offline
     // image/Factory QA workflow. This is data, not an executable AI instruction.
     // No customer-provided ID can select another advertiser's campaign.
+    // Pure decision, kept separate for tests: only the accepting customer, only after instructions are recorded,
+    // and never once a signed payment notification exists (then: received, awaiting reconciliation; do not pay again).
+    public static (string? PaymentUrl,bool NotificationReceived) CustomerPayment(string milestone,bool acceptingCustomer,
+        bool signedNotificationExists,Guid offerId)=>
+        milestone!="PAYMENT_INSTRUCTIONS_RECORDED"||!acceptingCustomer||offerId==Guid.Empty?(null,false)
+        :signedNotificationExists?(null,true):(StaffCreativePreparationController.CheckoutInstructions(offerId),false);
+
     [HttpPost("starter-offer")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(2048)]
@@ -310,9 +317,29 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                     }
                 }
             }
+            // The accepting customer sees the same order-bound Stripe link the operator issued, so payment does not
+            // depend on a separate message. Shown only while instructions are recorded and no signed notification exists.
+            string? paymentUrl=null;var paymentNotificationReceived=false;
+            if(accepted is not null&&orderProgress=="PAYMENT_INSTRUCTIONS_RECORDED"
+                &&auth.StarterCheckoutInstructionsRequested&&auth.StarterPaymentReconciliationRequested)
+            {
+                var acceptance=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==StarterServiceOffer.AcceptanceId(offerId),ct);
+                if(acceptance?.ActorLabel==subject)
+                {
+                    await using var cmd=db.Database.GetDbConnection().CreateCommand();
+                    cmd.Transaction=Microsoft.EntityFrameworkCore.Storage.DbContextTransactionExtensions.GetDbTransaction(tx);cmd.CommandTimeout=10;
+                    cmd.CommandText="SELECT EXISTS(SELECT 1 FROM public.alpha_starter_stripe_receipts WHERE lower(quote_reference) IN (@d,@n))";
+                    foreach(var (name,value) in new[]{("d",offerId.ToString("D")),("n",offerId.ToString("N"))}){
+                        var param=cmd.CreateParameter();param.ParameterName=name;param.DbType=DbType.String;param.Value=value;cmd.Parameters.Add(param);
+                    }
+                    var (url,received)=CustomerPayment(orderProgress,true,await cmd.ExecuteScalarAsync(ct) is true,offerId);
+                    paymentUrl=url;paymentNotificationReceived=received;
+                }
+            }
             await tx.CommitAsync(ct);
             return Ok(new{campaignId=draft.CampaignId,offerId,offerSha256=sha,scope=terms.Scope,terms=terms.TermsText,
                 amountCents=14900,currency="usd",status=accepted is null?"OFFERED":"ACCEPTED",
+                paymentUrl,paymentNotificationReceived,
                 orderProgress,creativeProgress,package=StarterServiceOffer.Package(terms),packageEvidence,packageReceipt,packageRevision=revision,packageRevisionDelivered=revisedPackage is not null,packageApproval,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,paymentAuthorized=false,release="HELD"});
         }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure){return Conflict();}
         catch(DbUpdateException){return Conflict();}
