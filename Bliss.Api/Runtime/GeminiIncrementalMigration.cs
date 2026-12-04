@@ -20,7 +20,8 @@ public static class GeminiIncrementalMigration
             ?? throw new InvalidOperationException("Unexpected migration or schema; no changes.");
         // Every step's precondition is the exact verified schema of the previous step.
         if (!await VerifyAsync(connectionString, applied >= 1) || !await VerifyFailureCodeAsync(connectionString, applied >= 2)
-            || !await VerifyReconciliationAsync(connectionString, applied >= 3))
+            || !await VerifyReconciliationAsync(connectionString, applied >= 3)
+            || !await VerifyMcpCodesAsync(connectionString, applied >= 4))
             throw new InvalidOperationException(pending.Length == 0 ? "Gemini schema not verified." : "Unexpected migration or schema; no changes.");
         if (pending.Length == 0) return false;
         var migrator = db.GetService<IMigrator>();
@@ -28,11 +29,12 @@ public static class GeminiIncrementalMigration
         {
             await migrator.MigrateAsync(MigrationCommand.GeminiIncrementalSequence[step]);
             if (!await VerifyAsync(connectionString, true) || !await VerifyFailureCodeAsync(connectionString, step >= 1)
-                || !await VerifyReconciliationAsync(connectionString, step >= 2))
+                || !await VerifyReconciliationAsync(connectionString, step >= 2)
+                || !await VerifyMcpCodesAsync(connectionString, step >= 3))
                 throw new InvalidOperationException("Gemini migration postcondition not verified.");
         }
         var after = await HostedDatabaseDiagnostic.RunAsync(connectionString);
-        if (!after.Success || after.PublicTableCount != before.PublicTableCount + (applied < 3 ? 1 : 0))
+        if (!after.Success || after.PublicTableCount != before.PublicTableCount + (applied < 3 ? 1 : 0) + (applied < 4 ? 1 : 0))
             throw new InvalidOperationException("Gemini migration postcondition not verified.");
         return true;
     }
@@ -47,6 +49,32 @@ public static class GeminiIncrementalMigration
         for (var i = 0; i < pending.Count; i++)
             if (!string.Equals(pending[i], sequence[applied + i], StringComparison.Ordinal)) return null;
         return applied;
+    }
+
+    private static async Task<bool> VerifyMcpCodesAsync(string connectionString, bool applied)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT 1 FROM public."__EFMigrationsHistory"
+                WHERE "MigrationId" = '20261204170000_GeminiMcpConsumedCodes'
+            ) = @applied
+              AND (to_regclass('public."GeminiMcpConsumedCodes"') IS NOT NULL) = @applied
+              AND EXISTS (
+                SELECT 1 FROM pg_catalog.pg_constraint
+                WHERE conrelid=to_regclass('public."GeminiMcpConsumedCodes"')
+                AND contype='p' AND pg_get_constraintdef(oid) = 'PRIMARY KEY ("Digest")'
+              ) = @applied
+              AND EXISTS (
+                SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+                AND table_name='GeminiMcpConsumedCodes' AND column_name='Digest'
+                AND data_type='character varying' AND character_maximum_length=64 AND is_nullable='NO'
+              ) = @applied
+            """, connection);
+        command.Parameters.AddWithValue("applied", applied);
+        command.CommandTimeout = 10;
+        return (bool)(await command.ExecuteScalarAsync() ?? false);
     }
 
     private static async Task<bool> VerifyReconciliationAsync(string connectionString, bool applied)
