@@ -45,8 +45,11 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     private static IActionResult OAuthError(string error, int status = 400) =>
         new ObjectResult(new { error }) { StatusCode = status };
 
-    [HttpGet(".well-known/oauth-protected-resource")]
+    // One HTTP attribute per action (the API surface test reflects single attributes).
     [HttpGet(".well-known/oauth-protected-resource/mcp")]
+    public IActionResult McpProtectedResource() => ProtectedResource();
+
+    [HttpGet(".well-known/oauth-protected-resource")]
     public IActionResult ProtectedResource()
     {
         var a = Authority();
@@ -213,6 +216,8 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     }
 
     [HttpGet("mcp")]
-    [HttpDelete("mcp")]
     public IActionResult McpStreamNotOffered() => Authority() is null ? NotFound() : StatusCode(405);
+
+    [HttpDelete("mcp")]
+    public IActionResult McpSessionNotOffered() => McpStreamNotOffered();
 }
