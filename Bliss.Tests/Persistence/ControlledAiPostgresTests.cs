@@ -209,9 +209,11 @@ public sealed class ControlledAiPostgresTests
             Assert.Equal(.01m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
             var receipt = await verify.Database.SqlQuery<StaffGeminiAdvisoryController.Receipt>($"""
                 SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
-                    "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256","CreatedAt","FinishedAt" FROM "InternalGeminiAdvisoryReceipts"
+                    "ProviderResponseId","InputTokens","OutputTokens","Advice","EvidenceSha256","CreatedAt","FinishedAt",
+                    to_jsonb(r)->>'FailureCode' AS "FailureCode" FROM "InternalGeminiAdvisoryReceipts" r
                 """).SingleAsync();
             Assert.Equal("ANSWERED", receipt.Status);
+            Assert.Null(receipt.FailureCode);
             Assert.Equal("fixture-response", receipt.ProviderResponseId);
             Assert.Equal(.000070m, receipt.MeteredEstimateUsd);
             Assert.Null(receipt.ActualUsd);

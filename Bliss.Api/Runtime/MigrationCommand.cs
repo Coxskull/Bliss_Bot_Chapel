@@ -15,6 +15,10 @@ public static class MigrationCommand
     public const string CreatorMigrationId = "20261107100000_SecureCreatorRegistration";
     public const string GeminiIncrementalArgument = "--gemini-engineering-incremental";
     public const string GeminiMigrationId = "20261203180000_GeminiEngineeringEvidence";
+    public const string GeminiFailureCodeMigrationId = "20261204120000_GeminiFailureCode";
+    public const string GeminiReconciliationMigrationId = "20261204130000_InternalGeminiAdvisoryReconciliations";
+    // The only migrations the Gemini incremental path may apply, in this order.
+    public static readonly string[] GeminiIncrementalSequence = [GeminiMigrationId, GeminiFailureCodeMigrationId, GeminiReconciliationMigrationId];
     public const string GeminiIncrementalCompletionLine = "GEMINI_ENGINEERING_SCHEMA=PASS";
     public const string GeminiIncrementalAlreadyPresentLine = "GEMINI_ENGINEERING_SCHEMA=ALREADY_PRESENT_VERIFIED";
 
