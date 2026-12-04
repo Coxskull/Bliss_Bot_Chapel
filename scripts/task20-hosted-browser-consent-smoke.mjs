@@ -46,7 +46,10 @@ for(const href of ["/join-advertiser.html","/join-creator.html","/contact.html",
  assert.ok(script.includes('href:"'+href+'"'),"Fixed guide action missing: "+href);
  assert.ok(read("frontend/public"+href).length>0,"Public destination missing: "+href);
 }
-assert.ok(script.includes('if (who === "guide") for (const action of actions)'));
+assert.ok(script.includes('if (who === "guide" || who === "ai") for (const action of actions)'));
+assert.ok(script.includes('appendAskAlphaMessage("ai",result.answer,askAlphaGuideActions(cleaned))'),"Verified AI answers must use the existing first-party inquiry actions derived from the visitor question");
+assert.ok(script.includes('return [askAlphaActions.contact];'),"Support-only handoff must not direct users into sales");
+assert.ok(!script.includes('askAlphaGuideActions(result.answer)'),"Provider text must not choose destinations");
 assert.ok(script.includes("Object.values(askAlphaActions).includes(action)"));
 assert.ok(!script.includes("when the commercial intake opens"));
 assert.ok(!script.includes("once intake is available"));
@@ -62,7 +65,7 @@ for (const clause of [
   'consentEpoch !== askAlphaConsentEpoch || !askAlphaAiConsent?.checked',
   'The original request may have been processed; no automatic retry was made.'
 ]) assert.ok(script.includes(clause),"AI consent withdrawal contract missing: "+clause);
-assert.ok(script.indexOf('consentEpoch !== askAlphaConsentEpoch') < script.indexOf('appendAskAlphaMessage("ai",result.answer)'),"Late response must be checked before displaying AI output");
+assert.ok(script.indexOf('consentEpoch !== askAlphaConsentEpoch') < script.indexOf('appendAskAlphaMessage("ai",result.answer,askAlphaGuideActions(cleaned))'),"Late response must be checked before displaying AI output");
 
 // Guided mode must not claim live AI; order support outranks generic pricing.
 assert.ok(script.includes('live ? "Ask AI" : "Ask Alpha"'));
