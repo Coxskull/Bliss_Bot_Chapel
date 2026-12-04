@@ -63,13 +63,18 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 var choices=await db.Quotes.AsNoTracking().Where(q=>q.AdvertiserOpportunityId==m.opportunityId&&q.Status=="APPROVED")
                     .SelectMany(q=>q.Versions.Where(v=>v.VersionNumber==q.CurrentVersionNumber&&v.TotalAmount>0&&v.CurrencyCode==q.CurrencyCode&&v.LineItems.Count==1),
                         (q,v)=>new{q,v})
+                    // Offer only what POST /api/internal/commercial-proposal accepts:
+                    // the newest approval decision must approve this exact current version.
+                    .Where(x=>db.QuoteApprovalDecisions.Where(a=>a.QuoteId==x.q.Id).OrderByDescending(a=>a.CreatedAt).ThenByDescending(a=>a.Id)
+                        .Take(1).Any(a=>a.QuoteVersionId==x.v.Id&&a.Decision=="APPROVED"))
                     .SelectMany(x=>x.v.LineItems,(x,l)=>new{x.q,x.v,l})
                     .Where(x=>x.l.Quantity==1&&x.l.LineAmount==x.v.TotalAmount&&x.l.UnitAmount==x.l.LineAmount&&x.l.CurrencyCode==x.v.CurrencyCode
                         &&x.l.RateRecommendation.CreatorId==m.creatorId&&x.l.RateRecommendation.BlissMatchId==m.matchId
                         &&x.l.RateRecommendation.AdvertiserOpportunityId==m.opportunityId&&x.l.RateRecommendation.CurrencyCode==x.v.CurrencyCode
                         &&x.l.RateRecommendation.GeographicMarket.IsActive&&x.l.RateRecommendation.GeographicMarket.CountryCode==m.market
                         &&x.l.RateRecommendation.AdInventorySlotId!=null&&x.l.RateRecommendation.AdInventorySlot!.IsAvailable
-                        &&x.l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==m.creatorId)
+                        &&x.l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==m.creatorId
+                        &&(x.l.RateRecommendation.ContentItemId==null||x.l.RateRecommendation.AdInventorySlot.ContentItemId==x.l.RateRecommendation.ContentItemId))
                     .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
                     .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,inventorySlotId=x.l.RateRecommendation.AdInventorySlotId})
                     .ToArrayAsync(ct);
@@ -80,10 +85,16 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                     .SelectMany(q=>q.Versions.Where(v=>v.VersionNumber==q.CurrentVersionNumber&&v.TotalAmount>0&&v.CurrencyCode==q.CurrencyCode
                         &&v.LineItems.Count>=2&&v.LineItems.Count<=10),(q,v)=>new{q,v})
                     .Where(x=>x.v.LineItems.Any(l=>l.RateRecommendation.BlissMatchId==m.matchId)
+                        // Same latest-decision and inventory ownership rules as
+                        // POST /api/internal/commercial-proposal/fleet.
+                        &&db.QuoteApprovalDecisions.Where(a=>a.QuoteId==x.q.Id).OrderByDescending(a=>a.CreatedAt).ThenByDescending(a=>a.Id)
+                            .Take(1).Any(a=>a.QuoteVersionId==x.v.Id&&a.Decision=="APPROVED")
                         &&x.v.LineItems.All(l=>l.Quantity==1&&l.LineAmount>0&&l.UnitAmount==l.LineAmount&&l.CurrencyCode==x.v.CurrencyCode
                             &&l.RateRecommendation.AdvertiserOpportunityId==m.opportunityId&&l.RateRecommendation.CurrencyCode==x.v.CurrencyCode
                             &&l.RateRecommendation.GeographicMarket.IsActive&&l.RateRecommendation.GeographicMarket.CountryCode==m.market
-                            &&l.RateRecommendation.AdInventorySlotId!=null&&l.RateRecommendation.AdInventorySlot!.IsAvailable))
+                            &&l.RateRecommendation.AdInventorySlotId!=null&&l.RateRecommendation.AdInventorySlot!.IsAvailable
+                            &&l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==l.RateRecommendation.CreatorId
+                            &&(l.RateRecommendation.ContentItemId==null||l.RateRecommendation.AdInventorySlot.ContentItemId==l.RateRecommendation.ContentItemId)))
                     .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
                     .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,placementCount=x.v.LineItems.Count})
                     .ToArrayAsync(ct);

@@ -25,6 +25,21 @@ public sealed class CommercialMarriageAssessmentTests
         Assert.Equal("EVIDENCE_REQUIRED",CommercialMarriageAssessment.Assess(basis with{AffiliateFixedFee=20m})[0].Status);
     }
     [Fact]
+    public void Read_route_offers_only_quotes_the_proposal_posts_accept()
+    {
+        // Single and fleet proposal POSTs both require the newest approval
+        // decision to approve the exact current version and the quoted slot to
+        // belong to the quoted creator/content. The read route must not offer a
+        // quote the POST would reject with 409.
+        var source=File.ReadAllText(Path.Combine(Phase20ProductionPostureEvaluatorTests.RepoRoot(),
+            "Bliss.Api","Controllers","StaffCommercialOpportunityController.cs"));
+        const string latestApproval=".Take(1).Any(a=>a.QuoteVersionId==x.v.Id&&a.Decision==\"APPROVED\")";
+        Assert.Equal(2,source.Split(latestApproval).Length-1);
+        Assert.Contains("l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==l.RateRecommendation.CreatorId",source);
+        Assert.Contains("x.l.RateRecommendation.AdInventorySlot.ContentItemId==x.l.RateRecommendation.ContentItemId",source);
+        Assert.Contains("l.RateRecommendation.AdInventorySlot.ContentItemId==l.RateRecommendation.ContentItemId",source);
+    }
+    [Fact]
     public void Read_route_is_existing_staff_lane_only()
     {
         var path=new PathString("/api/internal/commercial-opportunities");
