@@ -38,15 +38,32 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         public DateTime CreatedAt { get; set; }
         public DateTime? FinishedAt { get; set; }
         public string? EvidenceSha256 { get; set; }
+        public string? FailureCode { get; set; }
     }
     // Existing issuer-bound, doubly allowlisted staff may consume only the separately configured exact permit.
     private bool ApprovedStaff() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private Task<Receipt?> Find(Guid id, CancellationToken ct) => db.Database.SqlQuery<Receipt>($"""
         SELECT "Id","Topic","Model","Status","ReservedUsd","MeteredEstimateUsd","ActualUsd",
             "ProviderResponseId","InputTokens","OutputTokens","Advice","CreatedAt","FinishedAt",
-            to_jsonb(r)->>'EvidenceSha256' AS "EvidenceSha256"
+            to_jsonb(r)->>'EvidenceSha256' AS "EvidenceSha256",
+            to_jsonb(r)->>'FailureCode' AS "FailureCode"
         FROM "InternalGeminiAdvisoryReceipts" r WHERE "Id" = {id}
         """).SingleOrDefaultAsync(ct);
+
+    // Same fixed pattern as the "gemini_advisory_failure_code" constraint: a value the database would refuse
+    // is never written, so persistence can never turn a settled UNKNOWN back into an unsettled RESERVED.
+    public static bool PersistableFailureCode(string? code) =>
+        code is not null && System.Text.RegularExpressions.Regex.IsMatch(code, @"\AGEMINI_[A-Z0-9_]{3,40}\z",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    // The additive column is optional until the guarded incremental migration has run.
+    private Task<bool> FailureCodeColumnAsync(CancellationToken ct) => db.Database.SqlQuery<bool>($"""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_attribute
+            WHERE attrelid = to_regclass('"InternalGeminiAdvisoryReceipts"')
+                AND attname = 'FailureCode' AND attnum > 0 AND NOT attisdropped
+        ) AS "Value"
+        """).SingleAsync(ct);
 
     protected virtual Task<GeminiAdvisoryResult> DispatchAsync(string prompt, string key, decimal reserve, string model, CancellationToken ct) =>
         new GeminiSecondOpinionProvider(Client, model).ReviewAsync(prompt, key, reserve, ct);
@@ -241,7 +258,14 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
         {
             using var settle = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             int rows;
-            if (result is null)
+            var storedFailure = result is null && PersistableFailureCode(failureCode)
+                && await FailureCodeColumnAsync(settle.Token) ? failureCode : null;
+            if (result is null && storedFailure is not null)
+                rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    UPDATE "InternalGeminiAdvisoryReceipts" SET "Status"='UNKNOWN',"FinishedAt"={DateTime.UtcNow},"FailureCode"={storedFailure}
+                    WHERE "Id"={permit} AND "Status"='RESERVED'
+                    """, settle.Token);
+            else if (result is null)
                 rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE "InternalGeminiAdvisoryReceipts" SET "Status"='UNKNOWN',"FinishedAt"={DateTime.UtcNow}
                     WHERE "Id"={permit} AND "Status"='RESERVED'
