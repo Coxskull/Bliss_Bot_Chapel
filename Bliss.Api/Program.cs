@@ -537,7 +537,7 @@ app.Use(async (context, next) =>
                 || context.Request.Path.Equals(new PathString("/production.html"), StringComparison.OrdinalIgnoreCase)
                 ? "; media-src 'self' blob:" : "")
             + "; frame-ancestors 'none'; "
-            + "base-uri 'self'; form-action 'self'";
+            + "base-uri 'self'; form-action " + Bliss.Api.Controllers.GeminiMcpController.FormActionSources(context);
         return Task.CompletedTask;
     });
     await next();

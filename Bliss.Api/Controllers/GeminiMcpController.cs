@@ -75,6 +75,15 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
 
     private bool IsOwner() => IsApprovedOwner(User, configuration, authentication);
 
+    public const string FormActionItem = "Bliss.GeminiMcp.FormAction";
+
+    // CSP form-action sources for the current response: 'self', plus the exact validated
+    // Gemini OAuth relay origin when the owner consent page set it.
+    public static string FormActionSources(HttpContext context) =>
+        context.Items.TryGetValue(FormActionItem, out var value) && value is string origin &&
+        GeminiMcpAuthority.ValidRedirect(origin + "/") && new Uri(origin).GetLeftPart(UriPartial.Authority) == origin
+            ? "'self' " + origin : "'self'";
+
     private static IActionResult OAuthError(string error, int status = 400) =>
         new ObjectResult(new { error }) { StatusCode = status };
 
@@ -162,6 +171,9 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
         var ticket = a.Ticket(request, User.FindFirstValue("sub")!);
         var host = new Uri(request.RedirectUri).Host;
+        // Browsers apply CSP form-action to the redirect that follows the consent POST:
+        // allow exactly this validated Gemini relay origin on this page only.
+        HttpContext.Items[FormActionItem] = "https://" + host;
         var csrf = services.GetRequiredService<IAntiforgery>().GetAndStoreTokens(HttpContext);
         var html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             + "<title>Approve Gemini read-only access</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"

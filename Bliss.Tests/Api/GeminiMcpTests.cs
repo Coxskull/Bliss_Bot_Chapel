@@ -185,4 +185,20 @@ public sealed class GeminiMcpTests
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/oauth/other"), geminiMcpEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/oauth/authorize/approve"), geminiMcpEnabled: true));
     }
+
+    [Fact]
+    public void Consent_page_csp_allows_only_the_validated_relay_as_form_action()
+    {
+        var plain = new DefaultHttpContext();
+        Assert.Equal("'self'", Bliss.Api.Controllers.GeminiMcpController.FormActionSources(plain));
+        var consent = new DefaultHttpContext();
+        consent.Items[Bliss.Api.Controllers.GeminiMcpController.FormActionItem] = "https://oauth-redirect.googleusercontent.com";
+        Assert.Equal("'self' https://oauth-redirect.googleusercontent.com", Bliss.Api.Controllers.GeminiMcpController.FormActionSources(consent));
+        foreach (var bad in new[] { "https://evil.example", "https://oauth-redirect.googleusercontent.com/r", "https://oauth-redirect.googleusercontent.com 'unsafe-inline'" })
+        {
+            var tampered = new DefaultHttpContext();
+            tampered.Items[Bliss.Api.Controllers.GeminiMcpController.FormActionItem] = bad;
+            Assert.Equal("'self'", Bliss.Api.Controllers.GeminiMcpController.FormActionSources(tampered));
+        }
+    }
 }
