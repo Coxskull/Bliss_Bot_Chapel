@@ -60,6 +60,7 @@ test('generated services explain exactly five planning-only outputs and no check
 test('generated contact provides the selected inquiry mailbox without claiming paid support', async () => {
   const contact = await load('contact.html');
   assert.match(contact, /mailto:dejesuserwin1@gmail.com/);
+  assert.match(contact, /mailto:alphaglobalmedia\.official@gmail\.com/);
   assert.match(contact, /paid-customer support service and response time are not yet verified/);
   assert.match(contact, /not currently available/);
   assert.match(contact, /href="\/privacy-request.html"/);
