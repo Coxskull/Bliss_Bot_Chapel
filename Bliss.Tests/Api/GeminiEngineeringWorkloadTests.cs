@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using Bliss.Api.Controllers;
 using Bliss.Api.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -116,5 +117,77 @@ public sealed class GeminiEngineeringWorkloadTests
         await GeminiEngineeringWorkload.AuthenticateAsync(context, Next, config);
         Assert.True(called);
         Assert.False(GeminiEngineeringWorkload.IsVerified(context));
+    }
+
+    [Fact]
+    public void Commercial_order_feed_audience_is_separate_from_engineering()
+    {
+        using var rsa = RSA.Create(2048);
+        var key = new RsaSecurityKey(rsa) { KeyId = "fixture" };
+        var feed = Token(key, audience: GeminiEngineeringWorkload.CommercialOrdersAudience);
+        Assert.NotNull(GeminiEngineeringWorkload.Validate(feed, [key], Workflow, GeminiEngineeringWorkload.CommercialOrdersAudience));
+        Assert.Null(GeminiEngineeringWorkload.Validate(feed, [key], Workflow));
+        Assert.Null(GeminiEngineeringWorkload.Validate(Token(key), [key], Workflow, GeminiEngineeringWorkload.CommercialOrdersAudience));
+    }
+
+    [Fact]
+    public async Task Commercial_order_feed_switch_off_or_cookie_is_refused_without_marking_either_route()
+    {
+        foreach (var (enabled, cookie) in new[] { ("NO", false), ("YES", true) })
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Method = "GET";
+            context.Request.Path = GeminiEngineeringWorkload.CommercialOrdersRoute;
+            context.Request.Headers.Authorization = "Bearer x";
+            if (cookie) context.Request.Headers.Cookie = "a=b";
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["BLISS_COMMERCIAL_ORDERS_FEED_ENABLED"] = enabled,
+                ["BLISS_COMMERCIAL_ORDERS_WORKFLOW_REF"] = Workflow,
+                ["BLISS_GITHUB_ENGINEERING_AUTH_ENABLED"] = "YES",
+                ["BLISS_GITHUB_ENGINEERING_WORKFLOW_REF"] = Workflow
+            }).Build();
+            var reached = false;
+            await GeminiEngineeringWorkload.AuthenticateAsync(context, () => { reached = true; return Task.CompletedTask; }, config);
+            Assert.False(reached);
+            Assert.Equal(401, context.Response.StatusCode);
+            Assert.False(GeminiEngineeringWorkload.IsCommercialOrdersVerified(context));
+            Assert.False(GeminiEngineeringWorkload.IsVerified(context));
+        }
+    }
+
+    [Fact]
+    public void Commercial_order_feed_is_aggregate_only_and_unknown_stays_null()
+    {
+        var at = new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero);
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            Bliss.Api.Controllers.CommercialOrdersReadbackController.Project(new(3, 2, 1, 0), at));
+        Assert.Equal("""{"schema":"alpha.bliss-commercial-orders-readback/v1","generated_utc":"2026-12-05T00:00:00Z","environment":"live","ledger_status":"CONNECTED","orders":{"created":3,"accepted":2,"paid":1,"fulfilled":0,"refunded":null},"amounts_usd_cents":{"contracted":29800,"paid":14900,"refunded":null},"excluded_test_or_fixture_orders":null,"authority":{"payment":false,"outreach":false,"fulfillment":false}}""", json);
+        var unknown = System.Text.Json.JsonSerializer.Serialize(
+            Bliss.Api.Controllers.CommercialOrdersReadbackController.Project(null, at));
+        Assert.Contains("\"ledger_status\":\"UNAVAILABLE\"", unknown);
+        Assert.Contains("\"created\":null", unknown);
+        Assert.Contains("\"contracted\":null", unknown);
+    }
+
+    [Fact]
+    public void Commercial_order_feed_counts_only_provable_orders()
+    {
+        var C = (IReadOnlyCollection<CommercialOrdersReadbackController.OfferState> x) => CommercialOrdersReadbackController.Aggregate(x);
+        // Empty authoritative ledger proves zero.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(0, 0, 0, 0), C([]));
+        // Unaccepted or accepted-unpaid offers have no provenance: created/accepted unknown, paid/fulfilled exact.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 0, 0), C([new(false, false, false)]));
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 1, 1), C([new(true, false, false), new(true, true, true)]));
+        // Every offer proven by a signed live receipt: exact counts; fulfilled only for paid accepted orders.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(2, 2, 2, 1), C([new(true, true, true), new(true, true, false)]));
+        // Inconsistent states (paid/fulfilled without acceptance) are never counted.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 0, 0), C([new(false, true, true)]));
+        var test = System.Text.Json.JsonSerializer.Serialize(CommercialOrdersReadbackController.Project(
+            new(null, null, 1, 0), DateTimeOffset.UnixEpoch, live: false));
+        Assert.Contains("\"environment\":\"test\"", test);
+        Assert.Contains("\"accepted\":null", test);
+        Assert.Contains("\"contracted\":null", test);
+        Assert.Contains("\"paid\":14900", test);
     }
 }

@@ -1,0 +1,120 @@
+using Bliss.Api.Operations;
+using Bliss.Api.Security;
+using Bliss.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace Bliss.Api.Controllers;
+
+// Aggregate-only Commercial Desk order feed (alpha.bliss-commercial-orders-readback/v1).
+// Bliss stays the only order and payment ledger: counts come from the existing
+// validated WeddingPlannerAuditEvents records. No customer, order, campaign or
+// payment identifier leaves Bliss. Unknown stays null, never zero.
+[ApiController]
+[AllowAnonymous]
+public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostEnvironment host) : ControllerBase
+{
+    public const string Schema = "alpha.bliss-commercial-orders-readback/v1";
+    private const int MaxOffers = 500;
+
+    // Null = unprovable (never zero). Paid/fulfilled are proven by signed live Stripe receipts;
+    // created/accepted have no provenance flag, so they are exact only when every counted offer is proven paid.
+    public sealed record Counts(int? Created, int? Accepted, int Paid, int Fulfilled);
+
+    // Per validated distinct offer version: accepted (CurrentAccepted), paid (canonical reconciliation linked to the
+    // signed live exact-link receipt), fulfilled (canonical final approval of the latest acknowledged package).
+    public sealed record OfferState(bool Accepted, bool Paid, bool Fulfilled);
+
+    public static Counts Aggregate(IReadOnlyCollection<OfferState> offers)
+    {
+        var paid = offers.Count(x => x.Accepted && x.Paid);
+        var fulfilled = offers.Count(x => x.Accepted && x.Paid && x.Fulfilled);
+        var accepted = offers.Count(x => x.Accepted);
+        // Fixture/test offers cannot be distinguished from real ones without payment evidence.
+        var allProven = offers.All(x => x.Accepted && x.Paid);
+        return new(allProven ? offers.Count : null, allProven ? accepted : null, paid, fulfilled);
+    }
+
+    // Pure projection, kept separate for tests.
+    public static object Project(Counts? counts, DateTimeOffset generatedUtc, bool live = true) => new Dictionary<string, object?>
+    {
+        ["schema"] = Schema,
+        ["generated_utc"] = generatedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'"),
+        ["environment"] = live ? "live" : "test",
+        ["ledger_status"] = counts is null ? "UNAVAILABLE" : "CONNECTED",
+        ["orders"] = new Dictionary<string, int?>
+        {
+            ["created"] = counts?.Created, ["accepted"] = counts?.Accepted, ["paid"] = counts?.Paid,
+            ["fulfilled"] = counts?.Fulfilled,
+            // No stored refund state: refunds/disputes are checked live with Stripe at reconciliation and release.
+            ["refunded"] = null
+        },
+        ["amounts_usd_cents"] = new Dictionary<string, long?>
+        {
+            // Starter-only scope, fixed 14900 USD cents. Paid is historical reconciled, not net or available cash.
+            ["contracted"] = counts?.Accepted is int accepted ? 14900L * accepted : null,
+            ["paid"] = counts is null ? null : 14900L * counts.Paid,
+            ["refunded"] = null
+        },
+        // Offers carry no test flag; no auditable complete exclusion exists. Unknown, not zero.
+        ["excluded_test_or_fixture_orders"] = null,
+        ["authority"] = new Dictionary<string, bool> { ["payment"] = false, ["outreach"] = false, ["fulfillment"] = false }
+    };
+
+    private async Task<OfferState> Evaluate(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
+    {
+        var accepted = await StarterServiceOffer.CurrentAccepted(db, terms.CampaignId, offerId, ct);
+        if (accepted is null) return new(false, false, false);
+        var progress = await StarterServiceOffer.OrderProgressReference(db, accepted, terms.CampaignId, ct);
+        if (progress.Milestone != "RECONCILIATION_RECORDED" || progress.ReconciliationId is not Guid reconciliationId
+            || await StarterArtworkDelivery.Reconciliation(db, accepted.AdvertiserId, accepted.WorkspaceId, terms.CampaignId, reconciliationId, ct) is null)
+            return new(true, false, false);
+        var original = await StarterPackageEvidence.Recorded(db, terms, accepted, reconciliationId, ct);
+        if (original is null) return new(true, true, false);
+        var revision = await StarterPackageEvidence.RecordedRevision(db, accepted, original, ct);
+        var revised = revision is null ? null : await StarterPackageEvidence.RecordedRevised(db, terms, accepted, reconciliationId, original, ct);
+        if (revision is not null && revised is null) return new(true, true, false);
+        var current = revised ?? original;
+        var receipt = await StarterPackageEvidence.RecordedReceipt(db, accepted, current, ct);
+        var approval = receipt is null ? null : await StarterOrderCompletion.RecordedApproval(db, accepted, current, receipt, ct);
+        return new(true, true, approval is not null);
+    }
+
+    [HttpGet(GeminiEngineeringWorkload.CommercialOrdersRoute)]
+    public async Task<IActionResult> Readback(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!GeminiEngineeringWorkload.IsCommercialOrdersVerified(HttpContext)) return Unauthorized();
+        Counts? counts;
+        try
+        {
+            // One consistent read snapshot; no writes, no Stripe calls.
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            var rows = await db.WeddingPlannerAuditEvents.AsNoTracking()
+                .Where(x => x.Action == StarterServiceOffer.OfferAction && x.Outcome == "OFFERED" && x.ActorType == "OPERATOR")
+                .OrderBy(x => x.Id).Select(x => new { x.Id, x.Detail }).Take(MaxOffers + 1).ToListAsync(ct);
+            if (rows.Count > MaxOffers) counts = null; // Bounded: unknown rather than a truncated count.
+            else
+            {
+                var states = new List<OfferState>();
+                var invalid = false;
+                foreach (var row in rows)
+                {
+                    var terms = StarterServiceOffer.Parse(row.Detail);
+                    // Distinct canonical versions only: the row ID must be the offer ID its own terms derive.
+                    if (terms is null || row.Id != StarterServiceOffer.OfferId(terms.CampaignId, terms.CampaignDigest)
+                        || terms.AmountCents != 14900 || terms.Currency != "usd") { invalid = true; continue; }
+                    states.Add(await Evaluate(row.Id, terms, ct));
+                }
+                var aggregate = Aggregate(states);
+                // A malformed offer record means the ledger cannot vouch for created/accepted.
+                counts = invalid ? aggregate with { Created = null, Accepted = null } : aggregate;
+            }
+            await tx.CommitAsync(ct);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException)
+        { counts = null; }
+        return Ok(Project(counts, DateTimeOffset.UtcNow, host.IsProduction()));
+    }
+}

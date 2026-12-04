@@ -148,6 +148,11 @@ public static class PublicAdvertiserRegistrationGate
         if (staffCreativeReadinessEnabled && staffCreativePreparationEnabled
             && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/gemini-second-opinion/receipt", StringComparison.OrdinalIgnoreCase)) return true;
+        // Aggregate order feed: the controller independently requires the pinned GitHub workload token
+        // (own audience, switch and workflow pin). No cookie session can use it.
+        if (staffCreativeReadinessEnabled && staffCreativePreparationEnabled
+            && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(value, "/api/internal/commercial-orders/readback", StringComparison.Ordinal)) return true;
         // Static staff console contains no customer data; APIs still enforce issuer-bound staff.
         if (staffCreativePreparationEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
