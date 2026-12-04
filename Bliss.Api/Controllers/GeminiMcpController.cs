@@ -6,6 +6,9 @@ using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Antiforgery;
+using Bliss.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -28,6 +31,9 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     public static bool IsEnabled(IConfiguration configuration, BlissAuthenticationOptions authentication) =>
         authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested &&
         configuration.GetValue<bool>(EnabledKey) &&
+        Guid.TryParse(configuration["Runtime:GeminiMcp:OwnerSubject"], out var owner) && owner != Guid.Empty &&
+        authentication.ApprovedTestSubjects.Contains(configuration["Runtime:GeminiMcp:OwnerSubject"]!, StringComparer.Ordinal) &&
+        authentication.ApprovedRegistrationOperatorSubjects.Contains(configuration["Runtime:GeminiMcp:OwnerSubject"]!, StringComparer.Ordinal) &&
         GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"]) is not null;
 
     private GeminiMcpAuthority? Authority()
@@ -35,12 +41,13 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (!IsEnabled(configuration, authentication)) return null;
         var version = configuration["Runtime:GeminiMcp:TokenVersion"];
         return new GeminiMcpAuthority(protection, GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"])!,
-            string.IsNullOrWhiteSpace(version) ? "1" : version);
+            string.IsNullOrWhiteSpace(version) ? "1" : version, configuration["Runtime:GeminiMcp:OwnerSubject"]!);
     }
 
     // Same issuer-bound, approved-subject operator identity that already gates
     // ALPHA's staff Gemini and Factory consoles; no new role or account.
-    private bool IsOwner() => StaffCreativeReadinessController.IsStaff(User, authentication);
+    private bool IsOwner() => StaffCreativeReadinessController.IsStaff(User, authentication) &&
+        string.Equals(User.FindFirstValue("sub"), configuration["Runtime:GeminiMcp:OwnerSubject"], StringComparison.Ordinal);
 
     private static IActionResult OAuthError(string error, int status = 400) =>
         new ObjectResult(new { error }) { StatusCode = status };
@@ -77,7 +84,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["registration_endpoint"] = a.Origin + "/oauth/register",
             ["scopes_supported"] = new[] { GeminiMcpAuthority.Scope },
             ["response_types_supported"] = new[] { "code" },
-            ["grant_types_supported"] = new[] { "authorization_code", "refresh_token" },
+            ["grant_types_supported"] = new[] { "authorization_code" },
             ["code_challenge_methods_supported"] = new[] { "S256" },
             ["token_endpoint_auth_methods_supported"] = new[] { "none" }
         });
@@ -105,7 +112,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["client_id_issued_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ["redirect_uris"] = redirects,
             ["token_endpoint_auth_method"] = "none",
-            ["grant_types"] = new[] { "authorization_code", "refresh_token" },
+            ["grant_types"] = new[] { "authorization_code" },
             ["response_types"] = new[] { "code" },
             ["scope"] = GeminiMcpAuthority.Scope
         });
@@ -129,21 +136,26 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
         var ticket = a.Ticket(request, User.FindFirstValue("sub")!);
         var host = new Uri(request.RedirectUri).Host;
-        var approve = "/oauth/authorize/approve?ticket=" + Uri.EscapeDataString(ticket);
+        var csrf = services.GetRequiredService<IAntiforgery>().GetAndStoreTokens(HttpContext);
         var html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             + "<title>Approve Gemini read-only access</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
             + "<h1>Approve Gemini access</h1><p>Gemini (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting <strong>read-only</strong> "
             + "access to ALPHA engineering inspection: GitHub pull requests, Supabase, Railway, Vercel, Stripe merchant connectivity, Factory receipts and Mission Control status.</p>"
-            + "<p>It cannot change infrastructure, make payments, contact customers or read secrets. Access lasts up to 30 days and is revoked by rotating the token version.</p>"
+            + "<p>It cannot change infrastructure, make payments, contact customers or read secrets. Access lasts one hour; reconnect when it expires. Changing the owner or token version revokes access.</p>"
             + "<p>Only approve if you started this from your own Gemini app just now.</p>"
-            + "<p><a href=\"" + HtmlEncoder.Default.Encode(approve) + "\" style=\"display:inline-block;padding:.75rem 1.25rem;background:#111;color:#fff;border-radius:.5rem;text-decoration:none\">Approve read-only access</a></p>"
+            + "<form method=\"post\" action=\"/oauth/authorize/approve\"><input type=\"hidden\" name=\"ticket\" value=\"" + HtmlEncoder.Default.Encode(ticket) + "\">"
+            + "<input type=\"hidden\" name=\"" + HtmlEncoder.Default.Encode(csrf.FormFieldName) + "\" value=\"" + HtmlEncoder.Default.Encode(csrf.RequestToken!) + "\">"
+            + "<button type=\"submit\">Approve read-only access</button></form>"
             + "</body></html>";
         return Content(html, "text/html; charset=utf-8");
     }
 
-    [HttpGet("oauth/authorize/approve")]
+    [HttpPost("oauth/authorize/approve")]
+    [ValidateAntiForgeryToken]
+    [Consumes("application/x-www-form-urlencoded")]
+    [RequestSizeLimit(16 * 1024)]
     [EnableRateLimiting(BlissRateLimitPolicies.Authentication)]
-    public IActionResult Approve([FromQuery] string? ticket)
+    public IActionResult Approve([FromForm] string? ticket)
     {
         Response.Headers.CacheControl = "no-store";
         var a = Authority();
@@ -162,30 +174,28 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     [EnableRateLimiting(BlissRateLimitPolicies.Authentication)]
     [RequestSizeLimit(16 * 1024)]
     [Consumes("application/x-www-form-urlencoded")]
-    public IActionResult Token([FromForm(Name = "grant_type")] string? grantType, [FromForm] string? code,
+    public async Task<IActionResult> Token([FromForm(Name = "grant_type")] string? grantType, [FromForm] string? code,
         [FromForm(Name = "redirect_uri")] string? redirectUri, [FromForm(Name = "client_id")] string? clientId,
-        [FromForm(Name = "code_verifier")] string? codeVerifier, [FromForm(Name = "refresh_token")] string? refreshToken,
-        [FromForm] string? resource)
+        [FromForm(Name = "code_verifier")] string? codeVerifier,
+        [FromForm] string? resource, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         Response.Headers.Pragma = "no-cache";
         var a = Authority();
         if (a is null) return NotFound();
         if (resource is not null && resource != a.Resource) return OAuthError("invalid_target");
-        var tokens = grantType switch
-        {
-            "authorization_code" => a.Redeem(code, clientId, redirectUri, codeVerifier),
-            "refresh_token" => a.Refresh(refreshToken, clientId),
-            _ => null
-        };
-        if (grantType is not ("authorization_code" or "refresh_token")) return OAuthError("unsupported_grant_type");
+        if (grantType != "authorization_code") return OAuthError("unsupported_grant_type");
+        var db = services.GetRequiredService<BlissDbContext>();
+        var tokens = await a.RedeemAsync(code, clientId, redirectUri, codeVerifier,
+            async (digest, token) => await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""INSERT INTO "GeminiMcpConsumedCodes" ("Digest", "ConsumedAt") VALUES ({digest}, now()) ON CONFLICT ("Digest") DO NOTHING""",
+                token) == 1, ct);
         if (tokens is null) return OAuthError("invalid_grant");
         return Ok(new Dictionary<string, object>
         {
             ["access_token"] = tokens.AccessToken,
             ["token_type"] = "Bearer",
             ["expires_in"] = tokens.ExpiresIn,
-            ["refresh_token"] = tokens.RefreshToken,
             ["scope"] = GeminiMcpAuthority.Scope
         });
     }

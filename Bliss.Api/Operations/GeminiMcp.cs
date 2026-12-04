@@ -8,17 +8,16 @@ using Microsoft.AspNetCore.DataProtection;
 namespace Bliss.Api.Operations;
 
 // AGM-MCIOI-013-15: OAuth 2.1 authority for the native, read-only MCP endpoint.
-// Stateless: client registrations, codes and tokens are data-protected with the
+// Client registrations, codes and tokens are data-protected with the
 // application's persisted keys; rotating Runtime:GeminiMcp:TokenVersion revokes
 // every issued token. Only Gemini's OAuth relay may receive codes, and only an
-// authenticated ALPHA owner (AdminRole) may approve a client.
-public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string origin, string tokenVersion)
+// explicitly configured, issuer-bound ALPHA owner may approve a client.
+public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string origin, string tokenVersion, string ownerSubject)
 {
     public const string Scope = "alpha.inspect.read";
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan TicketLifetime = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(1);
-    public static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(30);
     private const int MaxRedirects = 8;
 
     public string Origin => origin;
@@ -103,7 +102,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
     public (AuthorizationRequest Request, string Subject)? ReadTicket(string? ticket, string subject)
     {
         var t = Open("Ticket", ticket);
-        if (t is null || Str(t, "sub") != subject) return null;
+        if (t is null || subject != ownerSubject || Str(t, "sub") != subject) return null;
         var clientId = Str(t, "client_id"); var redirect = Str(t, "redirect_uri"); var challenge = Str(t, "code_challenge");
         if (clientId is null || redirect is null || challenge is null) return null;
         var redirects = RedirectsOf(clientId);
@@ -120,9 +119,11 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
     public static string ChallengeOf(string verifier) =>
         Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    public sealed record Tokens(string AccessToken, string RefreshToken, int ExpiresIn);
+    public sealed record Tokens(string AccessToken, int ExpiresIn);
 
-    public Tokens? Redeem(string? code, string? clientId, string? redirectUri, string? verifier)
+    // The caller must atomically persist consumption before any token is returned.
+    public async Task<Tokens?> RedeemAsync(string? code, string? clientId, string? redirectUri, string? verifier,
+        Func<string, CancellationToken, Task<bool>> consume, CancellationToken ct)
     {
         var c = Open("Code", code);
         if (c is null || clientId is null || verifier is null || RedirectsOf(clientId) is null ||
@@ -132,26 +133,15 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         if (challenge is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(challenge), Encoding.ASCII.GetBytes(ChallengeOf(verifier))))
             return null;
         var subject = Str(c, "sub");
-        return subject is null ? null : Issue(subject, clientId);
-    }
-
-    public Tokens? Refresh(string? refreshToken, string? clientId)
-    {
-        var r = Open("Refresh", refreshToken);
-        if (r is null || clientId is null || RedirectsOf(clientId) is null ||
-            Str(r, "cid") != Hash(clientId) || Str(r, "ver") != tokenVersion) return null;
-        var subject = Str(r, "sub");
-        return subject is null ? null : Issue(subject, clientId);
+        if (subject is null || subject != ownerSubject || !await consume(Hash(code!), ct)) return null;
+        return Issue(subject, clientId);
     }
 
     private Tokens Issue(string subject, string clientId)
     {
-        var cid = Hash(clientId);
         var access = Seal("Access", new JsonObject
-            { ["sub"] = subject, ["cid"] = cid, ["aud"] = Resource, ["scope"] = Scope, ["ver"] = tokenVersion }, AccessLifetime);
-        var refresh = Seal("Refresh", new JsonObject
-            { ["sub"] = subject, ["cid"] = cid, ["ver"] = tokenVersion }, RefreshLifetime);
-        return new(access, refresh, (int)AccessLifetime.TotalSeconds);
+            { ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = Scope, ["ver"] = tokenVersion }, AccessLifetime);
+        return new(access, (int)AccessLifetime.TotalSeconds);
     }
 
     // Returns the owner subject for a valid access token for this resource, else null.
@@ -159,8 +149,8 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
     {
         if (authorizationHeader is null || !authorizationHeader.StartsWith("Bearer ", StringComparison.Ordinal)) return null;
         var a = Open("Access", authorizationHeader["Bearer ".Length..].Trim());
-        return a is not null && Str(a, "aud") == Resource && Str(a, "ver") == tokenVersion && Str(a, "scope") == Scope
-            ? Str(a, "sub") : null;
+        return a is not null && Str(a, "aud") == Resource && Str(a, "ver") == tokenVersion && Str(a, "scope") == Scope && Str(a, "sub") == ownerSubject
+            ? ownerSubject : null;
     }
 }
 

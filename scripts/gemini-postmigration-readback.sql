@@ -70,7 +70,8 @@ WITH expected("MigrationId") AS (VALUES
   ('20261203120000_InternalGeminiAdvisoryReceipts'),
   ('20261203180000_GeminiEngineeringEvidence'),
   ('20261204120000_GeminiFailureCode'),
-  ('20261204130000_InternalGeminiAdvisoryReconciliations'))
+  ('20261204130000_InternalGeminiAdvisoryReconciliations'),
+  ('20261204170000_GeminiMcpConsumedCodes'))
 SELECT 'MIGRATION_HISTORY_PARITY' AS item,
        'expected=' || (SELECT count(*) FROM expected)
        || ' applied=' || (SELECT count(*) FROM "__EFMigrationsHistory")
