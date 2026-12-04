@@ -77,9 +77,17 @@ public static class PublicAdvertiserRegistrationGate
         "/api/creators/operator-review/settlement-exception"
     };
 
-    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false)
+    // Stripe's signed Starter payment notification. The controller authenticates the exact raw body with the
+    // endpoint signing secret; there is no browser session or cookie. Without it the operator reconciliation
+    // (POST /api/advertisers/operator-review/starter-reconcile) can never find a signed receipt.
+    public const string StarterStripeWebhookPath = "/webhooks/stripe/starter";
+
+    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false)
     {
         var value = path.Value ?? "";
+        // Exact POST only, and only while the receiver itself is enabled.
+        if (starterStripeWebhookEnabled && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(value, StarterStripeWebhookPath, StringComparison.Ordinal)) return true;
         // Exact read-only receipt route; controller enforces issuer-bound operator authorization.
         if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/advertisers/operator-review/starter-receipts", StringComparison.OrdinalIgnoreCase)) return true;
@@ -153,7 +161,8 @@ public static class PublicAdvertiserRegistrationGate
     }
 
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
-        bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false)
+        bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
+        bool starterStripeWebhookEnabled = false)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -172,7 +181,7 @@ public static class PublicAdvertiserRegistrationGate
             return;
         }
 
-        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled))
+        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled))
         {
             await next();
             return;

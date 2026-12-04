@@ -48,4 +48,44 @@ public sealed class StarterOrderReconciliationTests
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET",new PathString(path)));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST",new PathString(path+"/other")));
     }
+
+    [Fact]
+    public void Signed_stripe_notification_passes_the_registration_gate_only_when_the_receiver_is_enabled()
+    {
+        const string path = "/webhooks/stripe/starter";
+        Assert.Equal(path, PublicAdvertiserRegistrationGate.StarterStripeWebhookPath);
+        // Disabled receiver: unchanged closed surface, including every other flag combination.
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path)));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), true, true, true));
+        // Enabled: exact POST only; no GET/HEAD, prefix, suffix, case variant or sibling route.
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), starterStripeWebhookEnabled: true));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("post", new PathString(path), starterStripeWebhookEnabled: true));
+        foreach (var method in new[] { "GET", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS" })
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path), starterStripeWebhookEnabled: true));
+        foreach (var other in new[] { "/webhooks/stripe", "/webhooks/stripe/starter/", "/webhooks/stripe/starter/x",
+                     "/Webhooks/Stripe/Starter", "/webhooks/stripe/other", "/api/webhooks/stripe/starter" })
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(other), starterStripeWebhookEnabled: true));
+        // Enabling the receiver opens nothing else.
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/internal/starter-video/render-dispatch"), starterStripeWebhookEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/creative-preparation/queue"), starterStripeWebhookEnabled: true));
+    }
+
+    [Fact]
+    public async Task Registration_gate_forwards_the_enabled_signed_notification_and_refuses_it_otherwise()
+    {
+        async Task<(int Status, bool Forwarded)> Send(string method, bool enabled)
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Method = method;
+            context.Request.Path = "/webhooks/stripe/starter";
+            context.Response.Body = new MemoryStream();
+            var forwarded = false;
+            await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => { forwarded = true; return Task.CompletedTask; },
+                starterStripeWebhookEnabled: enabled);
+            return (context.Response.StatusCode, forwarded);
+        }
+        Assert.Equal((200, true), await Send("POST", true));
+        Assert.Equal((503, false), await Send("POST", false));
+        Assert.Equal((503, false), await Send("GET", true));
+    }
 }
