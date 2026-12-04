@@ -52,7 +52,8 @@ public sealed class GeminiInspectionTools
 
     // Binds the existing #764 deployment readers, the #768 Factory channel readers
     // and the #765 restricted Stripe merchant read; does not duplicate them.
-    public static GeminiInspectionTools WithExistingReaders(IConfiguration config, StarterLivePaymentReadback? stripe = null)
+    public static GeminiInspectionTools WithExistingReaders(IConfiguration config, StarterLivePaymentReadback? stripe = null,
+        Func<CancellationToken, Task<JsonNode>>? blissOrders = null)
     {
         var reads = new GeminiInfrastructureDeploymentReads(config);
         var factory = new GeminiFactoryInspectionReads(config);
@@ -64,9 +65,25 @@ public sealed class GeminiInspectionTools
             PullRequest = async (repo, pull, ct) => FromFactory(await factory.GitHubAsync(repo, pull, ct)),
             SupabaseStatus = async (alias, ct) => FromFactory(await factory.SupabaseAsync(alias, ct)),
             FactoryMissionReceipt = async (id, ct) => FromFactory(await factory.ReceiptAsync(id, ct)),
-            MissionControlStatus = async ct => FromFactory(await factory.MissionControlAsync(ct))
+            MissionControlStatus = async ct =>
+            {
+                var desk = FromFactory(await factory.MissionControlAsync(ct));
+                return blissOrders is null ? desk : ComposeMissionControl(desk, await blissOrders(ct));
+            }
         };
     }
+
+    // Option A (#383 7426916669): Bliss stays the only order ledger. Mission Control composes the
+    // Factory desk summary (upstream evidence kept as-is) with Bliss's in-process aggregate order
+    // readback; no new credential and no copied ledger. The envelope digest is local to the composition.
+    public static GeminiInspectionObservation ComposeMissionControl(GeminiInspectionObservation factory, JsonNode orders) =>
+        Observation(factory.Source, factory.Resource, factory.Status, factory.Reason, new JsonObject
+        {
+            ["factory_desk"] = factory.Data?.DeepClone(),
+            ["factory_evidence_sha256"] = factory.EvidenceSha256,
+            ["factory_evidence_ref"] = factory.EvidenceRef,
+            ["bliss_commercial_orders"] = orders.DeepClone()
+        });
 
     // Upstream-verified evidence keeps its digest and reference. A local gap
     // (no upstream digest) gets only a local envelope digest: nothing upstream is invented.

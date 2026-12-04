@@ -201,4 +201,25 @@ public sealed class GeminiMcpTests
             Assert.Equal("'self'", Bliss.Api.Controllers.GeminiMcpController.FormActionSources(tampered));
         }
     }
+
+    [Fact]
+    public void Mission_control_composes_factory_desk_with_bliss_orders_without_altering_upstream_evidence()
+    {
+        var desk = GeminiInspectionTools.Observation("mission-control", "status", "OK", "",
+            new JsonObject { ["orderLedgerStatus"] = "NOT_CONNECTED", ["orderLedgerSource"] = "BLISS" });
+        var orders = JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(
+            Bliss.Api.Controllers.CommercialOrdersReadbackController.Project(new(0, 0, 0, 0), DateTimeOffset.UnixEpoch)))!;
+        var composed = GeminiInspectionTools.ComposeMissionControl(desk, orders);
+        Assert.Equal(("OK", "mission-control"), (composed.Status, composed.Source));
+        Assert.Equal(desk.EvidenceSha256, composed.Data!["factory_evidence_sha256"]!.GetValue<string>());
+        Assert.Equal(desk.EvidenceRef, composed.Data!["factory_evidence_ref"]!.GetValue<string>());
+        Assert.Equal("NOT_CONNECTED", composed.Data!["factory_desk"]!["orderLedgerStatus"]!.GetValue<string>());
+        Assert.Equal("CONNECTED", composed.Data!["bliss_commercial_orders"]!["ledger_status"]!.GetValue<string>());
+        Assert.NotEqual(desk.EvidenceSha256, composed.EvidenceSha256);
+        // Unavailable Factory desk stays unavailable; Bliss orders still travel with it.
+        var gap = GeminiInspectionTools.ComposeMissionControl(
+            GeminiInspectionTools.Observation("mission-control", "status", "UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), orders);
+        Assert.Equal(("UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), (gap.Status, gap.Reason));
+        Assert.Null(gap.Data!["factory_desk"]);
+    }
 }

@@ -257,7 +257,9 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         try { message = await JsonNode.ParseAsync(Request.Body, cancellationToken: ct); }
         catch (JsonException) { return BadRequest(new { jsonrpc = "2.0", id = (object?)null, error = new { code = -32700, message = "Parse error" } }); }
         var config = services.GetRequiredService<IConfiguration>();
-        var tools = GeminiInspectionTools.WithExistingReaders(config, services.GetRequiredService<StarterLivePaymentReadback>());
+        var tools = GeminiInspectionTools.WithExistingReaders(config, services.GetRequiredService<StarterLivePaymentReadback>(),
+            token => CommercialOrdersReadbackController.ReadAsync(services.GetRequiredService<Bliss.Infrastructure.Persistence.BlissDbContext>(),
+                services.GetRequiredService<IHostEnvironment>(), token));
         var response = await GeminiMcpServer.HandleAsync(message, tools, ct);
         if (response is null) return StatusCode(202);
         return Content(response.ToJsonString(), "application/json");
