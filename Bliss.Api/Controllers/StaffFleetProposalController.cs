@@ -82,6 +82,11 @@ public sealed class StaffFleetProposalController(BlissDbContext db,BlissAuthenti
                 market,language,version.CurrencyCode,version.TotalAmount,placements.ToArray()),request.Scope.Trim(),request.EvidenceSha256,request.PlanEvidenceSha256);
             var detail=FleetProposalDraft.Canonical(draft);
             if(detail is null)return Conflict(new{error="Distinct creators, inventory, reconciled package total and reviewed plan required."});
+            // The held draft is stored in WeddingPlannerAuditEvents.Detail (varchar(2000)).
+            // Refuse explicitly instead of surfacing a database length failure as a bare 409.
+            if(detail.Length>FleetProposalDraft.MaxStoredDetailLength)
+                return Conflict(new{error="FLEET_DRAFT_EXCEEDS_AUDIT_RECORD_LIMIT: reduce placements or scope.",
+                    detailLength=detail.Length,limit=FleetProposalDraft.MaxStoredDetailLength});
             var id=FleetProposalDraft.Id(detail);
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
             if(prior is not null&&!FleetProposalDraft.Matches(prior,advertiserId,request.WorkspaceId,detail))return Conflict();

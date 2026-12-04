@@ -41,7 +41,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 review=db.MatchReviewDecisions.Where(e=>e.BlissMatchId==m.Id).OrderByDescending(e=>e.CompletedAt)
                     .ThenByDescending(e=>e.Id).Select(e=>new{e.MatchEvaluationRunId,e.Decision,e.ResultingMatchStatus,e.Status,e.CompletedAt,e.CreatorId}).FirstOrDefault(),
                 m.RuleVersionId,ruleActive=m.RuleVersion.IsActive}).ToListAsync(ct);
-        var items=rows.Select(m=>{
+        var candidates=rows.Select(m=>{
             var currentApproval=m.Status=="APPROVED"&&m.ruleActive&&m.evaluation is not null&&m.evaluation.Status=="COMPLETED"&&m.evaluation.CompletedAt!=null
                 &&m.evaluation.RuleVersionId==m.RuleVersionId&&m.evaluation.CreatorId==m.creatorId
                 &&m.review?.MatchEvaluationRunId==m.evaluation.Id&&m.review.Status=="COMPLETED"&&m.review.CreatorId==m.creatorId
@@ -49,13 +49,13 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             return new{m.matchId,m.creatorId,m.opportunityId,m.programId,m.advertiserId,m.creatorName,m.opportunityName,m.advertiserName,m.Status,m.OverallScore,m.ConfidenceScore,m.market,m.language,
                 currentApproval,affiliateTerms=new{m.commissionPercentage,m.affiliateFixedFee,m.commissionType,
                     fixedFeeCurrency=(string?)null,programAccessRecorded=m.programAccess,networkAccessRecorded=m.networkAccess},
-                models=CommercialMarriageAssessment.Assess(new(true,true,true,true,m.programAccess,m.networkAccess,currentApproval,
-                    m.commissionPercentage,m.affiliateFixedFee,m.commissionType,m.market,m.language))};
+                basis=new CommercialMarriageAssessment.Basis(true,true,true,true,m.programAccess,m.networkAccess,currentApproval,
+                    m.commissionPercentage,m.affiliateFixedFee,m.commissionType,m.market,m.language)};
         }).ToArray();
         // Only load candidate quote choices for a single explicitly selected current match.
         object[] quoteOptions=[],fleetQuoteOptions=[];Guid? workspaceId=null;
-        if(matchId.HasValue&&items.Length==1&&items[0].currentApproval){
-            var m=items[0];
+        if(matchId.HasValue&&candidates.Length==1&&candidates[0].currentApproval){
+            var m=candidates[0];
             var workspaces=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>w.AdvertiserId==m.advertiserId&&w.IsPrimary&&w.Status=="ACTIVE")
                 .Select(w=>w.Id).Take(2).ToArrayAsync(ct);
             if(workspaces.Length==1){
@@ -63,13 +63,18 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 var choices=await db.Quotes.AsNoTracking().Where(q=>q.AdvertiserOpportunityId==m.opportunityId&&q.Status=="APPROVED")
                     .SelectMany(q=>q.Versions.Where(v=>v.VersionNumber==q.CurrentVersionNumber&&v.TotalAmount>0&&v.CurrencyCode==q.CurrencyCode&&v.LineItems.Count==1),
                         (q,v)=>new{q,v})
+                    // Offer only what POST /api/internal/commercial-proposal accepts:
+                    // the newest approval decision must approve this exact current version.
+                    .Where(x=>db.QuoteApprovalDecisions.Where(a=>a.QuoteId==x.q.Id).OrderByDescending(a=>a.CreatedAt).ThenByDescending(a=>a.Id)
+                        .Take(1).Any(a=>a.QuoteVersionId==x.v.Id&&a.Decision=="APPROVED"))
                     .SelectMany(x=>x.v.LineItems,(x,l)=>new{x.q,x.v,l})
                     .Where(x=>x.l.Quantity==1&&x.l.LineAmount==x.v.TotalAmount&&x.l.UnitAmount==x.l.LineAmount&&x.l.CurrencyCode==x.v.CurrencyCode
                         &&x.l.RateRecommendation.CreatorId==m.creatorId&&x.l.RateRecommendation.BlissMatchId==m.matchId
                         &&x.l.RateRecommendation.AdvertiserOpportunityId==m.opportunityId&&x.l.RateRecommendation.CurrencyCode==x.v.CurrencyCode
                         &&x.l.RateRecommendation.GeographicMarket.IsActive&&x.l.RateRecommendation.GeographicMarket.CountryCode==m.market
                         &&x.l.RateRecommendation.AdInventorySlotId!=null&&x.l.RateRecommendation.AdInventorySlot!.IsAvailable
-                        &&x.l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==m.creatorId)
+                        &&x.l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==m.creatorId
+                        &&(x.l.RateRecommendation.ContentItemId==null||x.l.RateRecommendation.AdInventorySlot.ContentItemId==x.l.RateRecommendation.ContentItemId))
                     .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
                     .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,inventorySlotId=x.l.RateRecommendation.AdInventorySlotId})
                     .ToArrayAsync(ct);
@@ -80,16 +85,47 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                     .SelectMany(q=>q.Versions.Where(v=>v.VersionNumber==q.CurrentVersionNumber&&v.TotalAmount>0&&v.CurrencyCode==q.CurrencyCode
                         &&v.LineItems.Count>=2&&v.LineItems.Count<=10),(q,v)=>new{q,v})
                     .Where(x=>x.v.LineItems.Any(l=>l.RateRecommendation.BlissMatchId==m.matchId)
+                        // Same latest-decision and inventory ownership rules as
+                        // POST /api/internal/commercial-proposal/fleet.
+                        &&db.QuoteApprovalDecisions.Where(a=>a.QuoteId==x.q.Id).OrderByDescending(a=>a.CreatedAt).ThenByDescending(a=>a.Id)
+                            .Take(1).Any(a=>a.QuoteVersionId==x.v.Id&&a.Decision=="APPROVED")
                         &&x.v.LineItems.All(l=>l.Quantity==1&&l.LineAmount>0&&l.UnitAmount==l.LineAmount&&l.CurrencyCode==x.v.CurrencyCode
                             &&l.RateRecommendation.AdvertiserOpportunityId==m.opportunityId&&l.RateRecommendation.CurrencyCode==x.v.CurrencyCode
                             &&l.RateRecommendation.GeographicMarket.IsActive&&l.RateRecommendation.GeographicMarket.CountryCode==m.market
-                            &&l.RateRecommendation.AdInventorySlotId!=null&&l.RateRecommendation.AdInventorySlot!.IsAvailable))
+                            &&l.RateRecommendation.AdInventorySlotId!=null&&l.RateRecommendation.AdInventorySlot!.IsAvailable
+                            &&l.RateRecommendation.AdInventorySlot.ContentItem.CreatorId==l.RateRecommendation.CreatorId
+                            &&(l.RateRecommendation.ContentItemId==null||l.RateRecommendation.AdInventorySlot.ContentItemId==l.RateRecommendation.ContentItemId)
+                            // Every placement: verified current approved match for this opportunity
+                            // whose newest evaluation is approved by the newest review.
+                            &&l.RateRecommendation.BlissMatch!=null&&l.RateRecommendation.BlissMatch.Status=="APPROVED"
+                            &&l.RateRecommendation.BlissMatch.RuleVersion.IsActive&&l.RateRecommendation.BlissMatch.Creator.AuthorityStatus=="VERIFIED"
+                            &&l.RateRecommendation.BlissMatch.CreatorId==l.RateRecommendation.CreatorId
+                            &&l.RateRecommendation.BlissMatch.AdvertiserOpportunityId==m.opportunityId
+                            &&db.MatchEvaluationRuns.Where(e=>e.BlissMatchId==l.RateRecommendation.BlissMatchId)
+                                .OrderByDescending(e=>e.StartedAt).ThenByDescending(e=>e.Id).Take(1)
+                                .Any(e=>e.Status=="COMPLETED"&&e.CompletedAt!=null&&e.RuleVersionId==l.RateRecommendation.BlissMatch.RuleVersionId
+                                    &&e.CreatorId==l.RateRecommendation.CreatorId
+                                    &&db.MatchReviewDecisions.Where(r=>r.BlissMatchId==e.BlissMatchId)
+                                        .OrderByDescending(r=>r.CompletedAt).ThenByDescending(r=>r.Id).Take(1)
+                                        .Any(r=>r.MatchEvaluationRunId==e.Id&&r.Status=="COMPLETED"&&r.CreatorId==e.CreatorId
+                                            &&r.CompletedAt>=e.CompletedAt&&r.Decision=="APPROVE"&&r.ResultingMatchStatus=="APPROVED")))
+                        // FleetProposalDraft.Canonical: distinct creators, matches and slots; lines reconcile to the total.
+                        &&x.v.LineItems.Select(l=>l.RateRecommendation.CreatorId).Distinct().Count()==x.v.LineItems.Count
+                        &&x.v.LineItems.Select(l=>l.RateRecommendation.BlissMatchId).Distinct().Count()==x.v.LineItems.Count
+                        &&x.v.LineItems.Select(l=>l.RateRecommendation.AdInventorySlotId).Distinct().Count()==x.v.LineItems.Count
+                        &&x.v.LineItems.Sum(l=>l.LineAmount)==x.v.TotalAmount)
                     .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
                     .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,placementCount=x.v.LineItems.Count})
                     .ToArrayAsync(ct);
                 fleetQuoteOptions=fleet.Cast<object>().ToArray();
             }
         }
+        // Options are only loaded for one selected current match, so they can only
+        // advance that match's triage; list reads keep the evidence-required view.
+        var items=candidates.Select(x=>new{x.matchId,x.creatorId,x.opportunityId,x.programId,x.advertiserId,x.creatorName,x.opportunityName,
+            x.advertiserName,x.Status,x.OverallScore,x.ConfidenceScore,x.market,x.language,x.currentApproval,x.affiliateTerms,
+            models=CommercialMarriageAssessment.Assess(x.basis with{ApprovedPlacementQuoteAvailable=quoteOptions.Length>0,
+                ApprovedPackageQuoteAvailable=fleetQuoteOptions.Length>0})}).ToArray();
         return Ok(new{workspaceId,quoteOptions,fleetQuoteOptions,recordsReturned=items.Length,distinctCreators=items.Select(x=>x.creatorId).Distinct().Count(),
             distinctOpportunities=items.Select(x=>x.opportunityId).Distinct().Count(),items,
             scope="EXISTING_VERIFIED_MATCHES_ONLY",limit,proposalPrepared=false,agreementEstablished=false,

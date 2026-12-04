@@ -7,7 +7,11 @@ public static class CommercialMarriageAssessment
 {
     public sealed record Basis(bool CreatorVerified,bool OpportunityVerified,bool OpportunityActive,bool ProgramActive,
         bool ProgramAccessRecorded,bool NetworkAccessRecorded,bool CurrentMatchApproved,decimal? CommissionPercentage,
-        decimal? AffiliateFixedFee,string? CommissionType,string? Market,string? Language);
+        decimal? AffiliateFixedFee,string? CommissionType,string? Market,string? Language,
+        // Set only from the read route's own revalidated option lists: an approved
+        // current single-placement Economics quote on available creator inventory,
+        // or an approved current multi-placement package quote containing this match.
+        bool ApprovedPlacementQuoteAvailable=false,bool ApprovedPackageQuoteAvailable=false);
     public sealed record Model(string Type,string Status,string[] MissingEvidence);
     public static Model[] Assess(Basis b)
     {
@@ -31,12 +35,19 @@ public static class CommercialMarriageAssessment
             return new(type,common.Count==0&&candidate?"PROPOSAL_RESEARCH_CANDIDATE":"EVIDENCE_REQUIRED",missing);
         }
         var affiliateCandidate=b.ProgramAccessRecorded&&b.NetworkAccessRecorded&&percentageTerms;
+        // The approved Economics quote is the independent fixed advertising fee;
+        // it is never derived from affiliate terms.
+        string[] sponsored=b.ApprovedPlacementQuoteAvailable?["COMMERCIAL_SCOPE_AND_EVIDENCE_REVIEW"]
+            :["INDEPENDENT_FIXED_ADVERTISING_FEE","ECONOMICS_QUOTE_AND_AVAILABLE_INVENTORY"];
+        string[] fleet=b.ApprovedPackageQuoteAvailable?["MULTIPLE_COMPATIBLE_CREATORS","MARKET_AND_INVENTORY_PLAN"]
+            :["MULTIPLE_COMPATIBLE_CREATORS","MARKET_AND_INVENTORY_PLAN","ECONOMICS_PACKAGE_QUOTE"];
         return [
             Build("AFFILIATE_PARTNERSHIP",affiliate,affiliateCandidate),
-            Build("SPONSORED_PARTNERSHIP",["INDEPENDENT_FIXED_ADVERTISING_FEE","ECONOMICS_QUOTE_AND_AVAILABLE_INVENTORY"]),
-            Build("HYBRID_PARTNERSHIP",affiliate.Concat(["INDEPENDENT_FIXED_ADVERTISING_FEE","ECONOMICS_QUOTE_AND_AVAILABLE_INVENTORY"])),
+            Build("SPONSORED_PARTNERSHIP",sponsored,b.ApprovedPlacementQuoteAvailable),
+            Build("HYBRID_PARTNERSHIP",affiliate.Concat(sponsored),b.ApprovedPlacementQuoteAvailable&&affiliateCandidate),
             Build("LEAD_GENERATION_PARTNERSHIP",["VERIFIED_PAYABLE_LEAD_DEFINITION","RATE_AND_ATTRIBUTION_TERMS","PERMITTED_COLLECTION_METHOD"]),
-            Build("FLEET_PARTNERSHIP",["MULTIPLE_COMPATIBLE_CREATORS","MARKET_AND_INVENTORY_PLAN","ECONOMICS_PACKAGE_QUOTE"])
+            // Distinct creators and the plan are reviewed at POST; stays evidence-required.
+            Build("FLEET_PARTNERSHIP",fleet)
         ];
     }
 }

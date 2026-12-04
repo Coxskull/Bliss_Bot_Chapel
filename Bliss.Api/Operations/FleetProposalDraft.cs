@@ -7,6 +7,8 @@ namespace Bliss.Api.Operations;
 public static class FleetProposalDraft
 {
     public const string Action="FLEET_PARTNERSHIP_PROPOSAL_DRAFT";
+    // Column limit of WeddingPlannerAuditEvents.Detail where the held draft is stored.
+    public const int MaxStoredDetailLength=2000;
     public sealed record Placement(Guid MatchId,Guid EvaluationId,Guid ReviewId,Guid CreatorId,
         Guid QuoteLineId,Guid InventorySlotId,decimal Amount);
     public sealed record Basis(Guid OpportunityId,Guid WorkspaceId,Guid QuoteId,Guid QuoteVersionId,
