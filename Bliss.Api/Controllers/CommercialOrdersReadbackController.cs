@@ -86,6 +86,15 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
     {
         Response.Headers.CacheControl = "private, no-store";
         if (!GeminiEngineeringWorkload.IsCommercialOrdersVerified(HttpContext)) return Unauthorized();
+        return Ok(await ReadAsync(ct));
+    }
+
+    // Same aggregate for in-process callers (Mission Control composition); never a second ledger.
+    public static async Task<System.Text.Json.Nodes.JsonNode> ReadAsync(BlissDbContext db, IHostEnvironment host, CancellationToken ct) =>
+        System.Text.Json.JsonSerializer.SerializeToNode(await new CommercialOrdersReadbackController(db, host).ReadAsync(ct))!;
+
+    private async Task<object> ReadAsync(CancellationToken ct)
+    {
         Counts? counts;
         try
         {
@@ -115,6 +124,6 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
         }
         catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException)
         { counts = null; }
-        return Ok(Project(counts, DateTimeOffset.UtcNow, host.IsProduction()));
+        return Project(counts, DateTimeOffset.UtcNow, host.IsProduction());
     }
 }
