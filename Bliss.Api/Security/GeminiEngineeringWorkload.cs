@@ -35,7 +35,7 @@ public static class GeminiEngineeringWorkload
 
     // Only the pinned GitHub issuer's actual public keys are used in production.
     // The key argument permits cryptographic fixture tests, not a request override.
-    public static ClaimsPrincipal? Validate(string token, IEnumerable<SecurityKey> keys, string? workflow)
+    public static ClaimsPrincipal? Validate(string token, IEnumerable<SecurityKey> keys, string? workflow, string audience = Audience)
     {
         if (!IsApprovedWorkflow(workflow) || string.IsNullOrWhiteSpace(token) || token.Length > 20000)
             return null;
@@ -44,7 +44,7 @@ public static class GeminiEngineeringWorkload
             var handler = new JwtSecurityTokenHandler { MapInboundClaims = false, MaximumTokenSizeInBytes = 20000 };
             var principal = handler.ValidateToken(token, new TokenValidationParameters
             {
-                ValidIssuer = Issuer, ValidAudience = Audience, ValidateIssuer = true, ValidateAudience = true,
+                ValidIssuer = Issuer, ValidAudience = audience, ValidateIssuer = true, ValidateAudience = true,
                 ValidateIssuerSigningKey = true, IssuerSigningKeys = keys, RequireSignedTokens = true,
                 ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
                 ValidateLifetime = true, RequireExpirationTime = true, ClockSkew = TimeSpan.FromSeconds(30)
@@ -62,7 +62,7 @@ public static class GeminiEngineeringWorkload
             var sub = Claim("sub");
             var expectedSub = "repo:" + Repository + ":ref:" + Ref;
             var immutableSub = "repo:Alpha-Galaxy@" + OwnerId + "/alpha-shipping-yard-test@" + RepositoryId + ":ref:" + Ref;
-            if (Claim("aud") != Audience || Claim("repository") != Repository
+            if (Claim("aud") != audience || Claim("repository") != Repository
                 || Claim("repository_id") != RepositoryId || Claim("repository_owner_id") != OwnerId
                 || Claim("ref") != Ref || Claim("ref_type") != "branch"
                 || Claim("workflow_ref") != workflow || Claim("event_name") != "workflow_dispatch"
@@ -86,14 +86,32 @@ public static class GeminiEngineeringWorkload
         { return null; }
     }
 
-    public static async Task AuthenticateAsync(HttpContext context, Func<Task> next, IConfiguration config)
+    // Commercial order feed: same GitHub workload provider and repository pins, its
+    // own audience, switch, workflow pin and marker. It cannot reach engineering routes.
+    public const string CommercialOrdersAudience = "alpha-aiag://bliss/commercial-orders-readback/v1";
+    public const string CommercialOrdersRoute = "/api/internal/commercial-orders/readback";
+    private static readonly object CommercialOrdersMarker = new();
+    public static bool IsCommercialOrdersVerified(HttpContext context) => context.Items.ContainsKey(CommercialOrdersMarker);
+    public static bool IsCommercialOrdersRequest(HttpContext context) =>
+        HttpMethods.IsGet(context.Request.Method) && string.Equals(context.Request.Path.Value, CommercialOrdersRoute, StringComparison.Ordinal);
+
+    public static Task AuthenticateAsync(HttpContext context, Func<Task> next, IConfiguration config) =>
+        IsCommercialOrdersRequest(context)
+            ? AuthenticateCoreAsync(context, next, config["BLISS_COMMERCIAL_ORDERS_FEED_ENABLED"],
+                config["BLISS_COMMERCIAL_ORDERS_WORKFLOW_REF"], CommercialOrdersAudience, CommercialOrdersMarker)
+            : IsEngineeringRequest(context)
+                ? AuthenticateCoreAsync(context, next, config["BLISS_GITHUB_ENGINEERING_AUTH_ENABLED"],
+                    config["BLISS_GITHUB_ENGINEERING_WORKFLOW_REF"], Audience, VerifiedMarker)
+                : next();
+
+    private static async Task AuthenticateCoreAsync(HttpContext context, Func<Task> next, string? enabled, string? workflow,
+        string audience, object marker)
     {
-        if (!IsEngineeringRequest(context) || !context.Request.Headers.ContainsKey("Authorization"))
+        if (!context.Request.Headers.ContainsKey("Authorization"))
         { await next(); return; }
         context.Response.Headers.CacheControl = "private, no-store";
         var header = context.Request.Headers.Authorization;
-        var workflow = config["BLISS_GITHUB_ENGINEERING_WORKFLOW_REF"];
-        if (config["BLISS_GITHUB_ENGINEERING_AUTH_ENABLED"] != "YES"
+        if (enabled != "YES"
             || !IsApprovedWorkflow(workflow) || context.Request.Headers.ContainsKey("Cookie")
             || header.Count != 1 || header[0] is not string value
             || !value.StartsWith("Bearer ", StringComparison.Ordinal) || value.Length > 20007)
@@ -104,14 +122,14 @@ public static class GeminiEngineeringWorkload
             var json = await KeysClient.GetStringAsync(Issuer + "/.well-known/jwks", context.RequestAborted);
             var keySet = new JsonWebKeySet(json);
             if (keySet.Keys.Count is > 0 and <= 40)
-                principal = Validate(value[7..], keySet.GetSigningKeys(), workflow);
+                principal = Validate(value[7..], keySet.GetSigningKeys(), workflow, audience);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException
             or ArgumentException or SecurityTokenException or System.Text.Json.JsonException)
         { /* No token, keys or provider response in logs. */ }
         if (principal is null) { context.Response.StatusCode = 401; return; }
         context.User = principal;
-        context.Items[VerifiedMarker] = true;
+        context.Items[marker] = true;
         await next();
     }
 }
