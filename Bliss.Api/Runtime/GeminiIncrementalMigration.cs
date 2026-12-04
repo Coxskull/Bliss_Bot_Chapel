@@ -53,24 +53,45 @@ public static class GeminiIncrementalMigration
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand("""
             SELECT EXISTS (
-                SELECT 1 FROM public."__EFMigrationsHistory"
-                WHERE "MigrationId" = '20261204120000_GeminiFailureCode'
-              ) = @applied
-              AND EXISTS (
-                SELECT 1 FROM information_schema.columns
-                WHERE table_schema='public' AND table_name='InternalGeminiAdvisoryReceipts'
-                AND column_name='FailureCode' AND data_type='character varying'
-                AND character_maximum_length=48 AND is_nullable='YES'
-              ) = @applied
-              AND EXISTS (
-                SELECT 1 FROM pg_catalog.pg_constraint
-                WHERE conrelid=to_regclass('public."InternalGeminiAdvisoryReceipts"')
-                AND conname='gemini_advisory_failure_code' AND contype='c' AND convalidated
-              ) = @applied
+                    SELECT 1 FROM public."__EFMigrationsHistory"
+                    WHERE "MigrationId" = '20261204120000_GeminiFailureCode'),
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema='public' AND table_name='InternalGeminiAdvisoryReceipts'
+                    AND column_name='FailureCode'),
+                EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema='public' AND table_name='InternalGeminiAdvisoryReceipts'
+                    AND column_name='FailureCode' AND data_type='character varying'
+                    AND character_maximum_length=48 AND is_nullable='YES'),
+                (SELECT pg_catalog.pg_get_constraintdef(c.oid) FROM pg_catalog.pg_constraint c
+                    WHERE c.conrelid=to_regclass('public."InternalGeminiAdvisoryReceipts"')
+                    AND c.conname='gemini_advisory_failure_code' AND c.contype='c' AND c.convalidated)
             """, connection);
-        command.Parameters.AddWithValue("applied", applied);
         command.CommandTimeout = 10;
-        return (bool)(await command.ExecuteScalarAsync() ?? false);
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync()) return false;
+        var history = reader.GetBoolean(0);
+        var columnPresent = reader.GetBoolean(1);
+        var columnExact = reader.GetBoolean(2);
+        var definition = reader.IsDBNull(3) ? null : reader.GetString(3);
+        return applied
+            ? history && columnExact && FailureCodeConstraintMatches(definition)
+            : !history && !columnPresent && definition is null;
+    }
+
+    // The constraint must allow exactly NULL, or the finite FailureCodes list in order on an UNKNOWN receipt.
+    // PostgreSQL renders IN (...) as = ANY (ARRAY[...]) with casts; those, parentheses and whitespace are
+    // removed before an exact comparison, so a renamed look-alike (for example a regex) is not accepted.
+    public static bool FailureCodeConstraintMatches(string? definition)
+    {
+        if (string.IsNullOrEmpty(definition)) return false;
+        static string Normalize(string text) => System.Text.RegularExpressions.Regex.Replace(
+            System.Text.RegularExpressions.Regex.Replace(text, @"::(?:character varying|text)(?:\[\])?", ""),
+            @"[\s()]", "");
+        var expected = "CHECK\"FailureCode\"ISNULLOR\"Status\"='UNKNOWN'AND\"FailureCode\"=ANYARRAY["
+            + string.Join(",", Bliss.Api.Operations.GeminiSecondOpinionProvider.FailureCodes.Select(code => "'" + code + "'")) + "]";
+        return string.Equals(Normalize(definition), expected, StringComparison.Ordinal);
     }
 
     private static async Task<bool> VerifyAsync(string connectionString, bool applied)
