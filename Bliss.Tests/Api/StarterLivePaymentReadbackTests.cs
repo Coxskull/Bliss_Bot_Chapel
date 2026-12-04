@@ -54,4 +54,27 @@ public sealed class StarterLivePaymentReadbackTests
         Assert.Equal(expected,evidence.VerifiedAt.HasValue);
         if(expected)Assert.Equal(5,paths.Count);
     }
+    [Theory]
+    [InlineData("acct_1UOn7hH6jUXn6bh",true)]
+    [InlineData("acct_wrong",false)]
+    public void Merchant_inspection_reuses_the_exact_expected_account_guard(string id,bool expected)
+    {
+        var account=JsonSerializer.SerializeToElement(new{@object="account",id,country="US",default_currency="usd",email="private@example.test"});
+        Assert.Equal(expected,StarterLivePaymentReadback.IsExpectedMerchant(account));
+    }
+    [Fact]
+    public async Task Merchant_inspection_without_restricted_key_reports_unknown_without_network()
+    {
+        using var client=new HttpClient(new NoNetworkHandler());
+        var config=new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+        var result=await new StarterLivePaymentReadback(client,config).ReadMerchantAsync(CancellationToken.None);
+        Assert.Equal("UNAVAILABLE",result.Status);
+        Assert.Null(result.MerchantVerified);
+        Assert.Equal(64,result.EvidenceSha256.Length);
+    }
+    private sealed class NoNetworkHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)
+            => throw new Exception("Network must not be called");
+    }
 }
