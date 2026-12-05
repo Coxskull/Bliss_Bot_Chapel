@@ -223,6 +223,42 @@
       }catch(e){provStatus.textContent=e.message;}finally{provSubmit.disabled=false;}
     });
   }
+  const leadsMarket=el("research-leads-market"),leadsButton=el("research-leads-load"),leadsStatus=el("research-leads-status"),leadsContent=el("research-leads-content");
+  if(leadsMarket&&leadsButton&&leadsStatus&&leadsContent){
+    let leadsGeneration=0,leadsTimer=null;
+    const line=(parent,text)=>{const p=document.createElement("p");p.textContent=text;parent.append(p);return p;};
+    const clearLeads=()=>{if(leadsTimer)clearTimeout(leadsTimer);leadsTimer=null;leadsContent.replaceChildren();leadsContent.hidden=true;};
+    // A displayed snapshot belongs to one market and one moment: changing market or ageing past five minutes clears it.
+    leadsMarket.addEventListener("change",()=>{leadsGeneration++;clearLeads();leadsStatus.textContent="Market changed. Read research leads for "+leadsMarket.value+".";leadsButton.disabled=false;});
+    leadsButton.addEventListener("click",async()=>{
+      const current=++leadsGeneration,market=leadsMarket.value;leadsButton.disabled=true;clearLeads();
+      leadsStatus.textContent="Reading Factory research leads through the existing channel…";
+      try{
+        await session();const r=await get("/api/internal/commercial-opportunities/research-leads?market="+encodeURIComponent(market));
+        if(!r.ok)throw Error("Research leads unavailable (HTTP "+r.status+").");
+        const d=await r.json();if(current!==leadsGeneration||market!==leadsMarket.value)return;
+        if(d.market!==market||d.consent!=="NONE"||d.outreachAuthorized!==false||!Array.isArray(d.leads)||d.leads.length>20)throw Error("Unexpected research leads response.");
+        line(leadsContent,"Factory read: "+d.status+(d.reason?" ("+d.reason+")":"")+". Evidence "+(d.evidenceSha256||"not available")+".");
+        if(d.status!=="OK"||!d.summary){leadsStatus.textContent="No research leads are known for this read. Nothing is shown as zero.";leadsContent.hidden=false;return;}
+        const generated=Date.parse(d.generatedAt);
+        if(!Number.isFinite(generated)||Date.now()-generated>5*60*1000)throw Error("Research leads snapshot is not current. Read again.");
+        const totals=v=>v===null?"unknown (above 500)":Object.entries(v).map(([k,n])=>k+" "+n).join(", ")||"none";
+        line(leadsContent,"Market "+market+". Generated "+d.generatedAt+". Matched "+d.summary.matched+", listed "+d.summary.listed+(d.summary.truncated?" (truncated at 20)":"")+
+          ". By industry: "+totals(d.summary.byIndustry)+". Creator supply: "+d.creatorSupply+".");
+        for(const l of d.leads){
+          const box=document.createElement("div");box.className="research-lead";
+          line(box,"Lead "+l.discoveryId+" · "+l.industry+" · "+l.contactStage+" · contact data "+l.contactData+" · research lead, consent none");
+          line(box,l.candidateBasis+(Array.isArray(l.candidateCreators)&&l.candidateCreators.length?": "+l.candidateCreators.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+". Industry fit not evidenced; not a commercial match.");
+          leadsContent.append(box);
+        }
+        leadsContent.hidden=false;leadsStatus.textContent="Read-only research. No outreach, quote, offer or placement is authorized.";
+        leadsTimer=setTimeout(()=>{if(current!==leadsGeneration)return;clearLeads();leadsStatus.textContent="Research leads snapshot is more than five minutes old. Read again for current figures.";},
+          Math.max(0,generated+5*60*1000-Date.now()));
+      }catch(e){if(current===leadsGeneration){clearLeads();leadsStatus.textContent=e.message;}}
+      finally{if(current===leadsGeneration)leadsButton.disabled=false;}
+    });
+    window.addEventListener("pagehide",()=>{leadsGeneration++;clearLeads();leadsStatus.textContent="";leadsButton.disabled=false;});
+  }
   async function session() {
     const s = await get("/api/auth/session");
     if (!s.ok) throw Error("Sign in with an authorized operator account.");

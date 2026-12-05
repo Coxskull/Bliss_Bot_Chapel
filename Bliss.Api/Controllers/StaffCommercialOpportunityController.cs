@@ -144,6 +144,39 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         return Ok(await CommercialOrdersReadbackController.ReadAsync(db,host,ct));
     }
 
+    // Factory research leads (#481) through the existing #768 channel, with a market-level shortlist of verified
+    // Bliss creators holding available inventory. Research-only: no consent, outreach, quote, offer or placement authority.
+    [HttpGet("research-leads")]
+    public async Task<IActionResult> ResearchLeads([FromQuery] string? market,[FromServices] IConfiguration config,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(market is null||!ResearchLeadMatching.Markets.Contains(market))return BadRequest();
+        var read=await new GeminiFactoryInspectionReads(config).ResearchLeadsAsync(market,ct);
+        var snapshot=read.Status=="OK"&&read.Data is System.Text.Json.JsonElement data?ResearchLeadMatching.Parse(data,market,DateTimeOffset.UtcNow):null;
+        var status=read.Status=="OK"&&snapshot is null?"ERROR":read.Status;
+        var reason=read.Status=="OK"&&snapshot is null?"RESEARCH_LEADS_CONTRACT_INVALID":read.Reason;
+        if(snapshot is null)return Ok(new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,
+            evidenceReference=read.EvidenceReference,market,generatedAt=(DateTimeOffset?)null,summary=(object?)null,leads=Array.Empty<object>(),
+            creatorSupply="NOT_READ",consent="NONE",outreachAuthorized=false});
+        ResearchLeadMatching.Supply? supply=null;
+        try{
+            // Canonical eligibility (as reconsideration): VERIFIED creator with an available slot; ranked in the database before the cap.
+            var rows=await db.Creators.AsNoTracking()
+                .Where(c=>c.AuthorityStatus=="VERIFIED"&&c.CountryCode!=null&&c.CountryCode.ToUpper()==market
+                    &&db.AdInventorySlots.Any(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id))
+                .Select(c=>new{c.Id,c.Name,c.PrimaryLanguage,Slots=db.AdInventorySlots.Count(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id)})
+                .OrderByDescending(c=>c.Slots).ThenBy(c=>c.Id).Take(ResearchLeadMatching.MaxCandidates+1).ToListAsync(ct);
+            supply=new(rows.Take(ResearchLeadMatching.MaxCandidates).Select(c=>new ResearchLeadMatching.CreatorSupply(c.Id,c.Name,c.PrimaryLanguage,c.Slots)).ToArray(),
+                rows.Count<=ResearchLeadMatching.MaxCandidates);
+        }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){supply=null;}
+        return Ok(new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,
+            evidenceReference=read.EvidenceReference,market,generatedAt=snapshot.GeneratedAt,
+            summary=new{matched=snapshot.Matched,listed=snapshot.Leads.Count,truncated=snapshot.Truncated,byMarket=snapshot.ByMarket,byIndustry=snapshot.ByIndustry},
+            leads=ResearchLeadMatching.Match(snapshot,supply),creatorSupply=supply is null?"UNAVAILABLE":supply.Complete?"COMPLETE":"TOP_"+ResearchLeadMatching.MaxCandidates,
+            consent="NONE",outreachAuthorized=false});
+    }
+
     [HttpGet("reconsideration")]
     public async Task<IActionResult> Reconsider(CancellationToken ct)
     {

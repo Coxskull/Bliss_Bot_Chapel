@@ -33,6 +33,11 @@ public sealed class GeminiFactoryInspectionReads(IConfiguration config)
         (repo is "Alpha-Galaxy/alpha-shipping-yard-test" or "Coxskull/Bliss_Bot_Chapel") && pull is >=1 and <=1000000
             ? ReadAsync("github_pull_request_status","github",new Dictionary<string,string>{{"repo",repo},{"pull_number",pull.ToString(System.Globalization.CultureInfo.InvariantCulture)}},ct)
             : Task.FromResult(Gap("github","unrecognized","FORBIDDEN","RESOURCE_NOT_ALLOWED"));
+    // #481: research-only verified advertiser leads (no names/contacts), one ISO market per read.
+    public Task<Observation> ResearchLeadsAsync(string market,CancellationToken ct) =>
+        ResearchLeadMatching.Markets.Contains(market)
+            ? ReadAsync("research_leads","factory",new Dictionary<string,string>{{"market",market}},ct)
+            : Task.FromResult(Gap("factory","unrecognized","FORBIDDEN","ARGUMENT_INVALID"));
     private static Observation Gap(string source,string resource,string status,string reason) =>
         new(source,resource,DateTimeOffset.UtcNow,status,reason,null,null,null);
     private static string Resource(string tool,IReadOnlyDictionary<string,string> args) =>
