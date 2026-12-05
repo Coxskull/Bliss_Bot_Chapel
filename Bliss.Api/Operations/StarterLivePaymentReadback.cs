@@ -106,7 +106,8 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
             var items=await read("/v1/checkout/sessions/"+receipt.SessionId+"/line_items?limit=2",ct);
             if(!B(items,"has_more",false)||!items.TryGetProperty("data",out var data)||data.ValueKind!=JsonValueKind.Array||data.GetArrayLength()!=1)return Refused;
             var item=data[0];
-            if(!N(item,"quantity",1)||!N(item,"amount_total",14900)||S(item,"currency")!="usd"
+            if(!N(item,"quantity",1)||!N(item,"amount_subtotal",14900)||!N(item,"amount_total",14900)
+                ||!N(item,"amount_discount",0)||!N(item,"amount_tax",0)||S(item,"currency")!="usd"
                 ||!item.TryGetProperty("price",out var price)||S(price,"id")!=Price||S(price,"product")!=Product||!N(price,"unit_amount",14900))return Refused;
             var intent=await read("/v1/payment_intents/"+receipt.PaymentIntentId,ct);var chargeId=S(intent,"latest_charge");
             if(S(intent,"id")!=receipt.PaymentIntentId||!B(intent,"livemode",true)||S(intent,"status")!="succeeded"
