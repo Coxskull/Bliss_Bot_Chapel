@@ -240,6 +240,8 @@ jobs:
         run: node scripts/ask-alpha-starter-market.test.mjs
       - name: Starter video queued lifecycle (bounded polling, checksum-verified preview)
         run: node scripts/starter-video-follow-render.test.mjs
+      - name: Ask Alpha creator placement route (advertiser journey, no invented price or booking)
+        run: node scripts/ask-alpha-creator-placement.test.mjs
 
       - name: Verify Commercial Desk order ledger view (exact envelope, freshness, unknown never zero)
         run: node scripts/commercial-order-ledger-view.test.mjs

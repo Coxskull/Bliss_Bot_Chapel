@@ -208,6 +208,24 @@ function askAlphaLanguage(question) {
   if (/[¿¡ñáéíóú]|\b(?:como|creador|cuanto|registro|gano)\b/i.test(question)) return "es";
   return "en";
 }
+// Advertiser asking to run ads with a creator (matched creator placement). Answered locally from how the
+// matched-placement process works; no inventory, price, availability or booking is invented or looked up.
+function isAskAlphaCreatorPlacementQuestion(question) {
+  const q = String(question||"").toLowerCase();
+  if (!/\b(?:creators?|podcasters?|streamers?|influencers?|youtubers?|channels?|creador(?:es)?|creatori|influencer)\b/.test(q)) return false;
+  if (/privacy|personal data|delete my|refund|dispute|complaint|cancel|charged|chargeback|privacidad|reembolso|reclamaci|confidențialitate|rambursare|reclamație/.test(q)) return false;
+  if (/\b(?:as a|i am a|i'm a|como|ca)\s+(?:creator|creador|podcaster|streamer|youtuber|influencer)/.test(q)) return false;
+  return /advertis|sponsor|my (?:brand|business|product|company|shop|store)|our (?:brand|business|product|company)|\bhire\b|book (?:a|an)|anunci|publicidad|patrocin|publicitate|reclam|sponsoriz/.test(q);
+}
+const askAlphaCreatorPlacementAnswers = Object.freeze({
+  en: "ALPHA matches advertisers with verified creators who have available ad placements. Each placement fee is quoted individually through ALPHA's Economics review for that creator, market and slot, so there is no fixed public price. You review and accept the exact terms before anything is booked, and payment is arranged with you separately. Nothing is booked or charged until then. Start with the advertiser inquiry form, or sign in to your advertiser account.",
+  es: "ALPHA conecta anunciantes con creadores verificados que tienen espacios publicitarios disponibles. Cada tarifa se cotiza individualmente en la revisión económica de ALPHA para ese creador, mercado y espacio, por lo que no hay un precio público fijo. Usted revisa y acepta los términos exactos antes de cualquier reserva, y el pago se coordina con usted por separado. No se reserva ni se cobra nada antes. Empiece con el formulario de anunciante o inicie sesión en su cuenta.",
+  ro: "ALPHA potrivește advertiserii cu creatori verificați care au spații publicitare disponibile. Fiecare tarif este ofertat individual prin analiza economică ALPHA pentru acel creator, piață și spațiu, deci nu există un preț public fix. Revizuiți și acceptați termenii exacți înainte de orice rezervare, iar plata se stabilește separat cu dvs. Nimic nu este rezervat sau încasat înainte. Începeți cu formularul pentru advertiseri sau autentificați-vă în cont."
+});
+function askAlphaCreatorPlacementAnswer(language) {
+  return {answer: askAlphaCreatorPlacementAnswers[language] || askAlphaCreatorPlacementAnswers.en,
+    actions: [askAlphaActions.advertiser, askAlphaActions.advertiserSignIn]};
+}
 function askAlphaCreatorTopic(question) {
   const q = question.toLowerCase();
   if (!/\b(?:creators?|podcasters?|streamers?|livestreamers?|influencers?|youtubers?|creador(?:es)?|creatoare|creatori|creator)\b/.test(q)) return null;
@@ -396,6 +414,10 @@ async function sendAskAlpha(question) {
     const result=askAlphaOrderStatusAnswer();
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
+  } else if (isAskAlphaCreatorPlacementQuestion(cleaned) && !/\$149|starter/i.test(cleaned)) {
+    const result=askAlphaCreatorPlacementAnswer(askAlphaLanguage(cleaned));
+    appendAskAlphaMessage("guide",result.answer,result.actions);
+    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, inventory lookup, booking or payment action was made.";
   } else if (askAlphaCreatorTopic(cleaned)) {
     const result=askAlphaCreatorAnswer(askAlphaCreatorTopic(cleaned),askAlphaLanguage(cleaned));
     appendAskAlphaMessage("guide",result.answer,result.actions);
