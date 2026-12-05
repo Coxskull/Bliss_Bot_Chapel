@@ -139,10 +139,12 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
     // Owner-facing Commercial Desk: the same canonical aggregate the Factory reads over OIDC (#773),
     // computed in-process for an issuer-bound staff session. Unknown stays null; paid is historical reconciled.
     [HttpGet("orders")]
-    public async Task<IActionResult> Orders([FromServices] IHostEnvironment host,CancellationToken ct)
+    public async Task<IActionResult> Orders([FromServices] IHostEnvironment host,CancellationToken ct,[FromQuery] string? view=null)
     {
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(view=="customer-value")return Ok(await CommercialOrdersReadbackController.ReadCustomerValueAsync(db,host,ct));
+        if(view is not null)return BadRequest();
         return Ok(await CommercialOrdersReadbackController.ReadAsync(db,host,ct));
     }
 
