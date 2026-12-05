@@ -404,6 +404,9 @@ builder.Services.AddSwaggerGen(options =>
     });
 });
 
+if (builder.Configuration.GetValue<bool>(GeminiRelayPreflight.EnabledKey))
+    builder.Services.AddHostedService<GeminiRelayPreflight>();
+
 var app = builder.Build();
 
 if (applyMigrations)
