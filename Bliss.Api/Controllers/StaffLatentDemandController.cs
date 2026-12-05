@@ -24,7 +24,7 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
     public const string EnabledKey = "Runtime:LatentDemandFormation:Enabled";
     public const string SourceSystem = "BLISS_LATENT_DEMAND";
     public sealed record FormRequest(Guid OpportunityId, Guid CreatorId, Guid RuleVersionId, string EvidenceSha256);
-    public sealed record ReviewRequest(Guid MatchId, string Decision, string Rationale, bool EvidenceReviewed);
+    public sealed record ReviewRequest(Guid MatchId, Guid EvaluationId, string Decision, string Rationale, bool EvidenceReviewed);
 
     private bool Allowed() => config.GetValue<bool>(EnabledKey) && auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
 
@@ -53,24 +53,42 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
         if (!Allowed()) return StatusCode(403);
         if (request.OpportunityId == Guid.Empty || request.CreatorId == Guid.Empty || request.RuleVersionId == Guid.Empty
             || !CreatorCompensationProposal.ValidDocumentHash(request.EvidenceSha256)) return BadRequest();
-        // Deterministic key per pair and rule: a repeated request replays the same formation run.
-        var key = "pair:" + request.OpportunityId.ToString("N") + ":" + request.CreatorId.ToString("N") + ":" + request.RuleVersionId.ToString("N");
-        var replay = await db.MatchFormationRuns.AsNoTracking().AnyAsync(x => x.SourceSystem == SourceSystem && x.IdempotencyKey == key, ct);
-        if (!replay)
-        {
-            var candidate = await CurrentCandidate(db, request.OpportunityId, request.CreatorId, ct);
-            if (candidate is null || candidate.RuleVersionId != request.RuleVersionId || candidate.EvidenceSha256 != request.EvidenceSha256)
-                return Conflict(new { error = "Candidate is no longer the current latent-demand result; reload reconsideration." });
-        }
+        // The reviewed evidence hash is the durable idempotency key: a replay is only ever the formation of exactly
+        // that evidence, and a different hash can never replay into an existing match.
+        var key = FormationKey(request.EvidenceSha256);
         try
         {
+            // Check-then-act in one serializable transaction; MatchFormationService joins it instead of opening its own.
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            var prior = await db.MatchFormationRuns.AsNoTracking().SingleOrDefaultAsync(x => x.SourceSystem == SourceSystem && x.IdempotencyKey == key, ct);
+            if (prior is not null)
+            {
+                if (prior.AdvertiserOpportunityId != request.OpportunityId || prior.CreatorId != request.CreatorId || prior.RuleVersionId != request.RuleVersionId)
+                    return Conflict(new { error = "Evidence hash already formed a different pair." });
+            }
+            else
+            {
+                var candidate = await CurrentCandidate(db, request.OpportunityId, request.CreatorId, ct);
+                if (candidate is null || candidate.RuleVersionId != request.RuleVersionId || candidate.EvidenceSha256 != request.EvidenceSha256)
+                    return Conflict(new { error = "Candidate is no longer the current latent-demand result; reload reconsideration." });
+            }
             var r = await formation.FormAsync(new MatchFormationCommand(SourceSystem, key, request.CreatorId, request.OpportunityId, request.RuleVersionId, true), ct);
-            return Ok(new { matchId = r.BlissMatchId, formationRunId = r.RunId, matchStatus = r.MatchStatus, replay = r.IsReplay,
-                reviewRequired = r.MatchStatus == EntityStatuses.ReviewRequired, quoted = false, offered = false, contacted = false });
+            if (r.IsReplay != (prior is not null) || r.CreatorId != request.CreatorId || r.AdvertiserOpportunityId != request.OpportunityId) return Conflict();
+            var evaluationId = await db.MatchEvaluationRuns.AsNoTracking().Where(x => x.BlissMatchId == r.BlissMatchId)
+                .OrderByDescending(x => x.CompletedAt).ThenByDescending(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+            await tx.CommitAsync(ct);
+            return Ok(new { matchId = r.BlissMatchId, formationRunId = r.RunId, evaluationId, matchStatus = r.MatchStatus, replay = r.IsReplay,
+                evidenceSha256 = request.EvidenceSha256, reviewRequired = r.MatchStatus == EntityStatuses.ReviewRequired,
+                quoted = false, offered = false, contacted = false });
         }
         catch (InvalidOperationException e) when (!CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = e.Message }); }
-        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = "Concurrent formation; reload." }); }
+        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = "Concurrent formation or changed inputs; reload." }); }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
+
+    public static string FormationKey(string evidenceSha256) => "latent:" + evidenceSha256;
+    public static string ReviewKey(Guid matchId, Guid evaluationId, string decision) =>
+        "review:" + matchId.ToString("N") + ":" + evaluationId.ToString("N") + ":" + decision;
 
     [HttpPost("match-review")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
@@ -79,23 +97,40 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
     {
         Response.Headers.CacheControl = "private, no-store";
         if (!Allowed()) return StatusCode(403);
-        var subject = User.FindFirst("sub")?.Value; if (string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
-        if (request.MatchId == Guid.Empty || !request.EvidenceReviewed || request.Decision is not ("APPROVE" or "REJECT" or "HOLD")
+        var subject = User.FindFirst("sub")?.Value; if (string.IsNullOrWhiteSpace(subject) || subject.Length > 128) return StatusCode(403);
+        if (request.MatchId == Guid.Empty || request.EvaluationId == Guid.Empty || !request.EvidenceReviewed || request.Decision is not ("APPROVE" or "REJECT" or "HOLD")
             || request.Rationale is not { Length: >= 10 and <= 2000 } || request.Rationale.Any(c => char.IsControl(c) && c is not '\n')) return BadRequest();
-        // Only matches formed through this staff path are reviewed here; other lanes keep their own review flow.
-        if (!await db.MatchFormationRuns.AsNoTracking().AnyAsync(x => x.BlissMatchId == request.MatchId && x.SourceSystem == SourceSystem, ct)) return NotFound();
-        var evaluation = await db.MatchEvaluationRuns.AsNoTracking().Where(x => x.BlissMatchId == request.MatchId)
-            .OrderByDescending(x => x.CompletedAt).ThenByDescending(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
-        if (evaluation is null) return Conflict(new { error = "Evaluation required before review." });
-        // One decision per evaluation and decision value; a repeat replays.
-        var key = "review:" + request.MatchId.ToString("N") + ":" + evaluation.Value.ToString("N") + ":" + request.Decision;
+        var rationale = request.Rationale.Trim();
+        var key = ReviewKey(request.MatchId, request.EvaluationId, request.Decision);
         try
         {
-            var r = await review.DecideAsync(new MatchReviewCommand(SourceSystem, key, request.MatchId, subject, request.Decision, request.Rationale.Trim()), ct);
-            return Ok(new { decisionId = r.DecisionId, matchId = r.BlissMatchId, decision = r.Decision, resultingMatchStatus = r.ResultingMatchStatus,
-                replay = r.IsReplay, quoted = false, offered = false, contacted = false });
+            // Serializable: the status/evaluation check and the decision commit together, so two competing terminal
+            // decisions cannot both succeed (the loser fails serialization and gets 409).
+            await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
+            if (!await db.MatchFormationRuns.AsNoTracking().AnyAsync(x => x.BlissMatchId == request.MatchId && x.SourceSystem == SourceSystem, ct)) return NotFound();
+            var prior = await db.MatchReviewDecisions.AsNoTracking().SingleOrDefaultAsync(x => x.SourceSystem == SourceSystem && x.IdempotencyKey == key, ct);
+            if (prior is not null)
+            {
+                // A reused key replays only the identical decision by the same reviewer with the same rationale.
+                if (prior.BlissMatchId != request.MatchId || prior.MatchEvaluationRunId != request.EvaluationId || prior.ReviewerLabel != subject
+                    || prior.Rationale != rationale || prior.Decision != request.Decision) return Conflict(new { error = "A different decision was already recorded for this evaluation." });
+            }
+            else
+            {
+                var status = await db.BlissMatches.AsNoTracking().Where(x => x.Id == request.MatchId).Select(x => x.Status).SingleAsync(ct);
+                var latest = await db.MatchEvaluationRuns.AsNoTracking().Where(x => x.BlissMatchId == request.MatchId)
+                    .OrderByDescending(x => x.CompletedAt).ThenByDescending(x => x.Id).Select(x => (Guid?)x.Id).FirstOrDefaultAsync(ct);
+                if (status != EntityStatuses.ReviewRequired || latest != request.EvaluationId)
+                    return Conflict(new { error = "Match is no longer awaiting review of this evaluation; reload." });
+            }
+            var r = await review.DecideAsync(new MatchReviewCommand(SourceSystem, key, request.MatchId, subject, request.Decision, rationale), ct);
+            if (r.MatchEvaluationRunId != request.EvaluationId || r.IsReplay != (prior is not null)) return Conflict();
+            await tx.CommitAsync(ct);
+            return Ok(new { decisionId = r.DecisionId, matchId = r.BlissMatchId, evaluationId = r.MatchEvaluationRunId, decision = r.Decision,
+                resultingMatchStatus = r.ResultingMatchStatus, replay = r.IsReplay, quoted = false, offered = false, contacted = false });
         }
         catch (InvalidOperationException e) when (!CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = e.Message }); }
         catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = "Concurrent review; reload." }); }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 }

@@ -260,7 +260,7 @@
     let latentGeneration=0;
     const post=async(path,body)=>{const csrf=await session();return fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",
       headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});};
-    const reviewControls=(card,matchId,current)=>{
+    const reviewControls=(card,matchId,evaluationId,current)=>{
       const decision=document.createElement("select"),rationale=document.createElement("textarea"),box=document.createElement("input"),
         label=document.createElement("label"),submit=document.createElement("button"),out=document.createElement("p");
       for(const v of ["APPROVE","REJECT","HOLD"]){const o=document.createElement("option");o.value=v;o.textContent=v;decision.appendChild(o);}
@@ -273,11 +273,11 @@
         if(!box.checked||text.length<10){out.textContent="Confirm review and enter a rationale of at least 10 characters.";return;}
         submit.disabled=true;out.textContent="Recording review…";
         try{
-          const r=await post("/api/internal/commercial-opportunities/match-review",{matchId,decision:decision.value,rationale:text,evidenceReviewed:true});
+          const r=await post("/api/internal/commercial-opportunities/match-review",{matchId,evaluationId,decision:decision.value,rationale:text,evidenceReviewed:true});
           const d=await r.json().catch(()=>({}));
           if(current!==latentGeneration)return;
           if(!r.ok)throw Error(d.error||"Review not recorded (HTTP "+r.status+").");
-          if(d.matchId!==matchId||d.quoted!==false||d.offered!==false||d.contacted!==false)throw Error("Unexpected review response.");
+          if(d.matchId!==matchId||d.evaluationId!==evaluationId||d.quoted!==false||d.offered!==false||d.contacted!==false)throw Error("Unexpected review response.");
           out.textContent="Match "+d.resultingMatchStatus+(d.replay?" (already recorded)":"")+". No quote, offer or contact was made.";
         }catch(e){if(current===latentGeneration)out.textContent=e.message;}finally{submit.disabled=false;}
       });
@@ -307,9 +307,9 @@
               const body=await res.json().catch(()=>({}));
               if(current!==latentGeneration)return;
               if(!res.ok)throw Error(body.error||"Not formed (HTTP "+res.status+").");
-              if(!uuid.test(body.matchId||"")||body.quoted!==false||body.offered!==false||body.contacted!==false)throw Error("Unexpected formation response.");
+              if(!uuid.test(body.matchId||"")||body.evidenceSha256!==c.evidenceSha256||body.quoted!==false||body.offered!==false||body.contacted!==false)throw Error("Unexpected formation response.");
               out.textContent="Match "+body.matchId+" "+body.matchStatus+(body.replay?" (already formed)":"")+".";
-              if(body.reviewRequired)reviewControls(card,body.matchId,current);
+              if(body.reviewRequired&&uuid.test(body.evaluationId||""))reviewControls(card,body.matchId,body.evaluationId,current);
             }catch(e){if(current===latentGeneration){out.textContent=e.message;form.disabled=false;}}
           });
           card.append(h,reasons,form,out);latentList.appendChild(card);

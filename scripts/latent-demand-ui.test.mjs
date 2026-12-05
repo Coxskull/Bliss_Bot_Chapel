@@ -13,5 +13,7 @@ assert.match(panel,/\{opportunityId:c\.opportunityId,creatorId:c\.creatorId,rule
 assert.match(panel,/d\.matchFormed!==false\|\|d\.contactAuthorized!==false\|\|d\.quoteAuthorized!==false/);
 assert.match(panel,/body\.quoted!==false\|\|body\.offered!==false\|\|body\.contacted!==false/);
 assert.match(panel,/if\(!box\.checked\|\|text\.length<10\)/);
+assert.match(panel,/\{matchId,evaluationId,decision:decision\.value,rationale:text,evidenceReviewed:true\}/);
+assert.match(panel,/body\.evidenceSha256!==c\.evidenceSha256/);
 assert.doesNotMatch(panel,/innerHTML|stripe|checkout|mailto/i);
 console.log("LATENT_DEMAND_UI_PASS");
