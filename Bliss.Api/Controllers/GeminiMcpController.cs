@@ -42,8 +42,14 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (!IsEnabled(configuration, authentication)) return null;
         var version = configuration["Runtime:GeminiMcp:TokenVersion"];
         return new GeminiMcpAuthority(protection, GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"])!,
-            string.IsNullOrWhiteSpace(version) ? "1" : version, configuration["Runtime:GeminiMcp:OwnerSubject"]!);
+            string.IsNullOrWhiteSpace(version) ? "1" : version, configuration["Runtime:GeminiMcp:OwnerSubject"]!, ExecutionAvailable(configuration));
     }
+
+    // The execution scope is offered only when explicitly enabled AND the Factory relay transport is configured.
+    // Default: read-only, exactly as before; enabling never upgrades an already issued read-only token.
+    public const string ExecutionEnabledKey = "Runtime:GeminiMcp:ExecutionEnabled";
+    public static bool ExecutionAvailable(IConfiguration configuration) =>
+        configuration.GetValue<bool>(ExecutionEnabledKey) && FactoryRepositoryWriter.Configured(configuration);
 
     // MCP grants inspection only. Registration-review membership is unrelated
     // and must not be granted merely to enable owner inspection.
@@ -100,9 +106,10 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         {
             ["resource"] = a.Resource,
             ["authorization_servers"] = new[] { a.Origin },
-            ["scopes_supported"] = new[] { GeminiMcpAuthority.Scope },
+            ["scopes_supported"] = a.SupportedScopes.ToArray(),
             ["bearer_methods_supported"] = new[] { "header" },
-            ["resource_name"] = "ALPHA engineering inspection (read-only)"
+            ["resource_name"] = a.SupportedScopes.Contains(GeminiMcpAuthority.ExecutionScope)
+                ? "ALPHA engineering inspection and bounded repository execution" : "ALPHA engineering inspection (read-only)"
         });
     }
 
@@ -117,7 +124,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["authorization_endpoint"] = a.Origin + "/oauth/authorize",
             ["token_endpoint"] = a.Origin + "/oauth/token",
             ["registration_endpoint"] = a.Origin + "/oauth/register",
-            ["scopes_supported"] = new[] { GeminiMcpAuthority.Scope },
+            ["scopes_supported"] = a.SupportedScopes.ToArray(),
             ["response_types_supported"] = new[] { "code" },
             ["grant_types_supported"] = new[] { "authorization_code" },
             ["code_challenge_methods_supported"] = new[] { "S256" },
@@ -175,15 +182,20 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         // allow exactly this validated Gemini relay origin on this page only.
         HttpContext.Items[FormActionItem] = "https://" + host;
         var csrf = services.GetRequiredService<IAntiforgery>().GetAndStoreTokens(HttpContext);
+        // The page states exactly the scope this ticket grants.
+        var inspect = request.GrantedScope is GeminiMcpAuthority.Scope or GeminiMcpAuthority.CombinedScope;
+        var execute = request.GrantedScope is GeminiMcpAuthority.ExecutionScope or GeminiMcpAuthority.CombinedScope;
+        var kind = execute ? "engineering" : "read-only";
         var html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            + "<title>Approve Gemini read-only access</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
-            + "<h1>Approve Gemini access</h1><p>Gemini (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting <strong>read-only</strong> "
-            + "access to ALPHA engineering inspection: GitHub pull requests, Supabase, Railway, Vercel, Stripe merchant connectivity, Factory receipts and Mission Control status.</p>"
-            + "<p>It cannot change infrastructure, make payments, contact customers or read secrets. Access lasts one hour; reconnect when it expires. Changing the owner or token version revokes access.</p>"
+            + "<title>Approve Gemini " + kind + " access</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
+            + "<h1>Approve Gemini access</h1><p>Gemini (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting:</p><ul>"
+            + (inspect ? "<li><strong>Read-only inspection</strong> of ALPHA engineering: GitHub pull requests, Supabase, Railway, Vercel, Stripe merchant connectivity, Factory receipts and Mission Control status.</li>" : "")
+            + (execute ? "<li><strong>Bounded repository changes</strong> in the two ALPHA repositories: read files, create gemini/* branches, commit text files with exact version checks, and open pull requests for human review. It cannot merge, push to main or a target branch, change CI workflows or secret files, deploy, run SQL or shell commands.</li>" : "")
+            + "</ul><p>It cannot make payments, contact customers or read secrets. Access lasts one hour; reconnect when it expires. Changing the owner or token version revokes access.</p>"
             + "<p>Only approve if you started this from your own Gemini app just now.</p>"
             + "<form method=\"post\" action=\"/oauth/authorize/approve\"><input type=\"hidden\" name=\"ticket\" value=\"" + HtmlEncoder.Default.Encode(ticket) + "\">"
             + "<input type=\"hidden\" name=\"" + HtmlEncoder.Default.Encode(csrf.FormFieldName) + "\" value=\"" + HtmlEncoder.Default.Encode(csrf.RequestToken!) + "\">"
-            + "<button type=\"submit\">Approve read-only access</button></form>"
+            + "<button type=\"submit\">Approve " + kind + " access</button></form>"
             + "</body></html>";
         return Content(html, "text/html; charset=utf-8");
     }
@@ -234,7 +246,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["access_token"] = tokens.AccessToken,
             ["token_type"] = "Bearer",
             ["expires_in"] = tokens.ExpiresIn,
-            ["scope"] = GeminiMcpAuthority.Scope
+            ["scope"] = tokens.GrantedScope
         });
     }
 
@@ -248,9 +260,10 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (a is null) return NotFound();
         // DNS-rebinding defence: a browser Origin, when present, must be our own.
         if (Request.Headers.Origin.Count > 0 && Request.Headers.Origin.ToString() != a.Origin) return StatusCode(403);
-        if (a.Authenticate(Request.Headers.Authorization.ToString()) is null)
+        var grant = a.AuthenticateGrant(Request.Headers.Authorization.ToString());
+        if (grant is null)
         {
-            Response.Headers.WWWAuthenticate = "Bearer resource_metadata=\"" + a.ResourceMetadataUrl + "\", scope=\"" + GeminiMcpAuthority.Scope + "\"";
+            Response.Headers.WWWAuthenticate = "Bearer resource_metadata=\"" + a.ResourceMetadataUrl + "\", scope=\"" + string.Join(' ', a.SupportedScopes) + "\"";
             return Unauthorized();
         }
         JsonNode? message;
@@ -260,7 +273,11 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var tools = GeminiInspectionTools.WithExistingReaders(config, services.GetRequiredService<StarterLivePaymentReadback>(),
             token => CommercialOrdersReadbackController.ReadAsync(services.GetRequiredService<Bliss.Infrastructure.Persistence.BlissDbContext>(),
                 services.GetRequiredService<IHostEnvironment>(), token));
-        var response = await GeminiMcpServer.HandleAsync(message, tools, ct);
+        // Each operation is enforced by the token's own grant: inspection needs CanInspect, execution needs
+        // CanExecute plus the configured relay transport (execution-only grants never reach inspection tools).
+        var execution = grant.CanExecute && ExecutionAvailable(config)
+            ? new GeminiExecutionTools(new FactoryRepositoryWriter(config), grant.Subject) : null;
+        var response = await GeminiMcpServer.HandleAsync(message, tools, ct, execution, grant.CanInspect);
         if (response is null) return StatusCode(202);
         return Content(response.ToJsonString(), "application/json");
     }

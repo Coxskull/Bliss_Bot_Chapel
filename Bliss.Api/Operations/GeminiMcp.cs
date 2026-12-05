@@ -242,7 +242,7 @@ public static class GeminiMcpServer
     // execution: bound only when an execution-scoped token and an authorized repository writer exist (#782);
     // otherwise the execution tools are neither listed nor callable.
     public static async Task<JsonObject?> HandleAsync(JsonNode? message, GeminiInspectionTools tools, CancellationToken ct,
-        GeminiExecutionTools? execution = null)
+        GeminiExecutionTools? execution = null, bool inspectionAllowed = true)
     {
         if (message is not JsonObject request || Str(request, "jsonrpc") != "2.0" || Str(request, "method") is not { } method)
             return Error(null, -32600, "Invalid Request");
@@ -261,15 +261,16 @@ public static class GeminiMcpServer
                 {
                     ["protocolVersion"] = requested is not null && Protocols.Contains(requested) ? requested : LatestProtocol,
                     ["capabilities"] = new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } },
-                    ["serverInfo"] = new JsonObject { ["name"] = "alpha-engineering-inspection", ["version"] = "1.0.0" },
-                    ["instructions"] = Instructions
+                    ["serverInfo"] = new JsonObject { ["name"] = execution is null ? "alpha-engineering-inspection" : "alpha-engineering", ["version"] = "1.1.0" },
+                    ["instructions"] = (inspectionAllowed ? Instructions : "ALPHA engineering.")
+                        + (execution is null ? "" : " Repository tools change only gemini/* branches and open pull requests for human review; they never merge, deploy or push to a target branch. Use exact SHAs and an idempotency key; a FORBIDDEN or ERROR result means nothing was changed or the outcome is unknown.")
                 });
             }
             case "ping":
                 return Result(id, new JsonObject());
             case "tools/list":
             {
-                var list = ToolList();
+                var list = inspectionAllowed ? ToolList() : new JsonArray();
                 if (execution is not null) foreach (var tool in GeminiExecutionTools.Declarations()) list.Add(tool!.DeepClone());
                 return Result(id, new JsonObject { ["tools"] = list });
             }
@@ -277,7 +278,7 @@ public static class GeminiMcpServer
             {
                 var name = parameters is null ? null : Str(parameters, "name");
                 var executionTool = execution is not null && name is not null && GeminiExecutionTools.Names.Contains(name);
-                if (name is null || !(executionTool || GeminiInspectionTools.Names.Contains(name))) return Error(id, -32602, "Unknown tool");
+                if (name is null || !(executionTool || inspectionAllowed && GeminiInspectionTools.Names.Contains(name))) return Error(id, -32602, "Unknown tool");
                 JsonObject args;
                 if (parameters!["arguments"] is null) args = new JsonObject();
                 else if (parameters["arguments"] is JsonObject supplied) args = (JsonObject)supplied.DeepClone();
