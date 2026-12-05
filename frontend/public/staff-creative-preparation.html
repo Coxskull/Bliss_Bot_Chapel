@@ -26,6 +26,10 @@
 <label><input type="checkbox" id="offer-provenance-reviewed"> I reviewed the evidence for this offer's provenance</label>
 <button type="button" id="offer-provenance-submit">Record provenance</button><p id="offer-provenance-status" role="status"></p>
 </details>
+<details id="latent-demand-panel"><summary>Latent demand reconsideration</summary>
+<p>Verified, still-unmatched advertiser demand re-evaluated against verified creators with available inventory by the active match rule. Forming a match records an evaluated match for review only; it creates no quote, offer, contact or payment. Approving a match makes it eligible for the existing Economics quote and proposal steps.</p>
+<button type="button" id="latent-demand-load">Reconsider latent demand</button><p id="latent-demand-status" role="status"></p>
+<div id="latent-demand-list"></div></details>
 <details id="research-leads-panel"><summary>Factory research leads and creator supply</summary>
 <p>Verified Factory research leads for one market, with verified Bliss creators in the same market who hold available inventory. Research leads are not customers, consented demand or permission to contact. A market-only shortlist is not a commercial match; industry fit is not evidenced.</p>
 <label for="research-leads-market">Market</label><select id="research-leads-market"><option value="PH">Philippines (PH)</option><option value="RO">Romania (RO)</option><option value="ID">Indonesia (ID)</option><option value="MY">Malaysia (MY)</option><option value="CO">Colombia (CO)</option><option value="PA">Panama (PA)</option><option value="DO">Dominican Republic (DO)</option></select>
