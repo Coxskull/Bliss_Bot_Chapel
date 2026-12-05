@@ -229,4 +229,144 @@ public sealed class CommercialMatchmakingPostgresTests
             await command.ExecuteNonQueryAsync();
         }
     }
+
+    private static readonly BlissAuthenticationOptions CustomerAuth = new()
+    {
+        Enabled = true, SupabaseEnabled = true, Authority = "https://issuer.example",
+        StaffCreativeReadinessRequested = true, StaffCreativePreparationRequested = true,
+        AdvertiserSelfServiceRequested = true, AdvertiserMembershipSelfServiceRequested = true, AdvertiserCampaignDraftsRequested = true,
+        ApprovedTestSubjects = ["staff"], ApprovedRegistrationOperatorSubjects = ["staff"]
+    };
+
+    private static T Customer<T>(T controller, string subject) where T : ControllerBase
+    {
+        var issuer = CustomerAuth.Authority;
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {
+            User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", subject),
+                new Claim("email_verified", "true"),
+                new Claim(BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType, "true", ClaimValueTypes.String, issuer, issuer) },
+                "test", "name", "roles"))
+        }};
+        return controller;
+    }
+
+    // Matched placement: held proposal draft -> staff offer -> advertiser exact acceptance -> order state, on real
+    // PostgreSQL. No payment, reservation or delivery; stale basis refuses both issuing and accepting.
+    [CampaignAuthorityPostgresFact]
+    public async Task Placement_offer_acceptance_follows_only_a_current_basis()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var schema = "c06c_test_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(connection);
+        await admin.OpenAsync();
+        await using (var command = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", admin)) await command.ExecuteNonQueryAsync();
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>()
+                .UseNpgsql(new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema }.ConnectionString).Options;
+            var on = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { [CommercialPlacementOffer.EnabledKey] = "true" }).Build();
+            var off = new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build();
+            var f = new Fixture();
+            var a = f.AddCreator("Creator A"); var b = f.AddCreator("Creator B");
+            var quoteA = f.Quote([f.Rate(a)], [149m]); var quoteB = f.Quote([f.Rate(b)], [149m]);
+            foreach (var subject in new[] { "customer", "staff" })
+            {
+                f.Rows.Add(new AdvertiserAccountMembership { Id = Guid.NewGuid(), Subject = subject, AdvertiserId = f.Advertiser, Status = "ACTIVE", CreatedAt = f.Now });
+                f.Rows.Add(new AdvertiserRegistrationReceipt { Id = Guid.NewGuid(), RequestKey = Guid.NewGuid(), Subject = subject, AdvertiserId = f.Advertiser,
+                    RequestSha256 = Hash, PrivacyNoticeVersion = AdvertiserRegistrationController.PrivacyNoticeVersion,
+                    TermsVersion = AdvertiserRegistrationController.TermsVersion, ProcessingConsent = true, TermsAccepted = true, CreatedAt = f.Now });
+            }
+            await using (var db = new BlissDbContext(options))
+            {
+                await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
+                db.AddRange(f.Rows);
+                await db.SaveChangesAsync();
+            }
+            async Task<JsonElement> Draft(Guid match, Guid quote)
+            {
+                await using var db = new BlissDbContext(options);
+                return Body(await Staff(new StaffCommercialProposalController(db, Auth)).Prepare(new(match, quote, f.Workspace,
+                    "SPONSORED_PARTNERSHIP", "One mid-roll placement in Manila", Hash, true), default));
+            }
+            async Task<(Guid Id, string Sha)> DraftRef(Guid match, Guid quote)
+            {
+                var id = (await Draft(match, quote)).GetProperty("proposalId").GetGuid();
+                await using var db = new BlissDbContext(options);
+                var row = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x => x.Id == id);
+                return (id, ControlledAiService.Hash(row.Detail!));
+            }
+            async Task<IActionResult> Issue((Guid Id, string Sha) draft, Microsoft.Extensions.Configuration.IConfiguration config, bool reviewed = true)
+            {
+                await using var db = new BlissDbContext(options);
+                return await Staff(new StaffCommercialPlacementOfferController(db, CustomerAuth, config)).Issue(new(draft.Id, draft.Sha, reviewed), default);
+            }
+            async Task<IActionResult> Mine(string subject = "customer")
+            {
+                await using var db = new BlissDbContext(options);
+                return await Customer(new AdvertiserPlacementOffersController(db, CustomerAuth, on), subject).Mine(default);
+            }
+            async Task<IActionResult> Accept(Guid offer, string sha, string subject = "customer", bool exact = true)
+            {
+                await using var db = new BlissDbContext(options);
+                return await Customer(new AdvertiserPlacementOffersController(db, CustomerAuth, on), subject).Accept(new(offer, sha, exact), default);
+            }
+            int Status(IActionResult r) => Assert.IsAssignableFrom<IStatusCodeActionResult>(r).StatusCode ?? 200;
+
+            var draftA = await DraftRef(a.Match, quoteA.Quote);
+            Assert.Equal(403, Status(await Issue(draftA, off)));
+            Assert.Equal(400, Status(await Issue(draftA, on, reviewed: false)));
+            Assert.Equal(409, Status(await Issue(draftA with { Sha = new string('b', 64) }, on)));
+            var issued = Body(await Issue(draftA, on));
+            Assert.Equal("OFFERED", issued.GetProperty("state").GetString());
+            Assert.Equal("NOT_RESERVED", issued.GetProperty("inventory").GetString());
+            Assert.True(Body(await Issue(draftA, on)).GetProperty("replay").GetBoolean());
+            var offerId = issued.GetProperty("offerId").GetGuid(); var offerSha = issued.GetProperty("offerSha256").GetString()!;
+
+            var mine = Body(await Mine());
+            var item = Assert.Single(mine.GetProperty("items").EnumerateArray());
+            Assert.Equal("OFFERED", item.GetProperty("state").GetString());
+            Assert.Equal(149m, item.GetProperty("terms").GetProperty("fixedAdvertisingFee").GetDecimal());
+            Assert.DoesNotContain("Creator A", item.GetRawText(), StringComparison.Ordinal);
+            Assert.Equal(offerSha, item.GetProperty("offerSha256").GetString());
+
+            // The issuing operator cannot accept; inexact terms are refused; the customer's exact acceptance is the order.
+            Assert.Equal(403, Status(await Accept(offerId, offerSha, subject: "staff")));
+            Assert.Equal(400, Status(await Accept(offerId, offerSha, exact: false)));
+            Assert.Equal(409, Status(await Accept(offerId, new string('c', 64))));
+            var accepted = Body(await Accept(offerId, offerSha));
+            Assert.Equal("ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT", accepted.GetProperty("state").GetString());
+            Assert.False(accepted.GetProperty("paymentCollected").GetBoolean());
+            Assert.True(Body(await Accept(offerId, offerSha)).GetProperty("replay").GetBoolean());
+            Assert.Equal("ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT",
+                Body(await Mine()).GetProperty("items")[0].GetProperty("state").GetString());
+
+            // A basis that goes stale after the offer: no acceptance, and the offer reads as no longer available.
+            var draftB = await DraftRef(b.Match, quoteB.Quote);
+            var offerB = Body(await Issue(draftB, on));
+            await using (var db = new BlissDbContext(options))
+            {
+                var slot = await db.AdInventorySlots.SingleAsync(x => x.Id == b.Slot);
+                slot.IsAvailable = false; await db.SaveChangesAsync();
+            }
+            Assert.Equal(409, Status(await Accept(offerB.GetProperty("offerId").GetGuid(), offerB.GetProperty("offerSha256").GetString()!)));
+            var states = Body(await Mine()).GetProperty("items").EnumerateArray()
+                .ToDictionary(x => x.GetProperty("offerId").GetGuid(), x => x.GetProperty("state").GetString());
+            Assert.Equal("NO_LONGER_AVAILABLE", states[offerB.GetProperty("offerId").GetGuid()]);
+            Assert.Equal("ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT", states[offerId]);
+            // Re-issuing on a stale basis is refused even though the offer record exists (basis is checked first).
+            Assert.Equal(409, Status(await Issue(draftB, on)));
+
+            await using (var verify = new BlissDbContext(options))
+            {
+                var acceptance = await verify.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x => x.Action == CommercialPlacementOffer.AcceptAction);
+                Assert.Equal(("customer", "ADVERTISER", offerSha), (acceptance.ActorLabel, acceptance.ActorType, acceptance.Detail));
+            }
+        }
+        finally
+        {
+            await using var command = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", admin);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
 }

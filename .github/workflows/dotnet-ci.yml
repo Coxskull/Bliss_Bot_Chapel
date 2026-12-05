@@ -238,6 +238,8 @@ jobs:
         run: node scripts/ask-alpha-creator.test.mjs
       - name: Ask Alpha Starter market links
         run: node scripts/ask-alpha-starter-market.test.mjs
+      - name: Matched placement offer UI (exact terms, no payment or reservation)
+        run: node scripts/placement-offers-ui.test.mjs
 
       - name: Verify Commercial Desk order ledger view (exact envelope, freshness, unknown never zero)
         run: node scripts/commercial-order-ledger-view.test.mjs

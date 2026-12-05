@@ -22,6 +22,8 @@ public static class PublicAdvertiserRegistrationGate
         "/advertiser-dashboard.html", "/advertiser-dashboard.js", "/creator-dashboard.css",
         "/api/advertisers/registration-status", "/api/advertisers/me",
         "/api/advertisers/my-campaign-drafts", "/advertiser-campaign-drafts.js",
+        // Controller additionally requires Runtime:CommercialPlacementOffers:Enabled, membership and consent.
+        "/api/advertisers/my-placement-offers", "/advertiser-placement-offers.js",
         "/advertiser-operator-review.html", "/advertiser-operator-review.js",
         "/api/advertisers/operator-review",
         // Supabase custom OAuth consent screen follows the verified 302 challenge.
@@ -39,6 +41,7 @@ public static class PublicAdvertiserRegistrationGate
         "/api/advertisers/my-campaign-drafts/creative-provider-consent",
         "/api/advertisers/my-campaign-drafts/creative-artwork",
         "/api/advertisers/my-campaign-drafts/starter-offer",
+        "/api/advertisers/my-placement-offers",
         "/api/advertisers/operator-review",
         "/api/advertisers/operator-review/starter-reconcile",
         // OIDC uses the framework-protected code/nonce/state callback. Some
@@ -121,6 +124,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/lead-generation", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-proposal/offer", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-authorization", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-dispatch", StringComparison.OrdinalIgnoreCase))) return true;
         if (staffCreativePreparationEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
@@ -132,6 +136,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-opportunities/research-leads", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/creator-industry", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/drafts", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-proposal/offers", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
