@@ -34,3 +34,26 @@ const gone=base();gone.ledger_status="UNAVAILABLE";gone.orders.paid=null;gone.or
 assert.equal(context.view(gone,now).state,"UNAVAILABLE");assert.match(context.view(gone,now).note,/Nothing is shown as zero/);
 assert.ok(js.includes("setTimeout(")&&js.includes("more than five minutes old"));
 console.log("COMMERCIAL_ORDER_LEDGER_VIEW_PASS: exact envelope, live/test/unavailable, freshness and stale expiry, unknown never zero");
+
+assert.ok(html.includes('id="commercial-customer-value-load"'));
+vm.runInContext("this.customerView=customerValueView;",context);
+const customer=()=>({schema:"alpha.bliss-customer-value/v1",generated_utc:"2026-12-04T23:41:54Z",environment:"live",ledger_status:"CONNECTED",
+  paying_advertisers:2,repeat_paying_advertisers:1,historical_paid_orders:3,historical_gross_usd_cents:44700,
+  mean_historical_gross_per_paying_advertiser_usd_cents:22350,predicted_lifetime_value_usd_cents:null,recurring_revenue_usd_cents:null,net_revenue_usd_cents:null,
+  authority:{payment:false,outreach:false,fulfillment:false}});
+const cv=context.customerView(customer(),now);
+assert.equal(cv.state,"LIVE");assert.equal(cv.rows.find(r=>r[0]==="Historical gross (not net cash)")[1],"USD 447.00");
+assert.equal(cv.rows.find(r=>r[0]==="Recurring revenue")[1],"Unknown");
+const badCustomer=(mut,msg)=>{const d=customer();mut(d);assert.throws(()=>context.customerView(d,now),msg);};
+badCustomer(d=>{d.repeat_paying_advertisers=3;},/inconsistent/);
+badCustomer(d=>{d.historical_gross_usd_cents=1;},/inconsistent/);
+badCustomer(d=>{d.mean_historical_gross_per_paying_advertiser_usd_cents=1;},/inconsistent/);
+badCustomer(d=>{d.recurring_revenue_usd_cents=0;},/Unexpected/);
+badCustomer(d=>{d.generated_utc="2026-12-04T23:30:00Z";},/not current/);
+badCustomer(d=>{d.ledger_status="UNAVAILABLE";},/Unexpected/);
+const unknown=customer();unknown.ledger_status="UNAVAILABLE";for(const k of Object.keys(unknown))if(typeof unknown[k]==="number")unknown[k]=null;
+assert.equal(context.customerView(unknown,now).state,"UNAVAILABLE");
+const empty=customer();empty.paying_advertisers=0;empty.repeat_paying_advertisers=0;empty.historical_paid_orders=0;empty.historical_gross_usd_cents=0;empty.mean_historical_gross_per_paying_advertiser_usd_cents=null;
+assert.equal(context.customerView(empty,now).rows.find(r=>r[0]==="Paying advertisers")[1],"0");
+const sample=customer();sample.environment="test";assert.equal(context.customerView(sample,now).state,"TEST");
+console.log("CUSTOMER_VALUE_VIEW_PASS");
