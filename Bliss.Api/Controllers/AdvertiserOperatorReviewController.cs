@@ -78,14 +78,29 @@ public sealed class AdvertiserOperatorReviewController(
             var audits = keys.Length == 0 ? new Dictionary<Guid, WeddingPlannerAuditEvent>()
                 : await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => keys.Contains(x.Id))
                     .ToDictionaryAsync(x => x.Id, ct);
-            return Ok(new { receipts = rows.Select(row =>
+            var receipts = new List<object>();
+            foreach (var row in rows)
             {
                 var digest = StarterReceiptDigest(row.Session, row.Intent);
                 audits.TryGetValue(StarterReceiptKey(digest), out var audit);
-                return new { checkoutSessionId = row.Session, paymentIntentId = row.Intent,
+                var status = StarterReceiptStatus(row.Reference, row.EventId, digest, audit);
+                // Only a pending exact signed notification can suggest a current accepted direct Starter order.
+                // This is a local binding, never merchant or payer verification; the reconcile action revalidates it.
+                Guid? campaignId = null;
+                if (status == "SIGNED_NOTIFICATION_PENDING_ORDER_RECONCILIATION" && auth.StarterServiceOfferRequested
+                    && row.Amount == 14900 && row.Currency == "usd" && ReceiptOfferReference(row.Reference) is Guid offerId)
+                {
+                    var offer = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == offerId
+                        && x.Action == StarterServiceOffer.OfferAction && x.ActorType == "OPERATOR" && x.Outcome == "OFFERED", ct);
+                    var terms = StarterServiceOffer.Parse(offer?.Detail);
+                    if (terms is not null && await StarterServiceOffer.CurrentAccepted(db, terms.CampaignId, offerId, ct) is not null)
+                        campaignId = terms.CampaignId;
+                }
+                receipts.Add(new { checkoutSessionId = row.Session, paymentIntentId = row.Intent,
                     quoteReference = row.Reference, amountCents = row.Amount, currency = row.Currency,
-                    receivedAt = row.Received, status = StarterReceiptStatus(row.Reference, row.EventId, digest, audit) };
-            }).ToArray(), fulfillmentAuthorized = false });
+                    receivedAt = row.Received, status, currentAcceptedStarterCampaignId = campaignId });
+            }
+            return Ok(new { receipts, fulfillmentAuthorized = false });
         }
         catch (Exception e) when (e is System.Data.Common.DbException or InvalidOperationException or TimeoutException)
         { return StatusCode(503, new { error = "Payment receipt storage unavailable." }); }
@@ -109,6 +124,10 @@ public sealed class AdvertiserOperatorReviewController(
             return "RECONCILED_BY_OPERATOR";
         return "RECONCILIATION_REVIEW_REQUIRED";
     }
+    public static Guid? ReceiptOfferReference(string? reference) =>
+        reference is not null && (Guid.TryParseExact(reference, "D", out var id) || Guid.TryParseExact(reference, "N", out id))
+        && id != Guid.Empty ? id : null;
+
     public static bool ExactQuoteReference(string? reference, Guid versionId) =>
         versionId != Guid.Empty && reference is not null
         && (Guid.TryParseExact(reference, "D", out var value) || Guid.TryParseExact(reference, "N", out value))
