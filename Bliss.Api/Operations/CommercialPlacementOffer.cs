@@ -7,7 +7,7 @@ namespace Bliss.Api.Operations;
 
 // Matched campaign placement: a held sponsored/hybrid proposal draft becomes an advertiser-facing offer, and the
 // advertiser's own exact acceptance becomes the order state. Both are append-only WeddingPlannerAuditEvents with
-// stable ids. Nothing here creates a payment link, collects or authorizes payment, reserves inventory, contacts a
+// stable ids. Nothing here creates a payment link, collects or authorizes payment, mutates inventory, contacts a
 // creator or delivers anything; acceptance is recorded only while the draft's whole basis is still current.
 public static class CommercialPlacementOffer
 {
@@ -15,6 +15,11 @@ public static class CommercialPlacementOffer
     public const string AcceptAction = "COMMERCIAL_PLACEMENT_ACCEPTED";
     public const string Schema = "alpha.commercial-placement-offer/v1";
     public const string EnabledKey = "Runtime:CommercialPlacementOffers:Enabled";
+    public const string HoldAction = "COMMERCIAL_PLACEMENT_HOLD";
+    public const string HoldSchema = "alpha.commercial-placement-hold/v1";
+    // A hold is a ledger record, not an inventory mutation: AdInventorySlot.IsAvailable is never changed here.
+    public static readonly TimeSpan HoldDuration = TimeSpan.FromHours(72);
+    public const int MaxHoldGenerations = 50;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     // Advertiser-visible terms: no creator identity, internal evidence hashes or reviewer labels.
@@ -25,6 +30,37 @@ public static class CommercialPlacementOffer
     public static bool Enabled(Microsoft.Extensions.Configuration.IConfiguration config) => config.GetValue<bool>(EnabledKey);
     public static Guid OfferId(Guid proposalId) => StarterArtworkDelivery.StableId(OfferAction, proposalId.ToString("N"));
     public static Guid AcceptanceId(Guid offerId) => StarterArtworkDelivery.StableId(AcceptAction, offerId.ToString("N"));
+    // One id per (slot, generation): two concurrent holds on the same slot collide on the primary key, so exactly
+    // one wins deterministically; the other transaction fails and nothing is held twice.
+    public static Guid HoldId(Guid slotId, int generation) => StarterArtworkDelivery.StableId(HoldAction, slotId.ToString("N") + ":" + generation);
+
+    public sealed record Hold(string Schema, Guid OfferId, Guid SlotId, int Generation, DateTime HeldAtUtc, DateTime ExpiresAtUtc);
+    public static string HoldDetail(Hold h) => JsonSerializer.Serialize(h, Json);
+    public static Hold? ParseHold(WeddingPlannerAuditEvent row)
+    {
+        if (row.Action != HoldAction || row.Outcome != "HELD" || row.Detail is not { Length: > 0 and <= 1000 }) return null;
+        try
+        {
+            var h = JsonSerializer.Deserialize<Hold>(row.Detail, Json);
+            return h is not null && h.Schema == HoldSchema && h.OfferId != Guid.Empty && h.SlotId != Guid.Empty
+                && h.Generation is >= 0 and < MaxHoldGenerations && row.Id == HoldId(h.SlotId, h.Generation)
+                && row.RequestId == h.SlotId.ToString("N") && h.ExpiresAtUtc > h.HeldAtUtc && HoldDetail(h) == row.Detail ? h : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    // Slot hold ledger: generations so far and the newest hold if still active at `now`.
+    public static async Task<(int Generations, Hold? Active)> SlotHold(BlissDbContext db, Guid slotId, DateTime now, CancellationToken ct)
+    {
+        var key = slotId.ToString("N");
+        var rows = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Action == HoldAction && x.RequestId == key)
+            .Take(MaxHoldGenerations + 1).ToListAsync(ct);
+        var holds = rows.Select(ParseHold).ToArray();
+        // Any unreadable hold record makes the slot's state unknown: treat it as held (fail closed).
+        if (holds.Any(h => h is null || h.SlotId != slotId)) return (rows.Count, new Hold(HoldSchema, Guid.Empty, slotId, -1, now, DateTime.MaxValue));
+        var newest = holds.OrderByDescending(h => h!.Generation).FirstOrDefault();
+        return (rows.Count, newest is not null && newest.ExpiresAtUtc > now ? newest : null);
+    }
 
     public static Terms For(Guid proposalId, string proposalDetail, CommercialProposalDraft.Draft draft) =>
         new(Schema, proposalId, ControlledAiService.Hash(proposalDetail), draft.Model, draft.Scope, draft.Basis.Market, draft.Basis.Language,
@@ -59,7 +95,8 @@ public static class CommercialPlacementOffer
     // The proposal draft is still the current approved basis: verified active match whose newest evaluation and
     // review are the recorded ones, the recorded quote version is current and its newest approval is the recorded
     // one, and the quoted slot is still available and owned by the matched creator. Same rules as the draft POST.
-    public static async Task<bool> BasisCurrent(BlissDbContext db, Guid advertiserId, CommercialProposalDraft.Draft draft, CancellationToken ct)
+    public static async Task<bool> BasisCurrent(BlissDbContext db, Guid advertiserId, CommercialProposalDraft.Draft draft, CancellationToken ct,
+        Guid? offerId = null, DateTime? now = null)
     {
         var b = draft.Basis;
         var match = await db.BlissMatches.AsNoTracking().Where(m => m.Id == b.MatchId && m.CreatorId == b.CreatorId
@@ -97,11 +134,28 @@ public static class CommercialPlacementOffer
             || line.BlissMatchId != b.MatchId || line.AdInventorySlotId != b.InventorySlotId) return false;
         if (!await db.AdInventorySlots.AsNoTracking().AnyAsync(x => x.Id == b.InventorySlotId && x.IsAvailable
             && x.ContentItem.CreatorId == b.CreatorId && (!line.ContentItemId.HasValue || x.ContentItemId == line.ContentItemId), ct)) return false;
+        // A slot actively held for a different offer is not available to this one.
+        var (_, active) = await SlotHold(db, b.InventorySlotId, now ?? DateTime.UtcNow, ct);
+        if (active is not null && active.OfferId != offerId) return false;
         return await db.WeddingPlannerWorkspaces.AsNoTracking().AnyAsync(x => x.Id == b.WorkspaceId && x.AdvertiserId == advertiserId
             && x.IsPrimary && x.Status == "ACTIVE", ct);
     }
 
-    // Order state derived only from the two append-only records plus the current basis check.
-    public static string State(bool accepted, bool basisCurrent) =>
-        accepted ? "ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT" : basisCurrent ? "OFFERED" : "NO_LONGER_AVAILABLE";
+    // Order state derived only from the append-only records plus the current basis check. Accepted-but-unreserved
+    // is explicit: acceptance alone never claims the slot; only an active hold for this offer does.
+    public static string State(bool accepted, bool basisCurrent, bool heldForThisOffer = false) =>
+        accepted ? (heldForThisOffer ? "ACCEPTED_HELD" : "ACCEPTED_UNRESERVED") : basisCurrent ? "OFFERED" : "NO_LONGER_AVAILABLE";
+
+    // Places the next-generation hold for an accepted offer inside the caller's serializable transaction.
+    // Returns the hold, or null when the slot is already actively held (by anyone) or the generation cap is reached.
+    public static async Task<Hold?> PlaceHold(BlissDbContext db, WeddingPlannerAuditEvent offer, Guid slotId, string actor, DateTime now, CancellationToken ct)
+    {
+        var (generations, active) = await SlotHold(db, slotId, now, ct);
+        if (active is not null || generations >= MaxHoldGenerations) return null;
+        var hold = new Hold(HoldSchema, offer.Id, slotId, generations, now, now + HoldDuration);
+        db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = HoldId(slotId, generations), AdvertiserId = offer.AdvertiserId,
+            WorkspaceId = offer.WorkspaceId, Action = HoldAction, ActorType = "SYSTEM", ActorLabel = actor, Outcome = "HELD",
+            RequestId = slotId.ToString("N"), Detail = HoldDetail(hold), OccurredAt = now });
+        return hold;
+    }
 }

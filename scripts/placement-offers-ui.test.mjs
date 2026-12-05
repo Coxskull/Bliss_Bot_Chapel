@@ -16,6 +16,9 @@ assert.match(customer,/item\.terms\.payment === "NOT_COLLECTED_BY_THIS_OFFER" &&
 assert.match(customer,/d\.paymentCollected !== false/);
 assert.doesNotMatch(customer,/stripe|checkout|innerHTML|payment_link|\/pay/i);
 assert.match(customer,/if \(item\.state === "OFFERED"\)/);
+// Accepted-but-unreserved is explicit; only a server-confirmed hold shows as held.
+assert.match(customer,/ACCEPTED_UNRESERVED: "Accepted — placement not currently held/);
+assert.match(customer,/if \(item\.state === "ACCEPTED_HELD" && item\.holdExpiresAtUtc\)/);
 assert.match(staff,/"\/api\/internal\/commercial-proposal\/offer"/);
 assert.match(staff,/JSON\.stringify\(\{proposalId:item\.proposalId,proposalSha256:item\.proposalSha256,exactTermsReviewed:true\}\)/);
 assert.match(staff,/d\.customerNotified!==false/);

@@ -5,8 +5,8 @@
   const el = id => document.getElementById(id);
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, hex = /^[0-9a-f]{64}$/;
   const endpoint = "/api/advertisers/my-placement-offers";
-  const states = { OFFERED: "Offer awaiting your decision", ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT: "Accepted — ALPHA will arrange payment separately",
-    NO_LONGER_AVAILABLE: "No longer available" };
+  const states = { OFFERED: "Offer awaiting your decision", ACCEPTED_HELD: "Accepted — placement held while ALPHA arranges payment",
+    ACCEPTED_UNRESERVED: "Accepted — placement not currently held; ALPHA will confirm availability", NO_LONGER_AVAILABLE: "No longer available" };
   const section = document.createElement("section");
   section.className = "panel"; section.id = "placement-offers"; section.hidden = true;
   section.setAttribute("aria-labelledby", "placement-offers-title");
@@ -36,6 +36,7 @@
       const rows = [["Scope", item.terms.scope], ["Market", item.terms.market + " · " + item.terms.language],
         ["Placement fee", money(item.terms.fixedAdvertisingFee, item.terms.currency)], ["Placements", "1"]];
       if (item.terms.affiliatePercentage != null) rows.push(["Affiliate commission", item.terms.affiliatePercentage + "%"]);
+      if (item.state === "ACCEPTED_HELD" && item.holdExpiresAtUtc) rows.push(["Held until", new Date(item.holdExpiresAtUtc).toLocaleString()]);
       rows.push(["Offer reference", item.offerId]);
       for (const [k, v] of rows) { const w = document.createElement("div"), dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; w.append(dt, dd); dl.appendChild(w); }
       card.append(h, dl);
@@ -56,8 +57,8 @@
             if (r.status === 409) throw Error("This offer changed or is no longer available. Nothing was accepted.");
             if (!r.ok) throw Error("Acceptance unavailable (HTTP " + r.status + "). Nothing was accepted.");
             const d = await r.json();
-            if (d.offerId !== item.offerId || d.state !== "ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT" || d.paymentCollected !== false) throw Error("Unexpected response; refresh to check.");
-            status.textContent = "Accepted. ALPHA will contact you to arrange payment; no payment was taken.";
+            if (d.offerId !== item.offerId || !["ACCEPTED_HELD", "ACCEPTED_UNRESERVED"].includes(d.state) || d.paymentCollected !== false) throw Error("Unexpected response; refresh to check.");
+            status.textContent = (d.state === "ACCEPTED_HELD" ? "Accepted and held." : "Accepted; the placement is not currently held.") + " ALPHA will contact you to arrange payment; no payment was taken.";
           } catch (e) { if (current === generation) status.textContent = e.message; }
           finally { busy = false; if (current === generation) await load(); }
         });

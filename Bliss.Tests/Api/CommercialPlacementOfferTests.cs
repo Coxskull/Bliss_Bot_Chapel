@@ -35,12 +35,35 @@ public sealed class CommercialPlacementOfferTests
     }
 
     [Theory]
-    [InlineData(true, true, "ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT")]
-    [InlineData(true, false, "ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT")]
-    [InlineData(false, true, "OFFERED")]
-    [InlineData(false, false, "NO_LONGER_AVAILABLE")]
-    public void Order_state_is_derived_from_acceptance_and_current_basis(bool accepted, bool current, string state) =>
-        Assert.Equal(state, CommercialPlacementOffer.State(accepted, current));
+    [InlineData(true, true, true, "ACCEPTED_HELD")]
+    [InlineData(true, false, true, "ACCEPTED_HELD")]
+    [InlineData(true, true, false, "ACCEPTED_UNRESERVED")]
+    [InlineData(true, false, false, "ACCEPTED_UNRESERVED")]
+    [InlineData(false, true, false, "OFFERED")]
+    [InlineData(false, false, false, "NO_LONGER_AVAILABLE")]
+    public void Order_state_is_derived_from_acceptance_hold_and_current_basis(bool accepted, bool current, bool held, string state) =>
+        Assert.Equal(state, CommercialPlacementOffer.State(accepted, current, held));
+
+    [Fact]
+    public void Hold_records_are_deterministic_and_strict()
+    {
+        var slot = Guid.NewGuid(); var offer = Guid.NewGuid(); var now = new DateTime(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(CommercialPlacementOffer.HoldId(slot, 0), CommercialPlacementOffer.HoldId(slot, 0));
+        Assert.NotEqual(CommercialPlacementOffer.HoldId(slot, 0), CommercialPlacementOffer.HoldId(slot, 1));
+        var hold = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, offer, slot, 0, now, now + CommercialPlacementOffer.HoldDuration);
+        Bliss.Domain.Entities.WeddingPlannerAuditEvent Row(CommercialPlacementOffer.Hold h, Guid? id = null, string? request = null) => new()
+        {
+            Id = id ?? CommercialPlacementOffer.HoldId(h.SlotId, h.Generation), Action = CommercialPlacementOffer.HoldAction, Outcome = "HELD",
+            RequestId = request ?? h.SlotId.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h)
+        };
+        Assert.Equal(hold, CommercialPlacementOffer.ParseHold(Row(hold)));
+        Assert.Null(CommercialPlacementOffer.ParseHold(Row(hold, id: CommercialPlacementOffer.HoldId(slot, 1))));
+        Assert.Null(CommercialPlacementOffer.ParseHold(Row(hold, request: Guid.NewGuid().ToString("N"))));
+        Assert.Null(CommercialPlacementOffer.ParseHold(Row(hold with { ExpiresAtUtc = now })));
+        Assert.Null(CommercialPlacementOffer.ParseHold(Row(hold with { Schema = "x" })));
+        var row = Row(hold); row.Detail += " ";
+        Assert.Null(CommercialPlacementOffer.ParseHold(row));
+    }
 
     [Fact]
     public void Gate_allows_exact_staff_and_customer_routes_only()
@@ -49,6 +72,9 @@ public sealed class CommercialPlacementOfferTests
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/internal/commercial-proposal/offer"), staffCreativePreparationEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-proposal/offer"), staffCreativePreparationEnabled: true));
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-proposal/offers"), staffCreativePreparationEnabled: true));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/internal/commercial-proposal/offer/hold"), staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/internal/commercial-proposal/offer/hold")));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-proposal/offer/hold"), staffCreativePreparationEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/internal/commercial-proposal/offers"), staffCreativePreparationEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-proposal/offers")));
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/advertisers/my-placement-offers")));

@@ -284,15 +284,15 @@ public sealed class CommercialMatchmakingPostgresTests
                 db.AddRange(f.Rows);
                 await db.SaveChangesAsync();
             }
-            async Task<JsonElement> Draft(Guid match, Guid quote)
+            async Task<JsonElement> Draft(Guid match, Guid quote, string scope)
             {
                 await using var db = new BlissDbContext(options);
                 return Body(await Staff(new StaffCommercialProposalController(db, Auth)).Prepare(new(match, quote, f.Workspace,
-                    "SPONSORED_PARTNERSHIP", "One mid-roll placement in Manila", Hash, true), default));
+                    "SPONSORED_PARTNERSHIP", scope, Hash, true), default));
             }
-            async Task<(Guid Id, string Sha)> DraftRef(Guid match, Guid quote)
+            async Task<(Guid Id, string Sha)> DraftRef(Guid match, Guid quote, string scope = "One mid-roll placement in Manila")
             {
-                var id = (await Draft(match, quote)).GetProperty("proposalId").GetGuid();
+                var id = (await Draft(match, quote, scope)).GetProperty("proposalId").GetGuid();
                 await using var db = new BlissDbContext(options);
                 var row = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x => x.Id == id);
                 return (id, ControlledAiService.Hash(row.Detail!));
@@ -335,12 +335,57 @@ public sealed class CommercialMatchmakingPostgresTests
             Assert.Equal(403, Status(await Accept(offerId, offerSha, subject: "staff")));
             Assert.Equal(400, Status(await Accept(offerId, offerSha, exact: false)));
             Assert.Equal(409, Status(await Accept(offerId, new string('c', 64))));
+            // A competing offer for the same slot (different proposal scope) issued before acceptance.
+            var rival = Body(await Issue(await DraftRef(a.Match, quoteA.Quote, "One mid-roll placement in Manila, alternate brief"), on));
             var accepted = Body(await Accept(offerId, offerSha));
-            Assert.Equal("ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT", accepted.GetProperty("state").GetString());
+            Assert.Equal("ACCEPTED_HELD", accepted.GetProperty("state").GetString());
+            Assert.True(accepted.GetProperty("holdExpiresAtUtc").GetDateTime() > DateTime.UtcNow.AddHours(71));
+            Assert.False(accepted.GetProperty("inventoryReserved").GetBoolean());
             Assert.False(accepted.GetProperty("paymentCollected").GetBoolean());
             Assert.True(Body(await Accept(offerId, offerSha)).GetProperty("replay").GetBoolean());
-            Assert.Equal("ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT",
-                Body(await Mine()).GetProperty("items")[0].GetProperty("state").GetString());
+            // The held slot is unavailable to the rival offer; the slot's IsAvailable flag itself is untouched.
+            Assert.Equal(409, Status(await Accept(rival.GetProperty("offerId").GetGuid(), rival.GetProperty("offerSha256").GetString()!)));
+            var heldStates = Body(await Mine()).GetProperty("items").EnumerateArray()
+                .ToDictionary(x => x.GetProperty("offerId").GetGuid(), x => x.GetProperty("state").GetString());
+            Assert.Equal("ACCEPTED_HELD", heldStates[offerId]);
+            Assert.Equal("NO_LONGER_AVAILABLE", heldStates[rival.GetProperty("offerId").GetGuid()]);
+            await using (var db = new BlissDbContext(options))
+                Assert.True((await db.AdInventorySlots.AsNoTracking().SingleAsync(x => x.Id == a.Slot)).IsAvailable);
+
+            // Expiry: the accepted order becomes explicitly unreserved and the rival offer is available again.
+            await using (var db = new BlissDbContext(options))
+            {
+                var row = await db.WeddingPlannerAuditEvents.SingleAsync(x => x.Action == CommercialPlacementOffer.HoldAction);
+                var expired = CommercialPlacementOffer.ParseHold(row)! with { HeldAtUtc = DateTime.UtcNow.AddHours(-80), ExpiresAtUtc = DateTime.UtcNow.AddHours(-8) };
+                row.Detail = CommercialPlacementOffer.HoldDetail(expired); await db.SaveChangesAsync();
+            }
+            heldStates = Body(await Mine()).GetProperty("items").EnumerateArray()
+                .ToDictionary(x => x.GetProperty("offerId").GetGuid(), x => x.GetProperty("state").GetString());
+            Assert.Equal("ACCEPTED_UNRESERVED", heldStates[offerId]);
+            Assert.Equal("OFFERED", heldStates[rival.GetProperty("offerId").GetGuid()]);
+
+            // Concurrent re-hold of the same accepted offer: exactly one generation-1 hold is written.
+            async Task<IActionResult> Rehold()
+            {
+                await using var db = new BlissDbContext(options);
+                return await Staff(new StaffCommercialPlacementOfferController(db, CustomerAuth, on)).Hold(new(offerId), default);
+            }
+            var reholds = await Task.WhenAll(Rehold(), Rehold(), Rehold());
+            Assert.Contains(reholds, r => Status(r) == 200);
+            Assert.All(reholds, r => Assert.Contains(Status(r), new[] { 200, 409, 503 }));
+            await using (var db = new BlissDbContext(options))
+            {
+                var holds = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Action == CommercialPlacementOffer.HoldAction).ToListAsync();
+                Assert.Equal(2, holds.Count);
+                Assert.Equal(new[] { 0, 1 }, holds.Select(h => CommercialPlacementOffer.ParseHold(h)!.Generation).OrderBy(g => g));
+                Assert.All(holds, h => Assert.Equal(offerId, CommercialPlacementOffer.ParseHold(h)!.OfferId));
+            }
+            Assert.True(Body(await Rehold()).GetProperty("replay").GetBoolean());
+            Assert.Equal("ACCEPTED_HELD", Body(await Mine()).GetProperty("items").EnumerateArray()
+                .Single(x => x.GetProperty("offerId").GetGuid() == offerId).GetProperty("state").GetString());
+            // An offer that is not accepted cannot be held.
+            Assert.Equal(409, Status(await Staff(new StaffCommercialPlacementOfferController(new BlissDbContext(options), CustomerAuth, on))
+                .Hold(new(rival.GetProperty("offerId").GetGuid()), default)));
 
             // A basis that goes stale after the offer: no acceptance, and the offer reads as no longer available.
             var draftB = await DraftRef(b.Match, quoteB.Quote);
@@ -354,7 +399,7 @@ public sealed class CommercialMatchmakingPostgresTests
             var states = Body(await Mine()).GetProperty("items").EnumerateArray()
                 .ToDictionary(x => x.GetProperty("offerId").GetGuid(), x => x.GetProperty("state").GetString());
             Assert.Equal("NO_LONGER_AVAILABLE", states[offerB.GetProperty("offerId").GetGuid()]);
-            Assert.Equal("ACCEPTED_AWAITING_PAYMENT_ARRANGEMENT", states[offerId]);
+            Assert.Equal("ACCEPTED_HELD", states[offerId]);
             // Re-issuing on a stale basis is refused even though the offer record exists (basis is checked first).
             Assert.Equal(409, Status(await Issue(draftB, on)));
 

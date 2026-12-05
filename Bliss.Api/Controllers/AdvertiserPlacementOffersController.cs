@@ -21,7 +21,8 @@ public sealed class AdvertiserPlacementOffersController(BlissDbContext db, Bliss
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public sealed record AcceptRequest(Guid OfferId, string OfferSha256, bool AcceptedExactTerms);
-    public sealed record Item(Guid OfferId, string OfferSha256, DateTime OfferedAt, CommercialPlacementOffer.Terms Terms, string State, DateTime? AcceptedAt);
+    public sealed record Item(Guid OfferId, string OfferSha256, DateTime OfferedAt, CommercialPlacementOffer.Terms Terms, string State, DateTime? AcceptedAt,
+        DateTime? HoldExpiresAtUtc);
 
     // Offers for one advertiser workspace, newest first (bounded). An offer whose proposal draft is missing or no
     // longer canonical is skipped; state is recomputed from the current basis on every read.
@@ -41,13 +42,17 @@ public sealed class AdvertiserPlacementOffersController(BlissDbContext db, Bliss
             var acceptance = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == CommercialPlacementOffer.AcceptanceId(row.Id), ct);
             var accepted = acceptance is not null && acceptance.Action == CommercialPlacementOffer.AcceptAction && acceptance.Outcome == "ACCEPTED"
                 && acceptance.ActorType == "ADVERTISER" && acceptance.Detail == sha && acceptance.AdvertiserId == advertiserId && acceptance.WorkspaceId == workspaceId;
-            var current = !accepted && await CommercialPlacementOffer.BasisCurrent(db, advertiserId, draft, ct);
-            items.Add(new(row.Id, sha, row.OccurredAt, terms, CommercialPlacementOffer.State(accepted, current), accepted ? acceptance!.OccurredAt : null));
+            var now = DateTime.UtcNow;
+            var current = !accepted && await CommercialPlacementOffer.BasisCurrent(db, advertiserId, draft, ct, row.Id, now);
+            var hold = accepted ? (await CommercialPlacementOffer.SlotHold(db, draft.Basis.InventorySlotId, now, ct)).Active : null;
+            var held = hold is not null && hold.OfferId == row.Id;
+            items.Add(new(row.Id, sha, row.OccurredAt, terms, CommercialPlacementOffer.State(accepted, current, held), accepted ? acceptance!.OccurredAt : null,
+                held ? hold!.ExpiresAtUtc : null));
         }
         return items.ToArray();
     }
 
-    private static async Task<CommercialProposalDraft.Draft?> Draft(BlissDbContext db, Guid advertiserId, Guid workspaceId, CommercialPlacementOffer.Terms terms, CancellationToken ct)
+    internal static async Task<CommercialProposalDraft.Draft?> Draft(BlissDbContext db, Guid advertiserId, Guid workspaceId, CommercialPlacementOffer.Terms terms, CancellationToken ct)
     {
         var row = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == terms.ProposalId && x.Action == CommercialProposalDraft.Action, ct);
         if (row is null || StaffCommercialDraftReadbackController.ReadDraft(row, advertiserId, workspaceId) is null
@@ -103,22 +108,31 @@ public sealed class AdvertiserPlacementOffersController(BlissDbContext db, Bliss
             if (sha != request.OfferSha256) return Conflict(new { error = "Offer terms changed; review them again." });
             var id = CommercialPlacementOffer.AcceptanceId(offer.Id);
             var prior = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+            CommercialPlacementOffer.Hold? hold = null;
             if (prior is not null)
             {
                 if (prior.Action != CommercialPlacementOffer.AcceptAction || prior.ActorType != "ADVERTISER" || prior.ActorLabel != subject
                     || prior.Detail != sha || prior.AdvertiserId != advertiserId || prior.WorkspaceId != workspaceId || prior.Outcome != "ACCEPTED") return Conflict();
+                // Replay reports the current hold truthfully (held for this offer, or explicitly unreserved).
+                var replayDraft = await Draft(db, advertiserId, workspaceId, terms, ct);
+                var active = replayDraft is null ? null : (await CommercialPlacementOffer.SlotHold(db, replayDraft.Basis.InventorySlotId, DateTime.UtcNow, ct)).Active;
+                hold = active?.OfferId == offer.Id ? active : null;
             }
             else
             {
                 var draft = await Draft(db, advertiserId, workspaceId, terms, ct);
-                if (draft is null || !await CommercialPlacementOffer.BasisCurrent(db, advertiserId, draft, ct))
+                var now = DateTime.UtcNow;
+                if (draft is null || !await CommercialPlacementOffer.BasisCurrent(db, advertiserId, draft, ct, offer.Id, now))
                     return Conflict(new { error = "This placement is no longer available; nothing was accepted." });
                 db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = id, AdvertiserId = advertiserId, WorkspaceId = workspaceId,
-                    Action = CommercialPlacementOffer.AcceptAction, ActorType = "ADVERTISER", ActorLabel = subject, Outcome = "ACCEPTED", Detail = sha, OccurredAt = DateTime.UtcNow });
+                    Action = CommercialPlacementOffer.AcceptAction, ActorType = "ADVERTISER", ActorLabel = subject, Outcome = "ACCEPTED", Detail = sha, OccurredAt = now });
+                // Same transaction: the slot hold is placed with the acceptance, or the acceptance stays explicitly unreserved.
+                hold = await CommercialPlacementOffer.PlaceHold(db, offer, draft.Basis.InventorySlotId, subject, now, ct);
                 await db.SaveChangesAsync(ct);
             }
             await tx.CommitAsync(ct);
-            return Ok(new { offerId = offer.Id, acceptanceId = id, replay = prior is not null, state = CommercialPlacementOffer.State(true, false),
+            return Ok(new { offerId = offer.Id, acceptanceId = id, replay = prior is not null,
+                state = CommercialPlacementOffer.State(true, false, hold is not null), holdExpiresAtUtc = hold?.ExpiresAtUtc,
                 paymentCollected = false, inventoryReserved = false, delivery = "NOT_STARTED" });
         }
         catch (DbUpdateException) { return Conflict(); }
