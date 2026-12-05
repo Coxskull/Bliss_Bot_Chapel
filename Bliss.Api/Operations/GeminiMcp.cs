@@ -239,7 +239,10 @@ public static class GeminiMcpServer
         { ["jsonrpc"] = "2.0", ["id"] = id?.DeepClone(), ["result"] = result };
 
     // Returns null for notifications (HTTP 202, no body).
-    public static async Task<JsonObject?> HandleAsync(JsonNode? message, GeminiInspectionTools tools, CancellationToken ct)
+    // execution: bound only when an execution-scoped token and an authorized repository writer exist (#782);
+    // otherwise the execution tools are neither listed nor callable.
+    public static async Task<JsonObject?> HandleAsync(JsonNode? message, GeminiInspectionTools tools, CancellationToken ct,
+        GeminiExecutionTools? execution = null)
     {
         if (message is not JsonObject request || Str(request, "jsonrpc") != "2.0" || Str(request, "method") is not { } method)
             return Error(null, -32600, "Invalid Request");
@@ -265,15 +268,35 @@ public static class GeminiMcpServer
             case "ping":
                 return Result(id, new JsonObject());
             case "tools/list":
-                return Result(id, new JsonObject { ["tools"] = ToolList() });
+            {
+                var list = ToolList();
+                if (execution is not null) foreach (var tool in GeminiExecutionTools.Declarations()) list.Add(tool!.DeepClone());
+                return Result(id, new JsonObject { ["tools"] = list });
+            }
             case "tools/call":
             {
                 var name = parameters is null ? null : Str(parameters, "name");
-                if (name is null || !GeminiInspectionTools.Names.Contains(name)) return Error(id, -32602, "Unknown tool");
+                var executionTool = execution is not null && name is not null && GeminiExecutionTools.Names.Contains(name);
+                if (name is null || !(executionTool || GeminiInspectionTools.Names.Contains(name))) return Error(id, -32602, "Unknown tool");
                 JsonObject args;
                 if (parameters!["arguments"] is null) args = new JsonObject();
                 else if (parameters["arguments"] is JsonObject supplied) args = (JsonObject)supplied.DeepClone();
                 else return Error(id, -32602, "Invalid arguments");
+                if (executionTool)
+                {
+                    var outcome = await execution!.CallAsync(name, args, ct);
+                    var result = new JsonObject
+                    {
+                        ["tool"] = name, ["status"] = outcome.Status, ["reason"] = outcome.Reason,
+                        ["data"] = outcome.Data?.DeepClone(), ["receipt_sha256"] = outcome.ReceiptSha256
+                    };
+                    return Result(id, new JsonObject
+                    {
+                        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = result.ToJsonString() }),
+                        ["structuredContent"] = result,
+                        ["isError"] = outcome.Status != "OK"
+                    });
+                }
                 var observation = await tools.CallAsync(name, args, ct);
                 var envelope = GeminiInspectionTools.Envelope(observation);
                 return Result(id, new JsonObject
