@@ -25,6 +25,12 @@
 <label><input type="checkbox" id="offer-provenance-reviewed"> I reviewed the evidence for this offer's provenance</label>
 <button type="button" id="offer-provenance-submit">Record provenance</button><p id="offer-provenance-status" role="status"></p>
 </details>
+<details id="research-leads-panel"><summary>Factory research leads and creator supply</summary>
+<p>Verified Factory research leads for one market, with verified Bliss creators in the same market who hold available inventory. Research leads are not customers, consented demand or permission to contact. A market-only shortlist is not a commercial match; industry fit is not evidenced.</p>
+<label for="research-leads-market">Market</label><select id="research-leads-market"><option value="PH">Philippines (PH)</option><option value="RO">Romania (RO)</option><option value="ID">Indonesia (ID)</option><option value="MY">Malaysia (MY)</option><option value="CO">Colombia (CO)</option><option value="PA">Panama (PA)</option><option value="DO">Dominican Republic (DO)</option></select>
+<button type="button" id="research-leads-load">Read research leads</button><p id="research-leads-status" role="status"></p>
+<div id="research-leads-content" hidden></div>
+</details>
 <details id="commercial-matches-panel"><summary>Commercial marriage and proposal desk</summary>
 <p>Review existing verified matches. Candidate quotes are not commitments. The server revalidates the selected quote, scope and inventory before recording a private draft.</p>
 <button type="button" id="commercial-matches-load">Load verified matches</button><p id="commercial-matches-status" role="status"></p>

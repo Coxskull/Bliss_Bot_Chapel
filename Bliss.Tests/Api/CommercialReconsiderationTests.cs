@@ -82,6 +82,66 @@ public sealed class CommercialReconsiderationTests
     }
 
     [Fact]
+    public void Research_leads_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/research-leads");
+
+    private static readonly DateTimeOffset LeadsNow = DateTimeOffset.Parse("2026-12-05T00:20:00Z");
+    private static System.Text.Json.JsonElement Leads(string rows, int matched, int listed, bool truncated, string byMarket, string byIndustry,
+        string generated = "2026-12-05T00:18:00.000Z", string market = "PH", string outreach = "false") => System.Text.Json.JsonDocument.Parse(
+        "{\"schema\":\"alpha.research-leads/v1\",\"generatedAt\":\"" + generated + "\",\"market\":\"" + market + "\",\"leads\":[" + rows +
+        "],\"summary\":{\"matched\":" + matched + ",\"listed\":" + listed + ",\"truncated\":" + (truncated ? "true" : "false") +
+        ",\"byMarket\":" + byMarket + ",\"byIndustry\":" + byIndustry + "},\"consent\":\"NONE_RESEARCH_LEADS_ONLY\",\"outreachAuthorized\":" + outreach + "}").RootElement;
+    private static string Row(Guid id, string industry = "HOTEL", string stage = "NOT_CONTACTED", string extra = "", string observed = "2026-12-04T10:00:00.000Z") =>
+        "{\"discovery_id\":\"" + id + "\",\"review_id\":\"" + Guid.NewGuid() + "\",\"market\":\"PH\",\"industry\":\"" + industry +
+        "\",\"contact_stage\":\"" + stage + "\",\"verification\":\"VERIFIED\",\"contact_data\":\"COMPLETE\",\"classification\":\"RESEARCH_LEAD\",\"observed_at_utc\":\"" + observed + "\"" + extra + "}";
+
+    [Fact]
+    public void Research_leads_enforce_the_exact_481_contract()
+    {
+        var a = Guid.NewGuid(); var b = Guid.NewGuid();
+        var two = Row(a) + "," + Row(b, "RESTAURANT_CAFE", "SENT_DELIVERY_UNKNOWN");
+        const string byMarket = "{\"PH\":2}", byIndustry = "{\"HOTEL\":1,\"RESTAURANT_CAFE\":1}";
+        var ok = ResearchLeadMatching.Parse(Leads(two, 2, 2, false, byMarket, byIndustry), "PH", LeadsNow)!;
+        Assert.Equal((2, false, 2), (ok.Matched, ok.Truncated, ok.Leads.Count));
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, false, byMarket, byIndustry), "RO", LeadsNow));                  // market mismatch
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, false, byMarket, byIndustry, market: "US"), "US", LeadsNow));    // outside 7 markets
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, false, byMarket, byIndustry, generated: "2026-12-05T00:10:00.000Z"), "PH", LeadsNow)); // stale
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, false, byMarket, byIndustry, generated: "2026-12-05T00:30:00.000Z"), "PH", LeadsNow)); // future
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, false, byMarket, byIndustry, outreach: "true"), "PH", LeadsNow));      // authority
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 3, 2, false, byMarket, byIndustry), "PH", LeadsNow));                     // matched != listed untruncated
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 1, false, byMarket, byIndustry), "PH", LeadsNow));                     // listed != rows
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, true, byMarket, byIndustry), "PH", LeadsNow));                      // truncated flag
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, false, "null", byIndustry), "PH", LeadsNow));                       // null totals untruncated
+        Assert.Null(ResearchLeadMatching.Parse(Leads(two, 2, 2, false, byMarket, "{\"HOTEL\":2}"), "PH", LeadsNow));              // totals mismatch
+        Assert.Null(ResearchLeadMatching.Parse(Leads(Row(a, extra: ",\"name\":\"x\""), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}"), "PH", LeadsNow)); // identity
+        Assert.Null(ResearchLeadMatching.Parse(Leads(Row(a, stage: "QUALIFIED"), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}"), "PH", LeadsNow)); // stage
+        Assert.Null(ResearchLeadMatching.Parse(Leads(Row(a, "KARAOKE"), 1, 1, false, "{\"PH\":1}", "{\"KARAOKE\":1}"), "PH", LeadsNow)); // industry key
+        Assert.Null(ResearchLeadMatching.Parse(Leads(Row(Guid.Empty), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}"), "PH", LeadsNow)); // empty GUID
+        Assert.Null(ResearchLeadMatching.Parse(Leads(Row(a, observed: "2026-12-05T01:00:00.000Z"), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}"), "PH", LeadsNow)); // future observation
+        Assert.Null(ResearchLeadMatching.Parse(Leads(Row(a) + "," + Row(a), 2, 2, false, byMarket, "{\"HOTEL\":2}"), "PH", LeadsNow)); // duplicate
+        var rows21 = string.Join(",", Enumerable.Range(0, 21).Select(_ => Row(Guid.NewGuid())));
+        Assert.Null(ResearchLeadMatching.Parse(Leads(rows21, 21, 21, true, "{\"PH\":21}", "{\"HOTEL\":21}"), "PH", LeadsNow)); // more than 20 rows
+        var rows20 = string.Join(",", Enumerable.Range(0, 20).Select(_ => Row(Guid.NewGuid())));
+        var cut = ResearchLeadMatching.Parse(Leads(rows20, 25, 20, true, "{\"PH\":25}", "{\"HOTEL\":20,\"OTHER\":5}"), "PH", LeadsNow)!;
+        Assert.Equal((25, true, 20), (cut.Matched, cut.Truncated, cut.Leads.Count));
+        // Grouped totals are null only above the producer's 500-row read, and the market tally must be {market: matched}.
+        Assert.Null(ResearchLeadMatching.Parse(Leads(rows20, 25, 20, true, "null", "null"), "PH", LeadsNow));
+        Assert.NotNull(ResearchLeadMatching.Parse(Leads(rows20, 501, 20, true, "null", "null"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(Leads(rows20, 501, 20, true, "{\"PH\":501}", "{\"HOTEL\":501}"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(Leads(rows20, 25, 20, true, "{\"RO\":25}", "{\"HOTEL\":25}"), "PH", LeadsNow));
+        Assert.NotNull(ResearchLeadMatching.Parse(Leads("", 0, 0, false, "{}", "{}"), "PH", LeadsNow));
+
+        var supply = new ResearchLeadMatching.Supply([new(Guid.NewGuid(), "Manila creator", "en", 2)], true);
+        var json = System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, supply));
+        Assert.Contains("Manila creator", json);
+        Assert.Contains("\"commercialMatch\":false", json);
+        Assert.Contains("\"industryFit\":\"NOT_EVIDENCED\"", json);
+        Assert.Contains("MARKET_ONLY_ALL_VERIFIED_AVAILABLE_INVENTORY", json);
+        Assert.Contains("NO_VERIFIED_AVAILABLE_INVENTORY_IN_MARKET", System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, new([], true))));
+        Assert.Contains("CREATOR_SUPPLY_UNAVAILABLE", System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, null)));
+        Assert.Contains("MARKET_ONLY_TOP_5_BY_AVAILABLE_SLOTS", System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, supply with { Complete = false })));
+    }
+
+    [Fact]
     public void Order_ledger_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/orders");
 
     private static void ExactStaffGet(string path)

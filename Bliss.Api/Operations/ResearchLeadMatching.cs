@@ -1,0 +1,123 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Bliss.Api.Operations;
+
+// Factory research leads (#481, alpha.research-leads/v1, commercial-desk.mjs researchLeadsView) matched
+// against existing verified Bliss creator inventory. Research leads are never consented demand: no outreach,
+// offer, quote or placement authority follows. Market-only candidate discovery is not a commercial match,
+// and industry fit is never inferred (Bliss creators carry no industry data).
+public static class ResearchLeadMatching
+{
+    public const string Schema = "alpha.research-leads/v1";
+    public const int MaxLeads = 20;
+    public const int MaxCandidates = 5;
+    // Producer reads at most 500 rows (MAX_PROSPECTS); grouped totals are exact up to that and null only above it.
+    public const int ProducerMaxRows = 500;
+    public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(5);
+    public static readonly IReadOnlySet<string> Markets = new HashSet<string>(StringComparer.Ordinal) { "PH", "RO", "ID", "MY", "CO", "PA", "DO" };
+    public static readonly IReadOnlySet<string> Industries = new HashSet<string>(StringComparer.Ordinal)
+        { "HOTEL", "RESTAURANT_CAFE", "BEAUTY_SPA", "FITNESS", "EDUCATION", "AUTO", "SOFTWARE", "MALL", "RETAIL", "OTHER" };
+    public static readonly IReadOnlySet<string> Stages = new HashSet<string>(StringComparer.Ordinal)
+        { "REPLIED", "DELIVERED", "SENT_DELIVERY_UNKNOWN", "BOUNCED", "NOT_CONTACTED" };
+    private static readonly string[] TopKeys = ["consent", "generatedAt", "leads", "market", "outreachAuthorized", "schema", "summary"];
+    private static readonly string[] SummaryKeys = ["byIndustry", "byMarket", "listed", "matched", "truncated"];
+    private static readonly string[] RowKeys = ["classification", "contact_data", "contact_stage", "discovery_id", "industry", "market",
+        "observed_at_utc", "review_id", "verification"];
+
+    public sealed record Lead(Guid DiscoveryId, Guid ReviewId, string Market, string Industry, string ContactStage,
+        string ContactData, DateTimeOffset ObservedAtUtc);
+    public sealed record Snapshot(string Market, DateTimeOffset GeneratedAt, int Matched, bool Truncated, IReadOnlyList<Lead> Leads,
+        JsonNode? ByMarket, JsonNode? ByIndustry);
+    public sealed record CreatorSupply(Guid CreatorId, string Name, string? PrimaryLanguage, int AvailableSlots);
+    // Complete = every eligible creator in the market was read (no more than MaxCandidates exist).
+    public sealed record Supply(IReadOnlyList<CreatorSupply> Candidates, bool Complete);
+
+    private static string? S(JsonElement e, string key) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    private static bool Keys(JsonElement e, string[] expected) => e.ValueKind == JsonValueKind.Object
+        && e.EnumerateObject().Select(p => p.Name).OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(expected);
+    private static bool Utc(string? value, out DateTimeOffset at)
+    {
+        at = default;
+        return value is not null && value.EndsWith('Z') && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out at);
+    }
+    private static bool Count(JsonElement e, out int n) { n = 0; return e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out n) && n >= 0; }
+    // Grouped totals over every matched row: exact (an object summing to matched) while matched <= 500,
+    // and null (unknown, not partial) only when matched > 500, exactly as the producer computes them.
+    private static bool Tally(JsonElement e, IReadOnlySet<string> allowed, int matched)
+    {
+        if (e.ValueKind == JsonValueKind.Null) return matched > ProducerMaxRows;
+        if (matched > ProducerMaxRows || e.ValueKind != JsonValueKind.Object) return false;
+        var sum = 0;
+        foreach (var p in e.EnumerateObject())
+        {
+            if (!allowed.Contains(p.Name) || !Count(p.Value, out var n) || n == 0) return false;
+            sum += n;
+        }
+        return sum == matched;
+    }
+
+    private static bool SameTally(JsonElement e, IEnumerable<IGrouping<string, Lead>> groups)
+    {
+        var expected = groups.ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var actual = e.EnumerateObject().ToArray();
+        return actual.Length == expected.Count && actual.All(p => expected.TryGetValue(p.Name, out var n) && p.Value.GetInt32() == n);
+    }
+
+    // Exact contract: any deviation refuses the whole snapshot (returns null); nothing is silently truncated.
+    public static Snapshot? Parse(JsonElement data, string market, DateTimeOffset nowUtc)
+    {
+        if (!Markets.Contains(market) || !Keys(data, TopKeys) || S(data, "schema") != Schema || S(data, "market") != market
+            || S(data, "consent") != "NONE_RESEARCH_LEADS_ONLY" || data.GetProperty("outreachAuthorized").ValueKind != JsonValueKind.False
+            || !Utc(S(data, "generatedAt"), out var generated) || generated > nowUtc.AddMinutes(1) || nowUtc - generated > MaxAge) return null;
+        var rows = data.GetProperty("leads");
+        var summary = data.GetProperty("summary");
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > MaxLeads || !Keys(summary, SummaryKeys)
+            || !Count(summary.GetProperty("matched"), out var matched) || !Count(summary.GetProperty("listed"), out var listed)
+            || listed != rows.GetArrayLength() || matched < listed
+            || summary.GetProperty("truncated").ValueKind != (matched > MaxLeads ? JsonValueKind.True : JsonValueKind.False)
+            || (matched > MaxLeads ? listed != MaxLeads : listed != matched)) return null;
+        var truncated = matched > MaxLeads;
+        var byMarket = summary.GetProperty("byMarket");
+        if (!Tally(byMarket, Markets, matched) || !Tally(summary.GetProperty("byIndustry"), Industries, matched)) return null;
+        // One-market read: the market tally is exactly {market: matched} (or {} when nothing matched).
+        if (byMarket.ValueKind == JsonValueKind.Object && (matched == 0 ? byMarket.EnumerateObject().Any()
+            : byMarket.EnumerateObject().Count() != 1 || !byMarket.TryGetProperty(market, out var own) || own.GetInt32() != matched)) return null;
+        var leads = new List<Lead>();
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (!Keys(row, RowKeys) || !Guid.TryParseExact(S(row, "discovery_id"), "D", out var discovery) || discovery == Guid.Empty
+                || !Guid.TryParseExact(S(row, "review_id"), "D", out var review) || review == Guid.Empty
+                || S(row, "market") != market || S(row, "verification") != "VERIFIED" || S(row, "classification") != "RESEARCH_LEAD"
+                || S(row, "contact_data") is not ("COMPLETE" or "INCOMPLETE" or "NONE")
+                || S(row, "contact_stage") is not { } stage || !Stages.Contains(stage)
+                || S(row, "industry") is not { } industry || !Industries.Contains(industry)
+                || !Utc(S(row, "observed_at_utc"), out var observed) || observed > generated) return null;
+            leads.Add(new(discovery, review, market, industry, stage, S(row, "contact_data")!, observed));
+        }
+        if (leads.Select(x => x.DiscoveryId).Distinct().Count() != leads.Count) return null;
+        // Untruncated: grouped totals must equal the listed rows exactly, key by key.
+        if (!truncated && (!SameTally(summary.GetProperty("byMarket"), leads.GroupBy(l => l.Market))
+            || !SameTally(summary.GetProperty("byIndustry"), leads.GroupBy(l => l.Industry)))) return null;
+        return new(market, generated, matched, matched > MaxLeads, leads,
+            JsonNode.Parse(summary.GetProperty("byMarket").GetRawText()), JsonNode.Parse(summary.GetProperty("byIndustry").GetRawText()));
+    }
+
+    // Candidates are the same market-level shortlist for every lead in the market; supply null = read failed.
+    public static IReadOnlyList<object> Match(Snapshot snapshot, Supply? supply) => snapshot.Leads.Select(l => (object)new
+    {
+        discoveryId = l.DiscoveryId, reviewId = l.ReviewId, market = l.Market, industry = l.Industry,
+        contactStage = l.ContactStage, contactData = l.ContactData, observedAtUtc = l.ObservedAtUtc,
+        classification = "RESEARCH_LEAD", consent = "NONE",
+        candidateCreators = supply?.Candidates.Select(c => new { creatorId = c.CreatorId, name = c.Name, language = c.PrimaryLanguage,
+            availableSlots = c.AvailableSlots }).ToArray(),
+        candidateBasis = supply is null ? "CREATOR_SUPPLY_UNAVAILABLE"
+            : supply.Candidates.Count == 0 ? "NO_VERIFIED_AVAILABLE_INVENTORY_IN_MARKET"
+            : supply.Complete ? "MARKET_ONLY_ALL_VERIFIED_AVAILABLE_INVENTORY" : "MARKET_ONLY_TOP_" + MaxCandidates + "_BY_AVAILABLE_SLOTS",
+        commercialMatch = false,
+        industryFit = "NOT_EVIDENCED"
+    }).ToArray();
+}
