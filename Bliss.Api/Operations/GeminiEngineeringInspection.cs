@@ -9,7 +9,7 @@ using Microsoft.Extensions.Configuration;
 namespace Bliss.Api.Operations;
 
 // AGM-MCIOI-013-15: bounded, read-only engineering inspection through Gemini
-// function calling. The model may only choose among seven declared tools whose
+// function calling. The model may only choose among declared tools whose
 // arguments are closed enums or strictly typed identifiers; the host resolves
 // every endpoint and credential. Not wired to any route, worker or permit: a
 // caller must first hold an existing, applicable reservation of at least
@@ -36,8 +36,9 @@ public sealed class GeminiInspectionTools
     public const string Stripe = "stripe_reconciliation_status";
     public const string FactoryReceipt = "factory_mission_receipt";
     public const string MissionControl = "mission_control_status";
+    public const string CommercialResearch = "commercial_research_summary";
     public static readonly IReadOnlyList<string> Names = Array.AsReadOnly(new[]
-        { GitHubPullRequest, Supabase, Railway, Vercel, Stripe, FactoryReceipt, MissionControl });
+        { GitHubPullRequest, Supabase, Railway, Vercel, Stripe, FactoryReceipt, MissionControl, CommercialResearch });
 
     public static readonly IReadOnlyList<string> Repositories = Array.AsReadOnly(new[]
         { "Alpha-Galaxy/alpha-shipping-yard-test", "Coxskull/Bliss_Bot_Chapel" });
@@ -49,6 +50,7 @@ public sealed class GeminiInspectionTools
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? StripeStatus { get; init; }
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? FactoryMissionReceipt { get; init; }
     public Func<CancellationToken, Task<GeminiInspectionObservation>>? MissionControlStatus { get; init; }
+    public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? CommercialResearchStatus { get; init; }
 
     // Binds the existing #764 deployment readers, the #768 Factory channel readers
     // and the #765 restricted Stripe merchant read; does not duplicate them.
@@ -65,6 +67,7 @@ public sealed class GeminiInspectionTools
             PullRequest = async (repo, pull, ct) => FromFactory(await factory.GitHubAsync(repo, pull, ct)),
             SupabaseStatus = async (alias, ct) => FromFactory(await factory.SupabaseAsync(alias, ct)),
             FactoryMissionReceipt = async (id, ct) => FromFactory(await factory.ReceiptAsync(id, ct)),
+            CommercialResearchStatus = async (market, ct) => SummarizeResearch(await factory.ResearchLeadsAsync(market, ct), market, DateTimeOffset.UtcNow),
             MissionControlStatus = async ct =>
             {
                 var desk = FromFactory(await factory.MissionControlAsync(ct));
@@ -93,6 +96,31 @@ public sealed class GeminiInspectionTools
             : new(o.Source, o.Resource, o.ObservedAtUtc, o.Status, o.Reason ?? "",
                 o.Data is JsonElement data ? JsonNode.Parse(data.GetRawText()) : null,
                 o.EvidenceSha256, o.EvidenceReference ?? EvidenceReference(o.Source, o.Resource, o.EvidenceSha256));
+
+    // Use the existing exact research contract; expose only aggregates, not lead identifiers.
+    public static GeminiInspectionObservation SummarizeResearch(GeminiFactoryInspectionReads.Observation upstream, string market, DateTimeOffset now)
+    {
+        var resource = CommercialResearch + "/" + market;
+        if (upstream.Status != "OK")
+            return Observation("factory", resource, upstream.Status, upstream.Reason ?? "UNSPECIFIED_GAP");
+        if (upstream.Source != "factory" || upstream.Resource != "research_leads/" + market ||
+            upstream.EvidenceSha256 is not { Length: 64 } || upstream.EvidenceReference is null ||
+            upstream.Data is not JsonElement data ||
+            ResearchLeadMatching.Parse(data, market, now) is not { } snapshot)
+            return Observation("factory", resource, "ERROR", "RESEARCH_EVIDENCE_INVALID");
+        return Observation("factory", resource, "OK", "RESEARCH_ONLY_NOT_CUSTOMER_DEMAND", new JsonObject
+        {
+            ["market"] = snapshot.Market,
+            ["generated_at_utc"] = snapshot.GeneratedAt.ToString("O"),
+            ["verified_research_leads"] = snapshot.Matched,
+            ["by_industry"] = snapshot.ByIndustry?.DeepClone(),
+            ["grouped_totals_complete"] = snapshot.ByIndustry is not null,
+            ["consent"] = "NONE_RESEARCH_LEADS_ONLY",
+            ["outreach_authorized"] = false,
+            ["source_evidence_sha256"] = upstream.EvidenceSha256,
+            ["source_evidence_ref"] = upstream.EvidenceReference
+        });
+    }
 
     // Merchant connectivity only: never a payment, order or revenue receipt.
     public static GeminiInspectionObservation FromMerchant(StarterLivePaymentReadback.MerchantObservation o) =>
@@ -167,7 +195,9 @@ public sealed class GeminiInspectionTools
                 { ["scope"] = Str("Approved reconciliation scope.", "starter") }),
             Fn(FactoryReceipt, "Read one Henry Ford Factory mission receipt by identifier.", new JsonObject
                 { ["receipt_id"] = Str("Receipt UUID in 8-4-4-4-12 hexadecimal form.") }),
-            Fn(MissionControl, "Read-only Mission Control status summary."));
+            Fn(MissionControl, "Read-only Mission Control status summary."),
+            Fn(CommercialResearch, "Read aggregate verified research leads by industry for one approved market. Not customer demand, consent, payment or outreach authority.", new JsonObject
+                { ["market"] = Str("Approved market code.", ResearchLeadMatching.Markets.OrderBy(m => m, StringComparer.Ordinal).ToArray()) }));
     }
 
     // Shared by the Gemini API loop and the MCP endpoint: never null, never throws
@@ -192,6 +222,7 @@ public sealed class GeminiInspectionTools
         Vercel => "vercel",
         Stripe => "stripe",
         FactoryReceipt => "factory",
+        CommercialResearch => "factory",
         _ => "mission-control"
     };
 
@@ -256,6 +287,11 @@ public sealed class GeminiInspectionTools
                 if (!Guid.TryParseExact(Text(args, "receipt_id"), "D", out var receipt) || receipt == Guid.Empty) return null;
                 var id = receipt.ToString("D");
                 return FactoryMissionReceipt is null ? NotBound("factory", id) : await FactoryMissionReceipt(id, ct);
+            }
+            case CommercialResearch:
+            {
+                if (!Exactly(args, "market") || Text(args, "market") is not { } market || !ResearchLeadMatching.Markets.Contains(market)) return null;
+                return CommercialResearchStatus is null ? NotBound("factory", CommercialResearch + "/" + market) : await CommercialResearchStatus(market, ct);
             }
             case MissionControl:
             {
