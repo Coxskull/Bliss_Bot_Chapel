@@ -62,7 +62,9 @@ const askAlphaActions = Object.freeze({
   privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"}),
   // Authorized order status lives only in the signed-in advertiser dashboard; Ask Alpha never reads or states it.
   orderStatus: Object.freeze({label:"Open my campaigns and order status",href:"/advertiser-dashboard.html#draft-panel"}),
-  advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"})
+  advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"}),
+  creatorAccount: Object.freeze({label:"How creator account registration works",href:"/creator-account.html"}),
+  creatorSignIn: Object.freeze({label:"Sign in to the creator dashboard",href:"/creator-login.html"})
 });
 // Explicit visual creation intent is handled locally before the paid text lane.
 function isAskAlphaIllustrationRequest(question) {
@@ -176,6 +178,34 @@ function askAlphaOrderStatusAnswer() {
       + " Ask Alpha cannot see, change or confirm any order or payment. Pay only through the secure link shown for your own order, and never twice. For a delivery problem, refund or dispute, use the Contact page for human support.",
     actions: signedIn ? [askAlphaActions.orderStatus,askAlphaActions.contact] : [askAlphaActions.advertiserSignIn,askAlphaActions.orderStatus,askAlphaActions.contact]
   };
+}
+// Creator assistance from the published creator-account and inquiry pages only; answered locally, never by
+// the AI provider, and never promising earnings, placements, verification or payouts.
+function askAlphaCreatorTopic(question) {
+  const q = question.toLowerCase();
+  if (!/creator|podcast|streamer|livestream|influenc|youtuber|channel|creador|creatoare|creatori/.test(q)) return null;
+  if (/how much|earn|paid|payout|pay me|income|money|rate|ganar|pago|câștig|plată/.test(q)) return "earnings";
+  if (/sign ?in|log ?in|login|dashboard|password|iniciar sesi[oó]n|autentificare/.test(q)) return "signin";
+  if (/verif|review|approv|status|accepted|pending|wait|aprob|verific/.test(q)) return "review";
+  if (/ad space|ad slot|slot|inventory|placement|panel|overlay|2-space|4-space|6-space|advertising real estate/.test(q)) return "placements";
+  if (/join|register|sign ?up|apply|start|become|account|how do i|unir|registr|înscri|cont/.test(q)) return "join";
+  return null;
+}
+function askAlphaCreatorAnswer(topic) {
+  const answers = {
+    join: ["Creators start with the public creator interest form (an inquiry, not an account). Secure account registration is a separate consent-based step: create a verified sign-in, submit creator details with privacy and terms consent, then wait for manual review. Registration alone grants no marketplace, campaign or payout authority.",
+      [askAlphaActions.creator,askAlphaActions.creatorAccount]],
+    review: ["New creator records stay unverified and pending manual review. Ask Alpha cannot see or change your review status, and a receipt confirms submission only. Signed-in creators can check their own dashboard.",
+      [askAlphaActions.creatorSignIn,askAlphaActions.contact]],
+    signin: ["Use the creator login page. Your password goes directly to the sign-in provider; ALPHA's application does not receive it. Ask Alpha cannot reset passwords or access accounts.",
+      [askAlphaActions.creatorSignIn,askAlphaActions.creatorAccount]],
+    earnings: ["ALPHA does not publish creator rates and does not guarantee paid brand work, placements or earnings. Any paid campaign needs a separately reviewed and agreed scope with the advertiser; payouts are not authorized by registration or by this chat.",
+      [askAlphaActions.creator,askAlphaActions.creatorAccount]],
+    placements: ["ALPHA Advertising Real Estate places ads around a creator's broadcast while the creator stays visible: two-space concepts use bottom panels, four-space concepts add top panels, six-space concepts add full-height side panels. Real availability, geometry and pricing need separate review; nothing here books a placement.",
+      [askAlphaActions.creator,askAlphaActions.catalog]]
+  };
+  const [answer,actions]=answers[topic];
+  return {answer,actions};
 }
 // Commercial facts come from the existing published service catalog, not model inference.
 function askAlphaCommercialIntent(question) {
@@ -317,6 +347,10 @@ async function sendAskAlpha(question) {
     const result=askAlphaOrderStatusAnswer();
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
+  } else if (askAlphaCreatorTopic(cleaned)) {
+    const result=askAlphaCreatorAnswer(askAlphaCreatorTopic(cleaned));
+    appendAskAlphaMessage("guide",result.answer,result.actions);
+    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally from published creator pages. No AI provider call, account change or booking was made.";
   } else if (askAlphaCommercialIntent(cleaned)) {
     // Known commercial questions always use the catalog, including in live AI mode.
     askAlphaPending=true;
