@@ -249,6 +249,9 @@ jobs:
       - name: Verify all six private package files before upload
         run: node scripts/alpha-private-package-preflight.test.mjs
 
+      - name: Ask Alpha creator placement route (advertiser journey, no invented price or booking)
+        run: node scripts/ask-alpha-creator-placement.test.mjs
+
       - name: Verify Gemini evidence handoff and correlation binding
         run: node --test scripts/agm-gemini-engineering.test.mjs
 
