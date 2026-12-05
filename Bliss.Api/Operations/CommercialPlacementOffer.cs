@@ -65,10 +65,25 @@ public static class CommercialPlacementOffer
         var rows = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Action == HoldAction && x.RequestId == key)
             .Take(MaxHoldGenerations + 1).ToListAsync(ct);
         var holds = rows.Select(ParseHold).ToArray();
-        // Any unreadable hold record makes the slot's state unknown: treat it as held (fail closed).
-        if (holds.Any(h => h is null || h.SlotId != slotId)) return (rows.Count, new Hold(HoldSchema, Guid.Empty, slotId, -1, now, DateTime.MaxValue));
+        // Any unreadable hold record, a generation gap or duplicate, or more records than the cap makes the slot's
+        // state unknown: treat it as held (fail closed). Valid ledgers are exactly generations 0..n-1.
+        if (rows.Count > MaxHoldGenerations || holds.Any(h => h is null || h.SlotId != slotId)
+            || !holds.Select(h => h!.Generation).OrderBy(g => g).SequenceEqual(Enumerable.Range(0, holds.Length)))
+            return (rows.Count, Unknown(slotId, now));
         var newest = holds.OrderByDescending(h => h!.Generation).FirstOrDefault();
         return (rows.Count, newest is not null && newest.ExpiresAtUtc > now ? newest : null);
+    }
+
+    public static Hold Unknown(Guid slotId, DateTime now) => new(HoldSchema, Guid.Empty, slotId, -1, now, DateTime.MaxValue);
+    // Effective availability shared by pricing, quoting, approval, offers and acceptance: the slot's own flag plus
+    // the hold ledger. A slot actively held for another offer, or with an unknown ledger, is not available.
+    public static async Task<bool> SlotEffectivelyAvailable(BlissDbContext db, Guid slotId, Guid creatorId, Guid? contentItemId, DateTime now,
+        CancellationToken ct, Guid? forOffer = null)
+    {
+        if (!await db.AdInventorySlots.AsNoTracking().AnyAsync(x => x.Id == slotId && x.IsAvailable && x.ContentItem.CreatorId == creatorId
+                && (!contentItemId.HasValue || x.ContentItemId == contentItemId), ct)) return false;
+        var (_, active) = await SlotHold(db, slotId, now, ct);
+        return active is null || (forOffer.HasValue && active.OfferId == forOffer.Value);
     }
 
     public static Terms For(Guid proposalId, string proposalDetail, CommercialProposalDraft.Draft draft) =>

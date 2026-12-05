@@ -12,4 +12,7 @@ assert.doesNotMatch(desk,/amount:|unitAmount|target:|price:/);
 assert.match(desk,/d\.approvalGranted!==false\|\|d\.paymentAuthorized!==false/);
 assert.match(desk,/pq\("rationale"\)\.value\.trim\(\)\.length<10/);
 assert.doesNotMatch(desk,/innerHTML|stripe|checkout/i);
+// The plan hash comes from the server's canonical recommendation; drafting is disabled unless it is unchanged.
+assert.match(desk,/pq\("create"\)\.disabled=!recommendation\|\|!plan\|\|/);
+assert.match(desk,/pq\("plan"\)\.value\.trim\(\)!==plan/);
 console.log("PLACEMENT_QUOTE_DESK_UI_PASS");
