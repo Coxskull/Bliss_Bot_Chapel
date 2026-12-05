@@ -66,14 +66,16 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
         ["authority"] = new Dictionary<string, bool> { ["payment"] = false, ["outreach"] = false, ["fulfillment"] = false }
     };
 
-    private async Task<OfferState> Evaluate(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
+    public sealed record CustomerOrder(Guid AdvertiserId, OfferState State);
+
+    private async Task<CustomerOrder> Evaluate(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
     {
         var offer = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Id == offerId)
             .Select(x => new { x.AdvertiserId, x.WorkspaceId }).SingleAsync(ct);
         var provenance = offer.WorkspaceId is Guid workspace
             ? await StarterOfferProvenance.Recorded(db, new(offerId, terms.CampaignId, offer.AdvertiserId, workspace), ct) : null;
         var state = await EvaluatePayment(offerId, terms, ct);
-        return state with { Provenance = provenance };
+        return new(offer.AdvertiserId, state with { Provenance = provenance });
     }
 
     private async Task<OfferState> EvaluatePayment(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
@@ -107,37 +109,66 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
     public static async Task<System.Text.Json.Nodes.JsonNode> ReadAsync(BlissDbContext db, IHostEnvironment host, CancellationToken ct) =>
         System.Text.Json.JsonSerializer.SerializeToNode(await new CommercialOrdersReadbackController(db, host).ReadAsync(ct))!;
 
+    // Staff-only customer value view: no identifiers or new billing authority.
+    // Observed historical gross receipts are not predicted CLV, profit or recurring subscriptions.
+    public static object ProjectCustomerValue(IReadOnlyCollection<CustomerOrder>? orders, DateTimeOffset generatedUtc, bool live)
+    {
+        var paid = orders?.Where(x => x.State.Accepted && x.State.Paid).GroupBy(x => x.AdvertiserId)
+            .Select(g => g.Count()).ToArray();
+        return new
+        {
+            schema = "alpha.bliss-customer-value/v1",
+            generated_utc = generatedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'"),
+            environment = live ? "live" : "test",
+            ledger_status = paid is null ? "UNAVAILABLE" : "CONNECTED",
+            paying_advertisers = paid?.Length,
+            repeat_paying_advertisers = paid?.Count(n => n > 1),
+            historical_paid_orders = paid?.Sum(),
+            historical_gross_usd_cents = paid is null ? (long?)null : 14900L * paid.Sum(),
+            mean_historical_gross_per_paying_advertiser_usd_cents = paid is { Length: > 0 } ? (decimal?)(14900m * paid.Sum() / paid.Length) : null,
+            predicted_lifetime_value_usd_cents = (long?)null,
+            recurring_revenue_usd_cents = (long?)null,
+            net_revenue_usd_cents = (long?)null,
+            authority = new { payment = false, outreach = false, fulfillment = false }
+        };
+    }
+
+    public static async Task<object> ReadCustomerValueAsync(BlissDbContext db, IHostEnvironment host, CancellationToken ct)
+    {
+        var (orders, invalid) = await new CommercialOrdersReadbackController(db, host).ReadSnapshotAsync(ct);
+        return ProjectCustomerValue(invalid ? null : orders, DateTimeOffset.UtcNow, host.IsProduction());
+    }
+
     private async Task<object> ReadAsync(CancellationToken ct)
     {
-        Counts? counts;
+        var (orders, invalid) = await ReadSnapshotAsync(ct);
+        var counts = orders is null ? null : Aggregate(orders.Select(x => x.State).ToArray());
+        if (counts is not null && invalid) counts = counts with { Created = null, Accepted = null, ExcludedTestOrFixture = null };
+        return Project(counts, DateTimeOffset.UtcNow, host.IsProduction());
+    }
+
+    private async Task<(List<CustomerOrder>? Orders, bool Invalid)> ReadSnapshotAsync(CancellationToken ct)
+    {
         try
         {
-            // One consistent read snapshot; no writes, no Stripe calls.
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
             var rows = await db.WeddingPlannerAuditEvents.AsNoTracking()
                 .Where(x => x.Action == StarterServiceOffer.OfferAction && x.Outcome == "OFFERED" && x.ActorType == "OPERATOR")
                 .OrderBy(x => x.Id).Select(x => new { x.Id, x.Detail }).Take(MaxOffers + 1).ToListAsync(ct);
-            if (rows.Count > MaxOffers) counts = null; // Bounded: unknown rather than a truncated count.
-            else
+            if (rows.Count > MaxOffers) return (null, true);
+            var states = new List<CustomerOrder>();
+            var invalid = false;
+            foreach (var row in rows)
             {
-                var states = new List<OfferState>();
-                var invalid = false;
-                foreach (var row in rows)
-                {
-                    var terms = StarterServiceOffer.Parse(row.Detail);
-                    // Distinct canonical versions only: the row ID must be the offer ID its own terms derive.
-                    if (terms is null || row.Id != StarterServiceOffer.OfferId(terms.CampaignId, terms.CampaignDigest)
-                        || terms.AmountCents != 14900 || terms.Currency != "usd") { invalid = true; continue; }
-                    states.Add(await Evaluate(row.Id, terms, ct));
-                }
-                var aggregate = Aggregate(states);
-                // A malformed offer record means the ledger cannot vouch for created/accepted.
-                counts = invalid ? aggregate with { Created = null, Accepted = null, ExcludedTestOrFixture = null } : aggregate;
+                var terms = StarterServiceOffer.Parse(row.Detail);
+                if (terms is null || row.Id != StarterServiceOffer.OfferId(terms.CampaignId, terms.CampaignDigest)
+                    || terms.AmountCents != 14900 || terms.Currency != "usd") { invalid = true; continue; }
+                states.Add(await Evaluate(row.Id, terms, ct));
             }
             await tx.CommitAsync(ct);
+            return (states, invalid);
         }
         catch (Exception ex) when (ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException)
-        { counts = null; }
-        return Project(counts, DateTimeOffset.UtcNow, host.IsProduction());
+        { return (null, true); }
     }
 }
