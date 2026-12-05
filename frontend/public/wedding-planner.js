@@ -62,7 +62,9 @@ const askAlphaActions = Object.freeze({
   privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"}),
   // Authorized order status lives only in the signed-in advertiser dashboard; Ask Alpha never reads or states it.
   orderStatus: Object.freeze({label:"Open my campaigns and order status",href:"/advertiser-dashboard.html#draft-panel"}),
-  advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"})
+  advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"}),
+  creatorAccount: Object.freeze({label:"How creator account registration works",href:"/creator-account.html"}),
+  creatorSignIn: Object.freeze({label:"Sign in to the creator dashboard",href:"/creator-login.html"})
 });
 // Explicit visual creation intent is handled locally before the paid text lane.
 function isAskAlphaIllustrationRequest(question) {
@@ -165,7 +167,8 @@ function wireAskAlphaIllustration() {
 // Order, payment and delivery status questions are answered locally and never sent to an AI provider:
 // the only authorized status is the signed-in customer's own dashboard readback.
 function isAskAlphaOrderStatusQuestion(question) {
-  return /\b(?:my|our)\s+(?:order|payment|purchase|invoice|receipt|delivery|ad|ads|advert|video|package|artwork)s?\b|order status|payment status|delivery status|status of (?:my|our)|did (?:my|our|the) payment|have you received (?:my|our) payment|when will (?:i|we) (?:get|receive)|track (?:my|our)|estado de mi (?:pedido|pago)|mi pedido|starea comenzii|comanda mea|plata mea/i.test(question);
+  // Unambiguous advertiser order, payment or delivery nouns only; account/review status belongs elsewhere.
+  return /\b(?:my|our)\s+(?:order|payment|purchase|invoice|receipt|delivery|ad|ads|advert|video|package|artwork)s?\b|\b(?:order|payment|delivery)\s+status\b|status of (?:my|our) (?:order|payment|delivery|purchase)|did (?:my|our|the) payment|have you received (?:my|our) payment|when will (?:i|we) (?:get|receive) (?:my|our|the) (?:ad|ads|video|package|artwork|order|delivery)|track (?:my|our) (?:order|delivery)|estado de mi (?:pedido|pago)|mi pedido|starea comenzii|comanda mea|plata mea/i.test(question);
 }
 function askAlphaOrderStatusAnswer() {
   const signedIn = location.pathname === "/advertiser-dashboard.html";
@@ -176,6 +179,61 @@ function askAlphaOrderStatusAnswer() {
       + " Ask Alpha cannot see, change or confirm any order or payment. Pay only through the secure link shown for your own order, and never twice. For a delivery problem, refund or dispute, use the Contact page for human support.",
     actions: signedIn ? [askAlphaActions.orderStatus,askAlphaActions.contact] : [askAlphaActions.advertiserSignIn,askAlphaActions.orderStatus,askAlphaActions.contact]
   };
+}
+// Creator assistance from the published creator-account and inquiry pages only; answered locally, never by
+// the AI provider, and never promising earnings, placements, verification or payouts. Answers are localized
+// (EN/ES/RO); action link labels reuse the shared allowlisted English labels.
+function askAlphaLanguage(question) {
+  if (/[ăâîșşțţ]|\b(?:cum|cât|ca creator|contul|înscriu)\b/i.test(question)) return "ro";
+  if (/[¿¡ñáéíóú]|\b(?:como|creador|cuanto|registro|gano)\b/i.test(question)) return "es";
+  return "en";
+}
+function askAlphaCreatorTopic(question) {
+  const q = question.toLowerCase();
+  if (!/\b(?:creators?|podcasters?|streamers?|livestreamers?|influencers?|youtubers?|creador(?:es)?|creatoare|creatori|creator)\b/.test(q)) return null;
+  // Existing privacy, refund, dispute and support routes win; so do advertiser buyer questions.
+  if (/privacy|personal data|delete my|refund|dispute|complaint|cancel|charged|chargeback|privacidad|reembolso|reclamaci|confidențialitate|rambursare|reclamație/.test(q)) return null;
+  if (/advertis|sponsor|\bbrands?\b|my business|our business|hire|book a creator|cost to|price|pricing|quote|budget|anunci|publicidad|publicitate|reclam/.test(q)
+      && !/\b(?:as a|i am a|i'm a|como|ca)\s+(?:creator|creador|podcaster|streamer)/.test(q)) return null;
+  if (/\b(?:earn|earns|earning|earnings|payout|payouts|paid|income|rates?)\b|how much (?:can|do|will) (?:i|creators?)|\bganar\b|\bgano\b|\bpago\b|câștig|plată|plătit/.test(q)) return "earnings";
+  if (/sign ?in|log ?in|\blogin\b|dashboard|password|iniciar sesi[oó]n|contraseña|autentificare|parol/.test(q)) return "signin";
+  if (/verif|review|approv|\bstatus\b|accepted|pending|aprob|revisi[oó]n|estado|stadiu|aprobat|în așteptare/.test(q)) return "review";
+  if (/ad space|ad slot|\bslots?\b|inventory|placement|panel|overlay|[246]-space|advertising real estate|espacio publicitario|spațiu publicitar/.test(q)) return "placements";
+  if (/join|register|sign ?up|apply|start|become|account|how do i|unir|registr|inscrib|înscri|\bcont\b|aplic/.test(q)) return "join";
+  return null;
+}
+const askAlphaCreatorAnswers = Object.freeze({
+  en: {
+    join: "Creators start with the public creator interest form (an inquiry, not an account). Secure account registration is a separate consent-based step: create a verified sign-in, submit creator details with privacy and terms consent, then wait for manual review. Registration alone grants no marketplace, campaign or payout authority.",
+    review: "New creator records stay unverified and pending manual review. Ask Alpha cannot see or change your review status, and a receipt confirms submission only. Signed-in creators can check their own dashboard.",
+    signin: "Use the creator login page. Your password goes directly to the sign-in provider; ALPHA's application does not receive it. Ask Alpha cannot reset passwords or access accounts.",
+    earnings: "ALPHA does not publish creator rates and does not guarantee paid brand work, placements or earnings. Any paid campaign needs a separately reviewed and agreed scope with the advertiser; payouts are not authorized by registration or by this chat.",
+    placements: "ALPHA Advertising Real Estate places ads around a creator's broadcast while the creator stays visible: two-space concepts use bottom panels, four-space concepts add top panels, six-space concepts add full-height side panels. Real availability, geometry and pricing need separate review; nothing here books a placement."
+  },
+  es: {
+    join: "Los creadores empiezan con el formulario público de interés (una consulta, no una cuenta). El registro seguro de la cuenta es un paso aparte con consentimiento: crea un acceso verificado, envía tus datos de creador con consentimiento de privacidad y términos, y espera la revisión manual. El registro por sí solo no otorga acceso al mercado, a campañas ni a pagos.",
+    review: "Los nuevos registros de creadores quedan sin verificar y pendientes de revisión manual. Ask Alpha no puede ver ni cambiar tu estado de revisión; un recibo solo confirma el envío. Los creadores con sesión iniciada pueden consultar su propio panel.",
+    signin: "Usa la página de inicio de sesión para creadores. Tu contraseña va directamente al proveedor de inicio de sesión; la aplicación de ALPHA no la recibe. Ask Alpha no puede restablecer contraseñas ni acceder a cuentas.",
+    earnings: "ALPHA no publica tarifas para creadores y no garantiza trabajos pagados con marcas, ubicaciones ni ingresos. Toda campaña pagada requiere un alcance revisado y acordado por separado con el anunciante; ni el registro ni este chat autorizan pagos.",
+    placements: "ALPHA Advertising Real Estate coloca anuncios alrededor de la transmisión del creador, que sigue visible: los conceptos de dos espacios usan paneles inferiores, los de cuatro añaden paneles superiores y los de seis añaden paneles laterales de altura completa. La disponibilidad, la geometría y el precio reales requieren revisión aparte; nada aquí reserva una ubicación."
+  },
+  ro: {
+    join: "Creatorii încep cu formularul public de interes (o solicitare, nu un cont). Înregistrarea securizată a contului este un pas separat, cu consimțământ: creezi o autentificare verificată, trimiți detaliile de creator cu acordul pentru confidențialitate și termeni, apoi aștepți verificarea manuală. Înregistrarea singură nu acordă acces la piață, campanii sau plăți.",
+    review: "Înregistrările noi de creatori rămân neverificate și în așteptarea verificării manuale. Ask Alpha nu poate vedea sau schimba stadiul verificării; o confirmare atestă doar trimiterea. Creatorii autentificați își pot verifica propriul panou.",
+    signin: "Folosește pagina de autentificare pentru creatori. Parola ta merge direct la furnizorul de autentificare; aplicația ALPHA nu o primește. Ask Alpha nu poate reseta parole și nu poate accesa conturi.",
+    earnings: "ALPHA nu publică tarife pentru creatori și nu garantează colaborări plătite cu branduri, plasări sau câștiguri. Orice campanie plătită necesită un scop revizuit și convenit separat cu advertiserul; nici înregistrarea, nici acest chat nu autorizează plăți.",
+    placements: "ALPHA Advertising Real Estate plasează reclame în jurul transmisiunii creatorului, care rămâne vizibil: conceptele cu două spații folosesc panouri jos, cele cu patru adaugă panouri sus, iar cele cu șase adaugă panouri laterale pe toată înălțimea. Disponibilitatea, geometria și prețul reale necesită o verificare separată; nimic de aici nu rezervă o plasare."
+  }
+});
+function askAlphaCreatorAnswer(topic, language = "en") {
+  const actions = {
+    join: [askAlphaActions.creator,askAlphaActions.creatorAccount],
+    review: [askAlphaActions.creatorSignIn,askAlphaActions.contact],
+    signin: [askAlphaActions.creatorSignIn,askAlphaActions.creatorAccount],
+    earnings: [askAlphaActions.creator,askAlphaActions.creatorAccount],
+    placements: [askAlphaActions.creator,askAlphaActions.catalog]
+  }[topic];
+  return {answer:(askAlphaCreatorAnswers[language]??askAlphaCreatorAnswers.en)[topic],actions};
 }
 // Commercial facts come from the existing published service catalog, not model inference.
 function askAlphaCommercialIntent(question) {
@@ -317,6 +375,10 @@ async function sendAskAlpha(question) {
     const result=askAlphaOrderStatusAnswer();
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
+  } else if (askAlphaCreatorTopic(cleaned)) {
+    const result=askAlphaCreatorAnswer(askAlphaCreatorTopic(cleaned),askAlphaLanguage(cleaned));
+    appendAskAlphaMessage("guide",result.answer,result.actions);
+    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally from published creator pages. No AI provider call, account change or booking was made.";
   } else if (askAlphaCommercialIntent(cleaned)) {
     // Known commercial questions always use the catalog, including in live AI mode.
     askAlphaPending=true;
