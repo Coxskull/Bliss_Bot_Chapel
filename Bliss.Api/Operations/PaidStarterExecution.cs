@@ -16,7 +16,7 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
     BlissAuthenticationOptions auth,IControlledAiProvider provider,StarterLivePaymentReadback stripe)
 {
     public const string Running="RUNNING_PAID_STARTER";
-    private static long nextPreflightTicks;
+    private static long nextPreflightTicks,nextRecoveryTicks;
     private static bool PreflightDue()
     {
         var now=DateTime.UtcNow.Ticks;var next=Interlocked.Read(ref nextPreflightTicks);
@@ -114,7 +114,9 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
     {
         // The existing hosted worker may still be running after a pin rotates.
         // Close uncertain past attempts before considering any new dispatch.
-        if(await RecoverExpired(ct))return true;
+        var ticks=DateTime.UtcNow.Ticks;var recoveryAt=Interlocked.Read(ref nextRecoveryTicks);
+        if(ticks>=recoveryAt&&Interlocked.CompareExchange(ref nextRecoveryTicks,ticks+TimeSpan.FromSeconds(30).Ticks,recoveryAt)==recoveryAt
+            &&await RecoverExpired(ct))return true;
         var options=runtime.ControlledAi;var pin=options.RestrictedImageRun;
         if(!options.PaidStarterDispatchConfigured||!auth.Enabled||!auth.SupabaseEnabled
             ||!auth.StaffCreativePreparationRequested||!auth.AdvertiserCreativeProviderConsentRequested
