@@ -204,12 +204,19 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
         if(creatorId==Guid.Empty)return BadRequest();
         if(!await CreatorIndustryEvidenceStore.SchemaPresent(db,ct))return Conflict(new{error="Creator industry evidence schema is not applied."});
-        var rows=await db.Database.SqlQuery<CreatorIndustryEvidenceStore.Record>($"""
+        // Active evidence is read independently of history (at most one per industry, so <= 9 rows);
+        // history is the newest 100 rows with an explicit truncation flag.
+        var active=await db.Database.SqlQuery<CreatorIndustryEvidenceStore.Record>($"""
             SELECT "Id","CreatorId","ContentItemId","Industry","EvidenceReference","EvidenceSha256","ReviewerSubject","ReviewedAt",
                    "RevokedAt","RevokedBy","RevocationReason"
-            FROM "CreatorIndustryEvidence" WHERE "CreatorId" = {creatorId} ORDER BY "ReviewedAt", "Id" LIMIT 100
+            FROM "CreatorIndustryEvidence" WHERE "CreatorId" = {creatorId} AND "RevokedAt" IS NULL ORDER BY "Industry"
             """).ToListAsync(ct);
-        return Ok(new{creatorId,evidence=rows,active=rows.Where(r=>r.RevokedAt is null).Select(r=>r.Industry).Distinct().ToArray()});
+        var history=await db.Database.SqlQuery<CreatorIndustryEvidenceStore.Record>($"""
+            SELECT "Id","CreatorId","ContentItemId","Industry","EvidenceReference","EvidenceSha256","ReviewerSubject","ReviewedAt",
+                   "RevokedAt","RevokedBy","RevocationReason"
+            FROM "CreatorIndustryEvidence" WHERE "CreatorId" = {creatorId} ORDER BY "ReviewedAt" DESC, "Id" LIMIT 101
+            """).ToListAsync(ct);
+        return Ok(new{creatorId,active,history=history.Take(100),historyTruncated=history.Count>100});
     }
 
     [HttpPost("creator-industry")]

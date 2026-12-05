@@ -11,11 +11,13 @@ namespace Bliss.Infrastructure.Migrations;
 [Migration("20261205010000_CreatorIndustryEvidence")]
 public sealed class CreatorIndustryEvidence : Migration
 {
-    protected override void Up(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
+    // Public so the real-PostgreSQL regression applies exactly this SQL.
+    public const string UpSql = """
+        CREATE UNIQUE INDEX "ContentItems_Id_CreatorId" ON "ContentItems" ("Id", "CreatorId");
         CREATE TABLE "CreatorIndustryEvidence" (
             "Id" uuid PRIMARY KEY,
             "CreatorId" uuid NOT NULL REFERENCES "Creators" ("Id") ON DELETE RESTRICT,
-            "ContentItemId" uuid NULL REFERENCES "ContentItems" ("Id") ON DELETE RESTRICT,
+            "ContentItemId" uuid NULL,
             "Industry" varchar(32) NOT NULL CHECK ("Industry" IN
                 ('HOTEL','RESTAURANT_CAFE','BEAUTY_SPA','FITNESS','EDUCATION','AUTO','SOFTWARE','MALL','RETAIL')),
             "EvidenceReference" varchar(300) NOT NULL CHECK (length(btrim("EvidenceReference")) BETWEEN 1 AND 300),
@@ -25,10 +27,14 @@ public sealed class CreatorIndustryEvidence : Migration
             "RevokedAt" timestamptz NULL,
             "RevokedBy" varchar(200) NULL,
             "RevocationReason" varchar(300) NULL,
+            -- A scoped content item must belong to the same creator (MATCH SIMPLE: creator-wide rows have NULL content).
+            CONSTRAINT "CreatorIndustryEvidence_content_owner" FOREIGN KEY ("ContentItemId", "CreatorId")
+                REFERENCES "ContentItems" ("Id", "CreatorId") ON DELETE RESTRICT,
+            -- Explicit IS NOT NULL: a CHECK that evaluates to NULL would otherwise pass.
             CONSTRAINT "CreatorIndustryEvidence_revocation_complete" CHECK (
                 ("RevokedAt" IS NULL AND "RevokedBy" IS NULL AND "RevocationReason" IS NULL)
-                OR ("RevokedAt" IS NOT NULL AND length(btrim("RevokedBy")) > 0 AND length(btrim("RevocationReason")) > 0
-                    AND "RevokedAt" >= "ReviewedAt"))
+                OR ("RevokedAt" IS NOT NULL AND "RevokedBy" IS NOT NULL AND "RevocationReason" IS NOT NULL
+                    AND length(btrim("RevokedBy")) > 0 AND length(btrim("RevocationReason")) > 0 AND "RevokedAt" >= "ReviewedAt"))
         );
         CREATE UNIQUE INDEX "CreatorIndustryEvidence_one_active"
             ON "CreatorIndustryEvidence" ("CreatorId", "Industry") WHERE "RevokedAt" IS NULL;
@@ -49,7 +55,9 @@ public sealed class CreatorIndustryEvidence : Migration
             BEFORE UPDATE OR DELETE ON "CreatorIndustryEvidence"
             FOR EACH ROW EXECUTE FUNCTION "CreatorIndustryEvidence_append_only"();
         REVOKE ALL ON TABLE "CreatorIndustryEvidence" FROM PUBLIC;
-        """);
+        """;
+
+    protected override void Up(MigrationBuilder migrationBuilder) => migrationBuilder.Sql(UpSql);
 
     protected override void Down(MigrationBuilder migrationBuilder) => migrationBuilder.Sql("""
         DO 'BEGIN
@@ -59,5 +67,6 @@ public sealed class CreatorIndustryEvidence : Migration
         END';
         DROP TABLE "CreatorIndustryEvidence";
         DROP FUNCTION "CreatorIndustryEvidence_append_only"();
+        DROP INDEX "ContentItems_Id_CreatorId";
         """);
 }

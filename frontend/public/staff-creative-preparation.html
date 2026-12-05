@@ -30,6 +30,20 @@
 <label for="research-leads-market">Market</label><select id="research-leads-market"><option value="PH">Philippines (PH)</option><option value="RO">Romania (RO)</option><option value="ID">Indonesia (ID)</option><option value="MY">Malaysia (MY)</option><option value="CO">Colombia (CO)</option><option value="PA">Panama (PA)</option><option value="DO">Dominican Republic (DO)</option></select>
 <button type="button" id="research-leads-load">Read research leads</button><p id="research-leads-status" role="status"></p>
 <div id="research-leads-content" hidden></div>
+<h3>Creator industry evidence</h3>
+<p>Record a reviewed industry for a verified creator, optionally scoped to one of its content items. Each record keeps the evidence reference, its SHA-256, your identity and the time. Records cannot be edited or deleted; a wrong record is revoked once with a reason. Without active evidence, industry fit stays not evidenced. Recording evidence creates no match, consent, quote or placement.</p>
+<label for="industry-creator">Creator ID</label><input id="industry-creator" maxlength="36">
+<button type="button" id="industry-read">Read creator evidence</button>
+<label for="industry-content">Content item ID (optional, must belong to the creator)</label><input id="industry-content" maxlength="36">
+<label for="industry-key">Industry</label><select id="industry-key"><option value="">Select</option><option>HOTEL</option><option>RESTAURANT_CAFE</option><option>BEAUTY_SPA</option><option>FITNESS</option><option>EDUCATION</option><option>AUTO</option><option>SOFTWARE</option><option>MALL</option><option>RETAIL</option></select>
+<label for="industry-reference">Evidence reference</label><input id="industry-reference" maxlength="300">
+<label for="industry-sha">Evidence SHA-256</label><input id="industry-sha" maxlength="64">
+<label><input type="checkbox" id="industry-reviewed"> I reviewed this evidence for the creator's industry</label>
+<button type="button" id="industry-record">Record industry evidence</button>
+<label for="industry-revoke-id">Evidence ID to revoke</label><input id="industry-revoke-id" maxlength="36">
+<label for="industry-revoke-reason">Revocation reason</label><input id="industry-revoke-reason" maxlength="300">
+<button type="button" id="industry-revoke">Revoke evidence</button>
+<p id="industry-status" role="status"></p><div id="industry-evidence-list" hidden></div>
 </details>
 <details id="commercial-matches-panel"><summary>Commercial marriage and proposal desk</summary>
 <p>Review existing verified matches. Candidate quotes are not commitments. The server revalidates the selected quote, scope and inventory before recording a private draft.</p>

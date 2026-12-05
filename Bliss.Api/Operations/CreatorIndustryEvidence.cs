@@ -38,18 +38,18 @@ public static class CreatorIndustryEvidenceStore
         await db.Database.SqlQuery<bool>($"""SELECT to_regclass('"CreatorIndustryEvidence"') IS NOT NULL AS "Value" """).SingleAsync(ct);
 
     // Verified creators in a market with currently available inventory AND active evidence for the industry,
-    // ranked by available slots in the database before the cap (limit + 1 detects more).
+    // ranked by available slots in the database before the cap (limit + 1 detects more). Content-scoped evidence
+    // counts only that content item's slots; creator-wide evidence counts all of the creator's available slots.
     public static Task<List<Candidate>> RankedAsync(BlissDbContext db, string market, string industry, int limit, CancellationToken ct) =>
         db.Database.SqlQuery<Candidate>($"""
-            SELECT c."Id" AS "CreatorId", c."Name" AS "Name", c."PrimaryLanguage" AS "PrimaryLanguage", count(s."Id")::int AS "AvailableSlots"
+            SELECT c."Id" AS "CreatorId", c."Name" AS "Name", c."PrimaryLanguage" AS "PrimaryLanguage", count(DISTINCT s."Id")::int AS "AvailableSlots"
             FROM "Creators" c
-            JOIN "ContentItems" i ON i."CreatorId" = c."Id"
+            JOIN "CreatorIndustryEvidence" e ON e."CreatorId" = c."Id" AND e."Industry" = {industry} AND e."RevokedAt" IS NULL
+            JOIN "ContentItems" i ON i."CreatorId" = c."Id" AND (e."ContentItemId" IS NULL OR e."ContentItemId" = i."Id")
             JOIN "AdInventorySlots" s ON s."ContentItemId" = i."Id" AND s."IsAvailable"
             WHERE c."AuthorityStatus" = 'VERIFIED' AND upper(c."CountryCode") = {market}
-              AND EXISTS (SELECT 1 FROM "CreatorIndustryEvidence" e
-                          WHERE e."CreatorId" = c."Id" AND e."Industry" = {industry} AND e."RevokedAt" IS NULL)
             GROUP BY c."Id", c."Name", c."PrimaryLanguage"
-            ORDER BY count(s."Id") DESC, c."Id"
+            ORDER BY count(DISTINCT s."Id") DESC, c."Id"
             LIMIT {limit + 1}
             """).ToListAsync(ct);
 }
