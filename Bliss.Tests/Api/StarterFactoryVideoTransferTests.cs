@@ -32,6 +32,13 @@ public sealed class StarterFactoryVideoTransferTests
         var hash=ControlledAiService.Hash(System.Text.Json.JsonSerializer.Serialize(qa,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
         var s=new StarterFactoryVideoTransfer.Status("alpha.henry-ford.starter-video-status/v1",ControlledAiService.Hash(StarterVideoManifest.Serialize(m)),m.SpecSha256,"RENDERED",video,1000,hash,qa,"HELD","NOT_SENT",StarterVideoRenderAuthorization.TreatmentSha256);
         Assert.True(StarterFactoryVideoTransfer.ValidStatus(m,s));
+        // A valid digest does not make an incorrect frame count acceptable.
+        foreach(var count in new[]{1,239,241,480})
+        {
+            var wrong=qa with{FrameCount=count};
+            var wrongHash=ControlledAiService.Hash(System.Text.Json.JsonSerializer.Serialize(wrong,new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+            Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{QaReceipt=wrong,QaReceiptSha256=wrongHash}));
+        }
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{TreatmentSha256=null}));
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{TreatmentSha256=new string('e',64)}));
         Assert.False(StarterFactoryVideoTransfer.ValidStatus(m,s with{QaReceipt=qa with{Width=1920}}));
