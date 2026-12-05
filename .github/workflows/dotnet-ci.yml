@@ -231,6 +231,9 @@ jobs:
       - name: Verify starter order contribution preview without payment or ledger access
         run: node scripts/alpha-starter-cost-preview.test.mjs
 
+      - name: Verify Ask Alpha order-status routing (local, dashboard only, no provider call)
+        run: node scripts/ask-alpha-order-status.test.mjs
+
       - name: Verify Commercial Desk order ledger view (exact envelope, freshness, unknown never zero)
         run: node scripts/commercial-order-ledger-view.test.mjs
 

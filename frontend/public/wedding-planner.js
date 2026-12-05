@@ -59,7 +59,10 @@ const askAlphaActions = Object.freeze({
   creator: Object.freeze({label:"Open creator inquiry form",href:"/join-creator.html"}),
   contact: Object.freeze({label:"View contact options",href:"/contact.html"}),
   privacy: Object.freeze({label:"Read the Privacy Notice",href:"/alpha-privacy.html"}),
-  privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"})
+  privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"}),
+  // Authorized order status lives only in the signed-in advertiser dashboard; Ask Alpha never reads or states it.
+  orderStatus: Object.freeze({label:"Open my campaigns and order status",href:"/advertiser-dashboard.html#draft-panel"}),
+  advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"})
 });
 // Explicit visual creation intent is handled locally before the paid text lane.
 function isAskAlphaIllustrationRequest(question) {
@@ -158,6 +161,21 @@ function wireAskAlphaIllustration() {
   });
   window.addEventListener("pagehide",clearImage);
   form.addEventListener("input",()=>{epoch++;clearImage();output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
+}
+// Order, payment and delivery status questions are answered locally and never sent to an AI provider:
+// the only authorized status is the signed-in customer's own dashboard readback.
+function isAskAlphaOrderStatusQuestion(question) {
+  return /\b(?:my|our)\s+(?:order|payment|purchase|invoice|receipt|delivery|ad|ads|advert|video|package|artwork)s?\b|order status|payment status|delivery status|status of (?:my|our)|did (?:my|our|the) payment|have you received (?:my|our) payment|when will (?:i|we) (?:get|receive)|track (?:my|our)|estado de mi (?:pedido|pago)|mi pedido|starea comenzii|comanda mea|plata mea/i.test(question);
+}
+function askAlphaOrderStatusAnswer() {
+  const signedIn = location.pathname === "/advertiser-dashboard.html";
+  return {
+    answer: (signedIn
+      ? "Your authorized order status is in Your campaign drafts on this dashboard: open the campaign's service offer and use Refresh order progress. It shows acceptance, payment instructions, whether Stripe's payment notification was received, reconciliation and your private deliverables."
+      : "Order, payment and delivery status is shown only to the signed-in customer in the advertiser dashboard, under Your campaign drafts.")
+      + " Ask Alpha cannot see, change or confirm any order or payment. Pay only through the secure link shown for your own order, and never twice. For a delivery problem, refund or dispute, use the Contact page for human support.",
+    actions: signedIn ? [askAlphaActions.orderStatus,askAlphaActions.contact] : [askAlphaActions.advertiserSignIn,askAlphaActions.orderStatus,askAlphaActions.contact]
+  };
 }
 // Commercial facts come from the existing published service catalog, not model inference.
 function askAlphaCommercialIntent(question) {
@@ -295,6 +313,10 @@ async function sendAskAlpha(question) {
     appendAskAlphaMessage("guide",instant?"I can generate an illustration directly here. Review your description, choose the style and format, consent to image processing and press Generate illustration.":"I can prepare an illustration request for creative review. No image has been generated or paid API request made.",instant?[]:[askAlphaActions.illustration]);
     openAskAlphaIllustration(cleaned);
     if(askAlphaAiStatus)askAlphaAiStatus.textContent=instant?"Illustration generator ready for your consent and request.":"Illustration brief mode — no AI provider request sent.";
+  } else if (isAskAlphaOrderStatusQuestion(cleaned) && !/refund|dispute|complaint|cancel|charged twice|reembolso|rambursare/i.test(cleaned)) {
+    const result=askAlphaOrderStatusAnswer();
+    appendAskAlphaMessage("guide",result.answer,result.actions);
+    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
   } else if (askAlphaCommercialIntent(cleaned)) {
     // Known commercial questions always use the catalog, including in live AI mode.
     askAlphaPending=true;
