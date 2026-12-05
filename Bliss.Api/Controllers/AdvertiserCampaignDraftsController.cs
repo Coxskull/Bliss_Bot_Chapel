@@ -26,7 +26,10 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
     private const string Unverified = "UNVERIFIED";
     private const string DraftProgramMarker = "alpha:customer-campaign-draft:v1";
 
-    private IQueryable<Guid> ActiveBusiness()
+    private IQueryable<Guid> ActiveBusiness() => ActiveBusinessFor(db, auth, User);
+
+    // Shared with the placement-offer dashboard so both use the identical membership and consent rule.
+    public static IQueryable<Guid> ActiveBusinessFor(BlissDbContext db, BlissAuthenticationOptions auth, System.Security.Claims.ClaimsPrincipal User)
     {
         if (!auth.Enabled || !auth.SupabaseEnabled || !auth.AdvertiserSelfServiceRequested
             || !auth.AdvertiserCampaignDraftsRequested)

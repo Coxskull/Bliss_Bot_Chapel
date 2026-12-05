@@ -1268,13 +1268,36 @@
           ||data.recordsReturned!==data.items.length||!Number.isInteger(data.rejectedRecords)||data.rejectedRecords<0||typeof data.hasMore!=="boolean")throw Error("Unexpected saved proposal readback.");
         const allowed=["SPONSORED_PARTNERSHIP","HYBRID_PARTNERSHIP","AFFILIATE_PARTNERSHIP","LEAD_GENERATION_PARTNERSHIP","FLEET_PARTNERSHIP"];
         for(const item of data.items){
-          if(!uuid.test(item.proposalId||"")||item.workspaceId!==id||item.proposal?.basis?.workspaceId!==id||!allowed.includes(item.proposal?.model)||!hex.test(item.proposal?.evidenceSha256||""))throw Error("Unexpected proposal identity.");
+          if(!uuid.test(item.proposalId||"")||!hex.test(item.proposalSha256||"")||item.workspaceId!==id||item.proposal?.basis?.workspaceId!==id||!allowed.includes(item.proposal?.model)||!hex.test(item.proposal?.evidenceSha256||""))throw Error("Unexpected proposal identity.");
         }
         for(const item of data.items){
           const card=document.createElement("details"),heading=document.createElement("summary"),body=document.createElement("pre");
           heading.textContent=item.proposal.model+" | "+item.proposalId+" | "+item.recordedAt;
           body.textContent=JSON.stringify(item.proposal,null,2);body.style.whiteSpace="pre-wrap";body.style.overflowWrap="anywhere";
           card.append(heading,body);savedList.appendChild(card);
+          // Matched placement: issue one advertiser-facing offer from this exact draft. The server re-checks the whole
+          // basis (match, review, quote approval, inventory); no payment link, payment, reservation or delivery.
+          if(["SPONSORED_PARTNERSHIP","HYBRID_PARTNERSHIP"].includes(item.proposal.model)&&hex.test(item.proposalSha256||"")){
+            const label=document.createElement("label"),box=document.createElement("input"),issue=document.createElement("button"),out=document.createElement("p");
+            box.type="checkbox";label.append(box,document.createTextNode(" I reviewed these exact terms for the advertiser offer."));
+            issue.type="button";issue.textContent="Issue offer to advertiser";issue.disabled=true;out.setAttribute("role","status");
+            box.addEventListener("change",()=>{issue.disabled=!box.checked;});
+            issue.addEventListener("click",async()=>{
+              if(!box.checked||token!==savedVersion)return;issue.disabled=true;out.textContent="Issuing offer after re-checking the current basis…";
+              try{
+                const csrf=await session();
+                const r=await fetch("/api/internal/commercial-proposal/offer",{method:"POST",credentials:"same-origin",cache:"no-store",
+                  headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({proposalId:item.proposalId,proposalSha256:item.proposalSha256,exactTermsReviewed:true})});
+                if(token!==savedVersion)return;
+                if(r.status===409)throw Error("Basis no longer current (match, review, quote or inventory changed); no offer issued.");
+                if(!r.ok)throw Error("Offer unavailable (HTTP "+r.status+").");
+                const d=await r.json();
+                if(!uuid.test(d.offerId||"")||d.state!=="OFFERED"||d.inventory!=="NOT_RESERVED"||d.customerNotified!==false)throw Error("Unexpected offer response.");
+                out.textContent="Offer "+d.offerId+(d.replay?" (already issued)":"")+" is visible in the advertiser dashboard. No payment, reservation or notification was made.";
+              }catch(e){if(token===savedVersion){out.textContent=e.message;issue.disabled=!box.checked;}}
+            });
+            card.append(label,issue,out);
+          }
         }
         savedStatus.textContent=data.items.length+" historical private drafts; "+data.rejectedRecords+" rejected records in bounded result."+(data.hasMore?" More records exist.":"")+" Revalidate current terms before any subsequent action.";
       }catch(e){if(token===savedVersion){savedList.replaceChildren();savedStatus.textContent=e.message;}}

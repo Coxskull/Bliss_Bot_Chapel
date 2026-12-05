@@ -16,7 +16,7 @@ namespace Bliss.Api.Controllers;
 public sealed class StaffCommercialDraftReadbackController(BlissDbContext db,BlissAuthenticationOptions auth):ControllerBase
 {
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
-    public sealed record SavedDraft(Guid ProposalId,Guid WorkspaceId,DateTime RecordedAt,JsonElement Proposal);
+    public sealed record SavedDraft(Guid ProposalId,Guid WorkspaceId,DateTime RecordedAt,JsonElement Proposal,string ProposalSha256);
     public static SavedDraft? ReadDraft(WeddingPlannerAuditEvent row,Guid advertiserId,Guid workspaceId)
     {
         if(row.Detail is not {Length:>0 and <=8192} detail||row.WorkspaceId!=workspaceId||row.AdvertiserId!=advertiserId)return null;
@@ -44,7 +44,7 @@ public sealed class StaffCommercialDraftReadbackController(BlissDbContext db,Bli
             }
             if(!matched||canonical!=detail)return null;
             using var doc=JsonDocument.Parse(detail);
-            return new(row.Id,workspaceId,row.OccurredAt,doc.RootElement.Clone());
+            return new(row.Id,workspaceId,row.OccurredAt,doc.RootElement.Clone(),ControlledAiService.Hash(detail));
         }
         catch(Exception e) when(e is JsonException or InvalidOperationException or ArgumentException or OverflowException){return null;}
     }
