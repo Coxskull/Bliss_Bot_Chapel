@@ -27,6 +27,15 @@ public static class CommercialPlacementOffer
         string Language, string Currency, decimal FixedAdvertisingFee, decimal? AffiliatePercentage, int Placements,
         string Payment, string Inventory);
 
+    // Serializable contention (40001), a unique-key race (23505) or a write conflict, possibly wrapped by EF's
+    // transient-failure retry wrapper: the loser of a concurrent offer/accept/hold gets 409 and nothing is written.
+    public static bool Contention(Exception e)
+    {
+        for (var x = (Exception?)e; x is not null; x = x.InnerException)
+            if (x is Npgsql.PostgresException { SqlState: "40001" or "23505" or "40P01" } || x is Microsoft.EntityFrameworkCore.DbUpdateException) return true;
+        return false;
+    }
+
     public static bool Enabled(Microsoft.Extensions.Configuration.IConfiguration config) => config.GetValue<bool>(EnabledKey);
     public static Guid OfferId(Guid proposalId) => StarterArtworkDelivery.StableId(OfferAction, proposalId.ToString("N"));
     public static Guid AcceptanceId(Guid offerId) => StarterArtworkDelivery.StableId(AcceptAction, offerId.ToString("N"));

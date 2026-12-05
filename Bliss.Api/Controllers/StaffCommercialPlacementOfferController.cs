@@ -58,7 +58,7 @@ public sealed class StaffCommercialPlacementOfferController(BlissDbContext db, B
             return Ok(new { offerId = id, offerSha256 = ControlledAiService.Hash(detail), replay = prior is not null, state = "OFFERED",
                 payment = "NOT_COLLECTED_BY_THIS_OFFER", inventory = "NOT_RESERVED", delivery = "NOT_STARTED", customerNotified = false });
         }
-        catch (DbUpdateException) { return Conflict(); }
+        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(); }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
@@ -103,7 +103,7 @@ public sealed class StaffCommercialPlacementOfferController(BlissDbContext db, B
             await tx.CommitAsync(ct);
             return Ok(new { offerId = offer.Id, state = "ACCEPTED_HELD", holdExpiresAtUtc = hold.ExpiresAtUtc, replay = false, inventoryMutated = false });
         }
-        catch (DbUpdateException) { return Conflict(new { error = "Concurrent hold on this slot; retry to read the winner." }); }
+        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = "Concurrent hold on this slot; retry to read the winner." }); }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 

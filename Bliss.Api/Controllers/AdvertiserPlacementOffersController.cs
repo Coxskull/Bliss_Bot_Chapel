@@ -135,7 +135,7 @@ public sealed class AdvertiserPlacementOffersController(BlissDbContext db, Bliss
                 state = CommercialPlacementOffer.State(true, false, hold is not null), holdExpiresAtUtc = hold?.ExpiresAtUtc,
                 paymentCollected = false, inventoryReserved = false, delivery = "NOT_STARTED" });
         }
-        catch (DbUpdateException) { return Conflict(); }
+        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(); }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 }
