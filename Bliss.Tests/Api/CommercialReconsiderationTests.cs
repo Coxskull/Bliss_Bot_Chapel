@@ -170,7 +170,9 @@ public sealed class CommercialReconsiderationTests
         Assert.Equal("EVIDENCE_REFERENCE_INVALID", CreatorIndustryEvidenceStore.Validate("HOTEL", "a\nb", digest));
         Assert.Equal("EVIDENCE_DIGEST_INVALID", CreatorIndustryEvidenceStore.Validate("HOTEL", "ref", digest.ToUpperInvariant()));
         Assert.Equal(ResearchLeadMatching.Industries.Where(x => x != "OTHER").OrderBy(x => x), CreatorIndustryEvidenceStore.Industries.OrderBy(x => x));
-        ExactStaffGet("/api/internal/commercial-opportunities/creator-industry");
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-opportunities/creator-industry")));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-opportunities/creator-industry"), staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-opportunities/creator-industry/revoke"), staffCreativePreparationEnabled: true));
         foreach (var path in new[] { "/api/internal/commercial-opportunities/creator-industry", "/api/internal/commercial-opportunities/creator-industry/revoke" })
         {
             Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path)));
