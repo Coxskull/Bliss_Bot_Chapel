@@ -7,14 +7,30 @@ using Microsoft.AspNetCore.DataProtection;
 
 namespace Bliss.Api.Operations;
 
-// AGM-MCIOI-013-15: OAuth 2.1 authority for the native, read-only MCP endpoint.
+// AGM-MCIOI-013-15: OAuth 2.1 authority for the native MCP endpoint.
 // Client registrations, codes and tokens are data-protected with the
 // application's persisted keys; rotating Runtime:GeminiMcp:TokenVersion revokes
 // every issued token. Only Gemini's OAuth relay may receive codes, and only an
 // explicitly configured, issuer-bound ALPHA owner may approve a client.
-public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string origin, string tokenVersion, string ownerSubject)
+public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string origin, string tokenVersion, string ownerSubject, bool executionEnabled = false)
 {
     public const string Scope = "alpha.inspect.read";
+    public const string ExecutionScope = "alpha.engineering.execute";
+    public const string CombinedScope = Scope + " " + ExecutionScope;
+    public IReadOnlyList<string> SupportedScopes => executionEnabled ? [Scope, ExecutionScope] : [Scope];
+
+    // Scope is opt-in, canonical and bound to every grant artifact. Merely enabling
+    // the execution registry never changes an already issued read-only token.
+    private string? ResolveScope(string? requested)
+    {
+        if (requested is null) return Scope;
+        var scopes = requested.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (scopes.Length == 1 && scopes[0] == Scope) return Scope;
+        if (executionEnabled && scopes.Length is 1 or 2 && scopes.Contains(ExecutionScope, StringComparer.Ordinal) &&
+            scopes.Distinct(StringComparer.Ordinal).Count() == scopes.Length && scopes.All(s => s is Scope or ExecutionScope))
+            return scopes.Length == 1 ? ExecutionScope : CombinedScope;
+        return null;
+    }
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan TicketLifetime = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(1);
@@ -77,7 +93,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         method == "S256" && challenge is not null && Regex.IsMatch(challenge, @"\A[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant);
 
     // Validated authorization request, or null. Resource, when sent, must name this endpoint.
-    public sealed record AuthorizationRequest(string ClientId, string RedirectUri, string CodeChallenge, string? State);
+    public sealed record AuthorizationRequest(string ClientId, string RedirectUri, string CodeChallenge, string? State, string GrantedScope = Scope);
 
     public AuthorizationRequest? Validate(string? responseType, string? clientId, string? redirectUri,
         string? codeChallenge, string? codeChallengeMethod, string? state, string? scope, string? resource)
@@ -87,39 +103,44 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         if (redirects is null || !redirects.Contains(redirectUri, StringComparer.Ordinal)) return null;
         if (!ValidChallenge(codeChallenge, codeChallengeMethod)) return null;
         if (state is not null && (state.Length > 512 || state.Any(char.IsControl))) return null;
-        if (scope is not null && scope.Split(' ', StringSplitOptions.RemoveEmptyEntries).Any(s => s != Scope)) return null;
-        if (resource is not null && resource != Resource) return null;
-        return new(clientId, redirectUri, codeChallenge!, state);
+        var granted = ResolveScope(scope);
+        if (granted is null || (resource is not null && resource != Resource)) return null;
+        return new(clientId, redirectUri, codeChallenge!, state, granted);
     }
 
     // Approval ticket bound to the owner's subject; rendered only to that owner.
     public string Ticket(AuthorizationRequest request, string subject) => Seal("Ticket", new JsonObject
     {
         ["client_id"] = request.ClientId, ["redirect_uri"] = request.RedirectUri,
-        ["code_challenge"] = request.CodeChallenge, ["state"] = request.State, ["sub"] = subject
+        ["code_challenge"] = request.CodeChallenge, ["state"] = request.State, ["sub"] = subject,
+        ["scope"] = request.GrantedScope, ["ver"] = tokenVersion, ["aud"] = Resource
     }, TicketLifetime);
 
     public (AuthorizationRequest Request, string Subject)? ReadTicket(string? ticket, string subject)
     {
         var t = Open("Ticket", ticket);
-        if (t is null || subject != ownerSubject || Str(t, "sub") != subject) return null;
+        if (t is null || subject != ownerSubject || Str(t, "sub") != subject ||
+            Str(t, "ver") != tokenVersion || Str(t, "aud") != Resource) return null;
+        var granted = Str(t, "scope");
+        if (granted is null || ResolveScope(granted) != granted) return null;
         var clientId = Str(t, "client_id"); var redirect = Str(t, "redirect_uri"); var challenge = Str(t, "code_challenge");
         if (clientId is null || redirect is null || challenge is null) return null;
         var redirects = RedirectsOf(clientId);
         if (redirects is null || !redirects.Contains(redirect, StringComparer.Ordinal)) return null;
-        return (new AuthorizationRequest(clientId, redirect, challenge, Str(t, "state")), subject);
+        return (new AuthorizationRequest(clientId, redirect, challenge, Str(t, "state"), granted), subject);
     }
 
     public string IssueCode(AuthorizationRequest request, string subject) => Seal("Code", new JsonObject
     {
         ["cid"] = Hash(request.ClientId), ["redirect_uri"] = request.RedirectUri,
-        ["code_challenge"] = request.CodeChallenge, ["sub"] = subject, ["ver"] = tokenVersion
+        ["code_challenge"] = request.CodeChallenge, ["sub"] = subject, ["ver"] = tokenVersion,
+        ["scope"] = request.GrantedScope, ["aud"] = Resource
     }, CodeLifetime);
 
     public static string ChallengeOf(string verifier) =>
         Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    public sealed record Tokens(string AccessToken, int ExpiresIn);
+    public sealed record Tokens(string AccessToken, int ExpiresIn, string GrantedScope = Scope);
 
     // The caller must atomically persist consumption before any token is returned.
     public async Task<Tokens?> RedeemAsync(string? code, string? clientId, string? redirectUri, string? verifier,
@@ -133,25 +154,36 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         if (challenge is null || !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(challenge), Encoding.ASCII.GetBytes(ChallengeOf(verifier))))
             return null;
         var subject = Str(c, "sub");
-        if (subject is null || subject != ownerSubject || !await consume(Hash(code!), ct)) return null;
-        return Issue(subject, clientId);
+        var granted = Str(c, "scope");
+        if (subject is null || subject != ownerSubject || Str(c, "aud") != Resource || granted is null ||
+            ResolveScope(granted) != granted || !await consume(Hash(code!), ct)) return null;
+        return Issue(subject, clientId, granted);
     }
 
-    private Tokens Issue(string subject, string clientId)
+    private Tokens Issue(string subject, string clientId, string grantedScope)
     {
         var access = Seal("Access", new JsonObject
-            { ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = Scope, ["ver"] = tokenVersion }, AccessLifetime);
-        return new(access, (int)AccessLifetime.TotalSeconds);
+            { ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = grantedScope, ["ver"] = tokenVersion }, AccessLifetime);
+        return new(access, (int)AccessLifetime.TotalSeconds, grantedScope);
     }
 
-    // Returns the owner subject for a valid access token for this resource, else null.
-    public string? Authenticate(string? authorizationHeader)
+    // The controller must enforce the grant for each operation. Existing callers
+    // remain read-only; Authenticate intentionally does not accept execution-only grants.
+    public sealed record AccessGrant(string Subject, string GrantedScope)
+    {
+        public bool CanInspect => GrantedScope is Scope or CombinedScope;
+        public bool CanExecute => GrantedScope is ExecutionScope or CombinedScope;
+    }
+    public AccessGrant? AuthenticateGrant(string? authorizationHeader)
     {
         if (authorizationHeader is null || !authorizationHeader.StartsWith("Bearer ", StringComparison.Ordinal)) return null;
         var a = Open("Access", authorizationHeader["Bearer ".Length..].Trim());
-        return a is not null && Str(a, "aud") == Resource && Str(a, "ver") == tokenVersion && Str(a, "scope") == Scope && Str(a, "sub") == ownerSubject
-            ? ownerSubject : null;
+        if (a is null || Str(a, "aud") != Resource || Str(a, "ver") != tokenVersion || Str(a, "sub") != ownerSubject) return null;
+        var granted = Str(a, "scope");
+        return granted is not null && ResolveScope(granted) == granted ? new(ownerSubject, granted) : null;
     }
+    public string? Authenticate(string? authorizationHeader) =>
+        AuthenticateGrant(authorizationHeader) is { CanInspect: true } grant ? grant.Subject : null;
 }
 
 // Stateless Streamable-HTTP JSON-RPC handler exposing the same tool registry.
