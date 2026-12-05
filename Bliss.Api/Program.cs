@@ -78,6 +78,10 @@ var geminiIncrementalInstall = MigrationCommand.GeminiIncrementalRequested(args)
 if (args.Contains(MigrationCommand.GeminiIncrementalArgument, StringComparer.Ordinal)
     && !geminiIncrementalInstall)
     throw new InvalidOperationException("Invalid guarded Gemini-incremental invocation.");
+var industryIncrementalInstall = MigrationCommand.CreatorIndustryIncrementalRequested(args);
+if (args.Contains(MigrationCommand.CreatorIndustryIncrementalArgument, StringComparer.Ordinal)
+    && !industryIncrementalInstall)
+    throw new InvalidOperationException("Invalid guarded creator-industry invocation.");
 var applyMigrations = MigrationCommand.Requested(args);
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 var authentication = builder.Configuration
@@ -142,7 +146,7 @@ if (!runtime.RestrictedPreview || runtime.PublicAdvertiserRegistrationOnly)
 // Restricted preview refuses ordinary migrations. Only the existing guarded
 // empty-catalog initial install or a ONE-MIGRATION creator-only path with a
 // current off-host/isolated recovery receipt can execute as one-shot processes.
-if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall)
+if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall)
     throw new InvalidOperationException("Migrations are unavailable in restricted preview.");
 
 builder.Services.AddControllers()
@@ -478,6 +482,29 @@ if (applyMigrations)
         catch
         {
             Console.WriteLine("GEMINI_ENGINEERING_SCHEMA=REFUSED_OR_NOT_VERIFIED");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
+    if (industryIncrementalInstall)
+    {
+        try
+        {
+            var connectionString = app.Configuration.GetConnectionString("DefaultConnection");
+            var before = await HostedDatabaseDiagnostic.RunAsync(connectionString);
+            // Reuse the existing populated-production target, TLS and recovery-evidence check.
+            // The industry runner has its own exact migration ID and recovery receipt.
+            MigrationCommand.ValidateGeminiIncrementalHostedInstall(
+                app.Environment.IsProduction(), connectionString, before,
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
+                Environment.GetEnvironmentVariable("BLISS_CREATOR_INDUSTRY_RECOVERY_MANIFEST_SHA256"));
+            var changed = await CreatorIndustryIncrementalMigration.ApplyOnceAsync(migrateDb, connectionString!, before);
+            Console.WriteLine(changed ? "CREATOR_INDUSTRY_SCHEMA=PASS" : "CREATOR_INDUSTRY_SCHEMA=ALREADY_PRESENT_VERIFIED");
+        }
+        catch
+        {
+            Console.WriteLine("CREATOR_INDUSTRY_SCHEMA=REFUSED_OR_NOT_VERIFIED");
             Environment.ExitCode = 2;
         }
         return;
