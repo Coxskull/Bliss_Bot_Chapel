@@ -13,6 +13,11 @@
 <p id="gemini-receipt-status" role="status" aria-live="polite"></p>
 <pre id="gemini-receipt-content" style="white-space:pre-wrap;overflow-wrap:anywhere" hidden></pre>
 </details>
+<details id="commercial-orders-panel"><summary>Commercial order ledger (Bliss)</summary>
+<p>Aggregate counts from the Bliss order ledger. Unknown values stay unknown; paid means historically reconciled, not current net cash. No customer or order identifiers are shown.</p>
+<button type="button" id="commercial-orders-load">Read order ledger</button><p id="commercial-orders-status" role="status"></p>
+<dl id="commercial-orders-content" hidden></dl>
+</details>
 <details id="commercial-matches-panel"><summary>Commercial marriage and proposal desk</summary>
 <p>Review existing verified matches. Candidate quotes are not commitments. The server revalidates the selected quote, scope and inventory before recording a private draft.</p>
 <button type="button" id="commercial-matches-load">Load verified matches</button><p id="commercial-matches-status" role="status"></p>
