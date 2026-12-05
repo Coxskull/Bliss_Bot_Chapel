@@ -16,6 +16,18 @@ public sealed class StarterOrderReconciliationTests
         Assert.False(AdvertiserOperatorReviewController.ExactQuoteReference("starter",id));
     }
     [Fact]
+    public void Receipt_offer_binding_accepts_only_nonempty_exact_guid_references()
+    {
+        var id = Guid.NewGuid();
+        Assert.Equal<Guid?>(id, AdvertiserOperatorReviewController.ReceiptOfferReference(id.ToString("D")));
+        Assert.Equal<Guid?>(id, AdvertiserOperatorReviewController.ReceiptOfferReference(id.ToString("N")));
+        Assert.Null(AdvertiserOperatorReviewController.ReceiptOfferReference(null));
+        Assert.Null(AdvertiserOperatorReviewController.ReceiptOfferReference("starter"));
+        Assert.Null(AdvertiserOperatorReviewController.ReceiptOfferReference(id.ToString("B")));
+        Assert.Null(AdvertiserOperatorReviewController.ReceiptOfferReference(Guid.Empty.ToString("D")));
+    }
+
+    [Fact]
     public void Readback_requires_exact_durable_audit_and_keeps_unknown_evidence_held()
     {
         var version = Guid.NewGuid();

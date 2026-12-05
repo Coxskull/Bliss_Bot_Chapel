@@ -112,6 +112,14 @@
             continue;
           }
           const campaign = document.createElement("input"); campaign.placeholder="Exact campaign UUID"; campaign.setAttribute("aria-label","Campaign UUID");card.appendChild(campaign);
+          if (row.currentAcceptedStarterCampaignId != null) {
+            if (typeof row.currentAcceptedStarterCampaignId !== "string" || !uuid.test(row.currentAcceptedStarterCampaignId)) throw Error("Unexpected accepted campaign binding.");
+            campaign.value = row.currentAcceptedStarterCampaignId;
+            campaign.readOnly = true;
+            add(card,"p","Current accepted Starter campaign found automatically. Merchant, payer, refund and service checks remain required.");
+          } else {
+            add(card,"p","No current direct Starter campaign could be bound automatically. Review the exact accepted quote and campaign manually.");
+          }
           const checks = [
             "I checked the current live Stripe merchant and payment status.",
             "I independently matched the payer to this accepted customer order.",
