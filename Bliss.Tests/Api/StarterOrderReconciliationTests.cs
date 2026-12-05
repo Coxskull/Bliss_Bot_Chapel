@@ -16,6 +16,21 @@ public sealed class StarterOrderReconciliationTests
         Assert.False(AdvertiserOperatorReviewController.ExactQuoteReference("starter",id));
     }
     [Fact]
+    public void New_reconciliation_requires_fresh_independent_payment_evidence()
+    {
+        var now = DateTimeOffset.UtcNow;
+        bool Fresh(Bliss.Api.Operations.StarterLivePaymentReadback.Evidence? evidence) =>
+            AdvertiserOperatorReviewController.FreshPaymentEvidence(evidence, now);
+        Assert.False(Fresh(null));
+        Assert.False(Fresh(new(false, "REFUSED", now)));
+        Assert.False(Fresh(new(true, "VERIFIED", null)));
+        Assert.False(Fresh(new(true, "VERIFIED", now.AddSeconds(-31))));
+        Assert.False(Fresh(new(true, "VERIFIED", now.AddSeconds(1))));
+        Assert.True(Fresh(new(true, "VERIFIED", now.AddSeconds(-30))));
+        Assert.True(Fresh(new(true, "VERIFIED", now)));
+    }
+
+    [Fact]
     public void Receipt_offer_binding_accepts_only_nonempty_exact_guid_references()
     {
         var id = Guid.NewGuid();
