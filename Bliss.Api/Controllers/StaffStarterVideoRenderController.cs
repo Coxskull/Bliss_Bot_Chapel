@@ -114,8 +114,9 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             var id=authorization.AuthorizationId;
             await using var tx2=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var reverified=await VerifyOrder(request,ct);
-            if(reverified is null||reverified.Value.PaymentReceiptSha256!=verified.PaymentReceiptSha256)
-                return Conflict(new{error="Order/payment evidence changed before authorization record."});
+            if(reverified is null||reverified.Value.PaymentReceiptSha256!=verified.PaymentReceiptSha256
+                ||!AdvertiserOperatorReviewController.FreshPaymentEvidence(paymentAfterSource,DateTimeOffset.UtcNow))
+                return Conflict(new{error="Order/payment evidence changed or expired before authorization record."});
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
             if(prior is not null){
                 var existing=StarterVideoRenderAuthorization.ParseStored(prior.Detail);
@@ -180,6 +181,22 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             if(status.State is "RENDER_QUEUED" or "RENDERED" or "RENDER_FAILED")
                 return Ok(new{status,renderRequestSent=false,automaticRetry=false,delivery="NOT_SENT",release="HELD"});
             if(status.State!="SOURCE_HELD")return Conflict(new{error="Factory is not in SOURCE_HELD state."});
+            // External custody calls may take time. Revalidate the entire order and the
+            // immutable one-render authorization after them, before any dispatch.
+            await using(var finalSnapshot=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct)){
+                var current=await VerifyOrder(request,ct);
+                var stored=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.AuthorizationId,ct);
+                var parsed=stored is null?null:StarterVideoRenderAuthorization.ParseStored(stored.Detail);
+                if(current is null||current.Value.PaymentReceiptSha256!=verified.PaymentReceiptSha256
+                    ||stored is null||parsed is null||!StarterVideoRenderAuthorization.Matches(stored,current.Value.Accepted.AdvertiserId,request.WorkspaceId,parsed)
+                    ||StarterVideoRenderAuthorization.Digest(parsed)!=request.AuthorizationSha256
+                    ||parsed.AuthorizedBy!=User.FindFirst("sub")?.Value
+                    ||!AdvertiserOperatorReviewController.FreshPaymentEvidence(paymentAfterSource,DateTimeOffset.UtcNow))
+                    return Conflict(new{error="Order, consent, render authorization or current payment evidence changed before dispatch."});
+                await finalSnapshot.CommitAsync(ct);
+            }
+            if(!AdvertiserOperatorReviewController.FreshPaymentEvidence(paymentAfterSource,DateTimeOffset.UtcNow))
+                return Conflict(new{error="Current payment evidence expired before dispatch."});
             var render=await StarterFactoryVideoTransfer.Default.Render(authorization,ct);
             if(render is null)return StatusCode(503,new{authorizationId=authorization.AuthorizationId,
                 authorizationSha256=StarterVideoRenderAuthorization.Digest(authorization),
