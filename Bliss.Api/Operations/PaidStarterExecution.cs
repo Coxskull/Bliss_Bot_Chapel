@@ -87,8 +87,34 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
     }
     private void Event(ControlledAiRun run,string action)=>db.Add(new ControlledAiEvent{Id=Guid.NewGuid(),RunId=run.Id,
         Action=action,ActorLabel="AI_RUNNER",CreatedAt=DateTime.UtcNow});
+    // Recover already-claimed work independently of the current dispatch pin. This is
+    // a storage-only transition; it cannot reserve, requeue or invoke a provider.
+    public static bool ExpiredClaim(ControlledAiRun run,DateTime now) =>
+        run.Status==Running&&run.DeadlineAt is DateTime deadline&&deadline<now&&Parse(run) is not null;
+
+    private async Task<bool> RecoverExpired(CancellationToken ct)
+    {
+        var now=DateTime.UtcNow;
+        // Bound the read to existing paid Starter claims. Never touch legacy image runs.
+        var candidates=await db.ControlledAiRuns.AsNoTracking().Where(x=>x.Status==Running
+            &&x.Kind=="IMAGE"&&x.Provider=="OpenAI"&&x.Model==ConfiguredControlledAiProvider.PaidStarterModel
+            &&x.IdempotencyKey.StartsWith(PaidStarterReservation.Prefix)&&x.DeadlineAt<now)
+            .OrderBy(x=>x.DeadlineAt).ThenBy(x=>x.Id).Take(16).ToListAsync(ct);
+        var candidate=candidates.FirstOrDefault(x=>ExpiredClaim(x,now));
+        if(candidate is null)return false;
+        await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+        var run=await db.ControlledAiRuns.SingleOrDefaultAsync(x=>x.Id==candidate.Id,ct);
+        if(run is null||!ExpiredClaim(run,now))return false;
+        run.Status="UNKNOWN";run.FailureCode="PAID_STARTER_EXECUTION_DEADLINE_EXPIRED";run.FinishedAt=now;
+        Event(run,"UNKNOWN");await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
+        return true;
+    }
+
     public async Task<bool> RunOne(CancellationToken ct)
     {
+        // The existing hosted worker may still be running after a pin rotates.
+        // Close uncertain past attempts before considering any new dispatch.
+        if(await RecoverExpired(ct))return true;
         var options=runtime.ControlledAi;var pin=options.RestrictedImageRun;
         if(!options.PaidStarterDispatchConfigured||!auth.Enabled||!auth.SupabaseEnabled
             ||!auth.StaffCreativePreparationRequested||!auth.AdvertiserCreativeProviderConsentRequested
@@ -97,11 +123,6 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
         var run=await db.ControlledAiRuns.SingleOrDefaultAsync(x=>x.Id==pin.RunId&&x.WorkspaceId==pin.WorkspaceId
             &&x.BriefId==pin.BriefId&&x.InputSha256==pin.InputSha256&&x.Model==ConfiguredControlledAiProvider.PaidStarterModel,ct);
         if(run is null||Parse(run) is null)return false;
-        if(run.Status==Running&&run.DeadlineAt<DateTime.UtcNow)
-        {
-            run.Status="UNKNOWN";run.FailureCode="PAID_STARTER_EXECUTION_DEADLINE_EXPIRED";run.FinishedAt=DateTime.UtcNow;
-            Event(run,"UNKNOWN");await db.SaveChangesAsync(ct);return true;
-        }
         if(run.Status!=PaidStarterReservation.Held||run.ReservedUsd!=options.ImageReservationUsd||!PreflightDue())return false;
         var preflight=await Current(run,ct);if(preflight is null)return false;
         var payment=await stripe.Read(preflight.Receipt,ct);
@@ -141,6 +162,9 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
         }
         // One provider attempt only. If persistence fails the RUNNING deadline
         // becomes UNKNOWN; never reset to HELD or repeat the generation.
+        // Serialize final persistence with deadline recovery; a recovered UNKNOWN
+        // must never be overwritten by a late completion from another worker.
+        await using var finishTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,CancellationToken.None);
         await db.Entry(run).ReloadAsync(CancellationToken.None);
         if(run.Status!=Running)return true;
         run.Status=status;run.FailureCode=failure;run.FinishedAt=DateTime.UtcNow;run.ProviderRequestId=requestId;
@@ -151,6 +175,6 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
             {run.OutputImage=result.Image;run.OutputSha256=Convert.ToHexString(SHA256.HashData(result.Image)).ToLowerInvariant();}
         }
         run.ActualUsd=null;run.CostStatus="UNRECORDED";
-        Event(run,status);await db.SaveChangesAsync(CancellationToken.None);return true;
+        Event(run,status);await db.SaveChangesAsync(CancellationToken.None);await finishTx.CommitAsync(CancellationToken.None);return true;
     }
 }
