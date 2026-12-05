@@ -276,7 +276,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         // Each operation is enforced by the token's own grant: inspection needs CanInspect, execution needs
         // CanExecute plus the configured relay transport (execution-only grants never reach inspection tools).
         var execution = grant.CanExecute && ExecutionAvailable(config)
-            ? new GeminiExecutionTools(new FactoryRepositoryWriter(config), grant.Subject) : null;
+            ? new GeminiExecutionTools(new FactoryRepositoryWriter(config, grant.Subject), grant.Subject) : null;
         var response = await GeminiMcpServer.HandleAsync(message, tools, ct, execution, grant.CanInspect);
         if (response is null) return StatusCode(202);
         return Content(response.ToJsonString(), "application/json");

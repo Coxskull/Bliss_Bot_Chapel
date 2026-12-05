@@ -8,31 +8,46 @@ using Microsoft.Extensions.Configuration;
 
 namespace Bliss.Api.Operations;
 
-// AGM-GEMINI-EXECUTION-015 transport decision (#383 7429301566): repository writes are relayed over the existing
-// organizational Bliss -> Factory channel (FACTORY_CHANNEL_TOKEN_BLISS). The Factory side (Devin) binds the
-// separately authorized, repository-scoped GitHub App installation; Bliss never holds a GitHub credential.
-// Contract alpha.engineering-execution/v1: POST {origin}/owner/engineering-execution/{op} with a JSON body;
-// response {schema, op, status: OK|NOT_FOUND|CONFLICT|FORBIDDEN|ERROR, reason, data}. Fails closed.
-public sealed class FactoryRepositoryWriter(IConfiguration config, HttpMessageHandler? handler = null) : IGeminiRepositoryWriter
+// AGM-GEMINI-EXECUTION-015 transport (#383 7429301566, Factory #487): repository writes are relayed to the Factory,
+// which holds the repository-scoped GitHub App (6067213) installation authority; Bliss never holds a GitHub credential.
+// Authentication is a DEDICATED relay bearer, FACTORY_GEMINI_EXECUTION_RELAY_TOKEN (same name on both services),
+// never the read-only channel token. Every operation carries the OAuth-validated owner subject as `actor` (the
+// Factory accepts only FACTORY_GEMINI_EXECUTION_OWNER_SUBJECT = Bliss Runtime:GeminiMcp:OwnerSubject) and a fresh
+// correlation_id; the envelope must echo correlation_id, actor_sha256 and request_sha256 of the exact bytes sent.
+// Contract alpha.engineering-execution/v1: POST {origin}/owner/engineering-execution/{op}; response
+// {schema, op, status: OK|NOT_FOUND|CONFLICT|FORBIDDEN|ERROR, reason, data, correlation_id, actor_sha256, request_sha256}.
+public sealed class FactoryRepositoryWriter(IConfiguration config, string actor, HttpMessageHandler? handler = null) : IGeminiRepositoryWriter
 {
     public const string Schema = "alpha.engineering-execution/v1";
     public const string EnabledKey = "Runtime:GeminiMcp:ExecutionRelayEnabled";
+    public const string TokenKey = "FACTORY_GEMINI_EXECUTION_RELAY_TOKEN";
+    public const string ReadinessUrl = "https://alpha-hf-factory-engine-staging.up.railway.app/owner/engineering-execution/readiness";
+    private static readonly string[] EnvelopeKeys = ["actor_sha256", "correlation_id", "data", "op", "reason", "request_sha256", "schema", "status"];
     private const string Origin = "https://alpha-hf-factory-engine-staging.up.railway.app/owner/engineering-execution/";
     private const int MaxResponseBytes = 256 * 1024;
     private static readonly Regex Sha = new(@"\A[0-9a-f]{40}\z", RegexOptions.CultureInvariant);
     private readonly HttpClient client = new(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(30) };
 
-    // Explicit opt-in plus the existing channel token; nothing else enables execution transport.
+    // Explicit opt-in plus the dedicated relay token, which must differ from the read-only channel token.
     public static bool Configured(IConfiguration config) =>
-        config.GetValue<bool>(EnabledKey) && config["FACTORY_CHANNEL_TOKEN_BLISS"] is { } t && Regex.IsMatch(t, @"\A[a-f0-9]{64}\z");
+        config.GetValue<bool>(EnabledKey) && config[TokenKey] is { } t && Regex.IsMatch(t, @"\A[a-f0-9]{64}\z")
+        && !string.Equals(t, config["FACTORY_CHANNEL_TOKEN_BLISS"], StringComparison.Ordinal)
+        && !string.IsNullOrWhiteSpace(config["Runtime:GeminiMcp:OwnerSubject"]);
+
+    private static string Hex(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
 
     private async Task<JsonObject?> CallAsync(string op, JsonObject body, CancellationToken ct)
     {
         if (!Configured(config)) throw new RepositoryWriterException("EXECUTION_RELAY_NOT_CONFIGURED");
-        using var request = new HttpRequestMessage(HttpMethod.Post, Origin + op)
-            { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config["FACTORY_CHANNEL_TOKEN_BLISS"]);
+        // The actor is always the configured owner subject the OAuth grant was validated against.
+        if (actor.Length is 0 or > 200 || actor != config["Runtime:GeminiMcp:OwnerSubject"]) throw new RepositoryWriterException("EXECUTION_ACTOR_REFUSED");
+        var correlation = Guid.NewGuid().ToString("N");
+        body["actor"] = actor; body["correlation_id"] = correlation;
+        var bytes = Encoding.UTF8.GetBytes(body.ToJsonString());
+        using var request = new HttpRequestMessage(HttpMethod.Post, Origin + op) { Content = new ByteArrayContent(bytes) };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config[TokenKey]);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         // Distinguish an undeployed relay from denied access and from upstream failure; never guess.
         if (response.StatusCode == HttpStatusCode.NotFound) throw new RepositoryWriterException("EXECUTION_RELAY_NOT_DEPLOYED");
@@ -50,12 +65,17 @@ public sealed class FactoryRepositoryWriter(IConfiguration config, HttpMessageHa
         JsonObject envelope;
         try { envelope = JsonNode.Parse(buffer.ToArray()) as JsonObject ?? throw new JsonException(); }
         catch (JsonException) { throw new RepositoryWriterException("EXECUTION_RELAY_RESPONSE_INVALID"); }
-        if (S(envelope, "schema") != Schema || S(envelope, "op") != op) throw new RepositoryWriterException("EXECUTION_RELAY_RESPONSE_INVALID");
+        // Strict envelope: exact keys, our op and correlation, our actor and the digest of the exact bytes we sent.
+        if (!envelope.Select(p => p.Key).OrderBy(k => k, StringComparer.Ordinal).SequenceEqual(EnvelopeKeys)
+            || S(envelope, "schema") != Schema || S(envelope, "op") != op || S(envelope, "correlation_id") != correlation
+            || S(envelope, "actor_sha256") != Hex(Encoding.UTF8.GetBytes(actor)) || S(envelope, "request_sha256") != Hex(bytes))
+            throw new RepositoryWriterException("EXECUTION_RELAY_RESPONSE_INVALID");
+        LastReceipt = new RelayReceipt(op, correlation, Hex(bytes), S(envelope, "status")!);
         return S(envelope, "status") switch
         {
             "OK" => envelope["data"] as JsonObject ?? throw new RepositoryWriterException("EXECUTION_RELAY_RESPONSE_INVALID"),
             "NOT_FOUND" => null,
-            "CONFLICT" => throw new RepositoryWriterException("REPOSITORY_CONFLICT"),
+            "CONFLICT" => throw new RepositoryWriterException(S(envelope, "reason") is "BRANCH_HEAD_MOVED" or "PULL_REQUEST_HEAD_MOVED" ? S(envelope, "reason")! : "REPOSITORY_CONFLICT"),
             "FORBIDDEN" => throw new RepositoryWriterException("REPOSITORY_PERMISSION_DENIED"),
             _ => throw new RepositoryWriterException(S(envelope, "reason") is { } r && Regex.IsMatch(r, @"\A[A-Z0-9_]{1,80}\z") ? r : "REPOSITORY_ERROR")
         };
@@ -71,8 +91,11 @@ public sealed class FactoryRepositoryWriter(IConfiguration config, HttpMessageHa
         var d = await CallAsync("read_file", new JsonObject { ["repo"] = repo, ["path"] = path, ["ref"] = gitRef }, ct);
         if (d is null) return null;
         // Only regular UTF-8 files: symlinks, submodules, directories and binaries are refused.
+        // The Factory reports symlink, submodule, dir, blocked-parent or other with encoding "none": never readable.
         if (S(d, "type") != "file" || S(d, "encoding") != "utf-8" || S(d, "path") != path || S(d, "content") is not { } content)
             throw new RepositoryWriterException("FILE_NOT_REGULAR_UTF8");
+        var commit = RequireSha(d, "commit_sha");
+        if (Sha.IsMatch(gitRef) && commit != gitRef) throw new RepositoryWriterException("EXECUTION_RELAY_RESPONSE_INVALID");
         return new RepositoryFile(path, RequireSha(d, "blob_sha"), content);
     }
 
@@ -119,7 +142,14 @@ public sealed class FactoryRepositoryWriter(IConfiguration config, HttpMessageHa
     public async Task<PullRequestRef?> FindOpenPullRequestAsync(string repo, string head, CancellationToken ct) =>
         await CallAsync("find_pull_request", new JsonObject { ["repo"] = repo, ["head"] = head }, ct) is { } d ? Pr(d) : null;
 
-    public async Task<PullRequestRef> OpenPullRequestAsync(string repo, string head, string baseBranch, string title, string body, CancellationToken ct) =>
-        Pr(await CallAsync("open_pull_request", new JsonObject { ["repo"] = repo, ["head"] = head, ["base"] = baseBranch, ["title"] = title, ["body"] = body }, ct)
-            ?? throw new RepositoryWriterException("BRANCH_NOT_FOUND"));
+    public async Task<PullRequestRef> OpenPullRequestAsync(string repo, string head, string expectedHeadSha, string baseBranch, string title, string body, CancellationToken ct)
+    {
+        var pr = Pr(await CallAsync("open_pull_request", new JsonObject { ["repo"] = repo, ["head"] = head, ["expected_head_sha"] = expectedHeadSha,
+            ["base"] = baseBranch, ["title"] = title, ["body"] = body }, ct) ?? throw new RepositoryWriterException("BRANCH_NOT_FOUND"));
+        if (pr.HeadSha != expectedHeadSha || pr.BaseBranch != baseBranch) throw new RepositoryWriterException("PULL_REQUEST_HEAD_MOVED");
+        return pr;
+    }
+
+    public sealed record RelayReceipt(string Op, string CorrelationId, string RequestSha256, string Status);
+    public RelayReceipt? LastReceipt { get; private set; }
 }

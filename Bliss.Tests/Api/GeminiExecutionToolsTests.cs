@@ -35,7 +35,7 @@ public sealed class GeminiExecutionToolsTests
             Heads[branch] = NewSha; Commits[NewSha] = new CommitInfo(NewSha, [expectedHeadSha], message); return Task.FromResult(NewSha);
         }
         public Task<PullRequestRef?> FindOpenPullRequestAsync(string repo, string head, CancellationToken ct) => Task.FromResult(Open);
-        public Task<PullRequestRef> OpenPullRequestAsync(string repo, string head, string baseBranch, string title, string body, CancellationToken ct)
+        public Task<PullRequestRef> OpenPullRequestAsync(string repo, string head, string expectedHeadSha, string baseBranch, string title, string body, CancellationToken ct)
         {
             Calls.Add("pr " + head + "->" + baseBranch);
             Open = new PullRequestRef(901, "https://github.com/" + repo + "/pull/901", Heads[head], baseBranch, body);
@@ -116,50 +116,90 @@ public sealed class GeminiExecutionToolsTests
             J($$"""{"repo":"other/repo","path":"docs/a.md","ref":"{{Base}}"}"""), default)).Reason);
     }
 
-    private sealed class Handler(HttpStatusCode code, string body) : HttpMessageHandler
+    private const string Owner = "00000000-0000-4000-8000-000000000001";
+    private static string H(string text) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+
+    // Fake Factory relay: echoes correlation, actor digest and the digest of the exact request bytes unless told to lie.
+    private sealed class Handler(HttpStatusCode code, string op, string status, string data, string? reason = null, bool lie = false) : HttpMessageHandler
     {
-        public HttpRequestMessage? Last;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
-        { Last = request; return Task.FromResult(new HttpResponseMessage(code) { Content = new StringContent(body, Encoding.UTF8, "application/json") }); }
+        public HttpRequestMessage? Last; public JsonObject? Body;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Last = request;
+            var raw = await request.Content!.ReadAsByteArrayAsync(ct);
+            Body = JsonNode.Parse(raw)!.AsObject();
+            var envelope = new JsonObject
+            {
+                ["schema"] = "alpha.engineering-execution/v1", ["op"] = op, ["status"] = status, ["reason"] = reason ?? "",
+                ["data"] = JsonNode.Parse(data), ["correlation_id"] = Body["correlation_id"]!.GetValue<string>(),
+                ["actor_sha256"] = H(Body["actor"]!.GetValue<string>()),
+                ["request_sha256"] = lie ? new string('0', 64) : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(raw)).ToLowerInvariant()
+            };
+            return new HttpResponseMessage(code) { Content = new StringContent(envelope.ToJsonString(), Encoding.UTF8, "application/json") };
+        }
     }
 
-    private static IConfiguration Relay(bool enabled = true) => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+    private static IConfiguration Relay(bool enabled = true, string? token = null) => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
     {
-        [FactoryRepositoryWriter.EnabledKey] = enabled ? "true" : "false", ["FACTORY_CHANNEL_TOKEN_BLISS"] = new string('f', 64)
+        [FactoryRepositoryWriter.EnabledKey] = enabled ? "true" : "false", [FactoryRepositoryWriter.TokenKey] = token ?? new string('e', 64),
+        ["FACTORY_CHANNEL_TOKEN_BLISS"] = new string('f', 64), ["Runtime:GeminiMcp:OwnerSubject"] = Owner
     }).Build();
-    private static string Envelope(string op, string status, string data) =>
-        $$"""{"schema":"alpha.engineering-execution/v1","op":"{{op}}","status":"{{status}}","reason":"","data":{{data}}}""";
+    private static FactoryRepositoryWriter Writer(Handler handler, string actor = Owner) => new(Relay(), actor, handler);
 
     [Fact]
     public async Task Relay_client_fails_closed_and_accepts_only_regular_utf8_files()
     {
+        // Off, the read-only channel token reused as the relay token, or a missing owner subject: not configured.
         Assert.False(FactoryRepositoryWriter.Configured(Relay(false)));
+        Assert.False(FactoryRepositoryWriter.Configured(Relay(token: new string('f', 64))));
+        Assert.True(FactoryRepositoryWriter.Configured(Relay()));
         Assert.Equal("EXECUTION_RELAY_NOT_CONFIGURED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
-            new FactoryRepositoryWriter(Relay(false)).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
+            new FactoryRepositoryWriter(Relay(false), Owner).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
+        // Only the configured owner subject may act.
+        Assert.Equal("EXECUTION_ACTOR_REFUSED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            Writer(new Handler(HttpStatusCode.OK, "branch_head", "OK", "{}"), "someone-else").BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
         foreach (var (code, reason) in new[] { (HttpStatusCode.NotFound, "EXECUTION_RELAY_NOT_DEPLOYED"), (HttpStatusCode.Forbidden, "EXECUTION_RELAY_ACCESS_DENIED"),
                      (HttpStatusCode.BadGateway, "EXECUTION_RELAY_HTTP_502") })
             Assert.Equal(reason, (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
-                new FactoryRepositoryWriter(Relay(), new Handler(code, "{}")).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
+                Writer(new Handler(code, "branch_head", "OK", "{}")).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
 
-        var handler = new Handler(HttpStatusCode.OK, Envelope("read_file", "OK", $$"""{"type":"symlink","encoding":"utf-8","path":"docs/a.md","blob_sha":"{{BlobA}}","content":"x"}"""));
-        Assert.Equal("FILE_NOT_REGULAR_UTF8", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
-            new FactoryRepositoryWriter(Relay(), handler).ReadFileAsync(Repo, "docs/a.md", Base, default))).Reason);
-        Assert.Equal("https://alpha-hf-factory-engine-staging.up.railway.app/owner/engineering-execution/read_file", handler.Last!.RequestUri!.AbsoluteUri);
-        Assert.Equal("Bearer", handler.Last.Headers.Authorization!.Scheme);
-        var file = await new FactoryRepositoryWriter(Relay(), new Handler(HttpStatusCode.OK,
-            Envelope("read_file", "OK", $$"""{"type":"file","encoding":"utf-8","path":"docs/a.md","blob_sha":"{{BlobA}}","content":"old"}"""))).ReadFileAsync(Repo, "docs/a.md", Base, default);
+        // Dedicated relay bearer, actor and correlation on the wire.
+        var ok = new Handler(HttpStatusCode.OK, "read_file", "OK", $$"""{"type":"file","encoding":"utf-8","path":"docs/a.md","blob_sha":"{{BlobA}}","commit_sha":"{{Base}}","content":"old"}""");
+        var writer = Writer(ok);
+        var file = await writer.ReadFileAsync(Repo, "docs/a.md", Base, default);
         Assert.Equal(("old", BlobA), (file!.Content, file.BlobSha));
-        Assert.Null(await new FactoryRepositoryWriter(Relay(), new Handler(HttpStatusCode.OK, Envelope("read_file", "NOT_FOUND", "null")))
-            .ReadFileAsync(Repo, "docs/missing.md", Base, default));
+        Assert.Equal("https://alpha-hf-factory-engine-staging.up.railway.app/owner/engineering-execution/read_file", ok.Last!.RequestUri!.AbsoluteUri);
+        Assert.Equal(new string('e', 64), ok.Last.Headers.Authorization!.Parameter);
+        Assert.Equal(Owner, ok.Body!["actor"]!.GetValue<string>());
+        Assert.Matches("^[0-9a-f]{32}$", ok.Body["correlation_id"]!.GetValue<string>());
+        Assert.Equal(("read_file", "OK"), (writer.LastReceipt!.Op, writer.LastReceipt.Status));
+
+        // A response that does not echo the exact request digest is never trusted.
+        Assert.Equal("EXECUTION_RELAY_RESPONSE_INVALID", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            Writer(new Handler(HttpStatusCode.OK, "read_file", "OK", "{}", lie: true)).ReadFileAsync(Repo, "docs/a.md", Base, default))).Reason);
+        // Non-regular entries are refused.
+        Assert.Equal("FILE_NOT_REGULAR_UTF8", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            Writer(new Handler(HttpStatusCode.OK, "read_file", "OK", $$"""{"type":"symlink","encoding":"none","path":"docs/a.md","blob_sha":"{{BlobA}}","commit_sha":"{{Base}}","content":""}"""))
+                .ReadFileAsync(Repo, "docs/a.md", Base, default))).Reason);
+        Assert.Null(await Writer(new Handler(HttpStatusCode.OK, "read_file", "NOT_FOUND", "null")).ReadFileAsync(Repo, "docs/missing.md", Base, default));
         Assert.Equal("REPOSITORY_PERMISSION_DENIED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
-            new FactoryRepositoryWriter(Relay(), new Handler(HttpStatusCode.OK, Envelope("branch_head", "FORBIDDEN", "null"))).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
+            Writer(new Handler(HttpStatusCode.OK, "branch_head", "FORBIDDEN", "null")).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
         // A response for another operation is never trusted.
         Assert.Equal("EXECUTION_RELAY_RESPONSE_INVALID", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
-            new FactoryRepositoryWriter(Relay(), new Handler(HttpStatusCode.OK, Envelope("read_file", "OK", $$"""{"head_sha":"{{Base}}"}"""))).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
-        // Commit must report the expected parent (compare-and-swap, never forced).
-        Assert.Equal("EXECUTION_RELAY_RESPONSE_INVALID", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
-            new FactoryRepositoryWriter(Relay(), new Handler(HttpStatusCode.OK, Envelope("commit_files", "OK", $$"""{"commit_sha":"{{NewSha}}","parent_sha":"{{BlobA}}"}""")))
+            Writer(new Handler(HttpStatusCode.OK, "read_file", "OK", $$"""{"head_sha":"{{Base}}"}""")).BranchHeadAsync(Repo, "gemini/x-y-z", default))).Reason);
+        // Compare-and-swap: a moved head is reported, and a commit must report the expected parent.
+        Assert.Equal("BRANCH_HEAD_MOVED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            Writer(new Handler(HttpStatusCode.OK, "commit_files", "CONFLICT", "null", "BRANCH_HEAD_MOVED"))
                 .CommitFilesAsync(Repo, "gemini/x-y-z", Base, [new("docs/a.md", "x", BlobA)], "m", default))).Reason);
+        Assert.Equal("EXECUTION_RELAY_RESPONSE_INVALID", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            Writer(new Handler(HttpStatusCode.OK, "commit_files", "OK", $$"""{"commit_sha":"{{NewSha}}","parent_sha":"{{BlobA}}"}"""))
+                .CommitFilesAsync(Repo, "gemini/x-y-z", Base, [new("docs/a.md", "x", BlobA)], "m", default))).Reason);
+        // A PR the relay reports on another head is never success.
+        var prHandler = new Handler(HttpStatusCode.OK, "open_pull_request", "OK",
+            $$"""{"number":7,"url":"https://github.com/{{Repo}}/pull/7","head_sha":"{{BlobA}}","base":"main","body":"b"}""");
+        Assert.Equal("PULL_REQUEST_HEAD_MOVED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            Writer(prHandler).OpenPullRequestAsync(Repo, "gemini/x-y-z", NewSha, "main", "t", "b", default))).Reason);
+        Assert.Equal(NewSha, prHandler.Body!["expected_head_sha"]!.GetValue<string>());
     }
 
     [Fact]

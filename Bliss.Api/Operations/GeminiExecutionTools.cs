@@ -24,7 +24,8 @@ public interface IGeminiRepositoryWriter
     Task<string> CommitFilesAsync(string repo, string branch, string expectedHeadSha, IReadOnlyList<RepositoryChange> changes,
         string message, CancellationToken ct);
     Task<PullRequestRef?> FindOpenPullRequestAsync(string repo, string head, CancellationToken ct);
-    Task<PullRequestRef> OpenPullRequestAsync(string repo, string head, string baseBranch, string title, string body, CancellationToken ct);
+    // Must not open a PR unless the branch head still equals expectedHeadSha.
+    Task<PullRequestRef> OpenPullRequestAsync(string repo, string head, string expectedHeadSha, string baseBranch, string title, string body, CancellationToken ct);
 }
 
 public sealed record RepositoryFile(string Path, string BlobSha, string Content);
@@ -271,7 +272,7 @@ public sealed class GeminiExecutionTools(IGeminiRepositoryWriter writer, string 
                 var current = await writer.BranchHeadAsync(repo, head!, ct);
                 if (current is null) return Done(name, a, "UNAVAILABLE", "BRANCH_NOT_FOUND");
                 if (current != expected) return Done(name, a, "FORBIDDEN", "BRANCH_HEAD_MOVED", new JsonObject { ["head_sha"] = current });
-                var pr = await writer.OpenPullRequestAsync(repo, head!, baseBranch, title,
+                var pr = await writer.OpenPullRequestAsync(repo, head!, expected, baseBranch, title,
                     body + "\n\n---\nOpened by Gemini through ALPHA MCP for human review and merge. Not merged.\n" + marker, ct);
                 return Done(name, a, "OK", "", new JsonObject
                     { ["number"] = pr.Number, ["url"] = pr.Url, ["head_sha"] = pr.HeadSha, ["base"] = pr.BaseBranch, ["merged"] = false, ["request_sha256"] = digest });
