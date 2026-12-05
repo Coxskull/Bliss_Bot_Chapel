@@ -68,8 +68,10 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
 
     private async Task<OfferState> Evaluate(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
     {
-        var advertiserId = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Id == offerId).Select(x => x.AdvertiserId).SingleAsync(ct);
-        var provenance = await StarterOfferProvenance.Recorded(db, offerId, advertiserId, ct);
+        var offer = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Id == offerId)
+            .Select(x => new { x.AdvertiserId, x.WorkspaceId }).SingleAsync(ct);
+        var provenance = offer.WorkspaceId is Guid workspace
+            ? await StarterOfferProvenance.Recorded(db, new(offerId, terms.CampaignId, offer.AdvertiserId, workspace), ct) : null;
         var state = await EvaluatePayment(offerId, terms, ct);
         return state with { Provenance = provenance };
     }
@@ -130,7 +132,7 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
                 }
                 var aggregate = Aggregate(states);
                 // A malformed offer record means the ledger cannot vouch for created/accepted.
-                counts = invalid ? aggregate with { Created = null, Accepted = null } : aggregate;
+                counts = invalid ? aggregate with { Created = null, Accepted = null, ExcludedTestOrFixture = null } : aggregate;
             }
             await tx.CommitAsync(ct);
         }
