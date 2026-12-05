@@ -254,6 +254,48 @@
       }catch(e){provStatus.textContent=e.message;}finally{provSubmit.disabled=false;}
     });
   }
+  // Single-placement Economics desk: rate -> draft quote at the recommended target -> second-reviewer decision.
+  const pq=id=>el("pq-"+id);
+  if(pq("rate")&&pq("create")&&pq("review")){
+    let recommendation=null,draft=null;
+    const send=async(path,body)=>{const csrf=await session();const r=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));
+      if(!r.ok)throw Error(d.error||"Not recorded (HTTP "+r.status+").");return d;};
+    const sync=()=>{pq("create").disabled=!recommendation||!pq("plan-reviewed").checked||!hex.test(pq("plan").value.trim())||!uuid.test(pq("workspace").value.trim());
+      pq("review").disabled=!draft||!pq("terms-reviewed").checked||pq("rationale").value.trim().length<10;};
+    for(const id of ["match","slot","market","model"])pq(id).addEventListener("input",()=>{recommendation=null;draft=null;pq("rate-status").textContent="";sync();});
+    for(const id of ["workspace","plan","plan-reviewed","rationale","terms-reviewed"])pq(id).addEventListener("input",sync);
+    for(const id of ["plan-reviewed","terms-reviewed"])pq(id).addEventListener("change",sync);
+    pq("rate").addEventListener("click",async()=>{
+      const ids=["match","slot","market"].map(id=>pq(id).value.trim()),model=pq("model").value.trim();
+      if(!ids.every(x=>uuid.test(x))||!model){pq("rate-status").textContent="Enter match, slot and market IDs and a pricing model code.";return;}
+      pq("rate").disabled=true;pq("rate-status").textContent="Pricing from evidence…";
+      try{
+        const d=await send("/api/internal/commercial-placement-quote/rate",{matchId:ids[0],inventorySlotId:ids[1],geographicMarketId:ids[2],pricingModelCode:model});
+        if(!uuid.test(d.recommendationId||"")||d.quoted!==false||d.inventoryReserved!==false)throw Error("Unexpected rate response.");
+        recommendation=d.recommendationId;
+        pq("rate-status").textContent="Target "+d.target+" "+d.currency+" (range "+d.low+"–"+d.high+", confidence "+d.confidence+")"+(d.replay?" — today's existing recommendation.":".");
+      }catch(e){recommendation=null;pq("rate-status").textContent=e.message;}finally{pq("rate").disabled=false;sync();}
+    });
+    pq("create").addEventListener("click",async()=>{
+      pq("create").disabled=true;pq("create-status").textContent="Recording draft quote…";
+      try{
+        const d=await send("/api/internal/commercial-placement-quote",{matchId:pq("match").value.trim(),recommendationId:recommendation,
+          workspaceId:pq("workspace").value.trim(),planEvidenceSha256:pq("plan").value.trim(),planReviewed:true});
+        if(!uuid.test(d.quoteId||"")||d.approvalGranted!==false||d.paymentAuthorized!==false)throw Error("Unexpected quote response.");
+        draft={quoteId:d.quoteId,quoteVersionId:d.quoteVersionId,workspaceId:pq("workspace").value.trim()};
+        pq("create-status").textContent="Draft quote "+d.quoteId+": "+d.amount+" "+d.currency+(d.replay?" (already recorded)":"")+". A different reviewer must decide it.";
+      }catch(e){pq("create-status").textContent=e.message;}finally{sync();}
+    });
+    pq("review").addEventListener("click",async()=>{
+      pq("review").disabled=true;pq("review-status").textContent="Recording decision…";
+      try{
+        const d=await send("/api/internal/commercial-placement-quote/review",{...draft,decision:pq("decision").value,rationale:pq("rationale").value.trim(),termsReviewed:true});
+        if(d.quoteId!==draft.quoteId||d.paymentAuthorized!==false||d.offered!==false)throw Error("Unexpected review response.");
+        pq("review-status").textContent="Quote "+d.status+(d.replay?" (already recorded)":"")+". Approved quotes appear as options in Commercial matches for the proposal draft.";
+      }catch(e){pq("review-status").textContent=e.message;}finally{sync();}
+    });
+  }
   const leadsMarket=el("research-leads-market"),leadsButton=el("research-leads-load"),leadsStatus=el("research-leads-status"),leadsContent=el("research-leads-content");
   if(leadsMarket&&leadsButton&&leadsStatus&&leadsContent){
     let leadsGeneration=0,leadsTimer=null;

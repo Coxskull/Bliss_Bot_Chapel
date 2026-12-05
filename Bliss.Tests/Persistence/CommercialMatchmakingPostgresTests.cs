@@ -415,4 +415,105 @@ public sealed class CommercialMatchmakingPostgresTests
             await command.ExecuteNonQueryAsync();
         }
     }
+
+    private static T As<T>(T controller, string subject, string role) where T : ControllerBase
+    {
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {
+            User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", subject),
+                new Claim("roles", role, ClaimValueTypes.String, Auth.Authority, Auth.Authority) }, "test", "name", "roles"))
+        }};
+        return controller;
+    }
+
+    // Single-placement Economics desk on real PostgreSQL: evidence-backed rate -> one-line DRAFT quote at the
+    // recommended target -> a different reviewer approves -> the quote is exactly what Commercial Opportunities
+    // offers for the proposal draft (the #795 offer precondition). No hand-typed price, reservation or payment.
+    [CampaignAuthorityPostgresFact]
+    public async Task Placement_quote_desk_prices_from_evidence_and_requires_a_second_reviewer()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var schema = "c06d_test_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(connection);
+        await admin.OpenAsync();
+        await using (var command = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", admin)) await command.ExecuteNonQueryAsync();
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>()
+                .UseNpgsql(new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema }.ConnectionString).Options;
+            var auth = new BlissAuthenticationOptions
+            {
+                Enabled = true, SupabaseEnabled = true, Authority = Auth.Authority,
+                StaffCreativeReadinessRequested = true, StaffCreativePreparationRequested = true,
+                ApprovedTestSubjects = ["staff", "lead"], ApprovedRegistrationOperatorSubjects = ["staff", "lead"]
+            };
+            var on = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [StaffPlacementQuoteController.EnabledKey] = "true" }).Build();
+            var off = new ConfigurationBuilder().Build();
+            var f = new Fixture();
+            var a = f.AddCreator("Creator A");
+            var otherMarket = Guid.NewGuid();
+            f.Rows.Add(new GeographicMarket { Id = otherMarket, CountryCode = "CO", CityName = "Medellin", MarketCode = "C06D-" + otherMarket.ToString("N"),
+                CurrencyCode = "USD", IsActive = true, CreatedAt = f.Now });
+            f.Rows.Add(new InventoryRateBenchmark { Id = Guid.NewGuid(), GeographicMarketId = f.Market, PricingModelId = f.PricingModel,
+                InventorySlotType = "MID_ROLL", RangeLow = 100m, RangeHigh = 200m, CurrencyCode = "USD", EffectiveAt = f.Now.AddDays(-1), CreatedAt = f.Now });
+            await using (var db = new BlissDbContext(options))
+            {
+                await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
+                db.AddRange(f.Rows);
+                await db.SaveChangesAsync();
+            }
+            string model;
+            await using (var db = new BlissDbContext(options)) model = (await db.PricingModels.SingleAsync()).Code;
+            StaffPlacementQuoteController Desk(BlissDbContext db, IConfiguration config) =>
+                new(db, auth, config, new RateRecommendationService(db), new QuoteService(db));
+            int Status(IActionResult r) => Assert.IsAssignableFrom<IStatusCodeActionResult>(r).StatusCode ?? 200;
+
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(403, Status(await As(Desk(db, off), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default)));
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(409, Status(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, otherMarket, model), default)));
+            JsonElement rate;
+            await using (var db = new BlissDbContext(options))
+                rate = Body(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default));
+            Assert.Equal(150m, rate.GetProperty("target").GetDecimal());
+            Assert.Equal("USD", rate.GetProperty("currency").GetString());
+            var recommendation = rate.GetProperty("recommendationId").GetGuid();
+            await using (var db = new BlissDbContext(options))
+                Assert.True(Body(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default)).GetProperty("replay").GetBoolean());
+
+            JsonElement quote;
+            await using (var db = new BlissDbContext(options))
+                quote = Body(await As(Desk(db, on), "staff", "bliss.operator").Create(new(a.Match, recommendation, f.Workspace, Hash, true), default));
+            Assert.Equal("DRAFT", quote.GetProperty("status").GetString());
+            Assert.Equal(150m, quote.GetProperty("amount").GetDecimal());
+            var quoteId = quote.GetProperty("quoteId").GetGuid(); var versionId = quote.GetProperty("quoteVersionId").GetGuid();
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(400, Status(await As(Desk(db, on), "staff", "bliss.operator").Create(new(a.Match, recommendation, f.Workspace, Hash, false), default)));
+
+            // The author cannot approve; an operator without review authority cannot either; a different admin can.
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(403, Status(await As(Desk(db, on), "staff", "bliss.admin").Review(new(quoteId, versionId, f.Workspace, "APPROVED", "Reviewed rate evidence and slot.", true), default)));
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(403, Status(await As(Desk(db, on), "lead", "bliss.operator").Review(new(quoteId, versionId, f.Workspace, "APPROVED", "Reviewed rate evidence and slot.", true), default)));
+            JsonElement approved;
+            await using (var db = new BlissDbContext(options))
+                approved = Body(await As(Desk(db, on), "lead", "bliss.admin").Review(new(quoteId, versionId, f.Workspace, "APPROVED", "Reviewed rate evidence and slot.", true), default));
+            Assert.Equal("APPROVED", approved.GetProperty("status").GetString());
+            Assert.False(approved.GetProperty("paymentAuthorized").GetBoolean());
+
+            // Integration: Commercial Opportunities now offers exactly this quote for the sponsored proposal draft.
+            await using (var db = new BlissDbContext(options))
+            {
+                var read = Body(await Staff(new StaffCommercialOpportunityController(db, Auth)).Read(null, a.Match, 1, default));
+                Assert.True(Ids(read, "quoteOptions").SetEquals(new[] { quoteId }));
+            }
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal("DRAFT_HELD", Body(await Staff(new StaffCommercialProposalController(db, Auth)).Prepare(new(a.Match, quoteId, f.Workspace,
+                    "SPONSORED_PARTNERSHIP", "One mid-roll placement in Manila", Hash, true), default)).GetProperty("status").GetString());
+        }
+        finally
+        {
+            await using var command = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", admin);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
 }
