@@ -61,6 +61,51 @@ public sealed class GeminiMcpTests
     }
 
     [Theory]
+    [InlineData(false, false, GeminiMcpAuthority.Scope)]
+    [InlineData(true, false, GeminiMcpAuthority.Scope)]
+    [InlineData(true, true, GeminiMcpAuthority.CombinedScope)]
+    public void Dynamic_registration_advertises_only_configured_scopes_without_granting_execution(
+        bool execution, bool relay, string expected)
+    {
+        const string owner = "11111111-1111-4111-8111-111111111111";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Runtime:GeminiMcp:Enabled"] = "true",
+            ["Runtime:GeminiMcp:PublicOrigin"] = Origin,
+            ["Runtime:GeminiMcp:OwnerSubject"] = owner,
+            [GeminiMcpController.ExecutionEnabledKey] = execution.ToString(),
+            [FactoryRepositoryWriter.EnabledKey] = relay.ToString(),
+            [FactoryRepositoryWriter.TokenKey] = new string('a', 64)
+        }).Build();
+        var auth = new BlissAuthenticationOptions
+        {
+            Enabled = true, SupabaseEnabled = true, StaffCreativeReadinessRequested = true,
+            Authority = "https://issuer.example", ApprovedTestSubjects = [owner]
+        };
+        var controller = new GeminiMcpController(config, Keys, auth, null!)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new DefaultHttpContext()
+            }
+        };
+        using var body = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(new { redirect_uris = new[] { Relay } }));
+        var registration = Assert.IsType<Microsoft.AspNetCore.Mvc.ObjectResult>(controller.Register(body.RootElement));
+        Assert.Equal(201, registration.StatusCode);
+        var metadata = Assert.IsType<Dictionary<string, object>>(registration.Value);
+        Assert.Equal(expected, metadata["scope"]);
+        Assert.False(metadata.ContainsKey("access_token"));
+        var clientId = Assert.IsType<string>(metadata["client_id"]);
+        var authority = new GeminiMcpAuthority(Keys, Origin, "1", owner, execution && relay);
+        var request = authority.Validate("code", clientId, Relay,
+            GeminiMcpAuthority.ChallengeOf("fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz"),
+            "S256", null, null, Origin + "/mcp");
+        Assert.NotNull(request);
+        Assert.Equal(GeminiMcpAuthority.Scope, request!.GrantedScope);
+    }
+
+    [Theory]
     [InlineData(Relay, true)]
     [InlineData("https://oauth-redirect-2.googleusercontent.com/r/x", true)]
     [InlineData("https://evil.example/r/x", false)]
