@@ -133,6 +133,9 @@ public sealed class AdvertiserOperatorReviewController(
         && (Guid.TryParseExact(reference, "D", out var value) || Guid.TryParseExact(reference, "N", out value))
         && value == versionId;
 
+    public static bool FreshPaymentEvidence(StarterLivePaymentReadback.Evidence? evidence, DateTimeOffset now) =>
+        evidence is { Verified: true, VerifiedAt: DateTimeOffset at } && at <= now && now - at <= TimeSpan.FromSeconds(30);
+
     // One signed receipt can be reconciled to one current accepted quote.
     // The public client_reference_id is not payer authentication. The operator
     // must independently check the live Stripe merchant, payer/order and refunds.
@@ -151,16 +154,22 @@ public sealed class AdvertiserOperatorReviewController(
             return BadRequest(new { error = "Exact accepted quote, campaign and current Stripe/order checks are required." });
         try
         {
+            StarterStripeReceipt? verifiedReceipt = null;
+            StarterLivePaymentReadback.Evidence? paymentEvidence = null;
+            // Two passes: first prove the local accepted order, then independently read Stripe
+            // without a database transaction. Recheck the entire local basis before writing.
+            for (var phase = 0; phase < 2; phase++)
+            {
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
             // Serialize reconciliation on the actual signed notification row.
             // Reuse the existing receipt schema and append-only workspace audit.
             string? reference;
-            string eventId, intentId;
+            string eventId, intentId, eventType;
             await using (var cmd = db.Database.GetDbConnection().CreateCommand())
             {
                 cmd.Transaction = tx.GetDbTransaction(); cmd.CommandTimeout = 10;
                 cmd.CommandText = """
-                    SELECT event_id, payment_intent_id, quote_reference
+                    SELECT event_id, payment_intent_id, quote_reference, event_type
                     FROM public.alpha_starter_stripe_receipts
                     WHERE session_id = @session AND amount_cents = 14900 AND currency = 'usd'
                     FOR UPDATE
@@ -171,7 +180,11 @@ public sealed class AdvertiserOperatorReviewController(
                 if (!await reader.ReadAsync(ct)) return NotFound(new { error = "Signed paid notification not found." });
                 eventId = reader.GetString(0); intentId = reader.GetString(1);
                 reference = reader.IsDBNull(2) ? null : reader.GetString(2);
+                eventType = reader.GetString(3);
             }
+            var signedReceipt = new StarterStripeReceipt(eventId, request.CheckoutSessionId, intentId, reference, 14900, "usd", eventType);
+            if (phase == 1 && (signedReceipt != verifiedReceipt || !FreshPaymentEvidence(paymentEvidence, DateTimeOffset.UtcNow)))
+                return Conflict(new { error = "Current Stripe evidence changed or expired; refresh before retrying." });
             if (!ExactQuoteReference(reference, request.QuoteVersionId))
                 return Conflict(new { error = "Signed receipt does not identify this exact immutable quote version." });
             var quote = await (from v in db.QuoteVersions.AsNoTracking()
@@ -223,6 +236,18 @@ public sealed class AdvertiserOperatorReviewController(
                 if (await db.WeddingPlannerAuditEvents.AnyAsync(x => x.Action == StarterReconciliationAction
                     && x.Detail != null && x.Detail.StartsWith(prefix), ct))
                     return Conflict(new { error = "Quote already has a reconciled payment. Investigate duplicate payment separately." });
+                if (phase == 0)
+                {
+                    await tx.CommitAsync(ct);
+                    await tx.DisposeAsync();
+                    verifiedReceipt = signedReceipt;
+                    paymentEvidence = await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().Read(signedReceipt, ct);
+                    if (!FreshPaymentEvidence(paymentEvidence, DateTimeOffset.UtcNow))
+                        return Conflict(new { error = "Independent current Stripe payment verification unavailable or refused; no reconciliation recorded." });
+                    continue;
+                }
+                if (!FreshPaymentEvidence(paymentEvidence, DateTimeOffset.UtcNow))
+                    return Conflict(new { error = "Current Stripe evidence expired; refresh before retrying." });
                 prior = new WeddingPlannerAuditEvent { Id = receiptKey, AdvertiserId = advertiserId, WorkspaceId = workspace,
                     Action = StarterReconciliationAction, ActorType = "OPERATOR", ActorLabel = subject,
                     Outcome = "RECONCILED", Detail = detail, RequestId = eventId, OccurredAt = DateTime.UtcNow };
@@ -233,6 +258,8 @@ public sealed class AdvertiserOperatorReviewController(
             return Ok(new { reconciliationId = prior.Id, campaignId = request.CampaignId, quoteVersionId = versionId,
                 status = "RECONCILED_BY_OPERATOR", amountCents = 14900, currency = "usd", recordedAt = prior.OccurredAt,
                 fulfillmentAuthorized = false, delivery = "NOT_SENT", release = "HELD" });
+            }
+            return Conflict(new { error = "Payment verification did not complete." });
         }
         catch (PostgresException pg) when (pg.SqlState is PostgresErrorCodes.SerializationFailure or PostgresErrorCodes.UniqueViolation)
         { return Conflict(new { error = "Reconciliation raced another operation. Refresh before retrying." }); }
