@@ -70,7 +70,7 @@ public sealed class StarterFactoryVideoTransfer(HttpClient client)
         return s.State=="RENDERED"&&s.TreatmentSha256==StarterVideoRenderAuthorization.TreatmentSha256
             &&qa is not null&&CreatorCompensationProposal.ValidDocumentHash(s.VideoSha256)
             &&s.VideoBytes is >=12 and <=StarterVideoManifest.MaxVideoBytes&&qa.Bytes==s.VideoBytes
-            &&qa.VideoSha256==s.VideoSha256&&qa.FrameCount>0&&qa.Width==m.VideoSpec.Width&&qa.Height==m.VideoSpec.Height
+            &&qa.VideoSha256==s.VideoSha256&&qa.FrameCount==240&&qa.Width==m.VideoSpec.Width&&qa.Height==m.VideoSpec.Height
             &&qa.Codec==m.VideoSpec.Codec&&qa.DurationMilliseconds==m.VideoSpec.DurationMilliseconds
             &&s.QaReceiptSha256==ControlledAiService.Hash(JsonSerializer.Serialize(qa,Json));
     }
