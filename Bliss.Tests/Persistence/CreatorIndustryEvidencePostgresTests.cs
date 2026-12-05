@@ -43,7 +43,10 @@ public sealed class CreatorIndustryEvidencePostgresTests
                     new AdInventorySlot { Id = Guid.NewGuid(), ContentItemId = b1, SlotType = "MID_ROLL", IsAvailable = true },
                     new AdInventorySlot { Id = Guid.NewGuid(), ContentItemId = b1, SlotType = "PRE_ROLL", IsAvailable = false });
                 await db.SaveChangesAsync();
-                await db.Database.ExecuteSqlRawAsync(CreatorIndustryEvidence.UpSql);
+                // Raw Npgsql: the SQL contains regex quantifiers such as {64} that EF raw SQL would treat as format items.
+                await using var up = new NpgsqlCommand(CreatorIndustryEvidence.UpSql, (NpgsqlConnection)db.Database.GetDbConnection());
+                await db.Database.OpenConnectionAsync();
+                await up.ExecuteNonQueryAsync();
                 Assert.True(await CreatorIndustryEvidenceStore.SchemaPresent(db, default));
             }
 
