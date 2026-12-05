@@ -126,21 +126,32 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
             &&x.BriefId==pin.BriefId&&x.InputSha256==pin.InputSha256&&x.Model==ConfiguredControlledAiProvider.PaidStarterModel,ct);
         if(run is null||Parse(run) is null)return false;
         if(run.Status!=PaidStarterReservation.Held||run.ReservedUsd!=options.ImageReservationUsd||!PreflightDue())return false;
-        var preflight=await Current(run,ct);if(preflight is null)return false;
+        Readback? preflight;
+        // Signed receipt readback deliberately requires a database transaction.
+        // Use a consistent local snapshot, then close it before the external read.
+        await using(var snapshot=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct))
+        {
+            await db.Entry(run).ReloadAsync(ct);
+            if(run.Status!=PaidStarterReservation.Held||run.InputSha256!=pin.InputSha256||run.ReservedUsd!=options.ImageReservationUsd)return false;
+            preflight=await Current(run,ct);
+            if(preflight is null)return false;
+            await snapshot.CommitAsync(ct);
+        }
         var payment=await stripe.Read(preflight.Receipt,ct);
-        if(!payment.Verified||payment.VerifiedAt is null)return false;
+        if(!AdvertiserOperatorReviewController.FreshPaymentEvidence(payment,DateTimeOffset.UtcNow))return false;
         // Atomic claim after remote read. No database transaction crosses provider I/O.
         await using(var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct))
         {
             await db.Entry(run).ReloadAsync(ct);
             if(run.Status!=PaidStarterReservation.Held||run.InputSha256!=pin.InputSha256||run.ReservedUsd!=options.ImageReservationUsd
-                ||DateTimeOffset.UtcNow-payment.VerifiedAt.Value>TimeSpan.FromSeconds(30))return false;
+                ||!AdvertiserOperatorReviewController.FreshPaymentEvidence(payment,DateTimeOffset.UtcNow))return false;
             var current=await Current(run,ct);
             if(current!=preflight||await db.ControlledAiRuns.AsNoTracking().AnyAsync(x=>x.Id!=run.Id&&
                 (x.CostStatus=="OVER_RESERVATION"||(x.Model==ConfiguredControlledAiProvider.PaidStarterModel
                     &&x.Status!=PaidStarterReservation.Held&&x.CostStatus!="PROVIDER_REPORTED"&&x.CostStatus!=PaidStarterCostReconciliation.Reconciled)
                  ||(options.ImagePilotEnabled&&x.Kind=="IMAGE"&&x.Model=="gpt-image-2.5-flare"
                     &&x.Status!="QUEUED"&&x.Status!="RUNNING"&&x.CostStatus!="PROVIDER_REPORTED")),ct))return false;
+            if(!AdvertiserOperatorReviewController.FreshPaymentEvidence(payment,DateTimeOffset.UtcNow))return false;
             run.Status=Running;run.StartedAt=DateTime.UtcNow;run.DeadlineAt=run.StartedAt.Value.AddSeconds(options.TimeoutSeconds+15);
             run.ExecutionConfigSha256=ControlledAiService.Hash("paid-starter-execution/v1\n"+options.PaidStarterEligibilityEvidenceSha256+"\n"+run.InputSha256);
             Event(run,Running);await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
