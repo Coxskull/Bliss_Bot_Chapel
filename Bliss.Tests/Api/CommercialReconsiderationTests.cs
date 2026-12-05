@@ -57,6 +57,31 @@ public sealed class CommercialReconsiderationTests
     public void Reconsideration_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/reconsideration");
 
     [Fact]
+    public void Offer_provenance_route_is_exact_staff_post_only()
+    {
+        const string path = "/api/internal/creative-preparation/starter-offer-provenance";
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path)));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), staffCreativePreparationEnabled: true));
+        var b = new StarterOfferProvenance.Binding(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        WeddingPlannerAuditEvent Row(string outcome, string basis, Guid? workspace = null) => new()
+        {
+            Id = StarterOfferProvenance.Id(b.OfferId), AdvertiserId = b.AdvertiserId, WorkspaceId = workspace ?? b.WorkspaceId,
+            Action = StarterOfferProvenance.Action, ActorType = "OPERATOR", ActorLabel = "op", Outcome = outcome,
+            Detail = StarterOfferProvenance.Detail(b, basis, new string('a', 64))
+        };
+        Assert.Equal(StarterOfferProvenance.Live, StarterOfferProvenance.Read(b, Row(StarterOfferProvenance.Live, StarterOfferProvenance.CustomerBasis)));
+        Assert.Equal(StarterOfferProvenance.Test, StarterOfferProvenance.Read(b, Row(StarterOfferProvenance.Test, StarterOfferProvenance.OwnerBasis)));
+        Assert.Equal(StarterOfferProvenance.Test, StarterOfferProvenance.Read(b, Row(StarterOfferProvenance.Test, StarterOfferProvenance.TestSubjectBasis)));
+        // Wrong basis for the outcome, other workspace, or another offer never reads as attested.
+        Assert.Null(StarterOfferProvenance.Read(b, Row(StarterOfferProvenance.Live, StarterOfferProvenance.OwnerBasis)));
+        Assert.Null(StarterOfferProvenance.Read(b, Row(StarterOfferProvenance.Test, StarterOfferProvenance.CustomerBasis)));
+        Assert.Null(StarterOfferProvenance.Read(b, Row(StarterOfferProvenance.Live, StarterOfferProvenance.CustomerBasis, Guid.NewGuid())));
+        Assert.Null(StarterOfferProvenance.Read(b with { OfferId = Guid.NewGuid() }, Row(StarterOfferProvenance.Live, StarterOfferProvenance.CustomerBasis)));
+        Assert.Null(StarterOfferProvenance.Read(b with { CampaignId = Guid.NewGuid() }, Row(StarterOfferProvenance.Live, StarterOfferProvenance.CustomerBasis)));
+    }
+
+    [Fact]
     public void Order_ledger_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/orders");
 
     private static void ExactStaffGet(string path)

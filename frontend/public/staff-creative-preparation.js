@@ -205,6 +205,24 @@
     });
     window.addEventListener("pagehide",()=>{ordersGeneration++;clearOrders();ordersStatus.textContent="";ordersButton.disabled=false;});
   }
+  const provId=el("offer-provenance-id"),provKind=el("offer-provenance-kind"),provEvidence=el("offer-provenance-evidence"),
+    provReviewed=el("offer-provenance-reviewed"),provSubmit=el("offer-provenance-submit"),provStatus=el("offer-provenance-status");
+  if(provId&&provKind&&provEvidence&&provReviewed&&provSubmit&&provStatus){
+    provSubmit.addEventListener("click",async()=>{
+      const offerId=provId.value.trim().toLowerCase(),evidence=provEvidence.value.trim().toLowerCase();
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(offerId)||!["LIVE_CUSTOMER","TEST_OR_FIXTURE"].includes(provKind.value)
+        ||evidence!==""&&(!/^[0-9a-f]{64}$/.test(evidence)||provKind.value!=="TEST_OR_FIXTURE")||!provReviewed.checked){provStatus.textContent="Enter an offer ID and provenance, confirm review, and add owner evidence only for a test record.";return;}
+      if(!window.confirm("Permanently record this offer as "+(provKind.value==="LIVE_CUSTOMER"?"a genuine customer offer":"a test or fixture record")+"? This cannot be changed."))return;
+      provSubmit.disabled=true;provStatus.textContent="Recording…";
+      try{
+        const csrf=await session();
+        const r=await fetch("/api/internal/creative-preparation/starter-offer-provenance",{method:"POST",credentials:"same-origin",cache:"no-store",
+          headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({offerId,provenance:provKind.value,ownerEvidenceSha256:evidence===""?null:evidence,provenanceReviewed:true})});
+        const d=await r.json().catch(()=>({}));
+        provStatus.textContent=r.ok?(d.replay?"Already recorded with the same provenance.":"Provenance recorded ("+d.basis+"). Read the order ledger again."):(d.error||"Not recorded (HTTP "+r.status+").");
+      }catch(e){provStatus.textContent=e.message;}finally{provSubmit.disabled=false;}
+    });
+  }
   async function session() {
     const s = await get("/api/auth/session");
     if (!s.ok) throw Error("Sign in with an authorized operator account.");

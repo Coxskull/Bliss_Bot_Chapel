@@ -18,22 +18,26 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
     public const string Schema = "alpha.bliss-commercial-orders-readback/v1";
     private const int MaxOffers = 500;
 
-    // Null = unprovable (never zero). Paid/fulfilled are proven by signed live Stripe receipts;
-    // created/accepted have no provenance flag, so they are exact only when every counted offer is proven paid.
-    public sealed record Counts(int? Created, int? Accepted, int Paid, int Fulfilled);
+    // Null = unprovable (never zero). Paid/fulfilled are proven by signed live Stripe receipts.
+    // Created/accepted are exact only when every offer is proven paid or carries an operator
+    // provenance attestation (StarterOfferProvenance); attested test/fixture offers are excluded.
+    public sealed record Counts(int? Created, int? Accepted, int Paid, int Fulfilled, int? ExcludedTestOrFixture = null);
 
     // Per validated distinct offer version: accepted (CurrentAccepted), paid (canonical reconciliation linked to the
     // signed live exact-link receipt), fulfilled (canonical final approval of the latest acknowledged package).
-    public sealed record OfferState(bool Accepted, bool Paid, bool Fulfilled);
+    public sealed record OfferState(bool Accepted, bool Paid, bool Fulfilled, string? Provenance = null);
 
     public static Counts Aggregate(IReadOnlyCollection<OfferState> offers)
     {
-        var paid = offers.Count(x => x.Accepted && x.Paid);
-        var fulfilled = offers.Count(x => x.Accepted && x.Paid && x.Fulfilled);
-        var accepted = offers.Count(x => x.Accepted);
-        // Fixture/test offers cannot be distinguished from real ones without payment evidence.
-        var allProven = offers.All(x => x.Accepted && x.Paid);
-        return new(allProven ? offers.Count : null, allProven ? accepted : null, paid, fulfilled);
+        // A signed live payment is real money: never excluded, whatever was attested.
+        bool PaidOrder(OfferState x) => x.Accepted && x.Paid;
+        bool TestOnly(OfferState x) => !PaidOrder(x) && x.Provenance == StarterOfferProvenance.Test;
+        var paid = offers.Count(PaidOrder);
+        var fulfilled = offers.Count(x => PaidOrder(x) && x.Fulfilled);
+        var counted = offers.Where(x => !TestOnly(x)).ToArray();
+        var allProven = offers.All(x => PaidOrder(x) || x.Provenance is StarterOfferProvenance.Live or StarterOfferProvenance.Test);
+        return new(allProven ? counted.Length : null, allProven ? counted.Count(x => x.Accepted) : null, paid, fulfilled,
+            allProven ? offers.Count(TestOnly) : null);
     }
 
     // Pure projection, kept separate for tests.
@@ -57,12 +61,22 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
             ["paid"] = counts is null ? null : 14900L * counts.Paid,
             ["refunded"] = null
         },
-        // Offers carry no test flag; no auditable complete exclusion exists. Unknown, not zero.
-        ["excluded_test_or_fixture_orders"] = null,
+        // Exact only when every offer is paid or operator-attested (auditable complete exclusion).
+        ["excluded_test_or_fixture_orders"] = counts?.ExcludedTestOrFixture,
         ["authority"] = new Dictionary<string, bool> { ["payment"] = false, ["outreach"] = false, ["fulfillment"] = false }
     };
 
     private async Task<OfferState> Evaluate(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
+    {
+        var offer = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Id == offerId)
+            .Select(x => new { x.AdvertiserId, x.WorkspaceId }).SingleAsync(ct);
+        var provenance = offer.WorkspaceId is Guid workspace
+            ? await StarterOfferProvenance.Recorded(db, new(offerId, terms.CampaignId, offer.AdvertiserId, workspace), ct) : null;
+        var state = await EvaluatePayment(offerId, terms, ct);
+        return state with { Provenance = provenance };
+    }
+
+    private async Task<OfferState> EvaluatePayment(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
     {
         var accepted = await StarterServiceOffer.CurrentAccepted(db, terms.CampaignId, offerId, ct);
         if (accepted is null) return new(false, false, false);
@@ -118,7 +132,7 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
                 }
                 var aggregate = Aggregate(states);
                 // A malformed offer record means the ledger cannot vouch for created/accepted.
-                counts = invalid ? aggregate with { Created = null, Accepted = null } : aggregate;
+                counts = invalid ? aggregate with { Created = null, Accepted = null, ExcludedTestOrFixture = null } : aggregate;
             }
             await tx.CommitAsync(ct);
         }

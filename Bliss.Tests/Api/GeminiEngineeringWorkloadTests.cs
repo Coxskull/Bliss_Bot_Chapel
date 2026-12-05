@@ -175,12 +175,21 @@ public sealed class GeminiEngineeringWorkloadTests
     {
         var C = (IReadOnlyCollection<CommercialOrdersReadbackController.OfferState> x) => CommercialOrdersReadbackController.Aggregate(x);
         // Empty authoritative ledger proves zero.
-        Assert.Equal(new CommercialOrdersReadbackController.Counts(0, 0, 0, 0), C([]));
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(0, 0, 0, 0, 0), C([]));
         // Unaccepted or accepted-unpaid offers have no provenance: created/accepted unknown, paid/fulfilled exact.
         Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 0, 0), C([new(false, false, false)]));
         Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 1, 1), C([new(true, false, false), new(true, true, true)]));
         // Every offer proven by a signed live receipt: exact counts; fulfilled only for paid accepted orders.
-        Assert.Equal(new CommercialOrdersReadbackController.Counts(2, 2, 2, 1), C([new(true, true, true), new(true, true, false)]));
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(2, 2, 2, 1, 0), C([new(true, true, true), new(true, true, false)]));
+        // Operator provenance attestation: attested tests are excluded (auditable), attested live offers count.
+        const string L = Bliss.Api.Operations.StarterOfferProvenance.Live, T = Bliss.Api.Operations.StarterOfferProvenance.Test;
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(2, 1, 1, 0, 2),
+            C([new(true, true, false), new(false, false, false, L), new(true, false, false, T), new(false, false, false, T)]));
+        // One unattested unpaid offer keeps created/accepted/exclusions unknown.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 1, 0, null),
+            C([new(true, true, false), new(false, false, false, T), new(true, false, false)]));
+        // A paid order is real money even if attested as a test.
+        Assert.Equal(new CommercialOrdersReadbackController.Counts(1, 1, 1, 1, 0), C([new(true, true, true, T)]));
         // Inconsistent states (paid/fulfilled without acceptance) are never counted.
         Assert.Equal(new CommercialOrdersReadbackController.Counts(null, null, 0, 0), C([new(false, true, true)]));
         var test = System.Text.Json.JsonSerializer.Serialize(CommercialOrdersReadbackController.Project(
