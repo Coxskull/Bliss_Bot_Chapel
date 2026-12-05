@@ -36,8 +36,9 @@ public sealed class GeminiInspectionTools
     public const string Stripe = "stripe_reconciliation_status";
     public const string FactoryReceipt = "factory_mission_receipt";
     public const string MissionControl = "mission_control_status";
+    public const string AssignmentResult = "issue383_assignment_result";
     public static readonly IReadOnlyList<string> Names = Array.AsReadOnly(new[]
-        { GitHubPullRequest, Supabase, Railway, Vercel, Stripe, FactoryReceipt, MissionControl });
+        { GitHubPullRequest, Supabase, Railway, Vercel, Stripe, FactoryReceipt, MissionControl, AssignmentResult });
 
     public static readonly IReadOnlyList<string> Repositories = Array.AsReadOnly(new[]
         { "Alpha-Galaxy/alpha-shipping-yard-test", "Coxskull/Bliss_Bot_Chapel" });
@@ -49,6 +50,7 @@ public sealed class GeminiInspectionTools
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? StripeStatus { get; init; }
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? FactoryMissionReceipt { get; init; }
     public Func<CancellationToken, Task<GeminiInspectionObservation>>? MissionControlStatus { get; init; }
+    public Func<long, CancellationToken, Task<GeminiInspectionObservation>>? IssueAssignmentResult { get; init; }
 
     // Binds the existing #764 deployment readers, the #768 Factory channel readers
     // and the #765 restricted Stripe merchant read; does not duplicate them.
@@ -65,6 +67,7 @@ public sealed class GeminiInspectionTools
             PullRequest = async (repo, pull, ct) => FromFactory(await factory.GitHubAsync(repo, pull, ct)),
             SupabaseStatus = async (alias, ct) => FromFactory(await factory.SupabaseAsync(alias, ct)),
             FactoryMissionReceipt = async (id, ct) => FromFactory(await factory.ReceiptAsync(id, ct)),
+            IssueAssignmentResult = async (id, ct) => FromFactory(await factory.AssignmentResultAsync(id, ct)),
             MissionControlStatus = async ct =>
             {
                 var desk = FromFactory(await factory.MissionControlAsync(ct));
@@ -167,7 +170,9 @@ public sealed class GeminiInspectionTools
                 { ["scope"] = Str("Approved reconciliation scope.", "starter") }),
             Fn(FactoryReceipt, "Read one Henry Ford Factory mission receipt by identifier.", new JsonObject
                 { ["receipt_id"] = Str("Receipt UUID in 8-4-4-4-12 hexadecimal form.") }),
-            Fn(MissionControl, "Read-only Mission Control status summary."));
+            Fn(MissionControl, "Read-only Mission Control status summary."),
+            Fn(AssignmentResult, "Read an agent's result for one Issue #383 dispatch comment (AGM-RESULT-C<id> token). The result is the agent's own report, not proof of a merge, deployment or delivery; dispatch proof COMMENT_ONLY means nothing shows the dispatch reached the agent.", new JsonObject
+                { ["comment_id"] = Str("Issue #383 dispatch comment id, decimal digits only.") }));
     }
 
     // Shared by the Gemini API loop and the MCP endpoint: never null, never throws
@@ -192,6 +197,7 @@ public sealed class GeminiInspectionTools
         Vercel => "vercel",
         Stripe => "stripe",
         FactoryReceipt => "factory",
+        AssignmentResult => "github",
         _ => "mission-control"
     };
 
@@ -261,6 +267,15 @@ public sealed class GeminiInspectionTools
             {
                 if (args.Count != 0) return null;
                 return MissionControlStatus is null ? NotBound("mission-control", "status") : await MissionControlStatus(ct);
+            }
+            case AssignmentResult:
+            {
+                if (!Exactly(args, "comment_id")) return null;
+                var text = Text(args, "comment_id");
+                if (text is null || !Regex.IsMatch(text, @"\A[1-9][0-9]{0,15}\z", RegexOptions.CultureInvariant)
+                    || !long.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var comment)
+                    || comment > 9_007_199_254_740_991) return null;
+                return IssueAssignmentResult is null ? NotBound("github", "issue383#" + comment) : await IssueAssignmentResult(comment, ct);
             }
             default:
                 return null;
