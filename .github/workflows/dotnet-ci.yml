@@ -236,6 +236,8 @@ jobs:
 
       - name: Verify Ask Alpha creator assistance (local, published pages only, no promises)
         run: node scripts/ask-alpha-creator.test.mjs
+      - name: Ask Alpha Starter market links
+        run: node scripts/ask-alpha-starter-market.test.mjs
 
       - name: Verify Commercial Desk order ledger view (exact envelope, freshness, unknown never zero)
         run: node scripts/commercial-order-ledger-view.test.mjs

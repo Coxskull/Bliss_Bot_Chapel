@@ -66,6 +66,26 @@ const askAlphaActions = Object.freeze({
   creatorAccount: Object.freeze({label:"How creator account registration works",href:"/creator-account.html"}),
   creatorSignIn: Object.freeze({label:"Sign in to the creator dashboard",href:"/creator-login.html"})
 });
+// Starter proposal links that also suggest one allowlisted campaign market (same set the intake form accepts).
+// Only the market suggestion is carried: never contact data, consent, budget, order or payment.
+const askAlphaStarterMarketActions = Object.freeze(Object.fromEntries([
+  ["MANILA","Manila"],["KUALA_LUMPUR","Kuala Lumpur"],["MEDELLIN","Medellín"],["SANTO_DOMINGO","Santo Domingo"],
+  ["BUCHAREST","Bucharest"],["MADRID","Madrid"],["LISBON","Lisbon"],["VILNIUS","Vilnius"]
+].map(([code,name])=>[code,Object.freeze({label:"Request Starter Package proposal for "+name,href:"/join-advertiser.html?service=starter&market="+code})])));
+// A market is suggested only when exactly one allowlisted city/country is named; ambiguity gets the generic link.
+function askAlphaStarterMarket(question) {
+  const q=String(question||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
+  const patterns={MANILA:/\b(?:manila|philippines|pilipinas)\b/,KUALA_LUMPUR:/\b(?:kuala lumpur|malaysia)\b/,
+    MEDELLIN:/\b(?:medellin|colombia)\b/,SANTO_DOMINGO:/\b(?:santo domingo|dominican republic|republica dominicana)\b/,
+    BUCHAREST:/\b(?:bucharest|bucuresti|romania)\b/,MADRID:/\b(?:madrid|spain|espana)\b/,
+    LISBON:/\b(?:lisbon|lisboa|portugal)\b/,VILNIUS:/\b(?:vilnius|lithuania|lietuva)\b/};
+  const found=Object.keys(patterns).filter(code=>patterns[code].test(q));
+  return found.length===1?found[0]:null;
+}
+function askAlphaStarterAction(question) {
+  const market=askAlphaStarterMarket(question);
+  return market?askAlphaStarterMarketActions[market]:askAlphaActions.starter;
+}
 // Explicit visual creation intent is handled locally before the paid text lane.
 function isAskAlphaIllustrationRequest(question) {
   const q=String(question||"").toLowerCase();
@@ -246,7 +266,8 @@ function askAlphaCommercialIntent(question) {
       && /\b(?:ad|ads|advertising|campaign|service|package|creator|alpha|quote|pricing)\b|publicidad|publicitate|pachet|paquete/.test(q)) return "pricing";
   return null;
 }
-async function askAlphaCatalogAnswer(intent) {
+async function askAlphaCatalogAnswer(intent,question="") {
+  const starterAction=askAlphaStarterAction(question);
   // Public same-origin GET only: the visitor message/history is never transmitted.
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),5000);
@@ -269,9 +290,9 @@ async function askAlphaCatalogAnswer(intent) {
       ? "Published planning-only service: "+Array.from(planning.querySelectorAll("li")).map(body).join(" ")+" Individually scoped and quoted; finished media and creator booking are separate. "+body(custom)
       : intent==="starter" ? body(starter)
       : "Published Starter proposal price: "+price+" "+starter.dataset.currency.toUpperCase()+". "+body(starter)+" "+body(custom);
-    return {answer,actions:intent==="planning"?[askAlphaActions.planning,askAlphaActions.catalog]:[askAlphaActions.starter,askAlphaActions.catalog,askAlphaActions.advertiser]};
+    return {answer,actions:intent==="planning"?[askAlphaActions.planning,askAlphaActions.catalog]:[starterAction,askAlphaActions.catalog,askAlphaActions.advertiser]};
   } catch {
-    return {answer:"I could not verify the current published catalog. Please use the service catalog or request a written proposal; I will not guess the current price or availability.",actions:[askAlphaActions.catalog,intent==="planning"?askAlphaActions.planning:askAlphaActions.starter]};
+    return {answer:"I could not verify the current published catalog. Please use the service catalog or request a written proposal; I will not guess the current price or availability.",actions:[askAlphaActions.catalog,intent==="planning"?askAlphaActions.planning:starterAction]};
   } finally {clearTimeout(timer);}
 }
 function askAlphaGuideActions(question) {
@@ -340,7 +361,7 @@ function appendAskAlphaMessage(who, body, actions = []) {
   text.textContent = body;
   bubble.append(heading, text);
   if (who === "guide" || who === "ai") for (const action of actions) {
-    if (!Object.values(askAlphaActions).includes(action)) continue;
+    if (!Object.values(askAlphaActions).includes(action) && !Object.values(askAlphaStarterMarketActions).includes(action)) continue;
     const link = document.createElement("a");
     link.className = "ask-alpha-action";
     link.href = action.href;
@@ -385,7 +406,7 @@ async function sendAskAlpha(question) {
     askAlphaSend.disabled=true;
     askAlphaInput.disabled=true;
     try {
-      const result=await askAlphaCatalogAnswer(askAlphaCommercialIntent(cleaned));
+      const result=await askAlphaCatalogAnswer(askAlphaCommercialIntent(cleaned),cleaned);
       appendAskAlphaMessage("guide",result.answer,result.actions);
       if(askAlphaAiStatus) askAlphaAiStatus.textContent="Published catalog lookup only. No AI provider call, inquiry, booking or payment was made.";
     } finally {
