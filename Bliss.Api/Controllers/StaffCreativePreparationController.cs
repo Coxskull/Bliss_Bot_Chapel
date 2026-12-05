@@ -531,6 +531,46 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    // Append-only commercial provenance for an existing offer version (genuine customer vs test/fixture).
+    // Never edits the offer or its history. A reconciled (paid) offer cannot be attested as a test.
+    [HttpPost("starter-offer-provenance")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> OfferProvenance([FromBody] StaffStarterOfferProvenanceRequest request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested || !auth.StaffCreativePreparationRequested || !StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(request.OfferId==Guid.Empty || request.Provenance is not (StarterOfferProvenance.Live or StarterOfferProvenance.Test)
+            || !StarterOfferProvenance.ValidEvidence(request.EvidenceSha256) || !request.ProvenanceReviewed)return BadRequest();
+        var subject=User.FindFirst("sub")!.Value;
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.OfferId
+                && x.Action==StarterServiceOffer.OfferAction && x.Outcome=="OFFERED" && x.ActorType=="OPERATOR",ct);
+            var terms=StarterServiceOffer.Parse(offer?.Detail);
+            if(offer is null || terms is null || request.OfferId!=StarterServiceOffer.OfferId(terms.CampaignId,terms.CampaignDigest))
+                return NotFound(new{error="Existing valid offer version required."});
+            var prefix="quote:"+request.OfferId.ToString("N")+":";
+            if(request.Provenance==StarterOfferProvenance.Test && await db.WeddingPlannerAuditEvents.AnyAsync(x=>
+                x.Action==AdvertiserOperatorReviewController.StarterReconciliationAction && x.Detail!=null && x.Detail.StartsWith(prefix),ct))
+                return Conflict(new{error="A reconciled payment exists for this offer; it cannot be recorded as a test."});
+            var id=StarterOfferProvenance.Id(request.OfferId);
+            var detail=StarterOfferProvenance.Detail(request.OfferId,request.EvidenceSha256);
+            var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            if(prior is not null){
+                if(StarterOfferProvenance.Read(request.OfferId,offer.AdvertiserId,prior)!=request.Provenance || prior.Detail!=detail)
+                    return Conflict(new{error="A different provenance is already recorded for this offer and cannot be changed."});
+                await tx.CommitAsync(ct);
+                return Ok(new{offerId=request.OfferId,provenance=request.Provenance,replay=true});
+            }
+            db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=offer.AdvertiserId,WorkspaceId=offer.WorkspaceId,
+                Action=StarterOfferProvenance.Action,ActorType="OPERATOR",ActorLabel=subject,Outcome=request.Provenance,Detail=detail,OccurredAt=DateTime.UtcNow});
+            await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
+            return Ok(new{offerId=request.OfferId,provenance=request.Provenance,replay=false});
+        }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure || pg.SqlState==PostgresErrorCodes.UniqueViolation){return Conflict();}
+        catch(DbUpdateException){return Conflict();}
+    }
+
     [HttpPost("starter-offer")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(8192)]
@@ -779,6 +819,7 @@ public sealed record StaffCampaignPreparationRequest(Guid CampaignId, string Bri
     string? BrandIdempotencyKey = null, bool CustomerBrandApproved = false,
     Guid? PreviousBriefId = null,Guid? RevisionReviewId = null);
 
+public sealed record StaffStarterOfferProvenanceRequest(Guid OfferId,string Provenance,string EvidenceSha256,bool ProvenanceReviewed);
 public sealed record StaffStarterOfferRequest(Guid CampaignId,string BriefSha256,Guid WorkspaceId,string Scope,string Terms,bool ScopeAndTermsApproved,bool TaxTreatmentApproved);
 
 public sealed record StaffStarterCheckoutRequest(Guid CampaignId,Guid OfferId,bool MerchantPriceAndTaxVerified,bool NoPriorOrOpenPaymentVerified);

@@ -17,6 +17,13 @@
 <p>Aggregate counts from the Bliss order ledger. Unknown values stay unknown; paid means historically reconciled, not current net cash. No customer or order identifiers are shown.</p>
 <button type="button" id="commercial-orders-load">Read order ledger</button><p id="commercial-orders-status" role="status"></p>
 <dl id="commercial-orders-content" hidden></dl>
+<h3>Record offer provenance</h3>
+<p>Mark an existing offer version as a genuine customer offer or a test/fixture record. This adds a permanent record; it never edits the offer, and it cannot be changed later. A paid order cannot be marked as a test.</p>
+<label for="offer-provenance-id">Offer ID</label><input id="offer-provenance-id" maxlength="36">
+<label for="offer-provenance-kind">Provenance</label><select id="offer-provenance-kind"><option value="">Select</option><option value="LIVE_CUSTOMER">Genuine customer offer</option><option value="TEST_OR_FIXTURE">Test or fixture record</option></select>
+<label for="offer-provenance-evidence">Private evidence SHA-256</label><input id="offer-provenance-evidence" maxlength="64">
+<label><input type="checkbox" id="offer-provenance-reviewed"> I reviewed the evidence for this offer's provenance</label>
+<button type="button" id="offer-provenance-submit">Record provenance</button><p id="offer-provenance-status" role="status"></p>
 </details>
 <details id="commercial-matches-panel"><summary>Commercial marriage and proposal desk</summary>
 <p>Review existing verified matches. Candidate quotes are not commitments. The server revalidates the selected quote, scope and inventory before recording a private draft.</p>

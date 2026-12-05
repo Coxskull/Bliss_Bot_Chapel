@@ -57,6 +57,22 @@ public sealed class CommercialReconsiderationTests
     public void Reconsideration_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/reconsideration");
 
     [Fact]
+    public void Offer_provenance_route_is_exact_staff_post_only()
+    {
+        const string path = "/api/internal/creative-preparation/starter-offer-provenance";
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path)));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), staffCreativePreparationEnabled: true));
+        var offer = Guid.NewGuid();
+        var row = new WeddingPlannerAuditEvent { Id = StarterOfferProvenance.Id(offer), AdvertiserId = Guid.Empty, Action = StarterOfferProvenance.Action,
+            ActorType = "OPERATOR", ActorLabel = "op", Outcome = StarterOfferProvenance.Test, Detail = StarterOfferProvenance.Detail(offer, new string('a', 64)) };
+        Assert.Equal(StarterOfferProvenance.Test, StarterOfferProvenance.Read(offer, Guid.Empty, row));
+        Assert.Null(StarterOfferProvenance.Read(Guid.NewGuid(), Guid.Empty, row));
+        row.Outcome = "MAYBE";
+        Assert.Null(StarterOfferProvenance.Read(offer, Guid.Empty, row));
+    }
+
+    [Fact]
     public void Order_ledger_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/orders");
 
     private static void ExactStaffGet(string path)
