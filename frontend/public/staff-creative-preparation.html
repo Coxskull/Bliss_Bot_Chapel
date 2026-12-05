@@ -15,7 +15,8 @@
 </details>
 <details id="commercial-orders-panel"><summary>Commercial order ledger (Bliss)</summary>
 <p>Aggregate counts from the Bliss order ledger. Unknown values stay unknown; paid means historically reconciled, not current net cash. No customer or order identifiers are shown.</p>
-<button type="button" id="commercial-orders-load">Read order ledger</button><p id="commercial-orders-status" role="status"></p>
+<button type="button" id="commercial-orders-load">Read order ledger</button>
+<button type="button" id="commercial-customer-value-load">Read historical customer value</button><p id="commercial-orders-status" role="status"></p>
 <dl id="commercial-orders-content" hidden></dl>
 <h3>Record offer provenance</h3>
 <p>Record whether one existing offer version is a genuine customer offer or a test/fixture record. The server accepts it only when existing records prove it: a genuine offer needs a current production acceptance by a registered customer (not a test, operator or owner account); a test needs acceptance by an approved test account, or the configured owner's own approval with private evidence. This adds a permanent record, never edits the offer, and cannot be changed later. A paid order cannot be marked as a test.</p>
