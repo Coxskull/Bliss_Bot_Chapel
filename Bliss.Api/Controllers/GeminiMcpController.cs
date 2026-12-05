@@ -156,7 +156,9 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["token_endpoint_auth_method"] = "none",
             ["grant_types"] = new[] { "authorization_code" },
             ["response_types"] = new[] { "code" },
-            ["scope"] = GeminiMcpAuthority.Scope
+            // Registration advertises available client scopes, not an access grant.
+            // Authorize still defaults to inspection and requires explicit owner consent for execution.
+            ["scope"] = string.Join(" ", a.SupportedScopes)
         });
     }
 
