@@ -33,6 +33,11 @@ public sealed class GeminiFactoryInspectionReads(IConfiguration config)
         (repo is "Alpha-Galaxy/alpha-shipping-yard-test" or "Coxskull/Bliss_Bot_Chapel") && pull is >=1 and <=1000000
             ? ReadAsync("github_pull_request_status","github",new Dictionary<string,string>{{"repo",repo},{"pull_number",pull.ToString(System.Globalization.CultureInfo.InvariantCulture)}},ct)
             : Task.FromResult(Gap("github","unrecognized","FORBIDDEN","RESOURCE_NOT_ALLOWED"));
+    // Issue #383 assignment result (Factory issue383_assignment_result): the target agent's own report, COMMENT_ONLY proof.
+    public Task<Observation> AssignmentResultAsync(long commentId,CancellationToken ct) =>
+        commentId is >=1 and <=9_007_199_254_740_991
+            ? ReadAsync("issue383_assignment_result","github",new Dictionary<string,string>{{"comment_id",commentId.ToString(System.Globalization.CultureInfo.InvariantCulture)}},ct)
+            : Task.FromResult(Gap("github","unrecognized","FORBIDDEN","ARGUMENT_INVALID"));
     // #481: research-only verified advertiser leads (no names/contacts), one ISO market per read.
     public Task<Observation> ResearchLeadsAsync(string market,CancellationToken ct) =>
         ResearchLeadMatching.Markets.Contains(market)
