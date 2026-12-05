@@ -774,7 +774,8 @@
             manifestSha256:videoManifestSha256,videoPreparation,ownerApprovedSingleRender:true,noPaidProviderCallsApproved:true,
             authorizationId:authorization.id,authorizationSha256:authorization.sha256};
           const result=await(await callTo("/api/internal/starter-video/render-dispatch",request)).json();
-          if(result.status?.state){notice.textContent="Existing Factory status: "+result.status.state+". No second render request was sent.";approveDispatch.checked=false;return;}
+          if(result.status?.state){notice.textContent="Existing Factory status: "+result.status.state+". No second render request was sent.";approveDispatch.checked=false;
+            if(result.status.state==="RENDER_QUEUED"||result.status.state==="RENDERED")await followRender();return;}
           const receipt=result.renderReceipt;
           if(!receipt||receipt.schema!=="alpha.henry-ford.starter-video-render-authorization/v1"
             ||receipt.authorizationId!==authorization.id||receipt.authorizationSha256!==authorization.sha256
@@ -784,8 +785,10 @@
             ||receipt.paymentAuthorized!==false||result.renderRequestSent!==true)throw Error("Factory did not return the exact one-render receipt.");
           notice.textContent="Render receipt: "+receipt.state+". Attempt 1; release HELD; delivery NOT_SENT.";
           approveDispatch.checked=false;
+          if(receipt.state!=="RENDER_FAILED")await followRender();
         });
-        button(video,"Preview privately rendered MP4",async()=>{
+        // Exact, checksum-verified private playback of the rendered Treatment C MP4.
+        const previewMp4=async()=>{
           if(!videoManifest)throw Error("Prepare the exact video manifest first.");
           const previewRun=selected.runId,previewManifest=videoManifestSha256;
           const stillPreview=()=>still()&&selected.runId===previewRun&&videoManifestSha256===previewManifest;
@@ -809,7 +812,34 @@
             notice.textContent="Exact Factory MP4 selected: "+digest+". No handoff, approval or delivery recorded.";});
           video.appendChild(use);
           notice.textContent="Private MP4 preview only. Review before selecting it for the package. Customer delivery remains NOT_SENT.";
-        });
+        };
+        // Queued lifecycle: follow the one authorized render with bounded status polling (no new render request),
+        // then open the checksum-verified private preview automatically. Nothing is released or delivered.
+        // Single follower bound to the selected run and manifest; it only reads status. A long queue is a normal
+        // state (Factory may wait behind earlier renders), so the bounded window ends without an error.
+        let following=null;
+        const followRender=async()=>{
+          if(!videoManifest)throw Error("Prepare the exact video manifest first.");
+          if(following){notice.textContent="Already following this render.";return;}
+          const token={run:selected.runId,manifest:videoManifestSha256};following=token;
+          const bound=()=>still()&&following===token&&selected.runId===token.run&&videoManifestSha256===token.manifest;
+          try{
+            for(let poll=1;poll<=36;poll++){
+              if(!bound())throw Error("Selection changed; status polling stopped.");
+              const state=await(await call(payload("READ_STARTER_VIDEO_STATUS"))).json();
+              if(!bound())throw Error("Selection changed; status polling stopped.");
+              if(state.manifestSha256!==token.manifest||state.release!=="HELD"||state.delivery!=="NOT_SENT")throw Error("Unexpected Factory status.");
+              if(state.state==="RENDERED"){notice.textContent="Render complete; verifying checksum for private preview.";await previewMp4();return;}
+              if(state.state==="RENDER_FAILED")throw Error("Factory reports RENDER_FAILED. No automatic retry; a new owner authorization is required.");
+              if(state.state!=="RENDER_QUEUED")throw Error("Factory status is "+state.state+"; no render is in progress.");
+              notice.textContent="Render queued at Factory (check "+poll+" of 36). Release HELD; delivery NOT_SENT.";
+              if(poll<36)await new Promise(r=>setTimeout(r,5000));
+            }
+            notice.textContent="Still rendering at Factory (queued behind earlier renders). Not a failure: use Follow render until ready to check again. No further render was requested.";
+          }finally{if(following===token)following=null;}
+        };
+        button(video,"Follow render until ready",followRender);
+        button(video,"Preview privately rendered MP4",previewMp4);
       }
     }
   }
