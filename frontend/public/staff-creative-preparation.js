@@ -185,25 +185,56 @@
         :state==="TEST"?"Test environment figures. Never report these as production revenue."
         :o.created===null?"Created and accepted are unknown while unpaid offers cannot be told apart from test records.":"Read-only. No payment, outreach or fulfillment authority."};
   }
+  function customerValueView(d,nowMs){
+    const names=["paying_advertisers","repeat_paying_advertisers","historical_paid_orders","historical_gross_usd_cents","mean_historical_gross_per_paying_advertiser_usd_cents","predicted_lifetime_value_usd_cents","recurring_revenue_usd_cents","net_revenue_usd_cents"];
+    const keys=o=>o&&typeof o==="object"&&!Array.isArray(o)?Object.keys(o).sort().join(","):"";
+    if(keys(d)!==["schema","generated_utc","environment","ledger_status","authority",...names].sort().join(",")
+      ||d.schema!=="alpha.bliss-customer-value/v1"||!["live","test"].includes(d.environment)||!["CONNECTED","UNAVAILABLE"].includes(d.ledger_status)
+      ||keys(d.authority)!=="fulfillment,outreach,payment"||d.authority.payment!==false||d.authority.outreach!==false||d.authority.fulfillment!==false)
+      throw Error("Unexpected customer value response.");
+    if(typeof d.generated_utc!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(d.generated_utc))throw Error("Customer value timestamp invalid.");
+    const generated=Date.parse(d.generated_utc);
+    if(!Number.isFinite(generated)||generated>nowMs+60000||nowMs-generated>ORDER_LEDGER_MAX_AGE_MS)throw Error("Customer value snapshot is not current. Read again.");
+    const [customers,repeat,orders,gross,mean,predicted,recurring,net]=names.map(k=>d[k]);
+    if(predicted!==null||recurring!==null||net!==null)throw Error("Unexpected customer value response.");
+    if(d.ledger_status==="UNAVAILABLE"){
+      if(names.some(k=>d[k]!==null))throw Error("Unexpected customer value response.");
+    }else if(![customers,repeat,orders,gross].every(n=>Number.isSafeInteger(n)&&n>=0)
+      ||repeat>customers||orders<customers+repeat||gross!==orders*14900
+      ||(customers===0?(orders!==0||mean!==null):(!Number.isFinite(mean)||Math.abs(mean-gross/customers)>0.000001)))
+      throw Error("Customer value figures are inconsistent.");
+    const shown=v=>v===null?"Unknown":String(v),usd=v=>v===null?"Unknown":"USD "+(v/100).toFixed(2);
+    const state=d.ledger_status==="UNAVAILABLE"?"UNAVAILABLE":d.environment==="test"?"TEST":"LIVE";
+    const label={LIVE:"Live production ledger",TEST:"TEST DATA — not production revenue",UNAVAILABLE:"Unavailable — no figures are known"}[state];
+    return {state,staleAt:generated+ORDER_LEDGER_MAX_AGE_MS,rows:[["Ledger",label],["Generated (UTC)",d.generated_utc],
+      ["Paying advertisers",shown(customers)],["Repeat paying advertisers",shown(repeat)],["Historical paid Starter orders",shown(orders)],
+      ["Historical gross (not net cash)",usd(gross)],["Mean historical gross per paying advertiser",usd(mean)],
+      ["Predicted lifetime value",usd(predicted)],["Recurring revenue",usd(recurring)],["Net revenue",usd(net)]],
+      note:state==="UNAVAILABLE"?"Customer value ledger unavailable. Nothing is shown as zero.":state==="TEST"?"Test environment figures. Never report these as production revenue.":"Historical reconciled Starter payments only; not a forecast, subscription or profit measure."};
+  }
   const ordersButton=el("commercial-orders-load"),ordersStatus=el("commercial-orders-status"),ordersContent=el("commercial-orders-content");
+  const customerValueButton=el("commercial-customer-value-load");
   if(ordersButton&&ordersStatus&&ordersContent){
     let ordersGeneration=0,staleTimer=null;
     const clearOrders=()=>{if(staleTimer)clearTimeout(staleTimer);staleTimer=null;ordersContent.replaceChildren();ordersContent.hidden=true;};
-    ordersButton.addEventListener("click",async()=>{
-      const current=++ordersGeneration;ordersButton.disabled=true;clearOrders();ordersStatus.textContent="Reading the Bliss order ledger…";
+    const busy=value=>{ordersButton.disabled=value;if(customerValueButton)customerValueButton.disabled=value;};
+    const loadOrders=async(customerValue=false)=>{
+      const current=++ordersGeneration;busy(true);clearOrders();ordersStatus.textContent=customerValue?"Reading historical customer value…":"Reading the Bliss order ledger…";
       try{
-        await session();const response=await get("/api/internal/commercial-opportunities/orders");
+        await session();const response=await get("/api/internal/commercial-opportunities/orders"+(customerValue?"?view=customer-value":""));
         if(!response.ok)throw Error("Order ledger unavailable (HTTP "+response.status+").");
-        const view=orderLedgerView(await response.json(),Date.now());if(current!==ordersGeneration)return;
+        const view=(customerValue?customerValueView:orderLedgerView)(await response.json(),Date.now());if(current!==ordersGeneration)return;
         for(const [k,v] of view.rows){const dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=v;ordersContent.append(dt,dd);}
         ordersContent.dataset.state=view.state;ordersContent.hidden=false;ordersStatus.textContent=view.note;
         // An aged snapshot is never presented as current: hide it and require a fresh read.
         staleTimer=setTimeout(()=>{if(current!==ordersGeneration)return;clearOrders();ordersStatus.textContent="Order ledger snapshot is more than five minutes old. Read again for current figures.";},
           Math.max(0,view.staleAt-Date.now()));
       }catch(e){if(current===ordersGeneration){clearOrders();ordersStatus.textContent=e.message;}}
-      finally{if(current===ordersGeneration)ordersButton.disabled=false;}
-    });
-    window.addEventListener("pagehide",()=>{ordersGeneration++;clearOrders();ordersStatus.textContent="";ordersButton.disabled=false;});
+      finally{if(current===ordersGeneration)busy(false);}
+    };
+    ordersButton.addEventListener("click",()=>loadOrders(false));
+    if(customerValueButton)customerValueButton.addEventListener("click",()=>loadOrders(true));
+    window.addEventListener("pagehide",()=>{ordersGeneration++;clearOrders();ordersStatus.textContent="";busy(false);});
   }
   const provId=el("offer-provenance-id"),provKind=el("offer-provenance-kind"),provEvidence=el("offer-provenance-evidence"),
     provReviewed=el("offer-provenance-reviewed"),provSubmit=el("offer-provenance-submit"),provStatus=el("offer-provenance-status");
