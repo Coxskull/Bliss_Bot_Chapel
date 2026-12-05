@@ -26,14 +26,6 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
     public sealed record FormRequest(Guid OpportunityId, Guid CreatorId, Guid RuleVersionId, string EvidenceSha256);
     public sealed record ReviewRequest(Guid MatchId, string Decision, string Rationale, bool EvidenceReviewed);
 
-    // Unique-key or serializable race (possibly wrapped by EF's transient handler): the loser gets 409, never 500.
-    private static bool Contention(Exception e)
-    {
-        for (var x = (Exception?)e; x is not null; x = x.InnerException)
-            if (x is Npgsql.PostgresException { SqlState: "40001" or "23505" or "40P01" } || x is DbUpdateException) return true;
-        return false;
-    }
-
     private bool Allowed() => config.GetValue<bool>(EnabledKey) && auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
 
     // The candidate exactly as GET .../reconsideration would compute it now, or null when the pair is no longer latent.
@@ -76,8 +68,8 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
             return Ok(new { matchId = r.BlissMatchId, formationRunId = r.RunId, matchStatus = r.MatchStatus, replay = r.IsReplay,
                 reviewRequired = r.MatchStatus == EntityStatuses.ReviewRequired, quoted = false, offered = false, contacted = false });
         }
-        catch (InvalidOperationException e) when (!Contention(e)) { return Conflict(new { error = e.Message }); }
-        catch (Exception e) when (Contention(e)) { return Conflict(new { error = "Concurrent formation; reload." }); }
+        catch (InvalidOperationException e) when (!CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = e.Message }); }
+        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = "Concurrent formation; reload." }); }
     }
 
     [HttpPost("match-review")]
@@ -103,7 +95,7 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
             return Ok(new { decisionId = r.DecisionId, matchId = r.BlissMatchId, decision = r.Decision, resultingMatchStatus = r.ResultingMatchStatus,
                 replay = r.IsReplay, quoted = false, offered = false, contacted = false });
         }
-        catch (InvalidOperationException e) when (!Contention(e)) { return Conflict(new { error = e.Message }); }
-        catch (Exception e) when (Contention(e)) { return Conflict(new { error = "Concurrent review; reload." }); }
+        catch (InvalidOperationException e) when (!CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = e.Message }); }
+        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = "Concurrent review; reload." }); }
     }
 }
