@@ -90,7 +90,16 @@ public sealed class CampaignImageReservationTests
         var second=PaidStarterExecution.ProviderInput(binding! with{OutputId="static_or_carousel_creative_2"},grant);
         Assert.NotNull(first);Assert.NotEqual(first,second);Assert.Contains(grant.Recipe,first!);
         Assert.DoesNotContain(offer.ToString(),first!);Assert.DoesNotContain(rec.ToString(),first!);
+        var now=DateTime.UtcNow;
+        run.Status=PaidStarterExecution.Running;run.DeadlineAt=now.AddSeconds(-1);
+        Assert.True(PaidStarterExecution.ExpiredClaim(run,now));
+        run.DeadlineAt=now;Assert.False(PaidStarterExecution.ExpiredClaim(run,now));
+        run.DeadlineAt=now.AddSeconds(1);Assert.False(PaidStarterExecution.ExpiredClaim(run,now));
+        run.DeadlineAt=now.AddSeconds(-1);run.Status=PaidStarterReservation.Held;
+        Assert.False(PaidStarterExecution.ExpiredClaim(run,now));
+        run.Status=PaidStarterExecution.Running;
         run.InputSha256=new string('f',64);Assert.Null(PaidStarterExecution.Parse(run));
+        Assert.False(PaidStarterExecution.ExpiredClaim(run,now));
         Assert.False(new ControlledAiOptions().PaidStarterDispatchConfigured);
     }
     [Fact]
