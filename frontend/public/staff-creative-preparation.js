@@ -815,20 +815,28 @@
         };
         // Queued lifecycle: follow the one authorized render with bounded status polling (no new render request),
         // then open the checksum-verified private preview automatically. Nothing is released or delivered.
+        // Single follower bound to the selected run and manifest; it only reads status. A long queue is a normal
+        // state (Factory may wait behind earlier renders), so the bounded window ends without an error.
+        let following=null;
         const followRender=async()=>{
           if(!videoManifest)throw Error("Prepare the exact video manifest first.");
-          const watched=videoManifestSha256;
-          for(let poll=1;poll<=36;poll++){
-            const state=await(await call(payload("READ_STARTER_VIDEO_STATUS"))).json();
-            if(!still()||videoManifestSha256!==watched)throw Error("Video source changed; status polling stopped.");
-            if(state.manifestSha256!==watched||state.release!=="HELD"||state.delivery!=="NOT_SENT")throw Error("Unexpected Factory status.");
-            if(state.state==="RENDERED"){notice.textContent="Render complete; verifying checksum for private preview.";await previewMp4();return;}
-            if(state.state==="RENDER_FAILED")throw Error("Factory reports RENDER_FAILED. No automatic retry; a new owner authorization is required.");
-            if(state.state!=="RENDER_QUEUED")throw Error("Factory status is "+state.state+"; no render is in progress.");
-            notice.textContent="Render queued at Factory (check "+poll+" of 36). Release HELD; delivery NOT_SENT.";
-            await new Promise(r=>setTimeout(r,5000));
-          }
-          throw Error("Render still queued after 3 minutes. Use Follow render again later; no further render was requested.");
+          if(following){notice.textContent="Already following this render.";return;}
+          const token={run:selected.runId,manifest:videoManifestSha256};following=token;
+          const bound=()=>still()&&following===token&&selected.runId===token.run&&videoManifestSha256===token.manifest;
+          try{
+            for(let poll=1;poll<=36;poll++){
+              if(!bound())throw Error("Selection changed; status polling stopped.");
+              const state=await(await call(payload("READ_STARTER_VIDEO_STATUS"))).json();
+              if(!bound())throw Error("Selection changed; status polling stopped.");
+              if(state.manifestSha256!==token.manifest||state.release!=="HELD"||state.delivery!=="NOT_SENT")throw Error("Unexpected Factory status.");
+              if(state.state==="RENDERED"){notice.textContent="Render complete; verifying checksum for private preview.";await previewMp4();return;}
+              if(state.state==="RENDER_FAILED")throw Error("Factory reports RENDER_FAILED. No automatic retry; a new owner authorization is required.");
+              if(state.state!=="RENDER_QUEUED")throw Error("Factory status is "+state.state+"; no render is in progress.");
+              notice.textContent="Render queued at Factory (check "+poll+" of 36). Release HELD; delivery NOT_SENT.";
+              if(poll<36)await new Promise(r=>setTimeout(r,5000));
+            }
+            notice.textContent="Still rendering at Factory (queued behind earlier renders). Not a failure: use Follow render until ready to check again. No further render was requested.";
+          }finally{if(following===token)following=null;}
         };
         button(video,"Follow render until ready",followRender);
         button(video,"Preview privately rendered MP4",previewMp4);
