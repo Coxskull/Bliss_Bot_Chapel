@@ -1,8 +1,10 @@
 using Bliss.Api.Operations;
+using Bliss.Api.Runtime;
 using Bliss.Api.Security;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 
 namespace Bliss.Api.Controllers;
@@ -170,11 +172,98 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             supply=new(rows.Take(ResearchLeadMatching.MaxCandidates).Select(c=>new ResearchLeadMatching.CreatorSupply(c.Id,c.Name,c.PrimaryLanguage,c.Slots)).ToArray(),
                 rows.Count<=ResearchLeadMatching.MaxCandidates);
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){supply=null;}
+        // Industry shortlists only from active reviewed evidence; schema absent or read failure stays unknown.
+        Dictionary<string,ResearchLeadMatching.Supply?>? industry=null;string industryEvidence;
+        try{
+            if(!await CreatorIndustryEvidenceStore.SchemaPresent(db,ct))industryEvidence="SCHEMA_NOT_APPLIED";
+            else{
+                industry=new(StringComparer.Ordinal);
+                foreach(var key in snapshot.Leads.Select(l=>l.Industry).Where(CreatorIndustryEvidenceStore.Industries.Contains).Distinct()){
+                    var ranked=await CreatorIndustryEvidenceStore.RankedAsync(db,market,key,ResearchLeadMatching.MaxCandidates,ct);
+                    industry[key]=new(ranked.Take(ResearchLeadMatching.MaxCandidates).Select(c=>new ResearchLeadMatching.CreatorSupply(c.CreatorId,c.Name,c.PrimaryLanguage,c.AvailableSlots)).ToArray(),
+                        ranked.Count<=ResearchLeadMatching.MaxCandidates);
+                }
+                industryEvidence="READ";
+            }
+        }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){industry=null;industryEvidence="UNAVAILABLE";}
         return Ok(new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,
             evidenceReference=read.EvidenceReference,market,generatedAt=snapshot.GeneratedAt,
             summary=new{matched=snapshot.Matched,listed=snapshot.Leads.Count,truncated=snapshot.Truncated,byMarket=snapshot.ByMarket,byIndustry=snapshot.ByIndustry},
-            leads=ResearchLeadMatching.Match(snapshot,supply),creatorSupply=supply is null?"UNAVAILABLE":supply.Complete?"COMPLETE":"TOP_"+ResearchLeadMatching.MaxCandidates,
-            consent="NONE",outreachAuthorized=false});
+            leads=ResearchLeadMatching.Match(snapshot,supply,industry),creatorSupply=supply is null?"UNAVAILABLE":supply.Complete?"COMPLETE":"TOP_"+ResearchLeadMatching.MaxCandidates,
+            industryEvidence,consent="NONE",outreachAuthorized=false});
+    }
+
+    // Evidence-backed creator industry classification: reviewed, attributed, append-only, one-time revocation.
+    public sealed record CreatorIndustryRequest(Guid CreatorId,Guid? ContentItemId,string? Industry,string? EvidenceReference,string? EvidenceSha256,bool EvidenceReviewed);
+    public sealed record CreatorIndustryRevocation(Guid EvidenceId,string? Reason,bool Confirmed);
+
+    [HttpGet("creator-industry")]
+    public async Task<IActionResult> CreatorIndustry([FromQuery] Guid creatorId,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(creatorId==Guid.Empty)return BadRequest();
+        if(!await CreatorIndustryEvidenceStore.SchemaPresent(db,ct))return Conflict(new{error="Creator industry evidence schema is not applied."});
+        // Active evidence is read independently of history (at most one per industry, so <= 9 rows);
+        // history is the newest 100 rows with an explicit truncation flag.
+        var active=await db.Database.SqlQuery<CreatorIndustryEvidenceStore.Record>($"""
+            SELECT "Id","CreatorId","ContentItemId","Industry","EvidenceReference","EvidenceSha256","ReviewerSubject","ReviewedAt",
+                   "RevokedAt","RevokedBy","RevocationReason"
+            FROM "CreatorIndustryEvidence" WHERE "CreatorId" = {creatorId} AND "RevokedAt" IS NULL ORDER BY "Industry"
+            """).ToListAsync(ct);
+        var history=await db.Database.SqlQuery<CreatorIndustryEvidenceStore.Record>($"""
+            SELECT "Id","CreatorId","ContentItemId","Industry","EvidenceReference","EvidenceSha256","ReviewerSubject","ReviewedAt",
+                   "RevokedAt","RevokedBy","RevocationReason"
+            FROM "CreatorIndustryEvidence" WHERE "CreatorId" = {creatorId} ORDER BY "ReviewedAt" DESC, "Id" LIMIT 101
+            """).ToListAsync(ct);
+        return Ok(new{creatorId,active,history=history.Take(100),historyTruncated=history.Count>100});
+    }
+
+    [HttpPost("creator-industry")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(2048)]
+    public async Task<IActionResult> RecordCreatorIndustry([FromBody] CreatorIndustryRequest request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        var invalid=request.CreatorId==Guid.Empty||request.ContentItemId==Guid.Empty||!request.EvidenceReviewed?"REQUEST_INVALID"
+            :CreatorIndustryEvidenceStore.Validate(request.Industry,request.EvidenceReference,request.EvidenceSha256);
+        if(invalid is not null)return BadRequest(new{error=invalid});
+        var subject=User.FindFirst("sub")!.Value;
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,ct);
+            if(!await CreatorIndustryEvidenceStore.SchemaPresent(db,ct))return Conflict(new{error="Creator industry evidence schema is not applied."});
+            if(!await db.Creators.AnyAsync(c=>c.Id==request.CreatorId&&c.AuthorityStatus=="VERIFIED",ct))return NotFound(new{error="Verified creator required."});
+            if(request.ContentItemId is Guid item&&!await db.ContentItems.AnyAsync(x=>x.Id==item&&x.CreatorId==request.CreatorId,ct))
+                return NotFound(new{error="Content item must belong to this creator."});
+            var id=Guid.NewGuid();var reference=request.EvidenceReference!.Trim();
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO "CreatorIndustryEvidence" ("Id","CreatorId","ContentItemId","Industry","EvidenceReference","EvidenceSha256","ReviewerSubject","ReviewedAt")
+                VALUES ({id},{request.CreatorId},{request.ContentItemId},{request.Industry},{reference},{request.EvidenceSha256},{subject},now())
+                """,ct);
+            await tx.CommitAsync(ct);
+            return Ok(new{evidenceId=id,creatorId=request.CreatorId,industry=request.Industry,reviewerRecorded=true,commercialMatch=false});
+        }catch(Npgsql.PostgresException pg) when(pg.SqlState==Npgsql.PostgresErrorCodes.UniqueViolation)
+        {return Conflict(new{error="Active evidence for this creator and industry already exists. Revoke it first to replace it."});}
+        catch(Npgsql.PostgresException pg) when(pg.SqlState==Npgsql.PostgresErrorCodes.SerializationFailure){return Conflict();}
+    }
+
+    [HttpPost("creator-industry/revoke")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> RevokeCreatorIndustry([FromBody] CreatorIndustryRevocation request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        var reason=request.Reason?.Trim();
+        if(request.EvidenceId==Guid.Empty||!request.Confirmed||reason is not {Length:>0 and <=300}||reason.Any(char.IsControl))return BadRequest();
+        if(!await CreatorIndustryEvidenceStore.SchemaPresent(db,ct))return Conflict(new{error="Creator industry evidence schema is not applied."});
+        var subject=User.FindFirst("sub")!.Value;
+        var changed=await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "CreatorIndustryEvidence" SET "RevokedAt"=now(),"RevokedBy"={subject},"RevocationReason"={reason}
+            WHERE "Id"={request.EvidenceId} AND "RevokedAt" IS NULL
+            """,ct);
+        return changed==1?Ok(new{evidenceId=request.EvidenceId,revoked=true}):Conflict(new{error="Active evidence not found."});
     }
 
     [HttpGet("reconsideration")]

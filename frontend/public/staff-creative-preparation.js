@@ -248,7 +248,9 @@
         for(const l of d.leads){
           const box=document.createElement("div");box.className="research-lead";
           line(box,"Lead "+l.discoveryId+" · "+l.industry+" · "+l.contactStage+" · contact data "+l.contactData+" · research lead, consent none");
-          line(box,l.candidateBasis+(Array.isArray(l.candidateCreators)&&l.candidateCreators.length?": "+l.candidateCreators.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+". Industry fit not evidenced; not a commercial match.");
+          const fitText={EVIDENCED:"Industry fit evidenced",NOT_EVIDENCED:"No creator has reviewed evidence for this industry",UNAVAILABLE:"Industry evidence unavailable (unknown, not none)",NOT_APPLICABLE_OTHER:"Industry OTHER is never a positive fit"}[l.industryFit]||"Industry fit unknown";
+          line(box,fitText+(l.industryFit==="EVIDENCED"&&Array.isArray(l.industryCandidates)?" ("+l.industryCandidateBasis+"): "+l.industryCandidates.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+".");
+          line(box,"Market-only fallback — "+l.candidateBasis+(Array.isArray(l.candidateCreators)&&l.candidateCreators.length?": "+l.candidateCreators.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+". Not a commercial match.");
           leadsContent.append(box);
         }
         leadsContent.hidden=false;leadsStatus.textContent="Read-only research. No outreach, quote, offer or placement is authorized.";
@@ -258,6 +260,39 @@
       finally{if(current===leadsGeneration)leadsButton.disabled=false;}
     });
     window.addEventListener("pagehide",()=>{leadsGeneration++;clearLeads();leadsStatus.textContent="";leadsButton.disabled=false;});
+  }
+  const industryEls=Object.fromEntries(["creator","read","content","key","reference","sha","reviewed","record","revoke-id","revoke-reason","revoke","status"].map(k=>[k,el("industry-"+k)]));
+  if(Object.values(industryEls).every(Boolean)&&el("industry-evidence-list")){
+    const E=industryEls,uuidRe=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,box=el("industry-evidence-list");
+    const post=async(path,body)=>{const csrf=await session();const r=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});return {ok:r.ok,status:r.status,data:await r.json().catch(()=>({}))};};
+    const show=(title,rows)=>{const h=document.createElement("p");h.textContent=title;box.append(h);
+      for(const r of rows){const p=document.createElement("p");p.textContent=r.industry+" · "+(r.contentItemId?"content "+r.contentItemId:"creator-wide")+" · "+r.evidenceReference+" · "+r.evidenceSha256.slice(0,12)+"… · reviewed by "+r.reviewerSubject+" at "+r.reviewedAt+(r.revokedAt?" · REVOKED "+r.revokedAt+" ("+r.revocationReason+")":" · active")+" · evidence "+r.id;box.append(p);}};
+    E.read.addEventListener("click",async()=>{
+      const id=E.creator.value.trim().toLowerCase();box.replaceChildren();box.hidden=true;
+      if(!uuidRe.test(id)){E.status.textContent="Enter a creator ID.";return;}
+      try{await session();const r=await get("/api/internal/commercial-opportunities/creator-industry?creatorId="+id);const d=await r.json().catch(()=>({}));
+        if(!r.ok)throw Error(d.error||"Evidence unavailable (HTTP "+r.status+").");
+        show("Active evidence",d.active||[]);show("History"+(d.historyTruncated?" (newest 100)":""),d.history||[]);box.hidden=false;E.status.textContent="Read-only.";
+      }catch(e){E.status.textContent=e.message;}
+    });
+    E.record.addEventListener("click",async()=>{
+      const creatorId=E.creator.value.trim().toLowerCase(),content=E.content.value.trim().toLowerCase(),sha=E.sha.value.trim().toLowerCase(),ref=E.reference.value.trim();
+      if(!uuidRe.test(creatorId)||content!==""&&!uuidRe.test(content)||!E.key.value||!ref||!/^[0-9a-f]{64}$/.test(sha)||!E.reviewed.checked){E.status.textContent="Enter creator, industry, evidence reference and SHA-256, and confirm review.";return;}
+      E.record.disabled=true;E.status.textContent="Recording…";
+      try{const r=await post("/api/internal/commercial-opportunities/creator-industry",{creatorId,contentItemId:content===""?null:content,industry:E.key.value,evidenceReference:ref,evidenceSha256:sha,evidenceReviewed:true});
+        E.status.textContent=r.ok?"Recorded evidence "+r.data.evidenceId+". No match, consent or placement was created.":(r.data.error||"Not recorded (HTTP "+r.status+").");
+      }catch(e){E.status.textContent=e.message;}finally{E.record.disabled=false;}
+    });
+    E.revoke.addEventListener("click",async()=>{
+      const evidenceId=E["revoke-id"].value.trim().toLowerCase(),reason=E["revoke-reason"].value.trim();
+      if(!uuidRe.test(evidenceId)||!reason){E.status.textContent="Enter the evidence ID and a reason.";return;}
+      if(!window.confirm("Revoke this industry evidence permanently?"))return;
+      E.revoke.disabled=true;
+      try{const r=await post("/api/internal/commercial-opportunities/creator-industry/revoke",{evidenceId,reason,confirmed:true});
+        E.status.textContent=r.ok?"Evidence revoked.":(r.data.error||"Not revoked (HTTP "+r.status+").");
+      }catch(e){E.status.textContent=e.message;}finally{E.revoke.disabled=false;}
+    });
   }
   async function session() {
     const s = await get("/api/auth/session");

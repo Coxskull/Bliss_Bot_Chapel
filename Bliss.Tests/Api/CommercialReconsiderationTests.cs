@@ -134,11 +134,50 @@ public sealed class CommercialReconsiderationTests
         var json = System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, supply));
         Assert.Contains("Manila creator", json);
         Assert.Contains("\"commercialMatch\":false", json);
-        Assert.Contains("\"industryFit\":\"NOT_EVIDENCED\"", json);
+        Assert.Contains("\"industryFit\":\"UNAVAILABLE\"", json);   // industry evidence not read: unknown, not none
         Assert.Contains("MARKET_ONLY_ALL_VERIFIED_AVAILABLE_INVENTORY", json);
         Assert.Contains("NO_VERIFIED_AVAILABLE_INVENTORY_IN_MARKET", System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, new([], true))));
         Assert.Contains("CREATOR_SUPPLY_UNAVAILABLE", System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, null)));
         Assert.Contains("MARKET_ONLY_TOP_5_BY_AVAILABLE_SLOTS", System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(ok, supply with { Complete = false })));
+
+        // Industry shortlists come only from active reviewed evidence; OTHER is never a positive fit.
+        var hotelCreator = new ResearchLeadMatching.Supply([new(Guid.NewGuid(), "Evidenced hotel creator", "en", 1)], true);
+        var industry = new Dictionary<string, ResearchLeadMatching.Supply?> { ["HOTEL"] = hotelCreator, ["RESTAURANT_CAFE"] = new([], true) };
+        var leads = System.Text.Json.JsonSerializer.SerializeToNode(ResearchLeadMatching.Match(ok, supply, industry))!.AsArray();
+        var hotel = leads.Single(x => x!["industry"]!.GetValue<string>() == "HOTEL")!;
+        var cafe = leads.Single(x => x!["industry"]!.GetValue<string>() == "RESTAURANT_CAFE")!;
+        Assert.Equal("EVIDENCED", hotel["industryFit"]!.GetValue<string>());
+        Assert.Contains("Evidenced hotel creator", hotel["industryCandidates"]!.ToJsonString());
+        Assert.Equal("MARKET_AND_EVIDENCED_INDUSTRY_ALL_AVAILABLE", hotel["industryCandidateBasis"]!.GetValue<string>());
+        Assert.False(hotel["commercialMatch"]!.GetValue<bool>());
+        Assert.Equal("NOT_EVIDENCED", cafe["industryFit"]!.GetValue<string>());
+        Assert.Null(cafe["industryCandidates"]);
+        Assert.Contains("Manila creator", cafe["candidateCreators"]!.ToJsonString());   // market-only fallback stays labelled
+        var other = ResearchLeadMatching.Parse(Leads(Row(Guid.NewGuid(), "OTHER"), 1, 1, false, "{\"PH\":1}", "{\"OTHER\":1}"), "PH", LeadsNow)!;
+        Assert.Contains("NOT_APPLICABLE_OTHER", System.Text.Json.JsonSerializer.Serialize(ResearchLeadMatching.Match(other, supply, industry)));
+        Assert.Contains("\"industryFit\":\"UNAVAILABLE\"", System.Text.Json.JsonSerializer.Serialize(
+            ResearchLeadMatching.Match(ok, supply, new Dictionary<string, ResearchLeadMatching.Supply?> { ["HOTEL"] = null })));
+    }
+
+    [Fact]
+    public void Creator_industry_evidence_is_validated_and_routes_are_exact_staff_only()
+    {
+        var digest = new string('a', 64);
+        Assert.Null(CreatorIndustryEvidenceStore.Validate("HOTEL", "review:2026-12-05/creator-media-kit", digest));
+        Assert.Equal("INDUSTRY_NOT_ALLOWED", CreatorIndustryEvidenceStore.Validate("OTHER", "ref", digest));
+        Assert.Equal("INDUSTRY_NOT_ALLOWED", CreatorIndustryEvidenceStore.Validate("hotel", "ref", digest));
+        Assert.Equal("EVIDENCE_REFERENCE_INVALID", CreatorIndustryEvidenceStore.Validate("HOTEL", " ", digest));
+        Assert.Equal("EVIDENCE_REFERENCE_INVALID", CreatorIndustryEvidenceStore.Validate("HOTEL", "a\nb", digest));
+        Assert.Equal("EVIDENCE_DIGEST_INVALID", CreatorIndustryEvidenceStore.Validate("HOTEL", "ref", digest.ToUpperInvariant()));
+        Assert.Equal(ResearchLeadMatching.Industries.Where(x => x != "OTHER").OrderBy(x => x), CreatorIndustryEvidenceStore.Industries.OrderBy(x => x));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-opportunities/creator-industry")));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-opportunities/creator-industry"), staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/commercial-opportunities/creator-industry/revoke"), staffCreativePreparationEnabled: true));
+        foreach (var path in new[] { "/api/internal/commercial-opportunities/creator-industry", "/api/internal/commercial-opportunities/creator-industry/revoke" })
+        {
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path)));
+            Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), staffCreativePreparationEnabled: true));
+        }
     }
 
     [Fact]

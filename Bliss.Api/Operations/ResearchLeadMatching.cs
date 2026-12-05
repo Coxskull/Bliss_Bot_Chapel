@@ -106,18 +106,34 @@ public static class ResearchLeadMatching
             JsonNode.Parse(summary.GetProperty("byMarket").GetRawText()), JsonNode.Parse(summary.GetProperty("byIndustry").GetRawText()));
     }
 
-    // Candidates are the same market-level shortlist for every lead in the market; supply null = read failed.
-    public static IReadOnlyList<object> Match(Snapshot snapshot, Supply? supply) => snapshot.Leads.Select(l => (object)new
-    {
-        discoveryId = l.DiscoveryId, reviewId = l.ReviewId, market = l.Market, industry = l.Industry,
-        contactStage = l.ContactStage, contactData = l.ContactData, observedAtUtc = l.ObservedAtUtc,
-        classification = "RESEARCH_LEAD", consent = "NONE",
-        candidateCreators = supply?.Candidates.Select(c => new { creatorId = c.CreatorId, name = c.Name, language = c.PrimaryLanguage,
-            availableSlots = c.AvailableSlots }).ToArray(),
-        candidateBasis = supply is null ? "CREATOR_SUPPLY_UNAVAILABLE"
-            : supply.Candidates.Count == 0 ? "NO_VERIFIED_AVAILABLE_INVENTORY_IN_MARKET"
-            : supply.Complete ? "MARKET_ONLY_ALL_VERIFIED_AVAILABLE_INVENTORY" : "MARKET_ONLY_TOP_" + MaxCandidates + "_BY_AVAILABLE_SLOTS",
-        commercialMatch = false,
-        industryFit = "NOT_EVIDENCED"
-    }).ToArray();
+    // Per lead: an industry shortlist of verified same-market creators with available inventory AND active
+    // reviewed industry evidence for the lead's industry (ranked in the database before the cap), plus the
+    // market-only fallback, clearly labelled. Null supply = read failed or schema absent (unknown, not none).
+    // Nothing here is a commercial match, consent, quote or placement.
+    public static IReadOnlyList<object> Match(Snapshot snapshot, Supply? market, IReadOnlyDictionary<string, Supply?>? industry = null) =>
+        snapshot.Leads.Select(l =>
+        {
+            Supply? evidenced = null;
+            var fit = l.Industry == "OTHER" ? "NOT_APPLICABLE_OTHER"
+                : industry is null || !industry.TryGetValue(l.Industry, out evidenced) || evidenced is null ? "UNAVAILABLE"
+                : evidenced.Candidates.Count > 0 ? "EVIDENCED" : "NOT_EVIDENCED";
+            return (object)new
+            {
+                discoveryId = l.DiscoveryId, reviewId = l.ReviewId, market = l.Market, industry = l.Industry,
+                contactStage = l.ContactStage, contactData = l.ContactData, observedAtUtc = l.ObservedAtUtc,
+                classification = "RESEARCH_LEAD", consent = "NONE",
+                industryFit = fit,
+                industryCandidates = fit == "EVIDENCED" ? Shortlist(evidenced!) : null,
+                industryCandidateBasis = fit != "EVIDENCED" ? null : evidenced!.Complete
+                    ? "MARKET_AND_EVIDENCED_INDUSTRY_ALL_AVAILABLE" : "MARKET_AND_EVIDENCED_INDUSTRY_TOP_" + MaxCandidates + "_BY_AVAILABLE_SLOTS",
+                candidateCreators = market is null ? null : Shortlist(market),
+                candidateBasis = market is null ? "CREATOR_SUPPLY_UNAVAILABLE"
+                    : market.Candidates.Count == 0 ? "NO_VERIFIED_AVAILABLE_INVENTORY_IN_MARKET"
+                    : market.Complete ? "MARKET_ONLY_ALL_VERIFIED_AVAILABLE_INVENTORY" : "MARKET_ONLY_TOP_" + MaxCandidates + "_BY_AVAILABLE_SLOTS",
+                commercialMatch = false
+            };
+        }).ToArray();
+
+    private static object[] Shortlist(Supply supply) => supply.Candidates.Select(c => (object)new { creatorId = c.CreatorId, name = c.Name,
+        language = c.PrimaryLanguage, availableSlots = c.AvailableSlots }).ToArray();
 }
