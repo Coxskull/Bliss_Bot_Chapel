@@ -271,7 +271,7 @@ public sealed class CommercialMatchmakingPostgresTests
             var f = new Fixture();
             var a = f.AddCreator("Creator A"); var b = f.AddCreator("Creator B");
             var quoteA = f.Quote([f.Rate(a)], [149m]); var quoteB = f.Quote([f.Rate(b)], [149m]);
-            foreach (var subject in new[] { "customer", "staff" })
+            foreach (var subject in new[] { "customer" }) // one membership per advertiser (unique index)
             {
                 f.Rows.Add(new AdvertiserAccountMembership { Id = Guid.NewGuid(), Subject = subject, AdvertiserId = f.Advertiser, Status = "ACTIVE", CreatedAt = f.Now });
                 f.Rows.Add(new AdvertiserRegistrationReceipt { Id = Guid.NewGuid(), RequestKey = Guid.NewGuid(), Subject = subject, AdvertiserId = f.Advertiser,
