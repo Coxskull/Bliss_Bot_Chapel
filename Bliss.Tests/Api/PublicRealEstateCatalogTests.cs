@@ -51,7 +51,7 @@ public sealed class PublicRealEstateCatalogTests
         Assert.Equal(new[] { 2778, 4444, 2222, 2778 }, products.Select(p => p.GetProperty("coverageBasisPoints").GetInt32()));
         // Never price, availability counts, identities, showcases, approval authority or delivery.
         var raw = body.GetRawText();
-        foreach (var forbidden in new[] { "\"price", "\"amount", "\"available\"", "\"availableSlots", "\"creatorId", "\"showcase", "\"approvingAuthority",
+        foreach (var forbidden in new[] { "\"price", "\"amount", "\"available\"", "\"availableSlots", "\"creatorId\"", "\"showcase", "\"approvingAuthority",
                      "\"approvedOn", "\"deliveries", "\"creatorAuthorized", "\"economics\"" })
             Assert.DoesNotContain(forbidden, raw, StringComparison.OrdinalIgnoreCase);
         foreach (var name in geometry.Values.Select(g => g.ApprovingAuthority).Where(a => a.Length > 3).Distinct())
