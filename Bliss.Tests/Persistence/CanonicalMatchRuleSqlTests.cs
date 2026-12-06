@@ -34,11 +34,17 @@ public sealed class CanonicalMatchRuleSqlTests
         Assert.Contains("'" + Phase2DataSeeder.RuleVersion2Id + "', '2.0.0', 'Phase 2 Explicit Rules'", sql, StringComparison.Ordinal);
         Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM \"RuleVersions\" WHERE \"IsActive\")", sql, StringComparison.Ordinal);
         Assert.Contains("ON CONFLICT (\"Id\") DO NOTHING", sql, StringComparison.Ordinal);
+        // The in-transaction assertion pins the exact stored document by digest (column is text, so md5 is over the bytes).
+        Assert.Equal("7348b807ae7dcfe388b9a065e1e848f9", Convert.ToHexString(System.Security.Cryptography.MD5.HashData(
+            System.Text.Encoding.UTF8.GetBytes(document))).ToLowerInvariant());
+        Assert.Contains("md5(\"DocumentJson\") = '7348b807ae7dcfe388b9a065e1e848f9'", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("IS NOT NULL", Statements(), StringComparison.Ordinal);
+        Assert.Contains("bkutbglzivfdnoerigyb", sql, StringComparison.Ordinal);
         // Executable statements: one INSERT, no UPDATE/DELETE/DDL (historical rows are never touched).
-        var statements = Statements();
-        Assert.Single(Regex.Matches(statements, @"\bINSERT\b", RegexOptions.IgnoreCase));
-        Assert.DoesNotMatch(new Regex(@"\b(UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE)\b", RegexOptions.IgnoreCase), statements);
-        Assert.DoesNotContain("giujjtscdvtpyjpnceag.supabase.co", statements, StringComparison.Ordinal);
+        var statementsText = Statements();
+        Assert.Single(Regex.Matches(statementsText, @"\bINSERT\b", RegexOptions.IgnoreCase));
+        Assert.DoesNotMatch(new Regex(@"\b(UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE)\b", RegexOptions.IgnoreCase), statementsText);
+        Assert.DoesNotContain("supabase.co", statementsText, StringComparison.Ordinal);
         Assert.False(sql.StartsWith('﻿'));
     }
 
@@ -56,6 +62,14 @@ public sealed class CanonicalMatchRuleSqlTests
             var options = new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(cs).Options;
             await using (var db = new BlissDbContext(options))
                 await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
+            // Production carries EF migration history; the preflight reads it.
+            await using (var c = new NpgsqlConnection(cs))
+            {
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand("CREATE TABLE \"__EFMigrationsHistory\" (\"MigrationId\" varchar(150) PRIMARY KEY, \"ProductVersion\" varchar(32) NOT NULL); "
+                    + "INSERT INTO \"__EFMigrationsHistory\" VALUES ('20261205010000_CreatorIndustryEvidence', '10.0.0');", c);
+                await cmd.ExecuteNonQueryAsync();
+            }
             async Task Apply()
             {
                 await using var c = new NpgsqlConnection(cs);
@@ -89,6 +103,27 @@ public sealed class CanonicalMatchRuleSqlTests
             Assert.Contains("AGM019_T07_CANONICAL_RULE_NOT_ESTABLISHED", refused.MessageText, StringComparison.Ordinal);
             await using (var db = new BlissDbContext(options))
                 Assert.Equal("other", (await db.RuleVersions.AsNoTracking().SingleAsync()).Version);
+
+            // Same id and version but a non-canonical document (active, or the canonical one but inactive): refused, unchanged.
+            foreach (var (document, active) in new[] { (Phase2DataSeeder.RuleDocumentJson.ReplaceLineEndings("\n").Replace("10000", "1000"), true),
+                (Phase2DataSeeder.RuleDocumentJson.ReplaceLineEndings("\r\n"), true), (Phase2DataSeeder.RuleDocumentJson.ReplaceLineEndings("\n"), false) })
+            {
+                await using (var db = new BlissDbContext(options))
+                {
+                    db.RuleVersions.RemoveRange(db.RuleVersions);
+                    await db.SaveChangesAsync();
+                    db.RuleVersions.Add(new RuleVersion { Id = Phase2DataSeeder.RuleVersion2Id, Version = "2.0.0", Name = "Phase 2 Explicit Rules",
+                        IsActive = active, CreatedAt = DateTime.UtcNow, DocumentJson = document });
+                    await db.SaveChangesAsync();
+                }
+                var noncanonical = await Assert.ThrowsAsync<PostgresException>(Apply);
+                Assert.Contains("AGM019_T07_CANONICAL_RULE_NOT_ESTABLISHED", noncanonical.MessageText, StringComparison.Ordinal);
+                await using (var db = new BlissDbContext(options))
+                {
+                    var kept = await db.RuleVersions.AsNoTracking().SingleAsync();
+                    Assert.Equal((document, active), (kept.DocumentJson, kept.IsActive));
+                }
+            }
         }
         finally
         {
