@@ -174,7 +174,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 .Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
             if(slotRows.Count>CommercialPlacementOffer.MaxLedgerSlots)throw new InvalidOperationException("Inventory ledger bound exceeded.");
             var slotStates=await CommercialPlacementOffer.LedgerStates(db,slotRows.Select(x=>x.Id).ToArray(),DateTime.UtcNow,ct);
-            var rows=slotRows.Where(x=>slotStates[x.Id]==InventoryHoldLedger.State.Free).GroupBy(x=>(x.CreatorId,x.Name,x.PrimaryLanguage))
+            var rows=slotRows.Where(x=>InventoryHoldLedger.Available(slotStates[x.Id])).GroupBy(x=>(x.CreatorId,x.Name,x.PrimaryLanguage))
                 .Select(g=>new{Id=g.Key.CreatorId,g.Key.Name,g.Key.PrimaryLanguage,Slots=g.Count()})
                 .OrderByDescending(c=>c.Slots).ThenBy(c=>c.Id).Take(ResearchLeadMatching.MaxCandidates+1).ToList();
             supply=new(rows.Take(ResearchLeadMatching.MaxCandidates).Select(c=>new ResearchLeadMatching.CreatorSupply(c.Id,c.Name,c.PrimaryLanguage,c.Slots)).ToArray(),
@@ -326,31 +326,9 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
     {
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
-        var rules=await db.RuleVersions.AsNoTracking().Where(r=>r.IsActive).Take(2).ToArrayAsync(ct);
-        if(rules.Length!=1)return Conflict(new{error="Exactly one active match rule version is required.",activeRuleVersions=rules.Length});
-        var demand=await db.AdvertiserOpportunities.AsNoTracking()
-            .Where(o=>o.AuthorityStatus=="VERIFIED"&&o.Status=="ACTIVE"&&o.AdvertiserProgram.Status=="ACTIVE"
-                &&!db.BlissMatches.Any(m=>m.AdvertiserOpportunityId==o.Id&&m.Status=="APPROVED"))
-            .OrderBy(o=>o.Id).Take(CommercialReconsideration.MaxDemand+1).ToArrayAsync(ct);
-        var supply=await db.Creators.AsNoTracking()
-            .Where(c=>c.AuthorityStatus=="VERIFIED"&&db.AdInventorySlots.Any(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id))
-            .OrderBy(c=>c.Id).Take(CommercialReconsideration.MaxSupply+1).ToArrayAsync(ct);
-        if(demand.Length>CommercialReconsideration.MaxDemand||supply.Length>CommercialReconsideration.MaxSupply)
-            return Conflict(new{error="Reconsideration page bound exceeded; nothing evaluated.",demandBound=CommercialReconsideration.MaxDemand,
-                supplyBound=CommercialReconsideration.MaxSupply});
-        // Task 6: same eligibility as placement — keep creators with at least one slot placeable per the hold ledger.
-        var candidateIds=supply.Select(c=>c.Id).ToArray();
-        var supplySlots=await db.AdInventorySlots.AsNoTracking().Where(x=>x.IsAvailable&&candidateIds.Contains(x.ContentItem.CreatorId))
-            .Select(x=>new{x.Id,x.ContentItem.CreatorId}).Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
-        if(supplySlots.Count>CommercialPlacementOffer.MaxLedgerSlots)return Conflict(new{error="Inventory ledger bound exceeded; nothing evaluated."});
-        var supplyStates=await CommercialPlacementOffer.LedgerStates(db,supplySlots.Select(x=>x.Id).ToArray(),DateTime.UtcNow,ct);
-        var placeable=supplySlots.Where(x=>supplyStates[x.Id]==InventoryHoldLedger.State.Free).Select(x=>x.CreatorId).ToHashSet();
-        supply=supply.Where(c=>placeable.Contains(c.Id)).ToArray();
-        var demandIds=demand.Select(o=>o.Id).ToArray();var supplyIds=supply.Select(c=>c.Id).ToArray();
-        var existing=(await db.BlissMatches.AsNoTracking()
-            .Where(m=>demandIds.Contains(m.AdvertiserOpportunityId)&&supplyIds.Contains(m.CreatorId))
-            .Select(m=>new{m.AdvertiserOpportunityId,m.CreatorId}).ToArrayAsync(ct))
-            .Select(x=>(x.AdvertiserOpportunityId,x.CreatorId)).ToHashSet();
-        return Ok(CommercialReconsideration.Reconsider(demand,supply,existing,rules[0]));
+        // Task 7: the shared bounded load (same supply predicate as staff formation and the automatic pass).
+        var load=await CommercialReconsideration.LoadAsync(db,DateTime.UtcNow,ct);
+        if(load.Result is null)return Conflict(new{error=load.Error,demandBound=CommercialReconsideration.MaxDemand,supplyBound=CommercialReconsideration.MaxSupply});
+        return Ok(load.Result);
     }
 }

@@ -255,6 +255,70 @@
       }catch(e){provStatus.textContent=e.message;}finally{provSubmit.disabled=false;}
     });
   }
+  // Pumpkin Principle: retained unmatched demand is reconsidered on request; staff form and review exact candidates.
+  const latentLoad=el("latent-demand-load"),latentStatus=el("latent-demand-status"),latentList=el("latent-demand-list");
+  if(latentLoad&&latentStatus&&latentList){
+    let latentGeneration=0;
+    const post=async(path,body)=>{const csrf=await session();return fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});};
+    const reviewControls=(card,matchId,evaluationId,current)=>{
+      const decision=document.createElement("select"),rationale=document.createElement("textarea"),box=document.createElement("input"),
+        label=document.createElement("label"),submit=document.createElement("button"),out=document.createElement("p");
+      for(const v of ["APPROVE","REJECT","HOLD"]){const o=document.createElement("option");o.value=v;o.textContent=v;decision.appendChild(o);}
+      decision.setAttribute("aria-label","Review decision");rationale.maxLength=2000;rationale.rows=3;rationale.placeholder="Review rationale (10–2000 characters)";
+      box.type="checkbox";label.append(box,document.createTextNode(" I reviewed the creator, opportunity and rule evidence."));
+      submit.type="button";submit.textContent="Record review decision";out.setAttribute("role","status");
+      submit.addEventListener("click",async()=>{
+        if(current!==latentGeneration)return;
+        const text=rationale.value.trim();
+        if(!box.checked||text.length<10){out.textContent="Confirm review and enter a rationale of at least 10 characters.";return;}
+        submit.disabled=true;out.textContent="Recording review…";
+        try{
+          const r=await post("/api/internal/commercial-opportunities/match-review",{matchId,evaluationId,decision:decision.value,rationale:text,evidenceReviewed:true});
+          const d=await r.json().catch(()=>({}));
+          if(current!==latentGeneration)return;
+          if(!r.ok)throw Error(d.error||"Review not recorded (HTTP "+r.status+").");
+          if(d.matchId!==matchId||d.evaluationId!==evaluationId||d.quoted!==false||d.offered!==false||d.contacted!==false)throw Error("Unexpected review response.");
+          out.textContent="Match "+d.resultingMatchStatus+(d.replay?" (already recorded)":"")+". No quote, offer or contact was made.";
+        }catch(e){if(current===latentGeneration)out.textContent=e.message;}finally{submit.disabled=false;}
+      });
+      card.append(decision,rationale,label,submit,out);
+    };
+    latentLoad.addEventListener("click",async()=>{
+      const current=++latentGeneration;latentList.replaceChildren();latentLoad.disabled=true;latentStatus.textContent="Reconsidering…";
+      try{
+        await session();const r=await get("/api/internal/commercial-opportunities/reconsideration");
+        const d=await r.json().catch(()=>({}));
+        if(current!==latentGeneration)return;
+        if(!r.ok)throw Error(d.error||"Reconsideration unavailable (HTTP "+r.status+").");
+        if(d.schema!=="alpha.bliss.match-reconsideration/v1"||d.matchFormed!==false||d.contactAuthorized!==false||d.quoteAuthorized!==false
+          ||!Array.isArray(d.candidates)||d.candidates.length>100)throw Error("Unexpected reconsideration result.");
+        latentStatus.textContent=d.candidates.length+" candidates from "+d.demandConsidered+" unmatched demand × "+d.supplyConsidered+" supply ("
+          +d.pairsEvaluated+" evaluated, "+d.alreadyPaired+" already paired, "+d.ineligible+" ineligible). Rule "+d.ruleVersion+".";
+        for(const c of d.candidates){
+          if(!uuid.test(c.opportunityId||"")||!uuid.test(c.creatorId||"")||!uuid.test(c.ruleVersionId||"")||!hex.test(c.evidenceSha256||""))throw Error("Unexpected candidate identity.");
+          const card=document.createElement("article"),h=document.createElement("h4"),reasons=document.createElement("p"),form=document.createElement("button"),out=document.createElement("p");
+          h.textContent=c.matchStatus+" · score "+c.overallScore+" · confidence "+c.confidenceScore;
+          reasons.textContent="Opportunity "+c.opportunityId+" · creator "+c.creatorId+(c.reviewReasons?.length?" · review: "+c.reviewReasons.join(", "):"");
+          form.type="button";form.textContent="Form match for review";out.setAttribute("role","status");
+          form.addEventListener("click",async()=>{
+            if(current!==latentGeneration)return;form.disabled=true;out.textContent="Forming and evaluating…";
+            try{
+              const res=await post("/api/internal/commercial-opportunities/reconsideration/form",{opportunityId:c.opportunityId,creatorId:c.creatorId,ruleVersionId:c.ruleVersionId,evidenceSha256:c.evidenceSha256});
+              const body=await res.json().catch(()=>({}));
+              if(current!==latentGeneration)return;
+              if(!res.ok)throw Error(body.error||"Not formed (HTTP "+res.status+").");
+              if(!uuid.test(body.matchId||"")||body.evidenceSha256!==c.evidenceSha256||body.quoted!==false||body.offered!==false||body.contacted!==false)throw Error("Unexpected formation response.");
+              out.textContent="Match "+body.matchId+" "+body.matchStatus+(body.replay?" (already formed)":"")+".";
+              if(body.reviewRequired&&uuid.test(body.evaluationId||""))reviewControls(card,body.matchId,body.evaluationId,current);
+            }catch(e){if(current===latentGeneration){out.textContent=e.message;form.disabled=false;}}
+          });
+          card.append(h,reasons,form,out);latentList.appendChild(card);
+        }
+      }catch(e){if(current===latentGeneration){latentList.replaceChildren();latentStatus.textContent=e.message;}}
+      finally{if(current===latentGeneration)latentLoad.disabled=false;}
+    });
+  }
   // Single-placement Economics desk: rate -> draft quote at the recommended target -> second-reviewer decision.
   const pq=id=>el("pq-"+id);
   if(pq("rate")&&pq("create")&&pq("review")){

@@ -95,7 +95,8 @@ public sealed class MatchReviewService
         };
 
         var startedAt = DateTime.UtcNow;
-        await using var transaction = _db.Database.IsRelational()
+        // Participate in a caller's transaction (e.g. a serializable check-then-act); otherwise own one.
+        await using var transaction = _db.Database.IsRelational() && _db.Database.CurrentTransaction is null
             ? await _db.Database.BeginTransactionAsync(cancellationToken)
             : null;
 

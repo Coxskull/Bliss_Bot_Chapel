@@ -26,6 +26,10 @@
 <label><input type="checkbox" id="offer-provenance-reviewed"> I reviewed the evidence for this offer's provenance</label>
 <button type="button" id="offer-provenance-submit">Record provenance</button><p id="offer-provenance-status" role="status"></p>
 </details>
+<details id="latent-demand-panel"><summary>Latent demand reconsideration</summary>
+<p>Verified, still-unmatched advertiser demand re-evaluated against verified creators with available inventory by the active match rule. Forming a match records an evaluated match for review only; it creates no quote, offer, contact or payment. Approving a match makes it eligible for the existing Economics quote and proposal steps.</p>
+<button type="button" id="latent-demand-load">Reconsider latent demand</button><p id="latent-demand-status" role="status"></p>
+<div id="latent-demand-list"></div></details>
 <details id="quality-tally-panel"><summary>Paid artwork quality tally (ACA-6)</summary>
 <p>Counts of recorded staff quality reviews of paid Starter artwork: decisions, rejection reasons, failed gates and whether the reviewer was independent of the requester. Human observations only; no automatic visual evaluation. Rejected work is never a positive reference. Academy regression baselines are shown as evidence, never as a pass.</p>
 <button type="button" id="quality-tally-load">Read quality tally</button><p id="quality-tally-status" role="status"></p>

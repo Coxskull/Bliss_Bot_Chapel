@@ -62,7 +62,7 @@ public static class CreatorIndustryEvidenceStore
             """).ToListAsync(ct);
         if (rows.Count > bound) throw new InvalidOperationException("Inventory ledger bound exceeded.");
         var states = await CommercialPlacementOffer.LedgerStates(db, rows.Select(r => r.SlotId).Distinct().ToArray(), now ?? DateTime.UtcNow, ct);
-        return rows.Where(r => states[r.SlotId] == InventoryHoldLedger.State.Free)
+        return rows.Where(r => InventoryHoldLedger.Available(states[r.SlotId]))
             .GroupBy(r => (r.CreatorId, r.Name, r.PrimaryLanguage))
             .Select(g => new Candidate { CreatorId = g.Key.CreatorId, Name = g.Key.Name, PrimaryLanguage = g.Key.PrimaryLanguage, AvailableSlots = g.Select(r => r.SlotId).Distinct().Count() })
             .OrderByDescending(c => c.AvailableSlots).ThenBy(c => c.CreatorId).Take(limit + 1).ToList();

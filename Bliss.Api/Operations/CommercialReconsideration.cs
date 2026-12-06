@@ -4,6 +4,8 @@ using System.Text.Json;
 using Bliss.Domain.Common;
 using Bliss.Domain.Entities;
 using Bliss.Domain.Rules;
+using Bliss.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace Bliss.Api.Operations;
 
@@ -21,6 +23,49 @@ public static class CommercialReconsideration
     public sealed record Result(string Schema, Guid RuleVersionId, string RuleVersion, int DemandConsidered,
         int SupplyConsidered, int PairsEvaluated, int AlreadyPaired, int Ineligible, IReadOnlyList<Candidate> Candidates,
         bool MatchFormed, bool ContactAuthorized, bool QuoteAuthorized);
+
+    // AGM-019 Task 7: one supply predicate for the reconsideration GET, staff formation and automatic passes.
+    // Creators (from `creatorIds`) holding at least one slot that is effectively available now: slot flag plus the
+    // canonical hold ledger (InventoryHoldLedger.Available: an expired or released hold no longer blocks; held for any
+    // offer, exhausted or unreadable does). Null when the bounded ledger read is exceeded (caller fails closed).
+    public static async Task<HashSet<Guid>?> EffectiveSupply(BlissDbContext db, IReadOnlyCollection<Guid> creatorIds, DateTime now, CancellationToken ct)
+    {
+        if (creatorIds.Count == 0) return [];
+        var ids = creatorIds.Distinct().ToArray();
+        var slots = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && ids.Contains(x.ContentItem.CreatorId))
+            .OrderBy(x => x.Id).Select(x => new { x.Id, x.ContentItem.CreatorId }).Take(CommercialPlacementOffer.MaxLedgerSlots + 1).ToListAsync(ct);
+        if (slots.Count > CommercialPlacementOffer.MaxLedgerSlots) return null;
+        IReadOnlyDictionary<Guid, InventoryHoldLedger.State> states;
+        try { states = await CommercialPlacementOffer.LedgerStates(db, slots.Select(x => x.Id).ToArray(), now, ct); }
+        catch (InvalidOperationException) { return null; }
+        return slots.Where(x => InventoryHoldLedger.Available(states[x.Id])).Select(x => x.CreatorId).ToHashSet();
+    }
+
+    public sealed record Load(Result? Result, string? Error, int DemandBound = MaxDemand, int SupplyBound = MaxSupply);
+
+    // The full bounded reconsideration as of `now` (read-only), shared by the staff GET and the automatic pass.
+    public static async Task<Load> LoadAsync(BlissDbContext db, DateTime now, CancellationToken ct)
+    {
+        var rules = await db.RuleVersions.AsNoTracking().Where(r => r.IsActive).Take(2).ToArrayAsync(ct);
+        if (rules.Length != 1) return new(null, "Exactly one active match rule version is required.");
+        var demand = await db.AdvertiserOpportunities.AsNoTracking()
+            .Where(o => o.AuthorityStatus == "VERIFIED" && o.Status == "ACTIVE" && o.AdvertiserProgram.Status == "ACTIVE"
+                && !db.BlissMatches.Any(m => m.AdvertiserOpportunityId == o.Id && m.Status == "APPROVED"))
+            .OrderBy(o => o.Id).Take(MaxDemand + 1).ToArrayAsync(ct);
+        var supply = await db.Creators.AsNoTracking()
+            .Where(c => c.AuthorityStatus == "VERIFIED" && db.AdInventorySlots.Any(s => s.IsAvailable && s.ContentItem.CreatorId == c.Id))
+            .OrderBy(c => c.Id).Take(MaxSupply + 1).ToArrayAsync(ct);
+        if (demand.Length > MaxDemand || supply.Length > MaxSupply) return new(null, "Reconsideration page bound exceeded; nothing evaluated.");
+        var placeable = await EffectiveSupply(db, supply.Select(c => c.Id).ToArray(), now, ct);
+        if (placeable is null) return new(null, "Inventory ledger bound exceeded; nothing evaluated.");
+        supply = supply.Where(c => placeable.Contains(c.Id)).ToArray();
+        var demandIds = demand.Select(o => o.Id).ToArray(); var supplyIds = supply.Select(c => c.Id).ToArray();
+        var existing = (await db.BlissMatches.AsNoTracking()
+            .Where(m => demandIds.Contains(m.AdvertiserOpportunityId) && supplyIds.Contains(m.CreatorId))
+            .Select(m => new { m.AdvertiserOpportunityId, m.CreatorId }).ToArrayAsync(ct))
+            .Select(x => (x.AdvertiserOpportunityId, x.CreatorId)).ToHashSet();
+        return new(Reconsider(demand, supply, existing, rules[0]), null);
+    }
 
     /// <summary>
     /// Demand: verified ACTIVE opportunities without an APPROVED match. Supply: verified creators with available

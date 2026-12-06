@@ -153,6 +153,8 @@ public sealed class StaffCommercialPlacementOfferController(BlissDbContext db, B
             if (release is null) return Conflict(new { error = "Stale request: that hold is no longer the active hold of this offer; nothing released." });
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
+            // The freed slot is supply again: wake the automatic reconsideration (no-op when it is off or absent).
+            HttpContext?.RequestServices?.GetService<LatentReconsiderationSignal>()?.Notify("HOLD_RELEASED");
             return Ok(new { offerId = offer.Id, slotReleased = true, generation = release.Generation, holdId = release.HoldId, reason = release.Reason,
                 releasedAtUtc = release.ReleasedAtUtc, replay = false, state = "ACCEPTED_UNRESERVED", inventoryMutated = false });
         }
