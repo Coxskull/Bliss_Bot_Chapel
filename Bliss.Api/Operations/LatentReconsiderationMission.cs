@@ -98,8 +98,11 @@ public sealed class LatentReconsiderationSignal
 
 // Runs a pass at startup, after a coalesced event (hold release, deferred candidates) and at the configured interval
 // (which also observes hold expiries and supply/demand changes made elsewhere). Passes are at least MinSpacing apart.
+// On startup and interval passes it first polls the Factory research-lead revision of every allowed market (7 bounded
+// reads, existing channel); a CHANGED digest is recorded in the pass trigger. Research leads are a signal only: they are
+// never turned into demand, consent or contact, and an UNKNOWN revision is never treated as unchanged.
 public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, IConfiguration config, LatentReconsiderationSignal signal,
-    ILogger<LatentReconsiderationWorker> logger) : BackgroundService
+    ResearchLeadsRevisionTracker revisions, ILogger<LatentReconsiderationWorker> logger) : BackgroundService
 {
     public static readonly TimeSpan MinSpacing = TimeSpan.FromSeconds(30);
 
@@ -111,6 +114,16 @@ public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, ICo
             if (LatentReconsiderationMission.Enabled(config))
             {
                 var started = DateTime.UtcNow;
+                if (trigger is "STARTUP" or "INTERVAL")
+                {
+                    try
+                    {
+                        var changed = await revisions.PollAsync(new GeminiFactoryInspectionReads(config), DateTimeOffset.UtcNow, stoppingToken);
+                        if (changed.Count > 0) trigger += "+FACTORY_RESEARCH_REVISION_CHANGED:" + string.Join(",", changed);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                    catch (Exception) { logger.LogWarning("Factory research-lead revision poll failed; revisions stay unknown for this pass."); }
+                }
                 try
                 {
                     using var scope = scopes.CreateScope();

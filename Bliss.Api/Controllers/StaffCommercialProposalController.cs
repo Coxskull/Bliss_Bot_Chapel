@@ -31,6 +31,7 @@ public sealed class StaffCommercialProposalController(BlissDbContext db,BlissAut
             ||!CreatorCompensationProposal.ValidDocumentHash(request.EvidenceSha256))return BadRequest();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var availabilityNow=DateTime.UtcNow; // Task 7: one instant for every availability check in this operation
             var match=await db.BlissMatches.AsNoTracking().Include(x=>x.Creator).Include(x=>x.RuleVersion)
                 .Include(x=>x.AdvertiserOpportunity).ThenInclude(x=>x.AdvertiserProgram)
                 .SingleOrDefaultAsync(x=>x.Id==request.MatchId,ct);
@@ -63,7 +64,7 @@ public sealed class StaffCommercialProposalController(BlissDbContext db,BlissAut
                 ||rate.AdvertiserOpportunityId!=opportunity.Id||rate.AdInventorySlotId is not Guid slot
                 ||!rate.GeographicMarket.IsActive||rate.GeographicMarket.CountryCode!=opportunity.MarketCountryCode)return Conflict(new{error="Exact matching quote, creator, market and inventory required."});
             // Task 7: canonical effective availability (slot flag, ownership and hold ledger), not IsAvailable alone.
-            if(!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,slot,match.CreatorId,rate.ContentItemId,DateTime.UtcNow,ct))
+            if(!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,slot,match.CreatorId,rate.ContentItemId,availabilityNow,ct))
                 return Conflict(new{error="Quoted inventory is unavailable, held, or its hold ledger is unreadable."});
             decimal? percentage=null;string? affiliateEvidence=null;
             if(request.Model=="HYBRID_PARTNERSHIP"){

@@ -98,7 +98,8 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
     //  - durable: automatically formed matches recorded in MatchFormationRuns, by current match status. A failed read is
     //    reported as UNKNOWN, never as zero.
     [HttpGet("reconsideration/auto-status")]
-    public async Task<IActionResult> AutoStatus([FromServices] LatentReconsiderationSignal signal, CancellationToken ct)
+    public async Task<IActionResult> AutoStatus([FromServices] LatentReconsiderationSignal signal, CancellationToken ct,
+        [FromServices] ResearchLeadsRevisionTracker? revisions = null)
     {
         Response.Headers.CacheControl = "private, no-store";
         if (!auth.StaffCreativePreparationRequested || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
@@ -119,6 +120,18 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
             intervalMinutes = LatentReconsiderationMission.IntervalMinutes(config), maxFormationsPerPass = LatentReconsiderationMission.MaxFormationsPerPass,
             process = new { scope = "THIS_PROCESS_ONLY_NOT_DURABLE", lastPassStatus = last?.Status ?? "NO_PASS_RECORDED_IN_THIS_PROCESS", lastPass = last },
             durable,
+            // Factory research-lead revisions seen by this process (advisory change tokens; UNKNOWN is never unchanged).
+            factoryResearchRevision = new
+            {
+                scope = "THIS_PROCESS_ONLY_RESEARCH_SIGNAL_NOT_DEMAND_NOT_CONSENT", maxAgeMinutes = ResearchLeadsRevision.MaxAge.TotalMinutes,
+                markets = ResearchLeadMatching.Markets.OrderBy(x => x, StringComparer.Ordinal).Select(m =>
+                {
+                    var st = revisions?.Snapshot.GetValueOrDefault(m);
+                    return new { market = m, status = st?.Last.Status ?? "NOT_OBSERVED", reason = st?.Last.Reason, change = st?.Change ?? "UNKNOWN",
+                        leadsSchema = st?.Last.LeadsSchema, matched = st?.Last.Matched, revisionSha256 = st?.Last.RevisionSha256,
+                        observedAtUtc = st?.Last.ObservedAtUtc, evidenceSha256 = st?.Last.EvidenceSha256 };
+                }).ToArray()
+            },
             reviewRequired = true, quoted = false, offered = false, contacted = false, paymentAuthorized = false
         });
     }

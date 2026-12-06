@@ -39,7 +39,7 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
                 creatorName=r.Creator.Name,inventorySlotId=r.AdInventorySlotId,currency=r.CurrencyCode,amount=r.RangeTarget})
             .ToArrayAsync(ct);
         // Task 7: only candidates whose slot is effectively available per the canonical hold ledger.
-        var placeable=await CommercialPlacementOffer.LedgerAvailableSlots(db,rows.Select(x=>x.inventorySlotId!.Value).ToArray(),DateTime.UtcNow,ct);
+        var placeable=await CommercialPlacementOffer.LedgerAvailableSlots(db,rows.Select(x=>x.inventorySlotId!.Value).ToArray(),DateTime.UtcNow,ct); // one instant for the whole list
         if(placeable is null)return Conflict(new{error="Inventory ledger bound exceeded; no candidates shown."});
         rows=rows.Where(x=>placeable.Contains(x.inventorySlotId!.Value)).ToArray();
         return Ok(new{opportunityId,workspaceId,items=rows,scope="EXISTING_RATE_CANDIDATES_ONLY",approvalGranted=false,inventoryReserved=false});
@@ -86,6 +86,7 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
             ||request.Rationale.Length>1000||request.Rationale.Any(char.IsControl))return BadRequest();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var availabilityNow=DateTime.UtcNow; // Task 7: one instant for every availability check in this operation
             if(!await WorkspaceMatches(request.OpportunityId,request.WorkspaceId,ct))return Conflict();
             var q=await db.Quotes.AsNoTracking().Include(x=>x.Versions).ThenInclude(v=>v.LineItems)
                 .ThenInclude(l=>l.RateRecommendation).SingleOrDefaultAsync(x=>x.Id==request.QuoteId,ct);
@@ -96,7 +97,7 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
             if(request.Decision=="APPROVED")
                 foreach(var l in v.LineItems)
                     if(l.RateRecommendation.AdInventorySlotId is not Guid ls||!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,ls,
-                        l.RateRecommendation.CreatorId,l.RateRecommendation.ContentItemId,DateTime.UtcNow,ct))
+                        l.RateRecommendation.CreatorId,l.RateRecommendation.ContentItemId,availabilityNow,ct))
                         return Conflict(new{error="A placement's inventory is unavailable, held, or its hold ledger is unreadable; nothing approved."});
             var key=ControlledAiService.Hash(q.Id.ToString("D")+":"+v.Id.ToString("D")+":"+request.Decision+":"+request.Rationale.Trim());
             var result=await quotes.DecideApprovalAsync(new DecideQuoteApprovalCommand(q.Id,v.Id,request.Decision,
@@ -123,6 +124,7 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
             ||request.RecommendationIds.Any(x=>x==Guid.Empty)||request.RecommendationIds.Distinct().Count()!=request.RecommendationIds.Length)return BadRequest();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var availabilityNow=DateTime.UtcNow; // Task 7: one instant for every availability check in this operation
             if(!await WorkspaceMatches(request.OpportunityId,request.WorkspaceId,ct))return Conflict();
             var rates=await db.RateRecommendations.AsNoTracking().Include(r=>r.GeographicMarket)
                 .Include(r=>r.AdvertiserOpportunity).Include(r=>r.Creator).Include(r=>r.BlissMatch).ThenInclude(m=>m!.RuleVersion)
@@ -145,7 +147,7 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
                     ||review.MatchEvaluationRunId!=evaluation.Id||review.Decision!="APPROVE"||review.ResultingMatchStatus!="APPROVED"
                     ||review.CompletedAt<evaluation.CompletedAt)return Conflict(new{error="Current approved match review required."});
                 // Task 7: canonical effective availability (slot flag, ownership and hold ledger).
-                if(!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,slot,r.CreatorId,r.ContentItemId,DateTime.UtcNow,ct))
+                if(!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,slot,r.CreatorId,r.ContentItemId,availabilityNow,ct))
                     return Conflict(new{error="Fleet placement inventory unavailable, held, or its hold ledger is unreadable."});
             }
             var key=ControlledAiService.Hash(request.OpportunityId.ToString("D")+":"+request.WorkspaceId.ToString("D")+":"

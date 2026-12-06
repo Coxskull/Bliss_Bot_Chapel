@@ -38,6 +38,12 @@ public sealed class GeminiFactoryInspectionReads(IConfiguration config)
         ResearchLeadMatching.Markets.Contains(market)
             ? ReadAsync("research_leads","factory",new Dictionary<string,string>{{"market",market}},ct)
             : Task.FromResult(Gap("factory","unrecognized","FORBIDDEN","ARGUMENT_INVALID"));
+    // AGM-019 Task 7 (Factory #509): change token over the full verified research-lead set of one market. Research signal
+    // only; parsed and judged by ResearchLeadsRevision (unknown is never "unchanged").
+    public Task<Observation> ResearchLeadsRevisionAsync(string market,CancellationToken ct) =>
+        ResearchLeadMatching.Markets.Contains(market)
+            ? ReadAsync("research_leads_revision","factory",new Dictionary<string,string>{{"market",market}},ct)
+            : Task.FromResult(Gap("factory","unrecognized","FORBIDDEN","ARGUMENT_INVALID"));
     // AGM-019 Task 3: the existing 059 market intelligence (aggregate, heuristic), one ISO market per read.
     public Task<Observation> MarketIntelligenceAsync(string market,CancellationToken ct) =>
         CreatorMarketMap.MarketLanguages.ContainsKey(market)

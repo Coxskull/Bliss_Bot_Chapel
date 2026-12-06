@@ -199,6 +199,7 @@ builder.Services.AddScoped<PaidStarterExecution>();
 // AGM-019 Task 7: automatic latent reconsideration. The signal and mission are always registered (status reads, tests);
 // the worker only when both default-off flags are set at startup.
 builder.Services.AddSingleton<LatentReconsiderationSignal>();
+builder.Services.AddSingleton<ResearchLeadsRevisionTracker>();
 builder.Services.AddScoped<LatentReconsiderationMission>();
 if (LatentReconsiderationMission.Enabled(builder.Configuration)) builder.Services.AddHostedService<LatentReconsiderationWorker>();
 if (!runtime.RestrictedPreview || (runtime.PublicAdvertiserRegistrationOnly
