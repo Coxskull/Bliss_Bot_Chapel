@@ -11,9 +11,11 @@ const node=()=>{const n={children:[],hidden:true,textContent:"",disabled:false,l
   append(c){n.children.push(c);},replaceChildren(){n.children=[];},addEventListener(t,f){n.listeners[t]=f;}};return n;};
 const ok={schema:"alpha.creator-market-map/v1",market:"PH",
   factory:{source:"factory",status:"OK",reason:null,evidenceSha256:"a".repeat(64)},
-  demand:{basis:"HELD_LISTING_FIELDS_ONLY",verification:"HEURISTIC_NOT_VERIFIED",complete:true,cityMarkets:1,marketsComplete:true,listings:5,verifiedResearchListings:2,
+  demand:{schema:"alpha.market-intelligence/v2",languageEvidence:"UNKNOWN",sourceProvenance:"STORED_RUN_LINEAGE_NOT_VERIFICATION",operationallyApproved:false,
+    lineage:{addresses:5,addressCity:3,addressCountry:2,addressUnattributed:1,sourceLinked:3,sourceMismatched:1,sourceUnlinked:1,evidenceDigestInvalid:1},
+    bigFishMultiplePhoneIdentitiesListed:0,bigFishUnknownGroupingListed:1,basis:"HELD_LISTING_FIELDS_ONLY",verification:"HEURISTIC_NOT_VERIFIED",complete:true,cityMarkets:1,marketsComplete:true,listings:5,verifiedResearchListings:2,
     unreviewedListings:3,phoneNative:3,phoneForeign:1,phoneUnknown:0,ownWebsites:2,websiteNative:0,multiLocationListings:2,bigFishCandidates:1,bigFishCrossMarketListed:1,bigFishTruncated:false},
-  supply:{verifiedCreatorsWithAvailableInventory:2,availableSlots:3,localLanguageCreators:1,languagesTruncated:false,
+  supply:{verifiedCreatorsWithAvailableInventory:2,availableSlots:3,heldSlots:1,localLanguageCreators:1,languagesTruncated:false,
     byDeclaredLanguage:[{language:"fil",creators:1,availableSlots:2,marketLanguage:true},{language:"UNKNOWN",creators:1,availableSlots:1,marketLanguage:null}]},
   creatorSupply:"READ",unattributedGeographyCreators:1,geographyBasis:"SELF_DECLARED_AT_REGISTRATION",geographyVerified:false,
   languageBasis:"SELF_DECLARED_OPTIONAL_ABSENT_IS_UNKNOWN",languageVerified:false,coverage:"VERIFIED_RESEARCH_DEMAND_AND_DECLARED_SUPPLY",
@@ -32,10 +34,16 @@ assert.deepEqual(r.urls,["/api/internal/commercial-opportunities/creator-market-
 assert.equal(r.hidden,false);assert.equal(r.status,"Read-only. Counts only.");
 assert.match(r.text,/heuristic, not verified/);assert.match(r.text,/Big Fish groups 1/);
 assert.match(r.text,/fil \(market-local\): 1 creator/);assert.match(r.text,/language not declared \(unknown\): 1 creator/);
-assert.match(r.text,/not attributed to any market\): 1/);assert.match(r.text,/SELF_DECLARED_AT_REGISTRATION/);
+assert.match(r.text,/not attributed to any market\): 1/);
+assert.match(r.text,/not on hold \(1 held\)/);assert.match(r.text,/Listing language evidence: UNKNOWN/);assert.match(r.text,/not approved \(historical\)/);
+assert.match(r.text,/not verification\): linked 3, mismatched 1, unlinked 1/);assert.match(r.text,/1 unknown\)/);
+// v1 demand: no lineage line, eligibility unknown.
+r=await run({...ok,demand:{...ok.demand,schema:"alpha.market-intelligence/v1",languageEvidence:"NOT_PROVIDED",operationallyApproved:null,lineage:null,
+  bigFishMultiplePhoneIdentitiesListed:null,bigFishUnknownGroupingListed:null}});
+assert.match(r.text,/Mission market: unknown/);assert.doesNotMatch(r.text,/lineage/);assert.doesNotMatch(r.text,/phone identity/);assert.match(r.text,/SELF_DECLARED_AT_REGISTRATION/);
 // Unknown sides are never shown as zero.
-r=await run({...ok,demand:null,supply:null,creatorSupply:"UNAVAILABLE",unattributedGeographyCreators:null,coverage:"UNKNOWN",factory:{...ok.factory,status:"UNAVAILABLE",reason:"EXISTING_CHANNEL_NOT_CONFIGURED"}});
-assert.match(r.text,/Demand unknown/);assert.match(r.text,/unknown, not none/);assert.match(r.text,/market\): unknown/);
+r=await run({...ok,demand:null,supply:null,creatorSupply:"SUPPLY_BOUND_EXCEEDED",unattributedGeographyCreators:null,coverage:"UNKNOWN",factory:{...ok.factory,status:"UNAVAILABLE",reason:"EXISTING_CHANNEL_NOT_CONFIGURED"}});
+assert.match(r.text,/Demand unknown/);assert.match(r.text,/above the read bound \(unknown, not none\)/);assert.match(r.text,/market\): unknown/);
 // A response claiming verified geography, authority or a different market is refused and nothing is rendered.
 for(const bad of [{geographyVerified:true},{languageVerified:true},{outreachAuthorized:true},{commercialMatch:true},{consent:"GRANTED"},{market:"RO"},{schema:"x"}]){
   r=await run({...ok,...bad});assert.equal(r.hidden,true);assert.equal(r.text,"");assert.match(r.status,/Unexpected creator market map response/);

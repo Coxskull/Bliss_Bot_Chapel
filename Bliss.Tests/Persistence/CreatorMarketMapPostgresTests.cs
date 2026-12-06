@@ -7,9 +7,10 @@ using Npgsql;
 
 namespace Bliss.Tests.Persistence;
 
-// Real PostgreSQL (disposable schema): the supply side of the creator market map counts only VERIFIED creators
-// with available inventory in the declared market, groups by declared language (absent stays UNKNOWN), and
-// reports creators with no usable declared country as unattributed rather than assigning them a market.
+// Real PostgreSQL (disposable schema): the supply side of the creator market map is one REPEATABLE READ, READ ONLY
+// snapshot that counts only VERIFIED creators with effectively available inventory (available and not held by the
+// commercial hold ledger) in the declared market, groups by declared language (absent stays UNKNOWN), and reports
+// creators with no usable declared country as unattributed rather than assigning them a market.
 public sealed class CreatorMarketMapPostgresTests
 {
     [CampaignAuthorityPostgresFact]
@@ -42,30 +43,48 @@ public sealed class CreatorMarketMapPostgresTests
                     for (var i = 0; i < available + unavailable; i++)
                         db.Add(new AdInventorySlot { Id = Guid.NewGuid(), ContentItemId = item.Id, SlotType = "MID_ROLL", IsAvailable = i < available });
                 }
+                // es's only slot carries an active commercial hold; fil's second slot carries an expired one.
+                var advertiser = Guid.NewGuid();
+                db.Add(new Advertiser { Id = advertiser, Name = "TEST Holds", CreatedAt = now });
+                await db.SaveChangesAsync();
+                var esSlot = await db.AdInventorySlots.Where(x => x.ContentItem.CreatorId == es.Id).Select(x => x.Id).SingleAsync();
+                var filSlot = await db.AdInventorySlots.Where(x => x.ContentItem.CreatorId == fil.Id && x.IsAvailable).OrderBy(x => x.Id).Select(x => x.Id).FirstAsync();
+                foreach (var (slot, expires) in new[] { (esSlot, now.AddHours(48)), (filSlot, now.AddHours(-1)) })
+                {
+                    var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, Guid.NewGuid(), slot, 0, expires.AddHours(-72), expires);
+                    db.Add(new WeddingPlannerAuditEvent { Id = CommercialPlacementOffer.HoldId(slot, 0), AdvertiserId = advertiser,
+                        Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "test", Outcome = "HELD",
+                        RequestId = slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = now });
+                }
                 await db.SaveChangesAsync();
             }
 
             await using (var db = new BlissDbContext(options))
             {
-                var ph = await CreatorMarketMap.ReadSupplyAsync(db, "PH", default);
-                // fil, en (lower-case "ph" still declares PH), none, es: 4 creators, 5 available slots. Unverified, slot-less,
-                // other-market and unattributed creators are excluded.
-                Assert.Equal((4, 5, false), (ph.Creators, ph.AvailableSlots, ph.LanguagesTruncated));
+                var snap = await CreatorMarketMap.ReadSupplyAsync(db, "PH", now, default);
+                Assert.Equal("READ", snap.Status);
+                var ph = snap.Market!;
+                // fil (2, one with an expired hold), en ("ph" still declares PH), none: 3 creators, 4 slots. es is held (1 slot),
+                // unverified, slot-less, other-market and unattributed creators are excluded.
+                Assert.Equal((3, 4, 1, false), (ph.Creators, ph.AvailableSlots, ph.HeldSlots, ph.LanguagesTruncated));
                 var byLanguage = ph.ByLanguage.ToDictionary(l => l.Language);
-                Assert.Equal(new[] { "UNKNOWN", "en-ph", "es", "fil" }, byLanguage.Keys.Order(StringComparer.Ordinal));
+                Assert.Equal(new[] { "UNKNOWN", "en-ph", "fil" }, byLanguage.Keys.Order(StringComparer.Ordinal));
                 Assert.Equal((1, 2, (bool?)true), (byLanguage["fil"].Creators, byLanguage["fil"].AvailableSlots, byLanguage["fil"].MarketLanguage));
                 Assert.True(byLanguage["en-ph"].MarketLanguage);
-                Assert.False(byLanguage["es"].MarketLanguage);
                 // Absent language is UNKNOWN: never assigned a market language.
                 Assert.Null(byLanguage["UNKNOWN"].MarketLanguage);
                 Assert.Equal(2, CreatorMarketMap.LocalLanguageCreators(ph));
-
-                var roSupply = await CreatorMarketMap.ReadSupplyAsync(db, "RO", default);
-                Assert.Equal((1, 1), (roSupply.Creators, roSupply.AvailableSlots));
-                var co = await CreatorMarketMap.ReadSupplyAsync(db, "CO", default);
-                Assert.Equal((0, 0, 0), (co.Creators, co.AvailableSlots, co.ByLanguage.Count));
                 // The creator with no declared country is reported, not attributed to a market.
-                Assert.Equal(1, await CreatorMarketMap.UnattributedAsync(db, default));
+                Assert.Equal(1, snap.UnattributedCreators);
+                Assert.Null(db.Database.CurrentTransaction);   // the snapshot transaction is closed
+
+                var roSupply = (await CreatorMarketMap.ReadSupplyAsync(db, "RO", now, default)).Market!;
+                Assert.Equal((1, 1), (roSupply.Creators, roSupply.AvailableSlots));
+                var co = (await CreatorMarketMap.ReadSupplyAsync(db, "CO", now, default)).Market!;
+                Assert.Equal((0, 0, 0), (co.Creators, co.AvailableSlots, co.ByLanguage.Count));
+                // After the hold on es expires, es counts again.
+                var later = (await CreatorMarketMap.ReadSupplyAsync(db, "PH", now.AddHours(49), default)).Market!;
+                Assert.Equal((4, 5, 0), (later.Creators, later.AvailableSlots, later.HeldSlots));
             }
         }
         finally

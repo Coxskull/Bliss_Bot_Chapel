@@ -316,13 +316,18 @@
           say("Demand (held listing fields, heuristic, not verified"+(m.complete?"":"; incomplete observation — lower bounds")+"): "+m.listings+" listings in "+m.cityMarkets+" city market(s), "+
             m.verifiedResearchListings+" verified research, "+m.unreviewedListings+" unreviewed. Phone calling code in market "+m.phoneNative+", other "+m.phoneForeign+", unknown "+m.phoneUnknown+
             ". Own website "+m.ownWebsites+", market ccTLD "+m.websiteNative+" (calling codes and ccTLDs are not city or language proof). Multi-location "+m.multiLocationListings+". Big Fish groups "+n(m.bigFishCandidates)+
-            (m.bigFishTruncated?" (list capped)":"")+", cross-market listed "+m.bigFishCrossMarketListed+".");
+            (m.bigFishTruncated?" (list capped)":"")+", cross-market listed "+m.bigFishCrossMarketListed+
+            (Number.isInteger(m.bigFishUnknownGroupingListed)?" (phone identity: "+m.bigFishMultiplePhoneIdentitiesListed+" multiple, "+m.bigFishUnknownGroupingListed+" unknown)":"")+".");
+          say("Factory "+m.schema+". Listing language evidence: "+m.languageEvidence+". Mission market: "+(m.operationallyApproved===true?"approved":m.operationallyApproved===false?"not approved (historical)":"unknown")+".");
+          if(m.lineage){const g=m.lineage;
+            say("Stored source lineage (not verification): linked "+g.sourceLinked+", mismatched "+g.sourceMismatched+", unlinked "+g.sourceUnlinked+
+              "; invalid evidence digests "+g.evidenceDigestInvalid+". Addresses "+g.addresses+": naming the city "+g.addressCity+", the country "+g.addressCountry+", neither "+g.addressUnattributed+" (unknown, not elsewhere).");}
         }else say("Demand unknown for this read. Nothing is shown as zero.");
         if(d.supply){const s=d.supply;
-          say("Supply: "+s.verifiedCreatorsWithAvailableInventory+" verified creator(s) declaring "+market+", "+s.availableSlots+" available slot(s); "+n(s.localLanguageCreators)+" declare a market-local language.");
+          say("Supply: "+s.verifiedCreatorsWithAvailableInventory+" verified creator(s) declaring "+market+", "+s.availableSlots+" available slot(s) not on hold ("+n(s.heldSlots)+" held); "+n(s.localLanguageCreators)+" declare a market-local language.");
           for(const l of s.byDeclaredLanguage)say("· "+(l.language==="UNKNOWN"?"language not declared (unknown)":l.language+(l.marketLanguage?" (market-local)":" (not market-local)"))+": "+l.creators+" creator(s), "+l.availableSlots+" slot(s).");
           if(s.languagesTruncated)say("Language list capped at 20.");
-        }else say("Creator supply unavailable (unknown, not none).");
+        }else say("Creator supply "+(d.creatorSupply==="SUPPLY_BOUND_EXCEEDED"?"above the read bound":"unavailable")+" (unknown, not none).");
         say("Verified creators with no usable declared country (not attributed to any market): "+n(d.unattributedGeographyCreators)+".");
         say("Coverage: "+d.coverage+". Geography "+d.geographyBasis+"; language "+d.languageBasis+". Not consent, a match or permission to contact.");
         mapContent.hidden=false;mapStatus.textContent="Read-only. Counts only.";

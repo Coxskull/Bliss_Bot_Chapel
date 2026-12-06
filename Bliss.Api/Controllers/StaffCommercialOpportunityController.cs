@@ -197,7 +197,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             creatorLanguageBasis=CreatorMarketMap.LanguageBasis,consent="NONE",outreachAuthorized=false});
     }
 
-    // AGM-019 Task 3: localized creator opportunity map for one market. Factory 059 demand aggregates (heuristic, no
+    // AGM-019 Task 3: localized creator opportunity map for one market. Factory 059 (v1) / 064 (v2) demand aggregates (heuristic, no
     // identifiers) beside counted verified-creator supply by declared language. Declared geography/language is never verified.
     [HttpGet("creator-market-map")]
     public async Task<IActionResult> CreatorMarketMapRead([FromQuery] string? market,[FromServices] IConfiguration config,CancellationToken ct)
@@ -209,22 +209,32 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         var demand=read.Status=="OK"&&read.Data is System.Text.Json.JsonElement data?CreatorMarketMap.ParseDemand(data,market):null;
         var status=read.Status=="OK"&&demand is null?"ERROR":read.Status;
         var reason=read.Status=="OK"&&demand is null?"MARKET_INTELLIGENCE_CONTRACT_INVALID":read.Reason;
-        CreatorMarketMap.Supply? supply=null;int? unattributed=null;
-        try{supply=await CreatorMarketMap.ReadSupplyAsync(db,market,ct);unattributed=await CreatorMarketMap.UnattributedAsync(db,ct);}
-        catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){supply=null;unattributed=null;}
+        CreatorMarketMap.SupplySnapshot snap;
+        try{snap=await CreatorMarketMap.ReadSupplyAsync(db,market,DateTime.UtcNow,ct);}
+        catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){snap=new(null,null,"UNAVAILABLE");}
+        var supply=snap.Market;
         return Ok(new{schema=CreatorMarketMap.Schema,market,
             factory=new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,evidenceReference=read.EvidenceReference},
-            demand=demand is null?null:new{basis="HELD_LISTING_FIELDS_ONLY",verification="HEURISTIC_NOT_VERIFIED",complete=demand.Complete,
+            demand=demand is null?null:new{schema=demand.Version=="v2"?CreatorMarketMap.FactorySchemaV2:CreatorMarketMap.FactorySchemaV1,
+                basis="HELD_LISTING_FIELDS_ONLY",verification="HEURISTIC_NOT_VERIFIED",
+                // v1 provides no language evidence; v2 states it is UNKNOWN. Either way nothing is inferred.
+                languageEvidence=demand.Version=="v2"?"UNKNOWN":"NOT_PROVIDED",
+                sourceProvenance=demand.Version=="v2"?"STORED_RUN_LINEAGE_NOT_VERIFICATION":"NOT_PROVIDED",
+                operationallyApproved=demand.OperationallyApproved,complete=demand.Complete,
                 cityMarkets=demand.CityMarkets,marketsComplete=demand.MarketsComplete,listings=demand.Listings,verifiedResearchListings=demand.Verified,
                 unreviewedListings=demand.Unreviewed,phoneNative=demand.PhoneNative,phoneForeign=demand.PhoneForeign,phoneUnknown=demand.PhoneUnknown,
                 ownWebsites=demand.OwnWebsites,websiteNative=demand.WebsiteNative,multiLocationListings=demand.MultiLocationListings,
-                bigFishCandidates=demand.BigFishCandidates,bigFishCrossMarketListed=demand.BigFishCrossMarketListed,bigFishTruncated=demand.BigFishTruncated},
-            supply=supply is null?null:new{verifiedCreatorsWithAvailableInventory=supply.Creators,availableSlots=supply.AvailableSlots,
+                lineage=demand.Lineage is not { } g?null:new{addresses=g.Addresses,addressCity=g.AddressCity,addressCountry=g.AddressCountry,
+                    addressUnattributed=g.AddressUnattributed,sourceLinked=g.SourceLinked,sourceMismatched=g.SourceMismatched,
+                    sourceUnlinked=g.SourceUnlinked,evidenceDigestInvalid=g.EvidenceDigestInvalid},
+                bigFishCandidates=demand.BigFishCandidates,bigFishCrossMarketListed=demand.BigFishCrossMarketListed,bigFishTruncated=demand.BigFishTruncated,
+                bigFishMultiplePhoneIdentitiesListed=demand.BigFishMultiplePhoneIdentitiesListed,bigFishUnknownGroupingListed=demand.BigFishUnknownGroupingListed},
+            supply=supply is null?null:new{verifiedCreatorsWithAvailableInventory=supply.Creators,availableSlots=supply.AvailableSlots,heldSlots=supply.HeldSlots,
                 localLanguageCreators=CreatorMarketMap.LocalLanguageCreators(supply),
                 byDeclaredLanguage=supply.ByLanguage.Select(l=>new{language=l.Language,creators=l.Creators,availableSlots=l.AvailableSlots,marketLanguage=l.MarketLanguage}),
                 languagesTruncated=supply.LanguagesTruncated},
-            creatorSupply=supply is null?"UNAVAILABLE":"READ",
-            unattributedGeographyCreators=unattributed,
+            creatorSupply=snap.Status,availability="AVAILABLE_AND_NOT_HELD",snapshot="REPEATABLE_READ_READ_ONLY",
+            unattributedGeographyCreators=snap.UnattributedCreators,
             geographyBasis=CreatorMarketMap.GeographyBasis,geographyVerified=false,
             languageBasis=CreatorMarketMap.LanguageBasis,languageVerified=false,marketLanguageRule="HEURISTIC_PRIMARY_SUBTAG",
             coverage=CreatorMarketMap.Coverage(demand,supply),
