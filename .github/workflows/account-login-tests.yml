@@ -28,5 +28,14 @@ jobs:
         working-directory: tools/supabase-login
       - run: npm run build
         working-directory: tools/supabase-login
+      - name: Upload bundles built from the pinned lock
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-login-bundles
+          path: |
+            frontend/public/oauth-consent.bundle.js
+            frontend/public/account-setup.bundle.js
+          retention-days: 7
       - name: Check committed browser bundle matches source
         run: git diff --exit-code -- frontend/public/oauth-consent.bundle.js frontend/public/account-setup.bundle.js
