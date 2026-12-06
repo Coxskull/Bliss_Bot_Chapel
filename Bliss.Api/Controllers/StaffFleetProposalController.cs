@@ -30,6 +30,7 @@ public sealed class StaffFleetProposalController(BlissDbContext db,BlissAuthenti
             ||request.Scope is not {Length:>0 and <=500}||string.IsNullOrWhiteSpace(request.Scope)||request.Scope.Any(char.IsControl))return BadRequest();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var availabilityNow=DateTime.UtcNow; // Task 7: one instant for every availability check in this operation
             var quote=await db.Quotes.AsNoTracking().Include(x=>x.Versions).ThenInclude(x=>x.LineItems)
                 .ThenInclude(x=>x.RateRecommendation).ThenInclude(x=>x.GeographicMarket)
                 .SingleOrDefaultAsync(x=>x.Id==request.QuoteId,ct);
@@ -72,9 +73,9 @@ public sealed class StaffFleetProposalController(BlissDbContext db,BlissAuthenti
                     ||evaluation.CreatorId!=match.CreatorId||review is null||review.Status!="COMPLETED"||review.CreatorId!=match.CreatorId
                     ||review.MatchEvaluationRunId!=evaluation.Id||review.Decision!="APPROVE"||review.ResultingMatchStatus!="APPROVED"
                     ||review.CompletedAt<evaluation.CompletedAt)return Conflict(new{error="Every placement requires a current matching review."});
-                if(!await db.AdInventorySlots.AsNoTracking().AnyAsync(x=>x.Id==slot&&x.IsAvailable
-                    &&x.ContentItem.CreatorId==match.CreatorId&&(!rate.ContentItemId.HasValue||x.ContentItemId==rate.ContentItemId),ct))
-                    return Conflict(new{error="Quoted placement inventory unavailable."});
+                // Task 7: canonical effective availability for every placement.
+                if(!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,slot,match.CreatorId,rate.ContentItemId,availabilityNow,ct))
+                    return Conflict(new{error="Quoted placement inventory unavailable, held, or its hold ledger is unreadable."});
                 placements.Add(new(match.Id,evaluation.Id,review.Id,match.CreatorId,line.Id,slot,line.LineAmount));
             }
             if(!placements.Any(p=>p.MatchId==request.MatchId))return Conflict(new{error="Selected match is not part of this current package."});
