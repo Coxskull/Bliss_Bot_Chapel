@@ -66,6 +66,14 @@ public sealed class LatentReconsiderationAutoPostgresTests
     }
 
     [Fact]
+    public void Failed_pass_is_never_reported_as_empty_or_successful()
+    {
+        var failed = LatentReconsiderationMission.FailedBeforeLoad(DateTime.UtcNow, "INTERVAL");
+        Assert.Equal((LatentReconsiderationMission.Failed, false), (failed.Status, failed.Complete));
+        Assert.Null(failed.Candidates); Assert.Null(failed.Formed); Assert.Empty(failed.FormedMatchIds);
+    }
+
+    [Fact]
     public void Shared_availability_rule_truth_table()
     {
         Guid a = Guid.NewGuid(), b = Guid.NewGuid();
@@ -149,7 +157,7 @@ public sealed class LatentReconsiderationAutoPostgresTests
             Assert.Empty(held.GetProperty("candidates").EnumerateArray());
             Assert.Null(await Current());
             var idle = await Pass();
-            Assert.Equal(("COMPLETED", 0, 0), (idle.Status, idle.Candidates, idle.Formed));
+            Assert.Equal((LatentReconsiderationMission.Completed, true, (int?)0, (int?)0), (idle.Status, idle.Complete, idle.Candidates, idle.Formed));
 
             // The hold expires (past 72 h): the same slot is supply again everywhere.
             await SetHold(DateTime.UtcNow.AddHours(-80));
@@ -158,7 +166,8 @@ public sealed class LatentReconsiderationAutoPostgresTests
 
             // Concurrent automatic passes: exactly one match and one durable formation run, keyed by the evidence hash.
             var passes = await Task.WhenAll(Pass(), Pass(), Pass());
-            Assert.Equal(1, passes.Sum(p => p.Formed));
+            Assert.All(passes, p => Assert.Equal(LatentReconsiderationMission.Completed, p.Status));
+            Assert.Equal(1, passes.Sum(p => p.Formed!.Value));
             await using (var db = new BlissDbContext(options))
             {
                 var match = await db.BlissMatches.SingleAsync();
@@ -172,7 +181,7 @@ public sealed class LatentReconsiderationAutoPostgresTests
             }
             // Retained pair is considered once: a later pass forms nothing new.
             var again = await Pass();
-            Assert.Equal((0, 0), (again.Candidates, again.Formed));
+            Assert.Equal(((int?)0, (int?)0), (again.Candidates, again.Formed));
 
             // The automatically formed match goes through the same human review path.
             Guid matchId, evaluationId;
@@ -191,8 +200,31 @@ public sealed class LatentReconsiderationAutoPostgresTests
             {
                 var status = Body(await Staff(new StaffLatentDemandController(db, Auth, on, new MatchFormationService(db, new MatchRuleEvaluationService(db)), new MatchReviewService(db)))
                     .AutoStatus(new LatentReconsiderationSignal(), default));
-                Assert.Equal((false, 1, true), (status.GetProperty("enabled").GetBoolean(), status.GetProperty("durableAutoFormations").GetInt32(),
-                    status.GetProperty("reviewRequired").GetBoolean()));
+                Assert.Equal((false, "READ", 1, true), (status.GetProperty("enabled").GetBoolean(), status.GetProperty("durable").GetProperty("status").GetString(),
+                    status.GetProperty("durable").GetProperty("autoFormations").GetInt32(), status.GetProperty("reviewRequired").GetBoolean()));
+                // Process status is labelled as such and, with no pass in this process, says so instead of showing zeros.
+                Assert.Equal(("THIS_PROCESS_ONLY_NOT_DURABLE", "NO_PASS_RECORDED_IN_THIS_PROCESS", "UNKNOWN"),
+                    (status.GetProperty("process").GetProperty("scope").GetString(), status.GetProperty("process").GetProperty("lastPassStatus").GetString(),
+                     status.GetProperty("workerRegistered").GetString()));
+            }
+            // Fail-closed pass (no active rule): SKIPPED with unknown (null) counts, never an empty successful pass.
+            await using (var db = new BlissDbContext(options))
+            {
+                (await db.RuleVersions.SingleAsync()).IsActive = false; await db.SaveChangesAsync();
+            }
+            var skipped = await Pass();
+            Assert.Equal((LatentReconsiderationMission.SkippedFailClosed, false), (skipped.Status, skipped.Complete));
+            Assert.Null(skipped.Candidates); Assert.Null(skipped.Formed); Assert.Null(skipped.Deferred);
+            var signal = new LatentReconsiderationSignal();
+            signal.Record(skipped);
+            await using (var db = new BlissDbContext(options))
+            {
+                var status = Body(await Staff(new StaffLatentDemandController(db, Auth, on, new MatchFormationService(db, new MatchRuleEvaluationService(db)), new MatchReviewService(db)))
+                    .AutoStatus(signal, default));
+                var process = status.GetProperty("process");
+                Assert.Equal(LatentReconsiderationMission.SkippedFailClosed, process.GetProperty("lastPassStatus").GetString());
+                Assert.Equal(JsonValueKind.Null, process.GetProperty("lastPass").GetProperty("candidates").ValueKind);
+                Assert.Equal(1, status.GetProperty("durable").GetProperty("autoFormations").GetInt32());
             }
         }
         finally

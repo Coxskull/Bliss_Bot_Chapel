@@ -80,7 +80,9 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                     .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
                     .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,inventorySlotId=x.l.RateRecommendation.AdInventorySlotId})
                     .ToArrayAsync(ct);
-                quoteOptions=choices.Cast<object>().ToArray();
+                // Task 7: offer only quotes whose slot is effectively available per the canonical hold ledger (same as the POST).
+                var quotePlaceable=await CommercialPlacementOffer.LedgerAvailableSlots(db,choices.Select(x=>x.inventorySlotId!.Value).ToArray(),DateTime.UtcNow,ct);
+                quoteOptions=choices.Where(x=>quotePlaceable?.Contains(x.inventorySlotId!.Value)==true).Cast<object>().ToArray();
                 // Bounded candidate packages only; the POST revalidates every
                 // current match, quote approval, placement and package amount.
                 var fleet=await db.Quotes.AsNoTracking().Where(q=>q.AdvertiserOpportunityId==m.opportunityId&&q.Status=="APPROVED")
@@ -117,9 +119,13 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                         &&x.v.LineItems.Select(l=>l.RateRecommendation.AdInventorySlotId).Distinct().Count()==x.v.LineItems.Count
                         &&x.v.LineItems.Sum(l=>l.LineAmount)==x.v.TotalAmount)
                     .OrderByDescending(x=>x.v.CreatedAt).ThenBy(x=>x.q.Id).Take(20)
-                    .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,placementCount=x.v.LineItems.Count})
+                    .Select(x=>new{quoteId=x.q.Id,quoteVersionId=x.v.Id,amount=x.v.TotalAmount,currency=x.v.CurrencyCode,placementCount=x.v.LineItems.Count,
+                        slots=x.v.LineItems.Select(l=>l.RateRecommendation.AdInventorySlotId!.Value).ToArray()})
                     .ToArrayAsync(ct);
-                fleetQuoteOptions=fleet.Cast<object>().ToArray();
+                // Task 7: every placement's slot must be effectively available per the canonical hold ledger.
+                var fleetPlaceable=await CommercialPlacementOffer.LedgerAvailableSlots(db,fleet.SelectMany(x=>x.slots).Distinct().ToArray(),DateTime.UtcNow,ct);
+                fleetQuoteOptions=fleet.Where(x=>fleetPlaceable is not null&&x.slots.All(fleetPlaceable.Contains))
+                    .Select(x=>new{x.quoteId,x.quoteVersionId,x.amount,x.currency,x.placementCount}).Cast<object>().ToArray();
             }
         }
         // Options are only loaded for one selected current match, so they can only

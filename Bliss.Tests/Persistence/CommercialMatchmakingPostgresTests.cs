@@ -193,6 +193,63 @@ public sealed class CommercialMatchmakingPostgresTests
                     f.Workspace, scope, Hash, Hash, true), default);
             }
 
+            // Task 7: options and proposal POSTs follow the canonical effective availability of creator A's slot. Held for
+            // another offer, unreadable (generation gap) and exhausted (50 generations) all exclude it; an expired hold does not.
+            async Task Ledger(string mode)
+            {
+                await using var db = new BlissDbContext(options);
+                db.WeddingPlannerAuditEvents.RemoveRange(db.WeddingPlannerAuditEvents.Where(x => x.Action == CommercialPlacementOffer.HoldAction));
+                var t = DateTime.UtcNow; t = DateTime.SpecifyKind(new DateTime(t.Ticks - t.Ticks % 10), DateTimeKind.Utc);
+                void Hold(int generation, DateTime heldAt)
+                {
+                    var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, Guid.NewGuid(), a.Slot, generation, heldAt, heldAt + CommercialPlacementOffer.HoldDuration);
+                    db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = CommercialPlacementOffer.HoldId(a.Slot, generation), AdvertiserId = f.Advertiser,
+                        WorkspaceId = f.Workspace, Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "fixture", Outcome = "HELD",
+                        RequestId = a.Slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = heldAt });
+                }
+                switch (mode)
+                {
+                    case "HELD": Hold(0, t.AddHours(-1)); break;
+                    case "EXPIRED": Hold(0, t.AddHours(-80)); break;
+                    case "INVALID": Hold(1, t.AddHours(-80)); break;
+                    case "EXHAUSTED":
+                        for (var g = 0; g < CommercialPlacementOffer.MaxHoldGenerations; g++) Hold(g, t.AddHours(-73 * (CommercialPlacementOffer.MaxHoldGenerations - g) - 1));
+                        break;
+                }
+                await db.SaveChangesAsync();
+            }
+            async Task<JsonElement> Options()
+            {
+                await using var db = new BlissDbContext(options);
+                return Body(await Staff(new StaffCommercialOpportunityController(db, Auth)).Read(null, a.Match, 1, default));
+            }
+            async Task<HashSet<Guid>> FleetCandidateSlots()
+            {
+                await using var db = new BlissDbContext(options);
+                return Body(await Staff(new StaffFleetQuoteController(db, new QuoteService(db), Auth)).Read(f.Opportunity, f.Workspace, default))
+                    .GetProperty("items").EnumerateArray().Select(x => x.GetProperty("inventorySlotId").GetGuid()).ToHashSet();
+            }
+            foreach (var (mode, state) in new[] { ("HELD", InventoryHoldLedger.State.Held), ("INVALID", InventoryHoldLedger.State.Invalid),
+                ("EXHAUSTED", InventoryHoldLedger.State.Exhausted) })
+            {
+                await Ledger(mode);
+                await using (var db = new BlissDbContext(options))
+                    Assert.Equal(state, (await CommercialPlacementOffer.Ledger(db, a.Slot, DateTime.UtcNow, default)).State);
+                var blocked = await Options();
+                Assert.Empty(Ids(blocked, "quoteOptions"));
+                Assert.Empty(Ids(blocked, "fleetQuoteOptions"));
+                Assert.DoesNotContain(a.Slot, await FleetCandidateSlots());
+                Assert.Contains(b.Slot, await FleetCandidateSlots());
+                Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeActionResult>(await Sponsored(valid.Quote)).StatusCode);
+                Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeActionResult>(await Fleet(fleet)).StatusCode);
+            }
+            await Ledger("EXPIRED");
+            var reopened = await Options();
+            Assert.True(Ids(reopened, "quoteOptions").SetEquals(new[] { valid.Quote }));
+            Assert.True(Ids(reopened, "fleetQuoteOptions").SetEquals(new[] { fleet.Quote, fleetThree.Quote }));
+            Assert.Contains(a.Slot, await FleetCandidateSlots());
+            await Ledger("NONE");
+
             // Every offered quote produces a held proposal on the same fixture.
             var sponsored = Body(await Sponsored(valid.Quote));
             Assert.Equal("DRAFT_HELD", sponsored.GetProperty("status").GetString());
