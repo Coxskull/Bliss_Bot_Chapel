@@ -234,6 +234,119 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         return (data.ToArray(), header, res.Content.Headers.ContentType?.MediaType);
     }
 
+    // AGM-019 Task 5: read-only projection of Factory #507 owner quality reviews (alpha.owner-asset-quality/v1) for a held
+    // asset. Reviews are owner-channel assertions (reviewer UNKNOWN, not independently verified, no pixel inspection) and
+    // Brand DNA is NOT_VERIFIED; Bliss never upgrades either. Rationale and evidence digests are owner-only: a response that
+    // carries them to this channel is refused. Any inconsistency is unavailable, never NOT_REVIEWED or PASS.
+    private static readonly string[] QualityKeys = ["academyReference", "brandDnaBinding", "independentVerification", "jobId", "nextSequence",
+        "providerCalls", "release", "reviewAuthority", "reviewVerifiedByFactory", "reviews", "schema", "subjects", "taxonomy", "transmission"];
+    private static readonly string[] QualityReviewKeys = ["assertion", "at", "criticalDefect", "customization", "decision", "geographicAuthenticity",
+        "independentVerification", "originality", "parentJobId", "providerCalls", "qualityParity", "release", "reviewVerifiedByFactory",
+        "reviewedBy", "reviewerPrincipal", "schema", "sequence", "subjectKind", "subjectSha256"];
+    public sealed record QualityReview(int Sequence, string SubjectSha256, string SubjectKind, string Decision, string Customization,
+        string QualityParity, string Originality, string GeographicAuthenticity, bool CriticalDefect, string[] RejectionCodes, string At);
+    public sealed record QualitySubject(string Sha256, string Kind, string Decision, int Reviews, int? CorrectsReview);
+    public sealed record QualityView(string? AcademyReferenceId, IReadOnlyList<QualitySubject> Subjects, IReadOnlyList<QualityReview> Reviews);
+
+    public static QualityView? ParseQuality(JsonElement root, Guid assetId)
+    {
+        var id = assetId.ToString("D");
+        if (!Keys(root, QualityKeys) || Field(root, "schema") != "alpha.owner-asset-quality/v1" || Field(root, "jobId") != id
+            || Field(root, "brandDnaBinding") != "NOT_VERIFIED" || Field(root, "reviewAuthority") != "OWNER_CHANNEL_ASSERTION"
+            || Bool(root, "independentVerification") != false || Bool(root, "reviewVerifiedByFactory") != false || Field(root, "release") != "HELD"
+            || Field(root, "transmission") != "NOT_AUTHORIZED" || Int(root, "providerCalls") != 0
+            || !root.TryGetProperty("reviews", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() > 40
+            || !root.TryGetProperty("subjects", out var subjectsJson) || subjectsJson.ValueKind != JsonValueKind.Array
+            || subjectsJson.GetArrayLength() is < 1 or > 21 || Int(root, "nextSequence") != items.GetArrayLength() + 1)
+            return null;
+        string? reference = null;
+        var a = root.GetProperty("academyReference");
+        if (a.ValueKind == JsonValueKind.Object)
+        {
+            reference = Field(a, "referenceId");
+            if (reference is not { Length: > 0 and <= 40 } || reference.Any(char.IsControl)) return null;
+        }
+        else if (a.ValueKind != JsonValueKind.Null) return null;
+        var reviews = new List<QualityReview>();
+        string? previousAt = null;
+        foreach (var r in items.EnumerateArray())
+        {
+            // Owner-only fields must never reach this channel.
+            if (r.ValueKind != JsonValueKind.Object || r.TryGetProperty("rationale", out _) || r.TryGetProperty("evidenceSha256", out _)) return null;
+            var hasCodes = r.TryGetProperty("rejectionCodes", out var codesJson);
+            var keys = hasCodes ? QualityReviewKeys.Append("rejectionCodes").Order(StringComparer.Ordinal).ToArray() : QualityReviewKeys;
+            string[] codes = hasCodes && codesJson.ValueKind == JsonValueKind.Array
+                ? codesJson.EnumerateArray().Select(c => c.ValueKind == JsonValueKind.String ? c.GetString()! : "").ToArray() : [];
+            var gates = new[] { Field(r, "customization"), Field(r, "qualityParity"), Field(r, "originality"), Field(r, "geographicAuthenticity") };
+            var decision = Field(r, "decision");
+            if (!Keys(r, keys) || Field(r, "schema") != "alpha.owner-asset-quality-review/v1" || Int(r, "sequence") != reviews.Count + 1
+                || Field(r, "parentJobId") != id || Field(r, "subjectKind") is not ("PARENT_ARTWORK" or "CORRECTED_DERIVATIVE") || Field(r, "subjectSha256") is not { } subject
+                || !Hex.IsMatch(subject) || decision is not ("PASS" or "REVISE" or "FAIL") || gates.Any(g => g is not ("PASS" or "FAIL"))
+                || Bool(r, "criticalDefect") is not bool critical || Field(r, "reviewedBy") != "owner" || Field(r, "assertion") != "OWNER_CHANNEL_ASSERTION"
+                || Field(r, "reviewerPrincipal") != "UNKNOWN" || Bool(r, "independentVerification") != false || Bool(r, "reviewVerifiedByFactory") != false
+                || Field(r, "release") != "HELD" || Int(r, "providerCalls") != 0
+                || Field(r, "at") is not { } at || !DateTimeOffset.TryParse(at, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out _)
+                || previousAt is not null && string.CompareOrdinal(at, previousAt) < 0
+                // Same rule as the Academy and Bliss QA: PASS is all gates PASS, nothing critical and no codes; otherwise 1-6 known codes.
+                || (decision == "PASS" ? hasCodes || critical || gates.Any(g => g != "PASS")
+                    : !hasCodes || codes.Length is < 1 or > 6 || codes.Distinct(StringComparer.Ordinal).Count() != codes.Length
+                      || codes.Any(c => !Bliss.Domain.CreativeAcademy.ReferenceLibrary.DoNotProduce.Contains(c, StringComparer.Ordinal))))
+                return null;
+            previousAt = at;
+            reviews.Add(new(reviews.Count + 1, subject, Field(r, "subjectKind")!, decision, gates[0]!, gates[1]!, gates[2]!, gates[3]!, critical, codes, at));
+        }
+        var subjects = new List<QualitySubject>();
+        foreach (var x in subjectsJson.EnumerateArray())
+        {
+            var kind = Field(x, "kind");
+            var expected = kind == "CORRECTED_DERIVATIVE" ? new[] { "correctsReview", "decision", "kind", "reviews", "sha256" } : new[] { "decision", "kind", "reviews", "sha256" };
+            if (!Keys(x, expected) || kind is not ("PARENT_ARTWORK" or "CORRECTED_DERIVATIVE") || (kind == "PARENT_ARTWORK") != (subjects.Count == 0)
+                || Field(x, "sha256") is not { } sha || !Hex.IsMatch(sha) || subjects.Any(s => s.Sha256 == sha) || Int(x, "reviews") is not int count)
+                return null;
+            var mine = reviews.Where(r => r.SubjectSha256 == sha).ToArray();
+            // The standing decision is the newest review of the subject, or NOT_REVIEWED when it has none.
+            var standing = mine.Length == 0 ? "NOT_REVIEWED" : mine[^1].Decision;
+            int? corrects = null;
+            if (kind == "CORRECTED_DERIVATIVE" && x.GetProperty("correctsReview").ValueKind != JsonValueKind.Null)
+            {
+                corrects = Int(x, "correctsReview");
+                if (corrects is not int c || c < 1 || c > reviews.Count || reviews[c - 1].SubjectKind != "PARENT_ARTWORK" || reviews[c - 1].Decision == "PASS") return null;
+            }
+            if (count != mine.Length || Field(x, "decision") != standing || mine.Any(r => r.SubjectKind != kind)) return null;
+            subjects.Add(new(sha, kind!, standing, count, corrects));
+        }
+        // Every review is about a listed subject.
+        if (reviews.Any(r => subjects.All(s => s.Sha256 != r.SubjectSha256))) return null;
+        return new(reference, subjects, reviews);
+    }
+
+    [HttpGet("{assetId:guid}/quality")]
+    public async Task<IActionResult> Quality(Guid assetId, CancellationToken ct)
+    {
+        NoStore();
+        if (!Allowed()) return StatusCode(403);
+        if (Token is not { } token || !Hex.IsMatch(token)) return StatusCode(503);
+        if (assetId == Guid.Empty) return BadRequest();
+        try
+        {
+            using var doc = await Read("owner/ad-jobs/" + assetId.ToString("D") + "/quality-reviews", 128 * 1024, ct);
+            if (ParseQuality(doc.RootElement, assetId) is not { } view) return StatusCode(503, new { error = "Quality records invalid; unknown, not NOT_REVIEWED." });
+            return Ok(new
+            {
+                assetId, academyReferenceId = view.AcademyReferenceId,
+                subjects = view.Subjects.Select(x => new { sha256 = x.Sha256, kind = x.Kind, decision = x.Decision, reviews = x.Reviews, correctsReview = x.CorrectsReview }),
+                reviews = view.Reviews.Select(r => new { sequence = r.Sequence, subjectSha256 = r.SubjectSha256, subjectKind = r.SubjectKind, decision = r.Decision,
+                    customization = r.Customization, qualityParity = r.QualityParity, originality = r.Originality, geographicAuthenticity = r.GeographicAuthenticity,
+                    criticalDefect = r.CriticalDefect, rejectionCodes = r.RejectionCodes, at = r.At }),
+                brandDnaBinding = "NOT_VERIFIED", reviewAuthority = "OWNER_CHANNEL_ASSERTION", reviewerPrincipal = "UNKNOWN",
+                independentVerification = false, observations = "HUMAN_OWNER_ASSERTION_NO_PIXEL_INSPECTION",
+                rationale = "OWNER_ONLY_NOT_EXPOSED", release = "HELD", delivery = "NOT_SENT", providerCalls = 0
+            });
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or TaskCanceledException)
+        { return StatusCode(503, new { error = "Quality records unavailable; unknown, not NOT_REVIEWED." }); }
+    }
+
     [HttpGet("{assetId:guid}/{variant}")]
     public async Task<IActionResult> Image(Guid assetId, string variant, CancellationToken ct)
     {

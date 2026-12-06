@@ -213,6 +213,34 @@
       ["Predicted lifetime value",usd(predicted)],["Recurring revenue",usd(recurring)],["Net revenue",usd(net)]],
       note:state==="UNAVAILABLE"?"Customer value ledger unavailable. Nothing is shown as zero.":state==="TEST"?"Test environment figures. Never report these as production revenue.":"Historical reconciled Starter payments only; not a forecast, subscription or profit measure."};
   }
+  // Task 5: read-only ACA-6 quality tally (counts only; unknown is never shown as zero).
+  const tallyButton=el("quality-tally-load"),tallyStatus=el("quality-tally-status"),tallyContent=el("quality-tally-content");
+  if(tallyButton&&tallyStatus&&tallyContent){
+    let tallyGeneration=0;
+    const say=t=>{const p=document.createElement("p");p.textContent=t;tallyContent.append(p);};
+    const count=v=>Number.isInteger(v)&&v>=0;
+    tallyButton.addEventListener("click",async()=>{
+      const current=++tallyGeneration;tallyButton.disabled=true;tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent="Reading recorded quality reviews…";
+      try{
+        await session();const r=await get("/api/internal/creative-preparation/quality-rejections");
+        if(!r.ok)throw Error(r.status===409?"Quality tally bound exceeded; nothing counted.":"Quality tally unavailable (HTTP "+r.status+"). Nothing is shown as zero.");
+        const d=await r.json();if(current!==tallyGeneration)return;
+        const ind=d.independence||{},reg=d.regression||{};
+        if(d.schema!=="alpha.starter-artwork-quality-tally/v1"||d.providerCalls!==0||d.observations!=="HUMAN_STAFF_QA_NO_AUTOMATIC_VISUAL_EVALUATION"
+          ||![d.reviews,d.pass,d.revise,d.fail,d.unreadable,d.withoutRecordedReasons,ind.independentOfRequester,ind.samePrincipalAsRequester,ind.unknownIdentity].every(count)
+          ||d.pass+d.revise+d.fail+d.unreadable!==d.reviews||!d.byRejectionCode||typeof d.byRejectionCode!=="object"||!d.byFailedGate
+          ||reg.passed!==false&&reg.passed!==true||!count(reg.acceptedBaselines)||!count(reg.proposedRows))throw Error("Unexpected quality tally response.");
+        say("Reviews "+d.reviews+": PASS "+d.pass+", REVISE "+d.revise+", FAIL "+d.fail+", unverifiable "+d.unreadable+" (bound to the paid run by metadata; image bytes not re-read).");
+        say("Reviewer vs requester: independent "+ind.independentOfRequester+", same principal "+ind.samePrincipalAsRequester+", identity unknown "+ind.unknownIdentity+".");
+        const codes=Object.entries(d.byRejectionCode).filter(([,n])=>count(n)&&n>0).sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+" "+n).join(", ");
+        const gates=Object.entries(d.byFailedGate).filter(([,n])=>count(n)&&n>0).map(([k,n])=>k+" "+n).join(", ");
+        say("Rejection reasons: "+(codes||"none recorded")+"; without recorded reasons "+d.withoutRecordedReasons+". Failed gates: "+(gates||"none")+".");
+        say("Regression baselines: "+reg.acceptedBaselines+" accepted, "+reg.proposedRows+" proposed (awaiting owner acceptance)"+(reg.baselineFilePresent?"":"; owner baseline file not present on this host")+". Status "+String(reg.status)+" — "+(reg.passed?"passed":"not passed; no comparison has run")+".");
+        tallyContent.hidden=false;tallyStatus.textContent="Read-only. Counts only; no subjects, rationale or images.";
+      }catch(e){if(current===tallyGeneration){tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent=e.message;}}
+      finally{if(current===tallyGeneration)tallyButton.disabled=false;}
+    });
+  }
   const ordersButton=el("commercial-orders-load"),ordersStatus=el("commercial-orders-status"),ordersContent=el("commercial-orders-content");
   const customerValueButton=el("commercial-customer-value-load");
   if(ordersButton&&ordersStatus&&ordersContent){
@@ -739,15 +767,19 @@
       for(const run of outputRuns.filter(r=>(r.revisionRound??0)===0||r.revisionRound===1&&r.retryOfRunId===outputRuns.find(o=>(o.revisionRound??0)===0)?.runId)){
       if(run.revisionRound===1){const h=document.createElement("p");h.textContent="Correction retry of "+run.retryOfRunId+" — applied fixed corrections: "
         +(Array.isArray(run.appliedCorrectionLines)?run.appliedCorrectionLines.map(String).join(" · "):"none");slot.appendChild(h);}
-      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"")+(run.qaIndependence==="INDEPENDENT_OF_REQUESTER"?" | QA independent of requester":run.qaIndependence==="SAME_PRINCIPAL_AS_REQUESTER"?" | QA by the requesting principal (not independent)":"");slot.appendChild(progress);
+      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"")+(run.qaIndependence==="INDEPENDENT_OF_REQUESTER"?" | QA independent of requester":run.qaIndependence==="SAME_PRINCIPAL_AS_REQUESTER"?" | QA by the requesting principal (not independent)":run.qaIndependence==="UNKNOWN_IDENTITY"?" | QA independence unknown (missing identity)":"");slot.appendChild(progress);
       // Task 5: evidence-backed correction plan from the recorded QA. Held: no retry, reservation or provider call is made here.
       const plan=run.correctionPlan;
+      // Shown only when bound to this exact run: output, artwork digest, recorded decision and a known status.
       if(plan&&plan.schema==="alpha.starter-artwork-correction-plan/v1"&&plan.runId===run.runId&&plan.paidGenerationAuthorized===false
-        &&plan.providerCalls===0&&hex.test(run.correctionPlanSha256||"")&&Array.isArray(plan.correctionLines)){
+        &&plan.providerCalls===0&&hex.test(run.correctionPlanSha256||"")&&Array.isArray(plan.correctionLines)
+        &&["HELD_BUDGET_APPROVAL_REQUIRED","NOT_ELIGIBLE_NO_RECORDED_REASONS"].includes(plan.status)
+        &&plan.outputId===run.outputId&&plan.sourceArtworkSha256===run.artworkSha256&&plan.decision===run.qualityDecision
+        &&["REVISE","FAIL"].includes(plan.decision)&&(plan.status!=="HELD_BUDGET_APPROVAL_REQUIRED"||plan.correctionLines.length>0)){
         const box=document.createElement("div");box.className="correction-plan";
         const head=document.createElement("p");
         head.textContent=plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"
-          ?"Correction plan (held — a retry needs separate owner budget approval; nothing generated): "+run.correctionPlanSha256
+          ?"Correction plan for "+plan.decision+" of "+plan.sourceArtworkSha256.slice(0,12)+" (held — a retry needs separate owner budget approval; nothing generated). Server-provided plan SHA-256: "+run.correctionPlanSha256
           :"No correction plan: this rejection was recorded without ACA-6 reasons. Nothing is inferred.";
         box.appendChild(head);
         if(plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"){const list=document.createElement("ul");

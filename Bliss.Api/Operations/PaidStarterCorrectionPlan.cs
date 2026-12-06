@@ -76,30 +76,44 @@ public static class PaidStarterCorrectionPlan
     public static string Canonical(Plan plan) => JsonSerializer.Serialize(plan, Json);
     public static string Sha256(Plan plan) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Canonical(plan)))).ToLowerInvariant();
 
-    // Separation of duties as recorded evidence: was the QA recorded by a different principal than the one who
-    // reserved the paid generation? Reported, not enforced here (enforcement is an owner staffing decision).
+    // Separation of duties as recorded evidence: was the QA recorded by a different authenticated principal than the
+    // one who reserved the paid generation (both are the staff "sub" on their write paths)? Missing identity on either
+    // side is UNKNOWN, never independent. Reported, not enforced (enforcement is an owner staffing decision).
+    public const string Independent = "INDEPENDENT_OF_REQUESTER", SamePrincipal = "SAME_PRINCIPAL_AS_REQUESTER", UnknownIdentity = "UNKNOWN_IDENTITY";
     public static string Independence(WeddingPlannerAuditEvent qa, ControlledAiRun run) =>
-        string.Equals(qa.ActorLabel, run.ActorLabel, StringComparison.Ordinal) ? "SAME_PRINCIPAL_AS_REQUESTER" : "INDEPENDENT_OF_REQUESTER";
+        string.IsNullOrWhiteSpace(qa.ActorLabel) || string.IsNullOrWhiteSpace(run.ActorLabel) ? UnknownIdentity
+        : string.Equals(qa.ActorLabel, run.ActorLabel, StringComparison.Ordinal) ? SamePrincipal : Independent;
 
     // ACA-6 learning tally over recorded paid-output QA: counts only (no subjects, rationale, images or customers).
-    public sealed record Tally(int Reviews, int Pass, int Revise, int Fail, int Unreadable, int SamePrincipal,
-        IReadOnlyDictionary<string, int> ByCode, IReadOnlyDictionary<string, int> ByFailedGate, int WithoutRecordedReasons);
+    // A row counts only when it is bound to its canonical paid run by metadata: review id, operator actor, workspace and
+    // advertiser, parsed paid-run binding, output id, artwork digest and generated status. The image bytes are not
+    // re-read here (structural and metadata binding, not byte validation); anything unbound is UNREADABLE.
+    public sealed record Tally(int Reviews, int Pass, int Revise, int Fail, int Unreadable, int Independent, int SamePrincipal,
+        int UnknownIdentity, IReadOnlyDictionary<string, int> ByCode, IReadOnlyDictionary<string, int> ByFailedGate, int WithoutRecordedReasons);
 
-    public static Tally Count(IEnumerable<(WeddingPlannerAuditEvent Qa, string? RequesterLabel)> rows)
+    public static PaidStarterArtworkReview.Evidence? Bound(WeddingPlannerAuditEvent qa, ControlledAiRun? run, Guid? workspaceAdvertiser)
     {
-        int reviews = 0, pass = 0, revise = 0, fail = 0, unreadable = 0, same = 0, noReasons = 0;
+        PaidStarterArtworkReview.Evidence? e;
+        try { e = qa.Detail is { Length: > 0 and <= PaidStarterArtworkReview.MaxDetailLength } d ? JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(d) : null; }
+        catch (JsonException) { return null; }
+        var b = run is null ? null : PaidStarterExecution.Parse(run);
+        return e is not null && run is not null && b is not null && qa.Action == PaidStarterArtworkReview.Action && qa.ActorType == "OPERATOR"
+            && !string.IsNullOrWhiteSpace(qa.ActorLabel) && qa.Id == PaidStarterArtworkReview.Id(run.Id) && e.RunId == run.Id
+            && qa.WorkspaceId == run.WorkspaceId && workspaceAdvertiser is Guid adv && qa.AdvertiserId == adv
+            && b.OutputId == e.OutputId && run.OutputSha256 == e.ArtworkSha256 && run.Status == "SUCCEEDED_PENDING_REVIEW"
+            && PaidStarterArtworkReview.Valid(e.Review) && qa.Outcome == e.Review.Decision ? e : null;
+    }
+
+    public static Tally Count(IEnumerable<(WeddingPlannerAuditEvent Qa, ControlledAiRun? Run, Guid? WorkspaceAdvertiser)> rows)
+    {
+        int reviews = 0, pass = 0, revise = 0, fail = 0, unreadable = 0, independent = 0, same = 0, unknown = 0, noReasons = 0;
         var byCode = ReferenceLibrary.DoNotProduce.ToDictionary(c => c, _ => 0, StringComparer.Ordinal);
         var byGate = GateLines.Keys.ToDictionary(g => g, _ => 0, StringComparer.Ordinal);
-        foreach (var (qa, requester) in rows)
+        foreach (var (qa, run, advertiser) in rows)
         {
             reviews++;
-            PaidStarterArtworkReview.Evidence? e = null;
-            try { e = qa.Detail is { Length: > 0 and <= PaidStarterArtworkReview.MaxDetailLength } d ? JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(d) : null; }
-            catch (JsonException) { }
-            // Structural validity and outcome agreement; the full run binding is checked where a single review is used.
-            if (e is null || qa.Action != PaidStarterArtworkReview.Action || qa.Id != PaidStarterArtworkReview.Id(e.RunId)
-                || !PaidStarterArtworkReview.Valid(e.Review) || qa.Outcome != e.Review.Decision) { unreadable++; continue; }
-            if (requester is not null && string.Equals(requester, qa.ActorLabel, StringComparison.Ordinal)) same++;
+            if (Bound(qa, run, advertiser) is not { } e) { unreadable++; continue; }
+            switch (Independence(qa, run!)) { case Independent: independent++; break; case SamePrincipal: same++; break; default: unknown++; break; }
             switch (e.Review.Decision) { case "PASS": pass++; continue; case "REVISE": revise++; break; default: fail++; break; }
             if (e.Review.RejectionCodes is not { Length: > 0 } codes) noReasons++;
             else foreach (var c in codes) byCode[c]++;
@@ -107,6 +121,6 @@ public static class PaidStarterCorrectionPlan
                 ("ORIGINALITY", e.Review.Originality), ("GEOGRAPHIC_AUTHENTICITY", e.Review.GeographicAuthenticity) })
                 if (value == "FAIL") byGate[gate]++;
         }
-        return new(reviews, pass, revise, fail, unreadable, same, byCode, byGate, noReasons);
+        return new(reviews, pass, revise, fail, unreadable, independent, same, unknown, byCode, byGate, noReasons);
     }
 }

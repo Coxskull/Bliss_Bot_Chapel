@@ -20,10 +20,12 @@ const run=(r,{consent=C}={})=>{const slot=el(),buttons=[],notice={textContent:""
   vm.createContext(ctx);vm.runInContext(source,ctx);
   const box=slot.children[0];return box?{head:box.children[0].textContent,lines:(box.children[1]?.children||[]).map(x=>x.textContent),buttons,box,notice}:null;};
 const R="11111111-1111-4111-8111-111111111111",H="b".repeat(64);
-const plan=(o={})=>({schema:"alpha.starter-artwork-correction-plan/v1",runId:R,status:"HELD_BUDGET_APPROVAL_REQUIRED",paidGenerationAuthorized:false,providerCalls:0,
-  correctionLines:["Use directional key light with visible contrast and modelled shadows."],...o});
-let r=run({runId:R,correctionPlan:plan(),correctionPlanSha256:H,retryReserved:false,revisionRound:0});
-assert.match(r.head,/held — a retry needs separate owner budget approval; nothing generated/);assert.deepEqual(r.lines,["Use directional key light with visible contrast and modelled shadows."]);
+const A="a".repeat(64),O="static_or_carousel_creative_1";
+const plan=(o={})=>({schema:"alpha.starter-artwork-correction-plan/v1",runId:R,outputId:O,sourceArtworkSha256:A,decision:"REVISE",status:"HELD_BUDGET_APPROVAL_REQUIRED",
+  paidGenerationAuthorized:false,providerCalls:0,correctionLines:["Use directional key light with visible contrast and modelled shadows."],...o});
+const base={runId:R,outputId:O,artworkSha256:A,qualityDecision:"REVISE"};
+let r=run({...base,correctionPlan:plan(),correctionPlanSha256:H,retryReserved:false,revisionRound:0});
+assert.match(r.head,/Correction plan for REVISE of aaaaaaaaaaaa \(held — a retry needs separate owner budget approval; nothing generated\)\. Server-provided plan SHA-256/);assert.deepEqual(r.lines,["Use directional key light with visible contrast and modelled shadows."]);
 // One explicit, budget-approved retry reservation for this exact plan; refused until both confirmations are checked.
 assert.deepEqual(r.buttons.map(b=>b.label),["Reserve one correction retry (held)"]);
 await assert.rejects(r.buttons[0].handler(),/Confirm intake and the one-retry budget first/);assert.equal(sent.length,0);
@@ -32,12 +34,13 @@ await r.buttons[0].handler();
 assert.deepEqual([sent[0].action,sent[0].correctionPlanSha256,sent[0].operatorBudgetApproved,sent[0].consentReceiptId],["RESERVE_PAID_STARTER_RETRY",H,true,C]);
 assert.match(r.notice.textContent,/reserved \(held\).*No generation dispatched/);
 // No retry control once a retry exists, without consent, or on a retry run itself.
-assert.equal(run({runId:R,correctionPlan:plan(),correctionPlanSha256:H,retryReserved:true,revisionRound:0}).buttons.length,0);
-assert.equal(run({runId:R,correctionPlan:plan(),correctionPlanSha256:H,retryReserved:false,revisionRound:0},{consent:null}).buttons.length,0);
-r=run({runId:R,correctionPlan:plan({status:"NOT_ELIGIBLE_NO_RECORDED_REASONS",correctionLines:[]}),correctionPlanSha256:H,retryReserved:false});
+assert.equal(run({...base,correctionPlan:plan(),correctionPlanSha256:H,retryReserved:true,revisionRound:0}).buttons.length,0);
+assert.equal(run({...base,correctionPlan:plan(),correctionPlanSha256:H,retryReserved:false,revisionRound:0},{consent:null}).buttons.length,0);
+r=run({...base,correctionPlan:plan({status:"NOT_ELIGIBLE_NO_RECORDED_REASONS",correctionLines:[]}),correctionPlanSha256:H,retryReserved:false});
 assert.match(r.head,/without ACA-6 reasons\. Nothing is inferred/);assert.deepEqual(r.lines,[]);assert.equal(r.buttons.length,0);
-for(const bad of [{paidGenerationAuthorized:true},{providerCalls:1},{runId:"22222222-2222-4222-8222-222222222222"},{schema:"x"}])
-  assert.equal(run({runId:R,correctionPlan:plan(bad),correctionPlanSha256:H}),null);
-assert.equal(run({runId:R,correctionPlan:plan(),correctionPlanSha256:"x"}),null);
-assert.equal(run({runId:R,correctionPlan:null}),null);
+for(const bad of [{paidGenerationAuthorized:true},{providerCalls:1},{runId:"22222222-2222-4222-8222-222222222222"},{schema:"x"},
+  {status:"AUTHORIZED"},{outputId:"static_or_carousel_creative_2"},{sourceArtworkSha256:"b".repeat(64)},{decision:"FAIL"},{decision:"PASS"},{correctionLines:[]}])
+  assert.equal(run({...base,correctionPlan:plan(bad),correctionPlanSha256:H}),null);
+assert.equal(run({...base,correctionPlan:plan(),correctionPlanSha256:"x"}),null);
+assert.equal(run({...base,correctionPlan:null}),null);
 console.log("starter-correction-plan-ui: ok");

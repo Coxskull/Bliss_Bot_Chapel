@@ -149,4 +149,59 @@ public sealed class StaffFactoryArtworkTests
         Assert.Equal(status, Assert.IsType<StatusCodeResult>(await controller.PreviewVideo(Guid.Parse(Id), Src + ".mp4", CancellationToken.None)).StatusCode);
         Assert.Equal("private, no-store", context.Response.Headers.CacheControl.ToString());
     }
+
+    // Factory #507 alpha.owner-asset-quality/v1 as served to a non-owner channel (owner-ad-jobs.mjs quality(): rationale and
+    // evidenceSha256 removed; field order as stored).
+    private const string P = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Dv = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private static string QReview(int seq, string subject, string kind, string decision, string codes, string at, string geo = "PASS", string extra = "") =>
+        "{\"schema\":\"alpha.owner-asset-quality-review/v1\",\"sequence\":" + seq + ",\"parentJobId\":\"" + Id + "\",\"subjectKind\":\"" + kind +
+        "\",\"subjectSha256\":\"" + subject + "\",\"decision\":\"" + decision + "\",\"customization\":\"PASS\",\"qualityParity\":\"PASS\",\"originality\":\"PASS\"," +
+        "\"geographicAuthenticity\":\"" + geo + "\",\"criticalDefect\":false" + codes + ",\"reviewedBy\":\"owner\",\"assertion\":\"OWNER_CHANNEL_ASSERTION\"," +
+        "\"reviewerPrincipal\":\"UNKNOWN\",\"independentVerification\":false,\"reviewVerifiedByFactory\":false,\"at\":\"" + at + "\",\"release\":\"HELD\",\"providerCalls\":0" + extra + "}";
+    private static string Quality(string subjects, string reviews, int next) =>
+        "{\"schema\":\"alpha.owner-asset-quality/v1\",\"jobId\":\"" + Id + "\",\"academyReference\":{\"referenceId\":\"ACA-006-V1\",\"sourceCommit\":\"a7d50f68\",\"referenceImagesSent\":false}," +
+        "\"brandDnaBinding\":\"NOT_VERIFIED\",\"taxonomy\":{\"repository\":\"Coxskull/Bliss_Bot_Chapel\"},\"subjects\":[" + subjects + "],\"reviews\":[" + reviews + "],\"nextSequence\":" + next +
+        ",\"reviewAuthority\":\"OWNER_CHANNEL_ASSERTION\",\"independentVerification\":false,\"reviewVerifiedByFactory\":false,\"release\":\"HELD\",\"transmission\":\"NOT_AUTHORIZED\",\"providerCalls\":0}";
+    private static string Subject(string sha, string kind, string decision, int n, string? corrects = null) =>
+        "{\"sha256\":\"" + sha + "\",\"kind\":\"" + kind + "\",\"decision\":\"" + decision + "\",\"reviews\":" + n + (kind == "CORRECTED_DERIVATIVE" ? ",\"correctsReview\":" + (corrects ?? "null") : "") + "}";
+    private static StaffFactoryArtworkController.QualityView? Q(string json) =>
+        StaffFactoryArtworkController.ParseQuality(System.Text.Json.JsonDocument.Parse(json).RootElement, Guid.Parse(Id));
+
+    [Fact]
+    public void Factory_quality_reviews_project_as_owner_assertions_with_exact_standing_decisions()
+    {
+        var r1 = QReview(1, P, "PARENT_ARTWORK", "REVISE", ",\"rejectionCodes\":[\"REFERENCE_TOO_SIMILAR\"]", "2026-12-06T02:40:00.000Z", geo: "FAIL");
+        var r2 = QReview(2, Dv, "CORRECTED_DERIVATIVE", "PASS", "", "2026-12-06T02:50:00.000Z");
+        var ok = Q(Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1) + "," + Subject(Dv, "CORRECTED_DERIVATIVE", "PASS", 1, "1"), r1 + "," + r2, 3))!;
+        Assert.Equal("ACA-006-V1", ok.AcademyReferenceId);
+        Assert.Equal(new[] { ("REVISE", 1, (int?)null), ("PASS", 1, (int?)1) }, ok.Subjects.Select(x => (x.Decision, x.Reviews, x.CorrectsReview)));
+        Assert.Equal(new[] { "REFERENCE_TOO_SIMILAR" }, ok.Reviews[0].RejectionCodes);
+        // No reviews: NOT_REVIEWED, and a derivative imported before any review links to nothing.
+        var none = Q(Quality(Subject(P, "PARENT_ARTWORK", "NOT_REVIEWED", 0) + "," + Subject(Dv, "CORRECTED_DERIVATIVE", "NOT_REVIEWED", 0), "", 1))!;
+        Assert.All(none.Subjects, x => Assert.Equal("NOT_REVIEWED", x.Decision));
+        foreach (var bad in new[]
+        {
+            Quality(Subject(P, "PARENT_ARTWORK", "PASS", 1), r1, 2),                                                       // standing decision misreported
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 2), r1, 2),                                                     // count misreported
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1), r1, 3),                                                     // nextSequence
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1), r1.Replace("\"sequence\":1", "\"sequence\":2"), 2),       // sequence gap
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1), r1.Replace("\"reviewerPrincipal\":\"UNKNOWN\"", "\"reviewerPrincipal\":\"alice\""), 2),
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1), r1.Replace("\"independentVerification\":false", "\"independentVerification\":true"), 2),
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1), QReview(1, P, "PARENT_ARTWORK", "REVISE", ",\"rejectionCodes\":[\"REFERENCE_TOO_SIMILAR\"]",
+                "2026-12-06T02:40:00.000Z", geo: "FAIL", extra: ",\"rationale\":\"private\""), 2),                         // owner-only field leaked
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1), QReview(1, P, "PARENT_ARTWORK", "REVISE", "", "2026-12-06T02:40:00.000Z"), 2),   // REVISE without codes
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1), QReview(1, P, "PARENT_ARTWORK", "REVISE", ",\"rejectionCodes\":[\"NOT_A_CODE\"]", "2026-12-06T02:40:00.000Z"), 2),
+            Quality(Subject(P, "PARENT_ARTWORK", "PASS", 1), QReview(1, P, "PARENT_ARTWORK", "PASS", "", "2026-12-06T02:40:00.000Z", geo: "FAIL"), 2), // PASS with a failed gate
+            Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1) + "," + Subject(Dv, "CORRECTED_DERIVATIVE", "PASS", 1, "2"), r1 + "," + r2, 3),          // corrects a non-parent review
+            Quality(Subject(Dv, "CORRECTED_DERIVATIVE", "NOT_REVIEWED", 0), "", 1),                                         // parent missing
+        })
+            Assert.Null(Q(bad));
+        Assert.Null(Q(Quality(Subject(P, "PARENT_ARTWORK", "NOT_REVIEWED", 0), "", 1).Replace("\"brandDnaBinding\":\"NOT_VERIFIED\"", "\"brandDnaBinding\":\"VERIFIED\"")));
+        Assert.Null(Q(Quality(Subject(P, "PARENT_ARTWORK", "NOT_REVIEWED", 0), "", 1).Replace("\"jobId\":\"" + Id, "\"jobId\":\"" + Guid.NewGuid())));
+        // Exact staff GET route only.
+        var path = "/api/internal/factory-artwork/" + Id + "/quality";
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), staffCreativePreparationEnabled: true));
+    }
 }

@@ -233,35 +233,49 @@ public sealed class StaffCreativePreparationController(
     }
 
     // AGM-019 Task 5: ACA-6 learning tally of recorded paid-output QA (counts only; no subjects, rationale, images or
-    // customer identifiers). Bounded; over the bound the tally is refused rather than partial.
-    public const int MaxQualityReviews=5000;
+    // customer identifiers). Each review counts only when bound to its canonical paid run by metadata (image bytes are not
+    // loaded). Bounded; over the bound the tally is refused rather than partial; a read failure is unavailable, never zero.
+    public const int MaxQualityReviews=2000;
     [HttpGet("quality-rejections")]
     public async Task<IActionResult> QualityRejections([FromServices] BlueprintPhaseService blueprint,CancellationToken ct)
     {
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
             ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
-        await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
-        var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==PaidStarterArtworkReview.Action)
-            .OrderBy(x=>x.Id).Take(MaxQualityReviews+1).ToListAsync(ct);
-        if(rows.Count>MaxQualityReviews){await tx.RollbackAsync(ct);return Conflict(new{error="Quality tally bound exceeded; nothing counted.",bound=MaxQualityReviews});}
-        // Requester = the principal that reserved the reviewed run (separation-of-duties evidence, counted only).
-        var runIds=rows.Select(r=>{try{return System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}
-            catch(System.Text.Json.JsonException){return null;}}).OfType<Guid>().Distinct().ToArray();
-        var requesters=await db.ControlledAiRuns.AsNoTracking().Where(x=>runIds.Contains(x.Id)).Select(x=>new{x.Id,x.ActorLabel}).ToDictionaryAsync(x=>x.Id,x=>x.ActorLabel,ct);
-        await tx.CommitAsync(ct);
+        PaidStarterCorrectionPlan.Tally tally;
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+            var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==PaidStarterArtworkReview.Action)
+                .OrderBy(x=>x.Id).Take(MaxQualityReviews+1).ToListAsync(ct);
+            if(rows.Count>MaxQualityReviews){await tx.RollbackAsync(ct);return Conflict(new{error="Quality tally bound exceeded; nothing counted.",bound=MaxQualityReviews});}
+            var runIds=rows.Select(r=>{try{return System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}
+                catch(System.Text.Json.JsonException){return null;}}).OfType<Guid>().Distinct().ToArray();
+            // Metadata only: never the stored image bytes.
+            var runs=await db.ControlledAiRuns.AsNoTracking().Where(x=>runIds.Contains(x.Id)).Select(x=>new ControlledAiRun{Id=x.Id,WorkspaceId=x.WorkspaceId,
+                BriefId=x.BriefId,Kind=x.Kind,Provider=x.Provider,Model=x.Model,IdempotencyKey=x.IdempotencyKey,InputSnapshotJson=x.InputSnapshotJson,
+                InputSha256=x.InputSha256,RequestSha256=x.RequestSha256,ReservedUsd=x.ReservedUsd,ActorLabel=x.ActorLabel,Status=x.Status,
+                OutputSha256=x.OutputSha256}).ToDictionaryAsync(x=>x.Id,ct);
+            var workspaceIds=rows.Select(r=>r.WorkspaceId).OfType<Guid>().Distinct().ToArray();
+            var advertisers=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>workspaceIds.Contains(w.Id))
+                .ToDictionaryAsync(w=>w.Id,w=>w.AdvertiserId,ct);
+            await tx.CommitAsync(ct);
+            tally=PaidStarterCorrectionPlan.Count(rows.Select(r=>{
+                Guid? id=null;try{id=System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}catch(System.Text.Json.JsonException){}
+                return (r,id is Guid g&&runs.TryGetValue(g,out var run)?run:null,
+                    r.WorkspaceId is Guid w&&advertisers.TryGetValue(w,out var adv)?adv:(Guid?)null);}));
+        }catch(Exception e) when(e is System.Data.Common.DbException or InvalidOperationException or DbUpdateException)
+        {return StatusCode(503,new{error="Quality tally unavailable; nothing is reported as zero."});}
         var regression=blueprint.ReadRegressionSuite();
-        var tally=PaidStarterCorrectionPlan.Count(rows.Select(r=>{
-            Guid? run=null;try{run=System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}catch(System.Text.Json.JsonException){}
-            return (r,run is Guid g&&requesters.TryGetValue(g,out var label)?label:(string?)null);}));
         return Ok(new{schema="alpha.starter-artwork-quality-tally/v1",reviews=tally.Reviews,pass=tally.Pass,revise=tally.Revise,fail=tally.Fail,
-            unreadable=tally.Unreadable,withoutRecordedReasons=tally.WithoutRecordedReasons,samePrincipalAsRequester=tally.SamePrincipal,
+            unreadable=tally.Unreadable,withoutRecordedReasons=tally.WithoutRecordedReasons,
+            independence=new{independentOfRequester=tally.Independent,samePrincipalAsRequester=tally.SamePrincipal,unknownIdentity=tally.UnknownIdentity},
             byRejectionCode=tally.ByCode,byFailedGate=tally.ByFailedGate,
+            validation="METADATA_BOUND_TO_CANONICAL_PAID_RUN_NOT_IMAGE_BYTES",observations="HUMAN_STAFF_QA_NO_AUTOMATIC_VISUAL_EVALUATION",
             basis="RECORDED_STAFF_QA_ACA6",learning="REJECTED_WORK_IS_NEVER_A_POSITIVE_REFERENCE",
-            // Owner-accepted Academy regression baselines: visibility only; no baseline is accepted and no comparison is invented here.
+            // Owner-accepted Academy regression baselines: evidence only; no baseline is accepted and no comparison is invented here.
             regression=new{status=regression.Suite.Status,passed=regression.Suite.Passed,briefs=regression.Suite.Cases.Count,
                 acceptedBaselines=regression.Suite.Cases.Count(c=>c.BaselineAsset!="BASELINE_NOT_RECORDED"),
-                baselineFilePresent=regression.BaselineFilePresent,notice=regression.Suite.Notice},
+                proposedRows=regression.ProposedRows,baselineFilePresent=regression.BaselineFilePresent,notice=regression.Suite.Notice},
             providerCalls=0});
     }
 

@@ -246,6 +246,8 @@ jobs:
         run: node scripts/creator-market-map.test.mjs
       - name: Starter correction plan UI (held, evidence-derived, no generation)
         run: node scripts/starter-correction-plan-ui.test.mjs
+      - name: Quality tally UI (counts only, regression evidence never a pass)
+        run: node scripts/quality-tally-ui.test.mjs
 
       - name: Verify Commercial Desk order ledger view (exact envelope, freshness, unknown never zero)
         run: node scripts/commercial-order-ledger-view.test.mjs
