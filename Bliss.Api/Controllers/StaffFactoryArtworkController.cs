@@ -162,7 +162,7 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
                 assetId, effectiveRights = list.EffectiveRights, playable = PlayableRights(list.EffectiveRights), treatmentSha256 = StarterVideoRenderAuthorization.TreatmentSha256,
                 previews = list.Previews.Select(p => new { sourceSha256 = p.SourceSha256, sourceKind = p.SourceKind, videoSha256 = p.VideoSha256,
                     bytes = p.Bytes, width = 1080, height = 1920, durationMilliseconds = 10000, framesPerSecond = 24, frameCount = 240,
-                    codec = "h264", pixelFormat = "yuv420p", audio = "NONE", renderedAt = p.RenderedAt, requestedBy = p.RequestedBy }),
+                    codec = "h264", pixelFormat = "yuv420p", audio = "NONE", renderedAt = p.RenderedAt }),
                 rendering = list.Rendering, failed = list.Failed,
                 purpose = "INTERNAL_PREVIEW", release = "HELD", delivery = "NOT_SENT", customerDeliverable = false, orderFulfillment = false,
                 providerCalls = 0, requestFromBliss = false, requestChannel = "EXISTING_OWNER_ILLUSTRATE_CHANNEL"
