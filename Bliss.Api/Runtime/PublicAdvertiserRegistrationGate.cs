@@ -149,6 +149,12 @@ public static class PublicAdvertiserRegistrationGate
             if (segments.Length == 6 && segments[0] == "" && segments[1] == "api" && segments[2] == "internal"
                 && segments[3] == "factory-artwork" && Guid.TryParseExact(segments[4], "D", out var assetId) && assetId != Guid.Empty
                 && segments[5] is "artwork" or "branded") return true;
+            // Task 4: read-only internal Treatment C previews of an existing asset (list, then exact MP4 by source digest).
+            if (segments.Length is 6 or 7 && segments[0] == "" && segments[1] == "api" && segments[2] == "internal"
+                && segments[3] == "factory-artwork" && Guid.TryParseExact(segments[4], "D", out var previewAsset) && previewAsset != Guid.Empty
+                && segments[5] == "previews"
+                && (segments.Length == 6 || (segments[6].Length == 68 && segments[6].EndsWith(".mp4", StringComparison.Ordinal)
+                    && segments[6][..64].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')))) return true;
         }
         if (staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/creative-readiness", StringComparison.OrdinalIgnoreCase)) return true;

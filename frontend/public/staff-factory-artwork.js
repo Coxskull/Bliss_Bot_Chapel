@@ -9,11 +9,74 @@
   const hex = /^[a-f0-9]{64}$/;
   const endpoint = "/api/internal/factory-artwork";
   let cursor = null, term = "", campaign = "", rights = "", epoch = 0, request = null, blobUrl = null, receiptUrl = null;
+  // Task 4: internal Treatment C previews (Factory #485). Read-only: Bliss lists and plays; a preview is requested only
+  // through the existing owner illustrate channel. Never an order deliverable.
+  const TREATMENT = "6b2324319a305bebabb9b4c3b50548c4326d8db28dd1a10a17199b27fcdf2449";
+  const videoUrls = [];
+  const POLL_MS = 5000, POLL_MAX = 36;
   function clearPreview() {
     preview.hidden = true; image.removeAttribute("src"); download.removeAttribute("href"); receiptLink.removeAttribute("href");
     if (blobUrl) URL.revokeObjectURL(blobUrl);
     if (receiptUrl) URL.revokeObjectURL(receiptUrl);
     blobUrl = null; receiptUrl = null; caption.textContent = "";
+    while (videoUrls.length) URL.revokeObjectURL(videoUrls.pop());
+    for (const box of document.querySelectorAll ? document.querySelectorAll(".factory-preview-videos") : []) box.replaceChildren();
+  }
+  const sha256 = async b => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await b.arrayBuffer())),x=>x.toString(16).padStart(2,"0")).join("");
+  function validPreviewList(d, id) {
+    return d && d.assetId === id && d.treatmentSha256 === TREATMENT && d.purpose === "INTERNAL_PREVIEW" && d.release === "HELD"
+      && d.delivery === "NOT_SENT" && d.customerDeliverable === false && d.orderFulfillment === false && d.providerCalls === 0
+      && d.requestFromBliss === false && Array.isArray(d.previews) && d.previews.length <= 50 && Array.isArray(d.rendering) && Array.isArray(d.failed)
+      && d.previews.every(p => hex.test(p.sourceSha256) && hex.test(p.videoSha256) && Number.isInteger(p.bytes) && p.bytes > 0 && p.bytes <= 8*1024*1024
+        && p.width === 1080 && p.height === 1920 && p.durationMilliseconds === 10000 && p.framesPerSecond === 24 && p.frameCount === 240
+        && p.codec === "h264" && p.pixelFormat === "yuv420p" && p.audio === "NONE")
+      && d.rendering.every(x => hex.test(x)) && d.failed.every(x => hex.test(x));
+  }
+  async function play(id, p, box, current, signal) {
+    const r = await get("/"+id+"/previews/"+p.sourceSha256+".mp4", signal);
+    if (!r.ok || r.headers.get("content-type")?.split(";")[0] !== "video/mp4" || r.headers.get("X-Alpha-Video-Sha256") !== p.videoSha256
+      || r.headers.get("X-Alpha-Treatment-Sha256") !== TREATMENT) throw Error("Preview unavailable.");
+    const b = await r.blob();
+    if (b.size !== p.bytes || (await sha256(b)) !== p.videoSha256) throw Error("Preview integrity verification failed.");
+    if (!active(current)) return;
+    const url = URL.createObjectURL(new Blob([b], {type:"video/mp4"})); videoUrls.push(url);
+    const player = document.createElement("video"); player.controls = true; player.playsInline = true; player.preload = "metadata";
+    player.muted = true; player.src = url; player.style = "max-width:100%;max-height:70vh";
+    const note = document.createElement("p");
+    note.textContent = "Verified internal Treatment C preview · 1080 × 1920 · 10 s · 24 fps · H.264 · no audio · SHA-256 "+p.videoSha256+" · HELD · not an order deliverable · not sent.";
+    box.replaceChildren(player, note);
+  }
+  async function previews(id, box) {
+    if (panel.hidden || !uuid.test(id)) return;
+    const {signal,current} = begin(); clearPreview(); status.textContent = "Reading internal Treatment C previews…";
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const r = await get("/"+id+"/previews", signal);
+        if (!r.ok) throw Error("Previews unavailable.");
+        const d = await r.json();
+        if (!validPreviewList(d, id)) throw Error("Unexpected preview record.");
+        if (!active(current)) return;
+        box.replaceChildren();
+        if (typeof d.playable !== "boolean" || d.playable !== ["INTERNAL_ONLY","CLEARED_FOR_CLIENT"].includes(d.effectiveRights)) throw Error("Unexpected rights state.");
+        for (const p of d.playable ? d.previews : []) {
+          const b = document.createElement("button"); b.type = "button";
+          b.textContent = "Play verified preview ("+p.sourceKind+" "+p.sourceSha256.slice(0,12)+")";
+          b.addEventListener("click", async () => {
+            const run = begin(); status.textContent = "Retrieving exact preview MP4…";
+            try { await play(id, p, box, run.current, run.signal); if (active(run.current)) status.textContent = "Verified preview. Held for internal review."; }
+            catch (e) { if (active(run.current)) { box.replaceChildren(); status.textContent = "Preview unavailable or failed verification. Nothing was rendered or sent."; } }
+          });
+          box.append(b);
+        }
+        const pending = d.rendering.length;
+        status.textContent = d.previews.length+" verified preview(s); "+pending+" rendering; "+d.failed.length+" failed (no automatic retry). Rights: "+d.effectiveRights+
+          ". Bliss is read-only: request a preview through the existing owner illustrate channel.";
+        // Read-only status polling while a preview renders; never a request, never a retry.
+        if (!pending || attempt + 1 >= POLL_MAX) { if (pending) status.textContent += " Still rendering; read again later."; return; }
+        await new Promise(resolve => setTimeout(resolve, POLL_MS));
+        if (!active(current)) return;
+      }
+    } catch(e) { if (active(current)) { box.replaceChildren(); status.textContent = "Internal previews unavailable. No render was requested."; } }
   }
   function reset() {
     epoch++; request?.abort(); request = null; clearPreview(); results.replaceChildren();
@@ -75,6 +138,9 @@
           const button=document.createElement("button");button.type="button";button.textContent=label;
           button.addEventListener("click",()=>show(row.assetId,variant,h.textContent));card.append(button);
         }
+        const videos=document.createElement("div");videos.className="factory-preview-videos";
+        const read=document.createElement("button");read.type="button";read.textContent="Internal Treatment C previews";
+        read.addEventListener("click",()=>previews(row.assetId,videos));card.append(read,videos);
         results.append(card);
       }
       cursor=data.nextCursor||null;next.disabled=!cursor;status.textContent=results.children.length+" internal assets loaded.";

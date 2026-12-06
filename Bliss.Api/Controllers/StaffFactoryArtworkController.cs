@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Bliss.Api.Operations;
 using Bliss.Api.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -81,6 +82,158 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or TaskCanceledException)
         { return StatusCode(503, new { error = "Private Factory library unavailable." }); }
     }
+    // AGM-019 Task 4: Factory #485 internal Treatment C previews of an existing held asset (read scope only: the Bliss
+    // channel is fixed to read by the Factory's channel configuration, so a preview is requested through the existing
+    // owner illustrate channel, never from Bliss). Never an order deliverable: HELD, NOT_SENT, no provider call.
+    public const int MaxPreviewBytes = 8 * 1024 * 1024;
+    public const int MaxPreviews = 50;
+    private static readonly string[] ListKeys = ["effectiveRights", "failed", "jobId", "previews", "providerCalls", "purpose", "release",
+        "rendering", "schema", "transmission", "treatmentSha256"];
+    private static readonly string[] RecordKeys = ["custody", "customerDeliverable", "orderFulfillment", "parentJobId", "providerCalls",
+        "purpose", "release", "renderedAt", "requestedBy", "schema", "sourceKind", "sourceSha256", "treatmentSha256", "video"];
+    private static readonly string[] VideoKeys = ["audio", "bytes", "codec", "durationMilliseconds", "frameCount", "framesPerSecond",
+        "height", "mediaType", "pixelFormat", "sha256", "width"];
+    public sealed record Preview(string SourceSha256, string SourceKind, string VideoSha256, int Bytes, string RenderedAt, string RequestedBy);
+    public sealed record PreviewList(string EffectiveRights, IReadOnlyList<Preview> Previews, IReadOnlyList<string> Rendering, IReadOnlyList<string> Failed);
+    private static bool Keys(JsonElement e, string[] expected) => e.ValueKind == JsonValueKind.Object
+        && e.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).SequenceEqual(expected);
+    private static int? Int(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n) ? n : null;
+    private static bool? Bool(JsonElement e, string name) => e.TryGetProperty(name, out var p)
+        ? p.ValueKind == JsonValueKind.True ? true : p.ValueKind == JsonValueKind.False ? false : null : null;
+    private static IReadOnlyList<string>? Digests(JsonElement e, string name)
+    {
+        if (!e.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Array || a.GetArrayLength() > MaxPreviews) return null;
+        var list = new List<string>();
+        foreach (var x in a.EnumerateArray())
+            if (x.ValueKind != JsonValueKind.String || x.GetString() is not { } d || !Hex.IsMatch(d) || list.Contains(d)) return null; else list.Add(d);
+        return list;
+    }
+
+    // Exact alpha.owner-asset-previews/v1 with every record the exact Treatment C QA (1080x1920, 10 s, 24 fps, 240 frames,
+    // h264/yuv420p, no audio) and every non-deliverable marker; anything else is refused as a whole.
+    public static PreviewList? ParsePreviews(JsonElement root, Guid assetId)
+    {
+        var id = assetId.ToString("D");
+        if (!Keys(root, ListKeys) || Field(root, "schema") != "alpha.owner-asset-previews/v1" || Field(root, "jobId") != id
+            || Field(root, "treatmentSha256") != StarterVideoRenderAuthorization.TreatmentSha256 || Field(root, "purpose") != "INTERNAL_PREVIEW"
+            || Field(root, "release") != "HELD" || Field(root, "transmission") != "NOT_AUTHORIZED" || Int(root, "providerCalls") != 0
+            || Field(root, "effectiveRights") is not ("UNREVIEWED" or "INTERNAL_ONLY" or "CLEARED_FOR_CLIENT" or "RESTRICTED")
+            || Digests(root, "rendering") is not { } rendering || Digests(root, "failed") is not { } failed
+            || !root.TryGetProperty("previews", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() > MaxPreviews)
+            return null;
+        var previews = new List<Preview>();
+        foreach (var r in items.EnumerateArray())
+        {
+            if (!Keys(r, RecordKeys) || Field(r, "schema") != "alpha.owner-asset-preview/v1" || Field(r, "parentJobId") != id
+                || Field(r, "sourceKind") is not ("PARENT_ARTWORK" or "CORRECTED_DERIVATIVE") || Field(r, "sourceSha256") is not { } source
+                || !Hex.IsMatch(source) || previews.Any(x => x.SourceSha256 == source)
+                || Field(r, "treatmentSha256") != StarterVideoRenderAuthorization.TreatmentSha256
+                || Field(r, "purpose") != "INTERNAL_PREVIEW" || Bool(r, "orderFulfillment") != false || Bool(r, "customerDeliverable") != false
+                || Field(r, "custody") != "PRIVATE" || Field(r, "release") != "HELD" || Int(r, "providerCalls") != 0
+                || Field(r, "requestedBy") is not { Length: > 0 and <= 20 } by || !by.All(char.IsAsciiLetterLower)
+                || Field(r, "renderedAt") is not { } at || !DateTimeOffset.TryParse(at, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal, out _)
+                || !r.TryGetProperty("video", out var v) || !Keys(v, VideoKeys) || Field(v, "sha256") is not { } video || !Hex.IsMatch(video)
+                || Int(v, "bytes") is not (> 0 and <= MaxPreviewBytes) || Field(v, "mediaType") != "video/mp4"
+                || Int(v, "width") != 1080 || Int(v, "height") != 1920 || Field(v, "codec") != "h264" || Field(v, "pixelFormat") != "yuv420p"
+                || Int(v, "frameCount") != 240 || Int(v, "durationMilliseconds") != 10000 || Int(v, "framesPerSecond") != 24 || Field(v, "audio") != "NONE")
+                return null;
+            previews.Add(new(source, Field(r, "sourceKind")!, video, Int(v, "bytes")!.Value, at, by));
+        }
+        // A completed preview is never also pending.
+        if (previews.Any(p => rendering.Contains(p.SourceSha256) || failed.Contains(p.SourceSha256))) return null;
+        return new(Field(root, "effectiveRights")!, previews, rendering, failed);
+    }
+
+    [HttpGet("{assetId:guid}/previews")]
+    public async Task<IActionResult> Previews(Guid assetId, CancellationToken ct)
+    {
+        NoStore();
+        if (!Allowed()) return StatusCode(403);
+        if (Token is not { } token || !Hex.IsMatch(token)) return StatusCode(503);
+        if (assetId == Guid.Empty) return BadRequest();
+        try
+        {
+            using var doc = await Read("owner/ad-jobs/" + assetId.ToString("D") + "/previews", 256 * 1024, ct);
+            if (ParsePreviews(doc.RootElement, assetId) is not { } list) return StatusCode(503, new { error = "Preview record invalid." });
+            return Ok(new
+            {
+                assetId, effectiveRights = list.EffectiveRights, playable = PlayableRights(list.EffectiveRights), treatmentSha256 = StarterVideoRenderAuthorization.TreatmentSha256,
+                previews = list.Previews.Select(p => new { sourceSha256 = p.SourceSha256, sourceKind = p.SourceKind, videoSha256 = p.VideoSha256,
+                    bytes = p.Bytes, width = 1080, height = 1920, durationMilliseconds = 10000, framesPerSecond = 24, frameCount = 240,
+                    codec = "h264", pixelFormat = "yuv420p", audio = "NONE", renderedAt = p.RenderedAt }),
+                rendering = list.Rendering, failed = list.Failed,
+                purpose = "INTERNAL_PREVIEW", release = "HELD", delivery = "NOT_SENT", customerDeliverable = false, orderFulfillment = false,
+                providerCalls = 0, requestFromBliss = false, requestChannel = "EXISTING_OWNER_ILLUSTRATE_CHANNEL"
+            });
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or TaskCanceledException)
+        { return StatusCode(503, new { error = "Private previews unavailable." }); }
+    }
+
+    // The MP4 is served only when its exact bytes match the validated record (size, SHA-256, ISO BMFF header).
+    [HttpGet("{assetId:guid}/previews/{file}")]
+    public async Task<IActionResult> PreviewVideo(Guid assetId, string file, CancellationToken ct)
+    {
+        NoStore();
+        if (!Allowed()) return StatusCode(403);
+        if (Token is not { } token || !Hex.IsMatch(token)) return StatusCode(503);
+        if (assetId == Guid.Empty || file is not { Length: 68 } || !file.EndsWith(".mp4", StringComparison.Ordinal) || !Hex.IsMatch(file[..64])) return BadRequest();
+        var source = file[..64];
+        try
+        {
+            var id = assetId.ToString("D");
+            Preview record;
+            using (var doc = await Read("owner/ad-jobs/" + id + "/previews", 256 * 1024, ct))
+            {
+                if (ParsePreviews(doc.RootElement, assetId) is not { } list) return StatusCode(503, new { error = "Preview record invalid." });
+                // Current rights decide: a parent later restricted or returned to unreviewed plays nothing (Factory renders only these two).
+                if (!PlayableRights(list.EffectiveRights)) return Conflict(new { error = "Asset rights no longer permit internal preview." });
+                if (list.Previews.SingleOrDefault(p => p.SourceSha256 == source) is not { } found) return NotFound();
+                record = found;
+            }
+            var (bytes, header, type) = await ReadBytes("owner/ad-jobs/" + id + "/previews/" + source + ".mp4", MaxPreviewBytes, ct);
+            if (!VerifyVideo(bytes, header, type, source, record)) return StatusCode(503, new { error = "Preview integrity verification failed." });
+            Response.Headers["X-Alpha-Video-Sha256"] = record.VideoSha256;
+            Response.Headers["X-Alpha-Preview-Source-Sha256"] = source;
+            Response.Headers["X-Alpha-Treatment-Sha256"] = StarterVideoRenderAuthorization.TreatmentSha256;
+            return File(bytes, "video/mp4");
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or TaskCanceledException)
+        { return StatusCode(503, new { error = "Private preview unavailable." }); }
+    }
+
+    public static bool PlayableRights(string rights) => rights is "INTERNAL_ONLY" or "CLEARED_FOR_CLIENT";
+
+    public static bool VerifyVideo(byte[] bytes, string? sourceHeader, string? mediaType, string source, Preview record) =>
+        mediaType == "video/mp4" && sourceHeader == source && bytes.Length == record.Bytes && bytes.Length >= 12
+        && bytes.AsSpan(4, 4).SequenceEqual("ftyp"u8)
+        && Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() == record.VideoSha256;
+
+    private async Task<(byte[] Bytes, string? SourceHeader, string? MediaType)> ReadBytes(string path, int maximum, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        ct = deadline.Token;
+        using var req = new HttpRequestMessage(HttpMethod.Get, path);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        using var res = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        var length = res.Content.Headers.ContentLength;
+        if (!res.IsSuccessStatusCode || length is null || length <= 0 || length > maximum) throw new HttpRequestException();
+        await using var stream = await res.Content.ReadAsStreamAsync(ct);
+        using var data = new MemoryStream();
+        var buffer = new byte[8192];
+        int n;
+        while ((n = await stream.ReadAsync(buffer.AsMemory(), ct)) > 0)
+        {
+            if (data.Length + n > maximum) throw new HttpRequestException();
+            data.Write(buffer, 0, n);
+        }
+        var header = res.Headers.TryGetValues("x-alpha-preview-source-sha256", out var values) ? values.SingleOrDefault() : null;
+        return (data.ToArray(), header, res.Content.Headers.ContentType?.MediaType);
+    }
+
     [HttpGet("{assetId:guid}/{variant}")]
     public async Task<IActionResult> Image(Guid assetId, string variant, CancellationToken ct)
     {
