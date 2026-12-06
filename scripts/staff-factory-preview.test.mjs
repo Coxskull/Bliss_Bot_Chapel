@@ -1,0 +1,78 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import vm from "node:vm";
+import {readFileSync} from "node:fs";
+import {webcrypto} from "node:crypto";
+// Task 4: internal Treatment C previews in the private gallery. Read-only list and verified playback; the page never
+// requests a render (no POST), polls only while rendering, and refuses records that are not exact Treatment C or that
+// claim order fulfillment, delivery or a provider call.
+const source=readFileSync(new URL("../frontend/public/staff-factory-artwork.js",import.meta.url),"utf8");
+assert.doesNotMatch(source,/method\s*:\s*["']POST/);
+const id="f63c329c-d45d-421b-a3f5-a02b0f842ccb",T="6b2324319a305bebabb9b4c3b50548c4326d8db28dd1a10a17199b27fcdf2449",src="c".repeat(64);
+const mp4=new Blob([Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from("ftypisom"),Buffer.alloc(40,7)])],{type:"video/mp4"});
+const vsha=Buffer.from(await webcrypto.subtle.digest("SHA-256",await mp4.arrayBuffer())).toString("hex");
+const record={sourceSha256:src,sourceKind:"PARENT_ARTWORK",videoSha256:vsha,bytes:mp4.size,width:1080,height:1920,durationMilliseconds:10000,
+ framesPerSecond:24,frameCount:240,codec:"h264",pixelFormat:"yuv420p",audio:"NONE",renderedAt:"2026-12-06T02:00:00.000Z",requestedBy:"owner"};
+const list=(o={})=>({assetId:id,effectiveRights:"CLEARED_FOR_CLIENT",playable:true,treatmentSha256:T,previews:[record],rendering:[],failed:[],purpose:"INTERNAL_PREVIEW",
+ release:"HELD",delivery:"NOT_SENT",customerDeliverable:false,orderFulfillment:false,providerCalls:0,requestFromBliss:false,requestChannel:"EXISTING_OWNER_ILLUSTRATE_CHANNEL",...o});
+function fixture({lists=[list()],video=mp4,videoSha=vsha,treatment=T}={}){
+ const nodes=new Map(),calls=[],urls=new Map();let n=0,observer,listCalls=0;
+ function element(tag){return {tag,hidden:false,disabled:false,value:"",children:[],listeners:{},append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},removeAttribute(k){delete this[k]},addEventListener(k,f){this.listeners[k]=f}}}
+ const el=k=>{if(!nodes.has(k))nodes.set(k,element());return nodes.get(k)};
+ const panel=el("panel");panel.hidden=true;
+ const ctx={document:{getElementById:el,createElement:element},window:{addEventListener(){}},Blob,URLSearchParams,AbortController,Date,crypto:webcrypto,Uint8Array,Array,Number,Promise,
+  setTimeout:f=>f(),
+  URL:{createObjectURL(b){const key="blob:"+(++n);urls.set(key,b);return key},revokeObjectURL(k){urls.delete(k)}},
+  MutationObserver:class{constructor(fn){observer=fn}observe(){}},createImageBitmap:async()=>({width:1,height:1,close(){}}),
+  fetch:async(path,opts)=>{calls.push({path,opts});
+   if(path.includes("?"))return {ok:true,json:async()=>({assets:[{assetId:id,brand:"Fictional",release:"HELD",delivery:"NOT_SENT"}],nextCursor:null})};
+   if(path.endsWith("/previews")){const d=lists[Math.min(listCalls++,lists.length-1)];return {ok:true,json:async()=>d};}
+   if(path.endsWith(".mp4"))return {ok:true,headers:{get:k=>({"content-type":"video/mp4","X-Alpha-Video-Sha256":videoSha,"X-Alpha-Treatment-Sha256":treatment})[k]??null},blob:async()=>video};
+   return {ok:false,headers:{get:()=>null}};}};
+ vm.runInNewContext(source,ctx);
+ const settle=()=>new Promise(r=>setImmediate(r));
+ return {el,calls,urls,settle,activate:async()=>{panel.hidden=false;observer();for(let i=0;i<5;i++)await settle();},hide:()=>{panel.hidden=true;observer()}};
+}
+const card=f=>f.el("factory-library-results").children[0];
+const buttons=c=>c.children.filter(x=>x.tag==="button");
+test("lists exact Treatment C previews and plays only checksum-verified bytes; hiding revokes",async()=>{
+ const f=fixture();await f.activate();
+ const c=card(f),read=buttons(c).find(b=>b.textContent==="Internal Treatment C previews"),box=c.children.at(-1);
+ await read.listeners.click();
+ assert.match(f.el("factory-library-status").textContent,/1 verified preview\(s\); 0 rendering; 0 failed .* read-only: request a preview through the existing owner illustrate channel/);
+ await box.children[0].listeners.click();
+ assert.equal(box.children[0].tag,"video");assert.ok(f.urls.has(box.children[0].src));
+ assert.match(box.children[1].textContent,/1080 × 1920 · 10 s · 24 fps · H.264 · no audio .* not an order deliverable · not sent/);
+ assert.ok(f.calls.every(x=>!x.opts.method||x.opts.method==="GET"));
+ assert.deepEqual(f.calls.slice(1).map(x=>x.path),["/api/internal/factory-artwork/"+id+"/previews","/api/internal/factory-artwork/"+id+"/previews/"+src+".mp4"]);
+ f.hide();assert.equal(f.urls.size,0);
+});
+test("polls read-only while rendering, never requests a render",async()=>{
+ const f=fixture({lists:[list({previews:[],rendering:[src]}),list({previews:[],rendering:[src]}),list()]});await f.activate();
+ const c=card(f);await buttons(c).find(b=>b.textContent==="Internal Treatment C previews").listeners.click();
+ assert.equal(f.calls.filter(x=>x.path.endsWith("/previews")).length,3);
+ assert.match(f.el("factory-library-status").textContent,/1 verified preview/);
+});
+for(const [name,cfg] of [["claims a deliverable",{lists:[list({customerDeliverable:true})]}],["wrong treatment",{lists:[list({treatmentSha256:"0".repeat(64)})]}],
+ ["wrong dimensions",{lists:[list({previews:[{...record,width:1920,height:1080}]})]}],["audio present",{lists:[list({previews:[{...record,audio:"AAC"}]})]}],
+ ["provider call",{lists:[list({providerCalls:1})]}]]){
+ test("refuses a preview record that "+name,async()=>{
+  const f=fixture(cfg);await f.activate();const c=card(f);
+  await buttons(c).find(b=>b.textContent==="Internal Treatment C previews").listeners.click();
+  assert.equal(c.children.at(-1).children.length,0);assert.match(f.el("factory-library-status").textContent,/unavailable\. No render was requested/);
+ });
+}
+test("a restricted asset lists its previews but offers no playback",async()=>{
+ const f=fixture({lists:[list({effectiveRights:"RESTRICTED",playable:false})]});await f.activate();const c=card(f);
+ await buttons(c).find(b=>b.textContent==="Internal Treatment C previews").listeners.click();
+ assert.equal(c.children.at(-1).children.length,0);assert.match(f.el("factory-library-status").textContent,/Rights: RESTRICTED/);
+ assert.ok(!f.calls.some(x=>x.path.endsWith(".mp4")));
+});
+for(const [name,cfg] of [["altered bytes",{video:new Blob([Buffer.alloc(mp4.size,1)])}],["mismatched digest header",{videoSha:"0".repeat(64)}],["other treatment header",{treatment:"0".repeat(64)}]]){
+ test("never plays a preview with "+name,async()=>{
+  const f=fixture(cfg);await f.activate();const c=card(f),box=c.children.at(-1);
+  await buttons(c).find(b=>b.textContent==="Internal Treatment C previews").listeners.click();
+  await box.children[0].listeners.click();
+  assert.equal(box.children.length,0);assert.equal(f.urls.size,0);assert.match(f.el("factory-library-status").textContent,/failed verification/);
+ });
+}
