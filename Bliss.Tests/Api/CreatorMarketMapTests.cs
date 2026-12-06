@@ -173,7 +173,9 @@ public sealed class CreatorMarketMapTests
         Assert.True(CreatorMarketMap.HoldFree(s, [], Now));
         Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(1))], Now));                       // active hold
         Assert.True(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-1))], Now));                       // expired
-        Assert.True(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(1)), Hold(s, 1, Now.AddHours(-1))], Now)); // newest generation decides
+        // An older generation still active beside a newer one cannot arise from PlaceHold: the canonical ledger fails closed.
+        Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(1)), Hold(s, 1, Now.AddHours(-1))], Now));
+        Assert.Equal(CreatorMarketMap.SlotLedger.Invalid, CreatorMarketMap.HoldState(s, [Hold(s, 0, Now.AddHours(1)), Hold(s, 1, Now.AddHours(-1))], Now));
         Assert.True(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-5)), Hold(s, 1, Now.AddHours(-1))], Now));
         Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-5)), Hold(s, 1, Now.AddHours(1))], Now));
         Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 1, Now.AddHours(-1))], Now));                      // generation gap
