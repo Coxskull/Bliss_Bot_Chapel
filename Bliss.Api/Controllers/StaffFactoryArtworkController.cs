@@ -246,7 +246,12 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
     public sealed record QualityReview(int Sequence, string SubjectSha256, string SubjectKind, string Decision, string Customization,
         string QualityParity, string Originality, string GeographicAuthenticity, bool CriticalDefect, string[] RejectionCodes, string At);
     public sealed record QualitySubject(string Sha256, string Kind, string Decision, int Reviews, int? CorrectsReview);
-    public sealed record QualityView(string? AcademyReferenceId, IReadOnlyList<QualitySubject> Subjects, IReadOnlyList<QualityReview> Reviews);
+    public sealed record QualityView(string? AcademyReferenceId, IReadOnlyList<QualitySubject> Subjects, IReadOnlyList<QualityReview> Reviews, string TaxonomyCommit);
+    // The Factory copies the ACA-6 codes from Bliss and publishes their digest (SHA-256 of the codes joined by "\n").
+    // Bliss recomputes it from its own list: a different taxonomy is refused. The commit is reported as stated, not verified.
+    public static string TaxonomyCodesSha256 => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+        string.Join("\n", Bliss.Domain.CreativeAcademy.ReferenceLibrary.DoNotProduce)))).ToLowerInvariant();
+    private static readonly string[] TaxonomyKeys = ["codesSha256", "commit", "member", "path", "repository"];
 
     public static QualityView? ParseQuality(JsonElement root, Guid assetId)
     {
@@ -258,6 +263,11 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
             || !root.TryGetProperty("reviews", out var items) || items.ValueKind != JsonValueKind.Array || items.GetArrayLength() > 40
             || !root.TryGetProperty("subjects", out var subjectsJson) || subjectsJson.ValueKind != JsonValueKind.Array
             || subjectsJson.GetArrayLength() is < 1 or > 21 || Int(root, "nextSequence") != items.GetArrayLength() + 1)
+            return null;
+        var t = root.GetProperty("taxonomy");
+        if (!Keys(t, TaxonomyKeys) || Field(t, "repository") != "Coxskull/Bliss_Bot_Chapel" || Field(t, "path") != "Bliss.Domain/CreativeAcademy/ReferenceLibrary.cs"
+            || Field(t, "member") != "DoNotProduce" || Field(t, "codesSha256") != TaxonomyCodesSha256
+            || Field(t, "commit") is not { Length: 40 } commit || !commit.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
             return null;
         string? reference = null;
         var a = root.GetProperty("academyReference");
@@ -317,7 +327,7 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         }
         // Every review is about a listed subject.
         if (reviews.Any(r => subjects.All(s => s.Sha256 != r.SubjectSha256))) return null;
-        return new(reference, subjects, reviews);
+        return new(reference, subjects, reviews, commit);
     }
 
     [HttpGet("{assetId:guid}/quality")]
@@ -334,6 +344,7 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
             return Ok(new
             {
                 assetId, academyReferenceId = view.AcademyReferenceId,
+                taxonomy = new { codesSha256 = TaxonomyCodesSha256, codesMatchBliss = true, statedCommit = view.TaxonomyCommit, commitVerified = false },
                 subjects = view.Subjects.Select(x => new { sha256 = x.Sha256, kind = x.Kind, decision = x.Decision, reviews = x.Reviews, correctsReview = x.CorrectsReview }),
                 reviews = view.Reviews.Select(r => new { sequence = r.Sequence, subjectSha256 = r.SubjectSha256, subjectKind = r.SubjectKind, decision = r.Decision,
                     customization = r.Customization, qualityParity = r.QualityParity, originality = r.Originality, geographicAuthenticity = r.GeographicAuthenticity,

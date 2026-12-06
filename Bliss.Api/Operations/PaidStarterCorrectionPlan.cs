@@ -10,8 +10,9 @@ namespace Bliss.Api.Operations;
 // implementing the provider-free parts of docs/commercial/STARTER-PAID-ARTWORK-REGENERATION-DESIGN.md.
 // The plan is derived only from the immutable recorded QA (ACA-6 codes and failed gates) and maps each reason to a
 // fixed, code-owned correction line; staff free text never enters it. It is a deterministic, hashed record of what a
-// retry would change. It authorizes nothing: the retry itself (one per output, separate key, existing reservation,
-// caps and consent, explicit budget approval) remains unimplemented until the owner approves that spend.
+// retry would change and authorizes nothing by itself. The one retry per output (PaidStarterReservation.ReserveRetry,
+// separate key, existing reservation, caps and consent, explicit per-retry budget approval) binds this exact plan;
+// generation still requires the existing separately pinned dispatch run.
 public static class PaidStarterCorrectionPlan
 {
     public const string Schema = "alpha.starter-artwork-correction-plan/v1";
@@ -100,7 +101,8 @@ public static class PaidStarterCorrectionPlan
         return e is not null && run is not null && b is not null && qa.Action == PaidStarterArtworkReview.Action && qa.ActorType == "OPERATOR"
             && !string.IsNullOrWhiteSpace(qa.ActorLabel) && qa.Id == PaidStarterArtworkReview.Id(run.Id) && e.RunId == run.Id
             && qa.WorkspaceId == run.WorkspaceId && workspaceAdvertiser is Guid adv && qa.AdvertiserId == adv
-            && b.OutputId == e.OutputId && run.OutputSha256 == e.ArtworkSha256 && run.Status == "SUCCEEDED_PENDING_REVIEW"
+            && b.OutputId == e.OutputId && CreatorCompensationProposal.ValidDocumentHash(e.ArtworkSha256)
+            && run.OutputSha256 == e.ArtworkSha256 && run.Status == "SUCCEEDED_PENDING_REVIEW"
             && PaidStarterArtworkReview.Valid(e.Review) && qa.Outcome == e.Review.Decision ? e : null;
     }
 

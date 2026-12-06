@@ -120,7 +120,14 @@ public sealed class PaidStarterCorrectionPlanTests
         Assert.Equal(16, tally.ByCode.Count);
         Assert.Equal((1, 1), (tally.ByFailedGate["GEOGRAPHIC_AUTHENTICITY"], tally.ByFailedGate["QUALITY_PARITY"]));
         Assert.DoesNotContain("Recorded staff rationale", JsonSerializer.Serialize(tally));
-        // An unknown workspace owner leaves a review unverifiable.
+        // An absent or malformed artwork digest is unverifiable even when both stored values agree.
+        foreach (var digest in new string?[] { null, "", "ABC", new string('A', 64), new string('a', 63) })
+        {
+            var r = PaidRun(Guid.NewGuid()); r.OutputSha256 = digest!;
+            var ev = new PaidStarterArtworkReview.Evidence(r.Id, "static_or_carousel_creative_1", digest!, J("PASS", null));
+            Assert.Null(PaidStarterCorrectionPlan.Bound(Qa(ev), r, Adv));
+        }
+                // An unknown workspace owner leaves a review unverifiable.
         Assert.Null(PaidStarterCorrectionPlan.Bound(Qa(E(J("PASS", null))), run, null));
     }
 

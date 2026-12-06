@@ -82,6 +82,7 @@ for(const [name,cfg] of [["altered bytes",{video:new Blob([Buffer.alloc(mp4.size
 // Task 5: Factory quality reviews are shown as owner assertions; unavailable or owner-only fields are never shown.
 const S="a".repeat(64),D="b".repeat(64);
 const qualityBody=(o={})=>({assetId:id,academyReferenceId:"ACA-006-V1",
+ taxonomy:{codesSha256:"58c9992a2f4e770efd31816049bc735db7b13f4060faaedb5f8a88e3e1121cc3",codesMatchBliss:true,statedCommit:"300c2c64cd04e245a5fc2a02503598ae95fe6bd9",commitVerified:false},
  subjects:[{sha256:S,kind:"PARENT_ARTWORK",decision:"REVISE",reviews:1,correctsReview:null},{sha256:D,kind:"CORRECTED_DERIVATIVE",decision:"NOT_REVIEWED",reviews:0,correctsReview:1}],
  reviews:[{sequence:1,subjectSha256:S,subjectKind:"PARENT_ARTWORK",decision:"REVISE",customization:"PASS",qualityParity:"PASS",originality:"PASS",geographicAuthenticity:"FAIL",criticalDefect:false,rejectionCodes:["REFERENCE_TOO_SIMILAR"],at:"2026-12-06T02:40:00.000Z"}],
  brandDnaBinding:"NOT_VERIFIED",reviewAuthority:"OWNER_CHANNEL_ASSERTION",reviewerPrincipal:"UNKNOWN",independentVerification:false,observations:"HUMAN_OWNER_ASSERTION_NO_PIXEL_INSPECTION",
@@ -93,11 +94,12 @@ test("Factory quality reviews render as owner assertions, never as independent v
  assert.match(r.text,/Parent artwork aaaaaaaaaaaa: REVISE \(1 review\(s\)\)/);
  assert.match(r.text,/Corrected derivative bbbbbbbbbbbb: NOT_REVIEWED \(0 review\(s\); corrects review #1\)/);
  assert.match(r.text,/#1 REVISE of aaaaaaaaaaaa · gates PASS\/PASS\/PASS\/FAIL · REFERENCE_TOO_SIMILAR/);
- assert.match(r.text,/Owner-channel assertions; reviewer unknown; not independently verified; no pixel inspection\. Brand DNA not verified\. Academy reference: ACA-006-V1/);
+ assert.match(r.text,/Owner-channel assertions; reviewer unknown; not independently verified; no pixel inspection\. Brand DNA not verified\. Academy reference: ACA-006-V1\. Rejection taxonomy matches Bliss \(codes SHA-256 58c9992a2f4e\); source commit stated, not verified/);
  assert.ok(r.f.calls.every(x=>!x.opts.method||x.opts.method==="GET"));
 });
 for(const [name,cfg] of [["unavailable",{quality:{},qualityOk:false}],["claims independent verification",{quality:qualityBody({independentVerification:true})}],
  ["claims Brand DNA verified",{quality:qualityBody({brandDnaBinding:"VERIFIED"})}],["leaks a rationale",{quality:qualityBody({reviews:[{...qualityBody().reviews[0],rationale:"x"}]})}],
+ ["claims a verified taxonomy commit",{quality:qualityBody({taxonomy:{codesSha256:"5".repeat(64),codesMatchBliss:true,commitVerified:true}})}],
  ["has an unknown decision",{quality:qualityBody({subjects:[{...qualityBody().subjects[0],decision:"APPROVED"}]})}]]){
  test("quality reviews that are "+name+" are never shown",async()=>{
   const r=await readQuality(cfg);assert.equal(r.box.children.length,0);assert.match(r.f.el("factory-library-status").textContent,/unavailable — unknown, not NOT_REVIEWED/);

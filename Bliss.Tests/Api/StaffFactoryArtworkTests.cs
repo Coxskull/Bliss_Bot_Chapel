@@ -160,7 +160,7 @@ public sealed class StaffFactoryArtworkTests
         "\"reviewerPrincipal\":\"UNKNOWN\",\"independentVerification\":false,\"reviewVerifiedByFactory\":false,\"at\":\"" + at + "\",\"release\":\"HELD\",\"providerCalls\":0" + extra + "}";
     private static string Quality(string subjects, string reviews, int next) =>
         "{\"schema\":\"alpha.owner-asset-quality/v1\",\"jobId\":\"" + Id + "\",\"academyReference\":{\"referenceId\":\"ACA-006-V1\",\"sourceCommit\":\"a7d50f68\",\"referenceImagesSent\":false}," +
-        "\"brandDnaBinding\":\"NOT_VERIFIED\",\"taxonomy\":{\"repository\":\"Coxskull/Bliss_Bot_Chapel\"},\"subjects\":[" + subjects + "],\"reviews\":[" + reviews + "],\"nextSequence\":" + next +
+        "\"brandDnaBinding\":\"NOT_VERIFIED\",\"taxonomy\":{\"repository\":\"Coxskull/Bliss_Bot_Chapel\",\"path\":\"Bliss.Domain/CreativeAcademy/ReferenceLibrary.cs\",\"member\":\"DoNotProduce\",\"commit\":\"300c2c64cd04e245a5fc2a02503598ae95fe6bd9\",\"codesSha256\":\"58c9992a2f4e770efd31816049bc735db7b13f4060faaedb5f8a88e3e1121cc3\"},\"subjects\":[" + subjects + "],\"reviews\":[" + reviews + "],\"nextSequence\":" + next +
         ",\"reviewAuthority\":\"OWNER_CHANNEL_ASSERTION\",\"independentVerification\":false,\"reviewVerifiedByFactory\":false,\"release\":\"HELD\",\"transmission\":\"NOT_AUTHORIZED\",\"providerCalls\":0}";
     private static string Subject(string sha, string kind, string decision, int n, string? corrects = null) =>
         "{\"sha256\":\"" + sha + "\",\"kind\":\"" + kind + "\",\"decision\":\"" + decision + "\",\"reviews\":" + n + (kind == "CORRECTED_DERIVATIVE" ? ",\"correctsReview\":" + (corrects ?? "null") : "") + "}";
@@ -174,6 +174,13 @@ public sealed class StaffFactoryArtworkTests
         var r2 = QReview(2, Dv, "CORRECTED_DERIVATIVE", "PASS", "", "2026-12-06T02:50:00.000Z");
         var ok = Q(Quality(Subject(P, "PARENT_ARTWORK", "REVISE", 1) + "," + Subject(Dv, "CORRECTED_DERIVATIVE", "PASS", 1, "1"), r1 + "," + r2, 3))!;
         Assert.Equal("ACA-006-V1", ok.AcademyReferenceId);
+        // The Factory's published taxonomy digest equals Bliss's own ACA-6 list.
+        Assert.Equal("58c9992a2f4e770efd31816049bc735db7b13f4060faaedb5f8a88e3e1121cc3", StaffFactoryArtworkController.TaxonomyCodesSha256);
+        Assert.Equal("300c2c64cd04e245a5fc2a02503598ae95fe6bd9", ok.TaxonomyCommit);
+        var empty = Quality(Subject(P, "PARENT_ARTWORK", "NOT_REVIEWED", 0), "", 1);
+        Assert.Null(Q(empty.Replace("58c9992a2f4e770efd31816049bc735db7b13f4060faaedb5f8a88e3e1121cc3", new string('0', 64))));   // taxonomy mismatch
+        Assert.Null(Q(empty.Replace("\"member\":\"DoNotProduce\"", "\"member\":\"Other\"")));
+        Assert.Null(Q(empty.Replace("300c2c64cd04e245a5fc2a02503598ae95fe6bd9", "HEAD")));
         Assert.Equal(new[] { ("REVISE", 1, (int?)null), ("PASS", 1, (int?)1) }, ok.Subjects.Select(x => (x.Decision, x.Reviews, x.CorrectsReview)));
         Assert.Equal(new[] { "REFERENCE_TOO_SIMILAR" }, ok.Reviews[0].RejectionCodes);
         // No reviews: NOT_REVIEWED, and a derivative imported before any review links to nothing.

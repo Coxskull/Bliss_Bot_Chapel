@@ -60,7 +60,8 @@
         || d.independentVerification !== false || d.rationale !== "OWNER_ONLY_NOT_EXPOSED" || d.release !== "HELD" || d.delivery !== "NOT_SENT" || d.providerCalls !== 0
         || !Array.isArray(d.subjects) || !d.subjects.length || !Array.isArray(d.reviews)
         || !d.subjects.every(x => hex.test(x.sha256) && ["PARENT_ARTWORK","CORRECTED_DERIVATIVE"].includes(x.kind) && decisions.includes(x.decision) && Number.isInteger(x.reviews))
-        || d.reviews.some(x => "rationale" in x || "evidenceSha256" in x)) throw Error("invalid");
+        || d.reviews.some(x => "rationale" in x || "evidenceSha256" in x)
+        || !d.taxonomy || d.taxonomy.codesMatchBliss !== true || d.taxonomy.commitVerified !== false || !hex.test(d.taxonomy.codesSha256 || "")) throw Error("invalid");
       if (!active(current)) return;
       const lines = d.subjects.map(x => {
         const p = document.createElement("p");
@@ -75,7 +76,7 @@
         lines.push(p);
       }
       const note = document.createElement("p");
-      note.textContent = "Owner-channel assertions; reviewer unknown; not independently verified; no pixel inspection. Brand DNA not verified. Academy reference: " + (d.academyReferenceId || "none recorded") + ". Rationale is owner-only.";
+      note.textContent = "Owner-channel assertions; reviewer unknown; not independently verified; no pixel inspection. Brand DNA not verified. Academy reference: " + (d.academyReferenceId || "none recorded") + ". Rejection taxonomy matches Bliss (codes SHA-256 "+d.taxonomy.codesSha256.slice(0,12)+"); source commit stated, not verified. Rationale is owner-only.";
       box.replaceChildren(...lines, note);
       status.textContent = "Quality reviews read. Held; nothing released.";
     } catch(e) { if (active(current)) { box.replaceChildren(); status.textContent = "Quality reviews unavailable — unknown, not NOT_REVIEWED."; } }
