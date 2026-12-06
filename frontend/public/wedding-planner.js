@@ -61,7 +61,9 @@ const askAlphaActions = Object.freeze({
   privacy: Object.freeze({label:"Read the Privacy Notice",href:"/alpha-privacy.html"}),
   privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"}),
   // Authorized order status lives only in the signed-in advertiser dashboard; Ask Alpha never reads or states it.
-  orderStatus: Object.freeze({label:"Open my campaigns and order status",href:"/advertiser-dashboard.html#draft-panel"}),
+  orderStatus: Object.freeze({label:"Open my campaign drafts and Starter orders",href:"/advertiser-dashboard.html#draft-panel"}),
+  // Matched creator placement orders (offer, acceptance, hold) have their own dashboard panel.
+  placementOffers: Object.freeze({label:"Open my creator placement offers",href:"/advertiser-dashboard.html#placement-offers"}),
   advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"}),
   creatorAccount: Object.freeze({label:"How creator account registration works",href:"/creator-account.html"}),
   creatorSignIn: Object.freeze({label:"Sign in to the creator dashboard",href:"/creator-login.html"})
@@ -185,19 +187,68 @@ function wireAskAlphaIllustration() {
   form.addEventListener("input",()=>{epoch++;clearImage();output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
 }
 // Order, payment and delivery status questions are answered locally and never sent to an AI provider:
-// the only authorized status is the signed-in customer's own dashboard readback.
+// the only authorized status is the signed-in customer's own dashboard readback. Ask Alpha routes to the exact
+// panel (Starter orders vs matched creator placement orders) and never reads, changes or confirms an order.
 function isAskAlphaOrderStatusQuestion(question) {
+  if (/\b(?:as a|i am a|i'm a|como|ca)\s+(?:creator|creador|podcaster|streamer|youtuber|influencer)/i.test(question)) return false;
   // Unambiguous advertiser order, payment or delivery nouns only; account/review status belongs elsewhere.
-  return /\b(?:my|our)\s+(?:order|payment|purchase|invoice|receipt|delivery|ad|ads|advert|video|package|artwork)s?\b|\b(?:order|payment|delivery)\s+status\b|status of (?:my|our) (?:order|payment|delivery|purchase)|did (?:my|our|the) payment|have you received (?:my|our) payment|when will (?:i|we) (?:get|receive) (?:my|our|the) (?:ad|ads|video|package|artwork|order|delivery)|track (?:my|our) (?:order|delivery)|estado de mi (?:pedido|pago)|mi pedido|starea comenzii|comanda mea|plata mea/i.test(question);
+  return /\b(?:my|our)\s+(?:order|payment|purchase|invoice|receipt|delivery|ad|ads|advert|video|package|artwork|placement|offer|booking|reservation)s?\b|\b(?:order|payment|delivery)\s+status\b|status of (?:my|our) (?:order|payment|delivery|purchase|placement|offer)|did (?:my|our|the) payment|have you received (?:my|our) payment|when will (?:i|we) (?:get|receive) (?:my|our|the) (?:ad|ads|video|package|artwork|order|delivery)|track (?:my|our) (?:order|delivery)|accepted (?:an? |the |my )?(?:offer|placement)|is (?:my|our) (?:placement|offer|slot) (?:held|reserved|booked|confirmed)|estado de mi (?:pedido|pago|oferta)|mi pedido|mi oferta|mi reserva|starea comenzii|comanda mea|plata mea|oferta mea|rezervarea mea|plasarea mea/i.test(question);
 }
-function askAlphaOrderStatusAnswer() {
+// PLACEMENT: a matched creator placement offer/acceptance/hold; STARTER: Starter package, campaign draft or its
+// artwork/video; ANY: unclear, so both panels are offered.
+function askAlphaOrderKind(question) {
+  const q = String(question||"").toLowerCase();
+  const placement = /placement|creator|podcast|stream|offer|\bhold\b|\bheld\b|reserv|booking|espacio|oferta|creador|plasar|rezerv|creator/.test(q);
+  const starter = /starter|campaign draft|\bdraft|video|artwork|illustration|package|paquete|pachet|borrador|ciorn/.test(q);
+  return placement && !starter ? "placement" : starter && !placement ? "starter" : "any";
+}
+// Same state vocabulary as the dashboard's Creator placement offers panel (advertiser-placement-offers.js).
+const askAlphaPlacementStates = Object.freeze({
+  en: "States there: \"Offer awaiting your decision\"; \"Accepted — placement held while ALPHA arranges payment\"; \"Accepted — placement not currently held; ALPHA will confirm availability\"; \"No longer available\".",
+  es: "Estados allí: \"Oferta pendiente de su decisión\"; \"Aceptada — espacio retenido mientras ALPHA coordina el pago\"; \"Aceptada — espacio no retenido actualmente; ALPHA confirmará la disponibilidad\"; \"Ya no disponible\".",
+  ro: "Stări acolo: \"Ofertă în așteptarea deciziei dvs.\"; \"Acceptată — plasare reținută cât timp ALPHA organizează plata\"; \"Acceptată — plasarea nu este reținută acum; ALPHA va confirma disponibilitatea\"; \"Nu mai este disponibilă\"."
+});
+const askAlphaOrderText = Object.freeze({
+  en: {
+    starter: "Starter package and campaign orders are under Your campaign drafts: open the campaign's service offer and use Refresh order progress. It shows acceptance, payment instructions, whether Stripe's payment notification was received, reconciliation and your private deliverables.",
+    placement: "Matched creator placement orders are under Creator placement offers on the same dashboard. Accepting there records your order for the exact terms shown; no payment is taken on that page, and the placement is not reserved until ALPHA confirms it.",
+    both: "Your orders are on the signed-in advertiser dashboard: Starter package and campaign orders under Your campaign drafts, and matched creator placement orders under Creator placement offers.",
+    signedOut: "Order, payment and delivery status is shown only to the signed-in customer in the advertiser dashboard.",
+    limits: "Ask Alpha cannot see, change or confirm any order or payment. Pay only through the secure link shown for your own order, and never twice. For a delivery problem, refund or dispute, use the Contact page for human support."
+  },
+  es: {
+    starter: "Los pedidos del paquete Starter y de campañas están en Sus borradores de campaña: abra la oferta de servicio de la campaña y use Actualizar progreso del pedido. Muestra la aceptación, las instrucciones de pago, si se recibió la notificación de pago de Stripe, la conciliación y sus entregables privados.",
+    placement: "Los pedidos de espacios con creadores están en Ofertas de espacios con creadores, en el mismo panel. Aceptar allí registra su pedido con los términos exactos mostrados; en esa página no se cobra nada y el espacio no queda reservado hasta que ALPHA lo confirme.",
+    both: "Sus pedidos están en el panel del anunciante con sesión iniciada: los del paquete Starter y de campañas en Sus borradores de campaña, y los de espacios con creadores en Ofertas de espacios con creadores.",
+    signedOut: "El estado de pedidos, pagos y entregas solo se muestra al cliente con sesión iniciada en el panel del anunciante.",
+    limits: "Ask Alpha no puede ver, cambiar ni confirmar ningún pedido o pago. Pague solo mediante el enlace seguro de su propio pedido, y nunca dos veces. Para un problema de entrega, reembolso o disputa, use la página de Contacto para recibir ayuda humana."
+  },
+  ro: {
+    starter: "Comenzile pentru pachetul Starter și campanii sunt la Ciornele campaniilor dvs.: deschideți oferta de serviciu a campaniei și folosiți Actualizează progresul comenzii. Arată acceptarea, instrucțiunile de plată, dacă notificarea de plată Stripe a fost primită, reconcilierea și livrabilele private.",
+    placement: "Comenzile pentru plasări cu creatori sunt la Oferte de plasare cu creatori, în același panou. Acceptarea acolo înregistrează comanda pentru termenii exacți afișați; pe acea pagină nu se încasează nimic, iar plasarea nu este rezervată până când ALPHA nu o confirmă.",
+    both: "Comenzile dvs. sunt în panoul advertiserului autentificat: cele pentru pachetul Starter și campanii la Ciornele campaniilor dvs., iar cele pentru plasări cu creatori la Oferte de plasare cu creatori.",
+    signedOut: "Starea comenzilor, plăților și livrărilor este afișată doar clientului autentificat, în panoul advertiserului.",
+    limits: "Ask Alpha nu poate vedea, modifica sau confirma nicio comandă sau plată. Plătiți doar prin linkul securizat afișat pentru propria comandă și niciodată de două ori. Pentru o problemă de livrare, rambursare sau dispută, folosiți pagina de Contact pentru asistență umană."
+  }
+});
+// Order phrases are often typed without accents ("mi pedido", "comanda mea"), so they decide the language first.
+function askAlphaOrderLanguage(question) {
+  const q = String(question||"").toLowerCase();
+  if (/\b(?:comanda mea|plata mea|oferta mea|rezervarea mea|plasarea mea|starea comenzii)\b/.test(q)) return "ro";
+  if (/\b(?:mi (?:pedido|pago|oferta|reserva|entrega)|estado de mi|mis pedidos)\b/.test(q)) return "es";
+  return askAlphaLanguage(q);
+}
+function askAlphaOrderStatusAnswer(question = "") {
   const signedIn = location.pathname === "/advertiser-dashboard.html";
+  const language = askAlphaOrderLanguage(question), kind = askAlphaOrderKind(question);
+  const t = askAlphaOrderText[language] || askAlphaOrderText.en;
+  const where = kind === "placement" ? t.placement + " " + (askAlphaPlacementStates[language] || askAlphaPlacementStates.en)
+    : kind === "starter" ? t.starter : t.both;
+  const panels = kind === "placement" ? [askAlphaActions.placementOffers] : kind === "starter" ? [askAlphaActions.orderStatus]
+    : [askAlphaActions.orderStatus, askAlphaActions.placementOffers];
   return {
-    answer: (signedIn
-      ? "Your authorized order status is in Your campaign drafts on this dashboard: open the campaign's service offer and use Refresh order progress. It shows acceptance, payment instructions, whether Stripe's payment notification was received, reconciliation and your private deliverables."
-      : "Order, payment and delivery status is shown only to the signed-in customer in the advertiser dashboard, under Your campaign drafts.")
-      + " Ask Alpha cannot see, change or confirm any order or payment. Pay only through the secure link shown for your own order, and never twice. For a delivery problem, refund or dispute, use the Contact page for human support.",
-    actions: signedIn ? [askAlphaActions.orderStatus,askAlphaActions.contact] : [askAlphaActions.advertiserSignIn,askAlphaActions.orderStatus,askAlphaActions.contact]
+    answer: (signedIn ? where : t.signedOut + " " + where) + " " + t.limits,
+    actions: signedIn ? [...panels, askAlphaActions.contact] : [askAlphaActions.advertiserSignIn, ...panels, askAlphaActions.contact]
   };
 }
 // Creator assistance from the published creator-account and inquiry pages only; answered locally, never by
@@ -272,6 +323,94 @@ function askAlphaCreatorAnswer(topic, language = "en") {
     placements: [askAlphaActions.creator,askAlphaActions.catalog]
   }[topic];
   return {answer:(askAlphaCreatorAnswers[language]??askAlphaCreatorAnswers.en)[topic],actions};
+}
+// The authenticated dashboard and the Bliss API live on the application origin (Railway). The public portal
+// (Vercel) names it in <meta name="alpha-application-origin">; without it, the page is on that origin already.
+function askAlphaApplicationOrigin() {
+  const value = document.querySelector('meta[name="alpha-application-origin"]')?.getAttribute("content") || "";
+  try { const u = new URL(value); return u.protocol === "https:" && u.origin === value.replace(/\/$/, "") ? u.origin : ""; }
+  catch { return ""; }
+}
+function askAlphaHref(href) {
+  return /^\/(?:advertiser-dashboard\.html|api\/)/.test(href) ? askAlphaApplicationOrigin() + href : href;
+}
+// AGM-019 Task 8: Advertising Real Estate questions are answered from the live read-only catalog projection
+// (exact products, configuration and owner-approved geometry status). Never a price, availability or booking.
+function isAskAlphaRealEstateQuestion(question) {
+  const q = String(question||"").toLowerCase();
+  if (/\b(?:as a|i am a|i'm a|como|ca)\s+(?:creator|creador|podcaster|streamer|youtuber|influencer)/.test(q)) return false;
+  return /advertising real estate|\b[246][- ]space\b|ad (?:placement|space) (?:formats?|layouts?|options?|products?|sizes?)|placement (?:formats?|layouts?|options?|products?|sizes?|dimensions|geometry)|(?:which|what) (?:ad )?(?:placements|layouts|formats|ad spaces) (?:do you|are|can)|premium (?:placement|split)|entry placement|formatos? de (?:anuncio|espacio)|espacios publicitarios|formate(?:le)? de (?:reclam|plasare)|spații(?:le)? publicitare/.test(q);
+}
+const askAlphaCatalogText = Object.freeze({
+  en: {intro:"Current Advertising Real Estate catalog (live read):", areas:"ad areas", upTo:"up to {n} advertisers", verified:"exact geometry verified", ofFrame:"of a", frame:"frame; the creator stays visible",
+    unrecorded:"geometry not yet recorded", forSale:"open for sale", notForSale:"listed for review, not yet open for sale",
+    terms:"Each placement is priced individually through ALPHA's Economics review and confirmed with you; there is no public price. Availability requires review. Nothing here books, reserves or prices a placement.",
+    unavailable:"I could not verify the current Advertising Real Estate catalog. I will not guess products, sizes, availability or prices; please use the advertiser inquiry form."},
+  es: {intro:"Catálogo actual de Advertising Real Estate (lectura en vivo):", areas:"áreas publicitarias", upTo:"hasta {n} anunciantes", verified:"geometría exacta verificada", ofFrame:"de un cuadro de", frame:"; el creador sigue visible",
+    unrecorded:"geometría aún no registrada", forSale:"a la venta", notForSale:"listado para revisión, aún no a la venta",
+    terms:"Cada espacio se cotiza individualmente en la revisión económica de ALPHA y se confirma con usted; no hay precio público. La disponibilidad requiere revisión. Nada aquí reserva ni cotiza un espacio.",
+    unavailable:"No pude verificar el catálogo actual de Advertising Real Estate. No adivinaré productos, tamaños, disponibilidad ni precios; use el formulario para anunciantes."},
+  ro: {intro:"Catalogul actual Advertising Real Estate (citire în timp real):", areas:"zone publicitare", upTo:"până la {n} advertiseri", verified:"geometrie exactă verificată", ofFrame:"dintr-un cadru de", frame:"; creatorul rămâne vizibil",
+    unrecorded:"geometrie încă neînregistrată", forSale:"disponibil la vânzare", notForSale:"listat pentru verificare, încă nu este la vânzare",
+    terms:"Fiecare plasare este ofertată individual prin analiza economică ALPHA și confirmată cu dvs.; nu există preț public. Disponibilitatea necesită verificare. Nimic de aici nu rezervă sau ofertează o plasare.",
+    unavailable:"Nu am putut verifica catalogul actual Advertising Real Estate. Nu voi ghici produse, dimensiuni, disponibilitate sau prețuri; folosiți formularul pentru advertiseri."}
+});
+const askAlphaTierNames = Object.freeze({PREMIUM:{en:"Premium",es:"Premium",ro:"Premium"},ENTRY:{en:"Entry",es:"Básico",ro:"Standard"},EXCLUSIVE:{en:"Exclusive",es:"Exclusivo",ro:"Exclusiv"}});
+function askAlphaCatalogLines(data, language) {
+  const t = askAlphaCatalogText[language] || askAlphaCatalogText.en;
+  const tier = p => (askAlphaTierNames[p.tier] || {})[language] || (askAlphaTierNames[p.tier] || {}).en;
+  return data.products.map(p => p.productId + " " + tier(p) + " (" + p.slots.length + " " + t.areas
+    + (p.maximumAdvertisers > 1 ? ", " + t.upTo.replace("{n}", String(p.maximumAdvertisers)) : "") + "): "
+    + (p.geometryStatus === "GEOMETRY_VERIFIED"
+      ? t.verified + ", " + (p.coverageBasisPoints / 100).toFixed(2) + "% " + t.ofFrame + " " + p.canvasWidth + "×" + p.canvasHeight + " " + t.frame
+      : t.unrecorded)
+    + "; " + (p.offeredForSale ? t.forSale : t.notForSale) + ".").join(" ");
+}
+function askAlphaValidCatalog(d) {
+  const int = v => Number.isInteger(v) && v >= 0;
+  return d && d.schema === "alpha.advertising-real-estate-catalog/v1" && d.status === "OK" && d.pricing === "INDIVIDUALLY_QUOTED_NO_PUBLIC_PRICE"
+    && d.availability === "REQUIRES_REVIEW" && d.creatorIdentities === false && d.modelCalls === 0
+    && Array.isArray(d.products) && d.products.length > 0 && d.products.length <= 20
+    && d.products.every(p => /^ARE-[A-Z]\d{2}$/.test(p.productId) && askAlphaTierNames[p.tier] && Number.isInteger(p.maximumAdvertisers)
+      && p.maximumAdvertisers >= 1 && Array.isArray(p.slots) && p.slots.length >= 1 && p.slots.length <= 8 && typeof p.offeredForSale === "boolean"
+      && (p.geometryStatus === "GEOMETRY_VERIFIED" ? int(p.coverageBasisPoints) && p.coverageBasisPoints <= 10000 && int(p.canvasWidth) && int(p.canvasHeight)
+        : p.geometryStatus === "GEOMETRY_UNRECORDED" || p.geometryStatus === "GEOMETRY_INVALID")
+      && !("price" in p) && !("amount" in p) && !("available" in p));
+}
+async function askAlphaRealEstateAnswer(question = "") {
+  const language = askAlphaLanguage(question);
+  const t = askAlphaCatalogText[language] || askAlphaCatalogText.en;
+  const actions = [askAlphaActions.advertiser, askAlphaActions.catalog];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    // Public credential-free GET; the visitor's words are never sent.
+    const response = await fetch(askAlphaHref("/api/public/advertising-real-estate/catalog"),
+      {method:"GET",cache:"no-store",credentials:"omit",redirect:"error",signal:controller.signal});
+    if (!response.ok || !/application\/json/i.test(response.headers.get("content-type")||"")) throw Error("Catalog unavailable");
+    const text = await response.text();
+    if (text.length > 20000) throw Error("Catalog response too large");
+    const data = JSON.parse(text);
+    if (!askAlphaValidCatalog(data)) throw Error("Catalog contract invalid");
+    return {answer: t.intro + " " + askAlphaCatalogLines(data, language) + " " + t.terms, actions};
+  } catch {
+    return {answer: t.unavailable, actions};
+  } finally { clearTimeout(timer); }
+}
+// #09 latent demand: what happens when no suitable creator inventory exists yet. Describes the actual authorized
+// process (retained verified demand, automatic re-check, human review) without promising a match, timing or price.
+function isAskAlphaLatentDemandQuestion(question) {
+  const q = String(question||"").toLowerCase();
+  return /\bno (?:suitable |matching |available )?(?:creators?|placements?|inventory|ad spaces?)\b(?: (?:available|in|for|yet))?|(?:nobody|no one|none) (?:is )?available|not available in my (?:market|city|country)|what if (?:there (?:is|are) no|you have no) (?:creators?|placements?|match)|no (?:match|matches) (?:yet|for)|(?:keep|save|hold) my request|wait(?:ing)? (?:list|for a (?:creator|match))|no hay (?:creadores|espacios)|ning[uú]n creador|nu (?:sunt|există|exista) creatori|niciun creator/.test(q);
+}
+const askAlphaLatentDemandAnswers = Object.freeze({
+  en: "When no suitable verified creator placement is available yet, an advertiser request that ALPHA has reviewed and recorded as verified demand is kept on record rather than discarded. ALPHA's matching re-checks retained requests automatically when compatible verified creator inventory becomes available. Any resulting match is reviewed by a person before an offer is prepared, and you decide on the exact terms. ALPHA cannot promise that a match will appear, when, or at what price. Start with the advertiser inquiry form.",
+  es: "Cuando todavía no hay un espacio adecuado con un creador verificado, la solicitud de un anunciante que ALPHA ha revisado y registrado como demanda verificada se conserva en lugar de descartarse. El sistema de emparejamiento de ALPHA vuelve a revisar automáticamente las solicitudes conservadas cuando aparece inventario compatible de creadores verificados. Toda coincidencia resultante la revisa una persona antes de preparar una oferta, y usted decide sobre los términos exactos. ALPHA no puede prometer que habrá una coincidencia, cuándo ni a qué precio. Empiece con el formulario para anunciantes.",
+  ro: "Când încă nu există o plasare potrivită la un creator verificat, solicitarea unui advertiser pe care ALPHA a analizat-o și a înregistrat-o drept cerere verificată este păstrată, nu eliminată. Sistemul de potrivire ALPHA reverifică automat solicitările păstrate atunci când apare inventar compatibil de la creatori verificați. Orice potrivire rezultată este verificată de o persoană înainte de pregătirea unei oferte, iar dvs. decideți asupra termenilor exacți. ALPHA nu poate promite că va apărea o potrivire, când sau la ce preț. Începeți cu formularul pentru advertiseri."
+});
+function askAlphaLatentDemandAnswer(language) {
+  return {answer: askAlphaLatentDemandAnswers[language] || askAlphaLatentDemandAnswers.en,
+    actions: [askAlphaActions.advertiser, askAlphaActions.advertiserSignIn]};
 }
 // Commercial facts come from the existing published service catalog, not model inference.
 function askAlphaCommercialIntent(question) {
@@ -382,7 +521,7 @@ function appendAskAlphaMessage(who, body, actions = []) {
     if (!Object.values(askAlphaActions).includes(action) && !Object.values(askAlphaStarterMarketActions).includes(action)) continue;
     const link = document.createElement("a");
     link.className = "ask-alpha-action";
-    link.href = action.href;
+    link.href = askAlphaHref(action.href);
     link.textContent = action.label;
     bubble.append(link);
   }
@@ -411,9 +550,26 @@ async function sendAskAlpha(question) {
     openAskAlphaIllustration(cleaned);
     if(askAlphaAiStatus)askAlphaAiStatus.textContent=instant?"Illustration generator ready for your consent and request.":"Illustration brief mode — no AI provider request sent.";
   } else if (isAskAlphaOrderStatusQuestion(cleaned) && !/refund|dispute|complaint|cancel|charged twice|reembolso|rambursare/i.test(cleaned)) {
-    const result=askAlphaOrderStatusAnswer();
+    const result=askAlphaOrderStatusAnswer(cleaned);
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
+  } else if (isAskAlphaLatentDemandQuestion(cleaned)) {
+    const result=askAlphaLatentDemandAnswer(askAlphaLanguage(cleaned));
+    appendAskAlphaMessage("guide",result.answer,result.actions);
+    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, matching, booking or payment action was made.";
+  } else if (isAskAlphaRealEstateQuestion(cleaned)) {
+    askAlphaPending=true;
+    askAlphaSend.disabled=true;
+    askAlphaInput.disabled=true;
+    try {
+      const result=await askAlphaRealEstateAnswer(cleaned);
+      appendAskAlphaMessage("guide",result.answer,result.actions);
+      if(askAlphaAiStatus) askAlphaAiStatus.textContent="Published catalog read only. No AI provider call, inventory reservation, booking or payment was made.";
+    } finally {
+      askAlphaPending=false;
+      askAlphaSend.disabled=askAlphaTurns>=12;
+      askAlphaInput.disabled=askAlphaTurns>=12;
+    }
   } else if (isAskAlphaCreatorPlacementQuestion(cleaned) && !/\$149|starter/i.test(cleaned)) {
     const result=askAlphaCreatorPlacementAnswer(askAlphaLanguage(cleaned));
     appendAskAlphaMessage("guide",result.answer,result.actions);

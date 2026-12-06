@@ -7,7 +7,7 @@ const js=readFileSync("frontend/public/wedding-planner.js","utf8");
 const slice=(from,to)=>{const a=js.indexOf(from),b=js.indexOf(to,a);assert.ok(a>=0&&b>a,from);return js.slice(a,b);};
 const ctx=vm.createContext({});
 vm.runInContext(slice("const askAlphaActions = Object.freeze({","// Explicit visual creation intent").replace("const askAlphaActions","var askAlphaActions")
-  +slice("function isAskAlphaOrderStatusQuestion(","function askAlphaOrderStatusAnswer()")
+  +slice("function isAskAlphaOrderStatusQuestion(","function askAlphaOrderKind(")
   +slice("function askAlphaLanguage(","// Commercial facts come from the existing published service catalog").replace("const askAlphaCreatorAnswers","var askAlphaCreatorAnswers")
   +slice("function askAlphaCommercialIntent(","function askAlphaGuideActions("),ctx);
 const cases=[

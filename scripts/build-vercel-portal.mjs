@@ -50,6 +50,10 @@ if(process.env.ALPHA_ASK_ALPHA_IMAGE_FRONTEND_ENABLED==="true"){
     throw Error("Illustration consent/release controls missing");
   html=html.replace('data-image-enabled="false"','data-image-enabled="true"');
 }
+// AGM-019 Task 8: Ask Alpha links to the authenticated dashboard and reads the public catalog on the
+// application origin. Public configuration, not a credential.
+if (!html.includes('</head>') || html.includes('name="alpha-application-origin"')) throw new Error('Portal head changed; fail closed');
+html = html.replace('</head>', `<meta name="alpha-application-origin" content="${origin.origin}">\n</head>`);
 await writeFile(resolve(output, 'index.html'), html);
 await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-media.css'));
 for (const filename of ['robots.txt','sitemap.xml']) await copyFile(resolve(source, filename), resolve(output, filename));
