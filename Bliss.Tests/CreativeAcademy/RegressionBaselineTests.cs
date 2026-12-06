@@ -69,7 +69,7 @@ public sealed class RegressionBaselineTests
     }
 
     [Fact]
-    public void Both_production_images_package_only_the_baseline_file_at_the_prototype_root()
+    public void Both_production_images_package_explicit_baseline_and_geometry_files_at_the_prototype_root()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, "assets", "alpha-prototypes"))) root = root.Parent;
@@ -80,8 +80,10 @@ public sealed class RegressionBaselineTests
             // BlueprintPhaseService.PrototypeRoot resolves <content root>/assets/alpha-prototypes; /app/publish becomes /app.
             Assert.Contains("install -m 0644 /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv", docker);
             Assert.Contains("cmp /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv", docker);
-            // No other owner authority file is newly packaged.
-            foreach (var other in new[] { "OWNER-GEOMETRY.tsv", "OWNER-AUTHORIZATION.tsv", "OWNER-NEEDS.tsv" })
+            // Task 6 parity requires the exact owner geometry file, but not unrelated authority files.
+            Assert.Contains("install -m 0644 /src/assets/alpha-prototypes/OWNER-GEOMETRY.tsv /app/publish/assets/alpha-prototypes/OWNER-GEOMETRY.tsv", docker);
+            Assert.Contains("cmp /src/assets/alpha-prototypes/OWNER-GEOMETRY.tsv /app/publish/assets/alpha-prototypes/OWNER-GEOMETRY.tsv", docker);
+            foreach (var other in new[] { "OWNER-AUTHORIZATION.tsv", "OWNER-NEEDS.tsv" })
                 Assert.DoesNotContain(other, docker);
         }
         var design = System.IO.File.ReadAllText(Path.Combine(root!.FullName, "docs", "commercial", "STARTER-PAID-ARTWORK-REGENERATION-DESIGN.md"));
