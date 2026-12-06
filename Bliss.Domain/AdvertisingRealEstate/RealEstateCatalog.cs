@@ -103,6 +103,17 @@ public sealed record CatalogTurn(
 /// human supplies dimensions. Illustrations do not become occupancy or price.
 /// Ask Alpha may offer only ACTIVE products.
 /// </summary>
+/// <summary>AGM-019 Task 6: exact geometry of one catalog product from the owner-approved slot geometry.</summary>
+public sealed record ProductGeometry(
+    string ProductId,
+    string Status,
+    int? CanvasWidth,
+    int? CanvasHeight,
+    int? AdvertisingArea,
+    int? CoverageBasisPoints,
+    int? UncoveredArea,
+    string Notice);
+
 public static class RealEstateCatalog
 {
     public const string Draft = "DRAFT";
@@ -237,6 +248,48 @@ public static class RealEstateCatalog
             "NOT_SENT");
     }
 
+    public const string GeometryVerified = "GEOMETRY_VERIFIED";
+    public const string GeometryUnrecorded = "GEOMETRY_UNRECORDED";
+    public const string GeometryInvalid = "GEOMETRY_INVALID";
+
+    /// <summary>
+    /// A product's geometry is exact only when every one of its slots has owner-approved geometry, all on one canvas and
+    /// one geometry version, each inside the canvas, with no two slots overlapping. Coverage is a share of the canvas (an
+    /// Economics input, never a price); the uncovered remainder is the creator's protected area. Nothing is scaled or invented.
+    /// </summary>
+    public static ProductGeometry VerifyProductGeometry(CatalogProduct product, IReadOnlyDictionary<string, OwnerSlotGeometry>? geometry)
+    {
+        ArgumentNullException.ThrowIfNull(product);
+        if (product.SlotIds.Count == 0 || product.SlotIds.Distinct(StringComparer.Ordinal).Count() != product.SlotIds.Count)
+            return new(product.ProductId, GeometryInvalid, null, null, null, null, null, "The product's slot list is empty or repeats a slot.");
+        var slots = product.SlotIds.Select(id => geometry is not null && geometry.TryGetValue(id, out var g) ? g : null).ToArray();
+        if (slots.Any(g => g is null))
+            return new(product.ProductId, GeometryUnrecorded, null, null, null, null, null,
+                "Owner-approved geometry is missing for " + string.Join(", ", product.SlotIds.Where((_, i) => slots[i] is null)) + ". Nothing was invented.");
+        var placed = slots.Select(g => g!).ToArray();
+        int width = placed[0].CanvasWidth, height = placed[0].CanvasHeight;
+        if (placed.Any(g => g.CanvasWidth != width || g.CanvasHeight != height || g.Version != placed[0].Version))
+            return new(product.ProductId, GeometryInvalid, null, null, null, null, null, "The product's slots are on different canvases or geometry versions.");
+        if (placed.Any(g => g.Width <= 0 || g.Height <= 0 || g.OriginX < 0 || g.OriginY < 0
+                || (long)g.OriginX + g.Width > width || (long)g.OriginY + g.Height > height || (long)g.Width * g.Height != g.Area))
+            return new(product.ProductId, GeometryInvalid, width, height, null, null, null, "A slot lies outside the canvas or its area is inconsistent.");
+        for (var i = 0; i < placed.Length; i++)
+            for (var j = i + 1; j < placed.Length; j++)
+                if (Overlap(placed[i].OriginX, placed[i].OriginY, placed[i].Width, placed[i].Height,
+                        placed[j].OriginX, placed[j].OriginY, placed[j].Width, placed[j].Height))
+                    return new(product.ProductId, GeometryInvalid, width, height, null, null, null,
+                        placed[i].SlotId + " and " + placed[j].SlotId + " overlap; one advertiser area cannot cover another.");
+        var area = placed.Sum(g => (long)g.Area);
+        var canvas = (long)width * height;
+        var basisPoints = (int)decimal.Round(area * 10000m / canvas, 0, MidpointRounding.AwayFromZero);
+        return new(product.ProductId, GeometryVerified, width, height, (int)area, basisPoints, (int)(canvas - area),
+            "Exact owner-approved geometry, version " + placed[0].Version + ": " + area.ToString(CultureInfo.InvariantCulture) + " px of advertising ("
+            + basisPoints.ToString(CultureInfo.InvariantCulture) + " basis points of the canvas); the remainder stays creator content. Not a price.");
+    }
+
+    private static bool Overlap(int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh) =>
+        ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
+
     public static InventoryAdaptation Adapt(
         CatalogProduct product,
         IReadOnlyList<CatalogSlot> slots,
@@ -273,6 +326,19 @@ public static class RealEstateCatalog
             }
 
             placed.Add(new AdaptedSlot(slot.SlotId, slot.Width, slot.Height));
+        }
+
+        // Task 6: a product whose recorded slots overlap is never recomposed (when origins are recorded).
+        if (geometryRecorded)
+        {
+            var located = product.SlotIds.Select(id => slots.First(item => item.SlotId.Equals(id, StringComparison.Ordinal))).ToArray();
+            if (located.All(x => x.OriginX is not null && x.OriginY is not null))
+                for (var i = 0; i < located.Length; i++)
+                    for (var j = i + 1; j < located.Length; j++)
+                        if (Overlap(located[i].OriginX!.Value, located[i].OriginY!.Value, located[i].Width!.Value, located[i].Height!.Value,
+                                located[j].OriginX!.Value, located[j].OriginY!.Value, located[j].Width!.Value, located[j].Height!.Value))
+                            return new InventoryAdaptation(product.ProductId, GeometryInvalid, placed, false, 0, false, "NOT_SENT",
+                                located[i].SlotId + " and " + located[j].SlotId + " overlap in the stored geometry, so the product was not recomposed. Campaign ready is false. Delivery remains NOT_SENT.");
         }
 
         if (!geometryRecorded)

@@ -183,6 +183,33 @@
       cursor=data.nextCursor||null;next.disabled=!cursor;status.textContent=results.children.length+" internal assets loaded.";
     } catch(e) { if(active(current)){status.textContent="Private library unavailable. Sign in or verify its server-side configuration.";cursor=null;next.disabled=true;} }
   }
+  // Task 6: read-only parity of the Factory's rendering geometry with the owner geometry file. Geometry only: no stock,
+  // availability or price; the Factory's stated source commit is shown as stated, never as verified.
+  const parityButton = el("factory-geometry-parity"), parityBox = el("factory-geometry-result");
+  async function parity() {
+    if (panel.hidden || !parityBox) return;
+    const {signal,current} = begin(); status.textContent = "Comparing Factory geometry with the owner geometry file…"; parityBox.replaceChildren();
+    const line = t => { const p = document.createElement("p"); p.textContent = t; return p; };
+    try {
+      const r = await get("/real-estate-geometry", signal);
+      const d = await r.json().catch(() => null);
+      if (!active(current)) return;
+      if (!r.ok || !d) throw Error("unavailable");
+      const states = ["MATCH","MISMATCH","FACTORY_CONTRACT_INVALID","LOCAL_GEOMETRY_UNAVAILABLE"];
+      if (!states.includes(d.status) || !Array.isArray(d.differences) || d.sourceCommitVerified !== false || d.scope !== "GEOMETRY_ONLY"
+        || d.stock !== "NOT_IMPLIED" || d.availability !== "NOT_IMPLIED" || d.pricing !== "NOT_IMPLIED" || d.providerCalls !== 0
+        || (d.status === "MATCH") !== (d.differences.length === 0)) throw Error("invalid");
+      const head = d.status === "MATCH"
+        ? "Geometry MATCH: " + d.comparedSlots + " Factory rectangles, canvas, creator-safe region and package configurations equal the owner geometry file (" + String(d.localFileSha256).slice(0,12) + ")."
+        : d.status === "MISMATCH" ? "Geometry MISMATCH — " + d.differences.length + " difference(s):"
+        : d.status === "LOCAL_GEOMETRY_UNAVAILABLE" ? "Owner geometry file unavailable on this host — parity unknown, not matched."
+        : "Factory geometry contract invalid — parity unknown, not matched.";
+      const nodes = [line(head), ...d.differences.map(x => line("· " + String(x))),
+        line("Factory version " + String(d.factoryVersion ?? "unknown") + "; Factory states it copied from commit " + String(d.statedSourceCommit ?? "unknown") + " (stated, not verified). Geometry only: no stock, availability or price.")];
+      parityBox.replaceChildren(...nodes); status.textContent = "Read-only geometry check.";
+    } catch (e) { if (active(current)) { parityBox.replaceChildren(line("Factory geometry unavailable — parity unknown, not matched.")); status.textContent = ""; } }
+  }
+  parityButton?.addEventListener("click", parity);
   search.addEventListener("click",()=>list(false));next.addEventListener("click",()=>list(true));
   query.addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();list(false);}});
   new MutationObserver(()=>{if(panel.hidden)reset();else list(false);}).observe(panel,{attributes:true,attributeFilter:["hidden"]});

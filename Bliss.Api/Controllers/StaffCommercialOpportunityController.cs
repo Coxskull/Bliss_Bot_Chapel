@@ -165,12 +165,18 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             creatorSupply="NOT_READ",consent="NONE",outreachAuthorized=false});
         ResearchLeadMatching.Supply? supply=null;
         try{
-            // Canonical eligibility (as reconsideration): VERIFIED creator with an available slot; ranked in the database before the cap.
-            var rows=await db.Creators.AsNoTracking()
-                .Where(c=>c.AuthorityStatus=="VERIFIED"&&c.CountryCode!=null&&c.CountryCode.ToUpper()==market
-                    &&db.AdInventorySlots.Any(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id))
-                .Select(c=>new{c.Id,c.Name,c.PrimaryLanguage,Slots=db.AdInventorySlots.Count(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id)})
-                .OrderByDescending(c=>c.Slots).ThenBy(c=>c.Id).Take(ResearchLeadMatching.MaxCandidates+1).ToListAsync(ct);
+            // Canonical eligibility (Task 6, same as reconsideration and placement): VERIFIED creator with a slot that is
+            // IsAvailable and placeable per the hold ledger; ranked by those slots before the cap. Over the bound: unknown.
+            var slotRows=await db.AdInventorySlots.AsNoTracking()
+                .Where(s=>s.IsAvailable&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
+                    &&s.ContentItem.Creator.CountryCode.ToUpper()==market)
+                .OrderBy(s=>s.Id).Select(s=>new{s.Id,s.ContentItem.CreatorId,s.ContentItem.Creator.Name,s.ContentItem.Creator.PrimaryLanguage})
+                .Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
+            if(slotRows.Count>CommercialPlacementOffer.MaxLedgerSlots)throw new InvalidOperationException("Inventory ledger bound exceeded.");
+            var slotStates=await CommercialPlacementOffer.LedgerStates(db,slotRows.Select(x=>x.Id).ToArray(),DateTime.UtcNow,ct);
+            var rows=slotRows.Where(x=>slotStates[x.Id]==InventoryHoldLedger.State.Free).GroupBy(x=>(x.CreatorId,x.Name,x.PrimaryLanguage))
+                .Select(g=>new{Id=g.Key.CreatorId,g.Key.Name,g.Key.PrimaryLanguage,Slots=g.Count()})
+                .OrderByDescending(c=>c.Slots).ThenBy(c=>c.Id).Take(ResearchLeadMatching.MaxCandidates+1).ToList();
             supply=new(rows.Take(ResearchLeadMatching.MaxCandidates).Select(c=>new ResearchLeadMatching.CreatorSupply(c.Id,c.Name,c.PrimaryLanguage,c.Slots)).ToArray(),
                 rows.Count<=ResearchLeadMatching.MaxCandidates);
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){supply=null;}
@@ -332,6 +338,14 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         if(demand.Length>CommercialReconsideration.MaxDemand||supply.Length>CommercialReconsideration.MaxSupply)
             return Conflict(new{error="Reconsideration page bound exceeded; nothing evaluated.",demandBound=CommercialReconsideration.MaxDemand,
                 supplyBound=CommercialReconsideration.MaxSupply});
+        // Task 6: same eligibility as placement — keep creators with at least one slot placeable per the hold ledger.
+        var candidateIds=supply.Select(c=>c.Id).ToArray();
+        var supplySlots=await db.AdInventorySlots.AsNoTracking().Where(x=>x.IsAvailable&&candidateIds.Contains(x.ContentItem.CreatorId))
+            .Select(x=>new{x.Id,x.ContentItem.CreatorId}).Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
+        if(supplySlots.Count>CommercialPlacementOffer.MaxLedgerSlots)return Conflict(new{error="Inventory ledger bound exceeded; nothing evaluated."});
+        var supplyStates=await CommercialPlacementOffer.LedgerStates(db,supplySlots.Select(x=>x.Id).ToArray(),DateTime.UtcNow,ct);
+        var placeable=supplySlots.Where(x=>supplyStates[x.Id]==InventoryHoldLedger.State.Free).Select(x=>x.CreatorId).ToHashSet();
+        supply=supply.Where(c=>placeable.Contains(c.Id)).ToArray();
         var demandIds=demand.Select(o=>o.Id).ToArray();var supplyIds=supply.Select(c=>c.Id).ToArray();
         var existing=(await db.BlissMatches.AsNoTracking()
             .Where(m=>demandIds.Contains(m.AdvertiserOpportunityId)&&supplyIds.Contains(m.CreatorId))

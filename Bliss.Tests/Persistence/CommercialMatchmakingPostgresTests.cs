@@ -356,8 +356,10 @@ public sealed class CommercialMatchmakingPostgresTests
             await using (var db = new BlissDbContext(options))
             {
                 var row = await db.WeddingPlannerAuditEvents.SingleAsync(x => x.Action == CommercialPlacementOffer.HoldAction);
-                var expired = CommercialPlacementOffer.ParseHold(row)! with { HeldAtUtc = DateTime.UtcNow.AddHours(-80), ExpiresAtUtc = DateTime.UtcNow.AddHours(-8) };
-                row.Detail = CommercialPlacementOffer.HoldDetail(expired); await db.SaveChangesAsync();
+                // One instant: the canonical ledger (Task 6) requires the exact 72 h duration.
+                var heldAt = DateTime.UtcNow.AddHours(-80);
+                var expired = CommercialPlacementOffer.ParseHold(row)! with { HeldAtUtc = heldAt, ExpiresAtUtc = heldAt + CommercialPlacementOffer.HoldDuration };
+                row.Detail = CommercialPlacementOffer.HoldDetail(expired); row.OccurredAt = heldAt; await db.SaveChangesAsync();
             }
             heldStates = Body(await Mine()).GetProperty("items").EnumerateArray()
                 .ToDictionary(x => x.GetProperty("offerId").GetGuid(), x => x.GetProperty("state").GetString());
@@ -383,6 +385,37 @@ public sealed class CommercialMatchmakingPostgresTests
             Assert.True(Body(await Rehold()).GetProperty("replay").GetBoolean());
             Assert.Equal("ACCEPTED_HELD", Body(await Mine()).GetProperty("items").EnumerateArray()
                 .Single(x => x.GetProperty("offerId").GetGuid() == offerId).GetProperty("state").GetString());
+            // Task 6: explicit release binds the exact hold the operator saw (generation, hold id, reason).
+            Guid slotA;
+            await using (var db = new BlissDbContext(options))
+                slotA = CommercialPlacementOffer.ParseHold(await db.WeddingPlannerAuditEvents.AsNoTracking().FirstAsync(x => x.Action == CommercialPlacementOffer.HoldAction))!.SlotId;
+            async Task<IActionResult> Release(int generation, Guid holdId, string reason, Guid? offer = null)
+            {
+                await using var db = new BlissDbContext(options);
+                return await Staff(new StaffCommercialPlacementOfferController(db, CustomerAuth, on))
+                    .Release(new(offer ?? offerId, generation, holdId, reason, true), default);
+            }
+            Assert.Equal(409, Status(await Release(0, CommercialPlacementOffer.HoldId(slotA, 0), "ADVERTISER_WITHDREW")));    // expired generation, not active
+            Assert.Equal(409, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 0), "ADVERTISER_WITHDREW")));    // hold id of another generation
+            Assert.Equal(409, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW", rival.GetProperty("offerId").GetGuid()))); // another offer
+            Assert.Equal(400, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "BECAUSE")));
+            var released = Body(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW"));
+            Assert.Equal((1, false, false), (released.GetProperty("generation").GetInt32(), released.GetProperty("replay").GetBoolean(), released.GetProperty("inventoryMutated").GetBoolean()));
+            Assert.True(Body(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW")).GetProperty("replay").GetBoolean());
+            Assert.Equal(409, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "OPERATOR_CORRECTION")));   // same hold, different reason
+            Assert.Equal("ACCEPTED_UNRESERVED", Body(await Mine()).GetProperty("items").EnumerateArray()
+                .Single(x => x.GetProperty("offerId").GetGuid() == offerId).GetProperty("state").GetString());
+            // Re-hold (generation 2); a request naming generation 1 replays that release and never touches generation 2.
+            Assert.Equal(200, Status(await Rehold()));
+            Assert.True(Body(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW")).GetProperty("replay").GetBoolean());
+            Assert.Equal("ACCEPTED_HELD", Body(await Mine()).GetProperty("items").EnumerateArray()
+                .Single(x => x.GetProperty("offerId").GetGuid() == offerId).GetProperty("state").GetString());
+            await using (var db = new BlissDbContext(options))
+            {
+                Assert.Equal(1, await db.WeddingPlannerAuditEvents.CountAsync(x => x.Action == InventoryHoldLedger.ReleaseAction));
+                Assert.True((await db.AdInventorySlots.AsNoTracking().SingleAsync(x => x.Id == slotA)).IsAvailable);
+            }
+
             // An offer that is not accepted cannot be held.
             Assert.Equal(409, Status(await Staff(new StaffCommercialPlacementOfferController(new BlissDbContext(options), CustomerAuth, on))
                 .Hold(new(rival.GetProperty("offerId").GetGuid()), default)));

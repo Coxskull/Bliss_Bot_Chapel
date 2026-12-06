@@ -15,7 +15,7 @@ const record={sourceSha256:src,sourceKind:"PARENT_ARTWORK",videoSha256:vsha,byte
  framesPerSecond:24,frameCount:240,codec:"h264",pixelFormat:"yuv420p",audio:"NONE",renderedAt:"2026-12-06T02:00:00.000Z",requestedBy:"owner"};
 const list=(o={})=>({assetId:id,effectiveRights:"CLEARED_FOR_CLIENT",playable:true,treatmentSha256:T,previews:[record],rendering:[],failed:[],purpose:"INTERNAL_PREVIEW",
  release:"HELD",delivery:"NOT_SENT",customerDeliverable:false,orderFulfillment:false,providerCalls:0,requestFromBliss:false,requestChannel:"EXISTING_OWNER_ILLUSTRATE_CHANNEL",...o});
-function fixture({lists=[list()],video=mp4,videoSha=vsha,treatment=T,quality=null,qualityOk=true}={}){
+function fixture({lists=[list()],video=mp4,videoSha=vsha,treatment=T,quality=null,qualityOk=true,geometry=null,geometryOk=true}={}){
  const nodes=new Map(),calls=[],urls=new Map();let n=0,observer,listCalls=0;
  function element(tag){return {tag,hidden:false,disabled:false,value:"",children:[],listeners:{},append(...c){this.children.push(...c)},replaceChildren(...c){this.children=c},removeAttribute(k){delete this[k]},addEventListener(k,f){this.listeners[k]=f}}}
  const el=k=>{if(!nodes.has(k))nodes.set(k,element());return nodes.get(k)};
@@ -27,6 +27,7 @@ function fixture({lists=[list()],video=mp4,videoSha=vsha,treatment=T,quality=nul
   fetch:async(path,opts)=>{calls.push({path,opts});
    if(path.includes("?"))return {ok:true,json:async()=>({assets:[{assetId:id,brand:"Fictional",release:"HELD",delivery:"NOT_SENT"}],nextCursor:null})};
    if(path.endsWith("/quality"))return {ok:qualityOk,json:async()=>quality};
+   if(path.endsWith("/real-estate-geometry"))return {ok:geometryOk,json:async()=>geometry};
    if(path.endsWith("/previews")){const d=lists[Math.min(listCalls++,lists.length-1)];return {ok:true,json:async()=>d};}
    if(path.endsWith(".mp4"))return {ok:true,headers:{get:k=>({"content-type":"video/mp4","X-Alpha-Video-Sha256":videoSha,"X-Alpha-Treatment-Sha256":treatment})[k]??null},blob:async()=>video};
    return {ok:false,headers:{get:()=>null}};}};
@@ -105,3 +106,29 @@ for(const [name,cfg] of [["unavailable",{quality:{},qualityOk:false}],["claims i
   const r=await readQuality(cfg);assert.equal(r.box.children.length,0);assert.match(r.f.el("factory-library-status").textContent,/unavailable — unknown, not NOT_REVIEWED/);
  });
 }
+// Task 6: geometry parity is shown as stated by the server; never a match when unavailable, and the commit is never verified.
+const parityBody=(o={})=>({status:"MATCH",differences:[],comparedSlots:7,factoryVersion:"ARE-GEO-V1",localFileSha256:"bbe1520cc9aa"+"0".repeat(52),
+ factoryFileSha256:"bbe1520cc9aa"+"0".repeat(52),statedSourceCommit:"993c009ba9e296e0be81b9de8b21531a404e9a83",sourceCommitVerified:false,scope:"GEOMETRY_ONLY",
+ stock:"NOT_IMPLIED",availability:"NOT_IMPLIED",pricing:"NOT_IMPLIED",providerCalls:0,...o});
+const readParity=async cfg=>{const f=fixture(cfg);await f.activate();await f.el("factory-geometry-parity").listeners.click();
+ return {f,text:f.el("factory-geometry-result").children.map(x=>x.textContent).join("\n")};};
+test("geometry parity shows a match with the stated, unverified source commit",async()=>{
+ const r=await readParity({geometry:parityBody()});
+ assert.match(r.text,/Geometry MATCH: 7 Factory rectangles, canvas, creator-safe region and package configurations equal the owner geometry file \(bbe1520cc9aa\)/);
+ assert.match(r.text,/commit 993c009ba9e296e0be81b9de8b21531a404e9a83 \(stated, not verified\)\. Geometry only: no stock, availability or price/);
+ assert.ok(r.f.calls.some(x=>x.path==="/api/internal/factory-artwork/real-estate-geometry"));
+});
+test("geometry mismatch lists every difference",async()=>{
+ const r=await readParity({geometry:parityBody({status:"MISMATCH",differences:["TOP_LEFT: 320,0 640x180 here, 320,0 600x180 at the Factory."]})});
+ assert.match(r.text,/Geometry MISMATCH — 1 difference\(s\):\n· TOP_LEFT: 320,0 640x180 here/);
+});
+for(const [name,cfg] of [["unavailable",{geometry:{status:"FACTORY_UNAVAILABLE"},geometryOk:false}],["claims a verified commit",{geometry:parityBody({sourceCommitVerified:true})}],
+ ["implies pricing",{geometry:parityBody({pricing:"USD"})}],["reports MATCH with differences",{geometry:parityBody({differences:["x"]})}]]){
+ test("geometry parity that "+name+" is never shown as a match",async()=>{
+  const r=await readParity(cfg);assert.doesNotMatch(r.text,/MATCH:/);assert.match(r.text,/parity unknown, not matched/);
+ });
+}
+test("local geometry file unavailable is unknown, not matched",async()=>{
+ const r=await readParity({geometry:parityBody({status:"LOCAL_GEOMETRY_UNAVAILABLE",differences:["The owner geometry file is not present on this host; nothing was compared."],comparedSlots:0})});
+ assert.match(r.text,/Owner geometry file unavailable on this host — parity unknown, not matched/);
+});
