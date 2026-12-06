@@ -165,12 +165,18 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             creatorSupply="NOT_READ",consent="NONE",outreachAuthorized=false});
         ResearchLeadMatching.Supply? supply=null;
         try{
-            // Canonical eligibility (as reconsideration): VERIFIED creator with an available slot; ranked in the database before the cap.
-            var rows=await db.Creators.AsNoTracking()
-                .Where(c=>c.AuthorityStatus=="VERIFIED"&&c.CountryCode!=null&&c.CountryCode.ToUpper()==market
-                    &&db.AdInventorySlots.Any(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id))
-                .Select(c=>new{c.Id,c.Name,c.PrimaryLanguage,Slots=db.AdInventorySlots.Count(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id)})
-                .OrderByDescending(c=>c.Slots).ThenBy(c=>c.Id).Take(ResearchLeadMatching.MaxCandidates+1).ToListAsync(ct);
+            // Canonical eligibility (Task 6, same as reconsideration and placement): VERIFIED creator with a slot that is
+            // IsAvailable and placeable per the hold ledger; ranked by those slots before the cap. Over the bound: unknown.
+            var slotRows=await db.AdInventorySlots.AsNoTracking()
+                .Where(s=>s.IsAvailable&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
+                    &&s.ContentItem.Creator.CountryCode.ToUpper()==market)
+                .OrderBy(s=>s.Id).Select(s=>new{s.Id,s.ContentItem.CreatorId,s.ContentItem.Creator.Name,s.ContentItem.Creator.PrimaryLanguage})
+                .Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
+            if(slotRows.Count>CommercialPlacementOffer.MaxLedgerSlots)throw new InvalidOperationException("Inventory ledger bound exceeded.");
+            var slotStates=await CommercialPlacementOffer.LedgerStates(db,slotRows.Select(x=>x.Id).ToArray(),DateTime.UtcNow,ct);
+            var rows=slotRows.Where(x=>InventoryHoldLedger.Available(slotStates[x.Id])).GroupBy(x=>(x.CreatorId,x.Name,x.PrimaryLanguage))
+                .Select(g=>new{Id=g.Key.CreatorId,g.Key.Name,g.Key.PrimaryLanguage,Slots=g.Count()})
+                .OrderByDescending(c=>c.Slots).ThenBy(c=>c.Id).Take(ResearchLeadMatching.MaxCandidates+1).ToList();
             supply=new(rows.Take(ResearchLeadMatching.MaxCandidates).Select(c=>new ResearchLeadMatching.CreatorSupply(c.Id,c.Name,c.PrimaryLanguage,c.Slots)).ToArray(),
                 rows.Count<=ResearchLeadMatching.MaxCandidates);
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){supply=null;}
@@ -190,9 +196,56 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){industry=null;industryEvidence="UNAVAILABLE";}
         return Ok(new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,
             evidenceReference=read.EvidenceReference,market,generatedAt=snapshot.GeneratedAt,
-            summary=new{matched=snapshot.Matched,listed=snapshot.Leads.Count,truncated=snapshot.Truncated,byMarket=snapshot.ByMarket,byIndustry=snapshot.ByIndustry},
+            summary=new{matched=snapshot.Matched,listed=snapshot.Leads.Count,truncated=snapshot.Truncated,byMarket=snapshot.ByMarket,byIndustry=snapshot.ByIndustry,
+                canonicalIdentity=snapshot.CanonicalIdentity,distinctBusinesses=snapshot.DistinctBusinesses},
             leads=ResearchLeadMatching.Match(snapshot,supply,industry),creatorSupply=supply is null?"UNAVAILABLE":supply.Complete?"COMPLETE":"TOP_"+ResearchLeadMatching.MaxCandidates,
-            industryEvidence,consent="NONE",outreachAuthorized=false});
+            industryEvidence,creatorGeographyBasis=CreatorMarketMap.GeographyBasis,creatorGeographyVerified=false,
+            creatorLanguageBasis=CreatorMarketMap.LanguageBasis,consent="NONE",outreachAuthorized=false});
+    }
+
+    // AGM-019 Task 3: localized creator opportunity map for one market. Factory 059 (v1) / 064 (v2) demand aggregates (heuristic, no
+    // identifiers) beside counted verified-creator supply by declared language. Declared geography/language is never verified.
+    [HttpGet("creator-market-map")]
+    public async Task<IActionResult> CreatorMarketMapRead([FromQuery] string? market,[FromServices] IConfiguration config,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(market is null||!CreatorMarketMap.MarketLanguages.ContainsKey(market))return BadRequest();
+        var read=await new GeminiFactoryInspectionReads(config).MarketIntelligenceAsync(market,ct);
+        var demand=read.Status=="OK"&&read.Data is System.Text.Json.JsonElement data?CreatorMarketMap.ParseDemand(data,market):null;
+        var status=read.Status=="OK"&&demand is null?"ERROR":read.Status;
+        var reason=read.Status=="OK"&&demand is null?"MARKET_INTELLIGENCE_CONTRACT_INVALID":read.Reason;
+        CreatorMarketMap.SupplySnapshot snap;
+        try{snap=await CreatorMarketMap.ReadSupplyAsync(db,market,DateTime.UtcNow,ct);}
+        catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){snap=new(null,null,"UNAVAILABLE");}
+        var supply=snap.Market;
+        return Ok(new{schema=CreatorMarketMap.Schema,market,
+            factory=new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,evidenceReference=read.EvidenceReference},
+            demand=demand is null?null:new{schema=demand.Version=="v2"?CreatorMarketMap.FactorySchemaV2:CreatorMarketMap.FactorySchemaV1,
+                basis="HELD_LISTING_FIELDS_ONLY",verification="HEURISTIC_NOT_VERIFIED",
+                // v1 provides no language evidence; v2 states it is UNKNOWN. Either way nothing is inferred.
+                languageEvidence=demand.Version=="v2"?"UNKNOWN":"NOT_PROVIDED",
+                sourceProvenance=demand.Version=="v2"?"STORED_RUN_LINEAGE_NOT_VERIFICATION":"NOT_PROVIDED",
+                operationallyApproved=demand.OperationallyApproved,complete=demand.Complete,
+                cityMarkets=demand.CityMarkets,marketsComplete=demand.MarketsComplete,listings=demand.Listings,verifiedResearchListings=demand.Verified,
+                unreviewedListings=demand.Unreviewed,phoneNative=demand.PhoneNative,phoneForeign=demand.PhoneForeign,phoneUnknown=demand.PhoneUnknown,
+                ownWebsites=demand.OwnWebsites,websiteNative=demand.WebsiteNative,multiLocationListings=demand.MultiLocationListings,
+                lineage=demand.Lineage is not { } g?null:new{addresses=g.Addresses,addressCity=g.AddressCity,addressCountry=g.AddressCountry,
+                    addressUnattributed=g.AddressUnattributed,sourceLinked=g.SourceLinked,sourceMismatched=g.SourceMismatched,
+                    sourceUnlinked=g.SourceUnlinked,evidenceDigestInvalid=g.EvidenceDigestInvalid},
+                bigFishCandidates=demand.BigFishCandidates,bigFishCrossMarketListed=demand.BigFishCrossMarketListed,bigFishTruncated=demand.BigFishTruncated,
+                bigFishMultiplePhoneIdentitiesListed=demand.BigFishMultiplePhoneIdentitiesListed,bigFishUnknownGroupingListed=demand.BigFishUnknownGroupingListed},
+            supply=supply is null?null:new{verifiedCreatorsWithAvailableInventory=supply.Creators,availableSlots=supply.AvailableSlots,heldSlots=supply.HeldSlots,
+                exhaustedSlots=supply.ExhaustedSlots,ledgerInvalidSlots=supply.LedgerInvalidSlots,
+                localLanguageCreators=CreatorMarketMap.LocalLanguageCreators(supply),
+                byDeclaredLanguage=supply.ByLanguage.Select(l=>new{language=l.Language,creators=l.Creators,availableSlots=l.AvailableSlots,marketLanguage=l.MarketLanguage}),
+                languagesTruncated=supply.LanguagesTruncated},
+            creatorSupply=snap.Status,availability="AVAILABLE_AND_PLACEABLE_BY_HOLD_LEDGER",snapshot="REPEATABLE_READ_READ_ONLY",
+            unattributedGeographyCreators=snap.UnattributedCreators,
+            geographyBasis=CreatorMarketMap.GeographyBasis,geographyVerified=false,
+            languageBasis=CreatorMarketMap.LanguageBasis,languageVerified=false,marketLanguageRule="HEURISTIC_PRIMARY_SUBTAG",
+            coverage=CreatorMarketMap.Coverage(demand,supply),
+            consent="NONE",outreachAuthorized=false,commercialMatch=false});
     }
 
     // Evidence-backed creator industry classification: reviewed, attributed, append-only, one-time revocation.
@@ -273,23 +326,9 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
     {
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
-        var rules=await db.RuleVersions.AsNoTracking().Where(r=>r.IsActive).Take(2).ToArrayAsync(ct);
-        if(rules.Length!=1)return Conflict(new{error="Exactly one active match rule version is required.",activeRuleVersions=rules.Length});
-        var demand=await db.AdvertiserOpportunities.AsNoTracking()
-            .Where(o=>o.AuthorityStatus=="VERIFIED"&&o.Status=="ACTIVE"&&o.AdvertiserProgram.Status=="ACTIVE"
-                &&!db.BlissMatches.Any(m=>m.AdvertiserOpportunityId==o.Id&&m.Status=="APPROVED"))
-            .OrderBy(o=>o.Id).Take(CommercialReconsideration.MaxDemand+1).ToArrayAsync(ct);
-        var supply=await db.Creators.AsNoTracking()
-            .Where(c=>c.AuthorityStatus=="VERIFIED"&&db.AdInventorySlots.Any(s=>s.IsAvailable&&s.ContentItem.CreatorId==c.Id))
-            .OrderBy(c=>c.Id).Take(CommercialReconsideration.MaxSupply+1).ToArrayAsync(ct);
-        if(demand.Length>CommercialReconsideration.MaxDemand||supply.Length>CommercialReconsideration.MaxSupply)
-            return Conflict(new{error="Reconsideration page bound exceeded; nothing evaluated.",demandBound=CommercialReconsideration.MaxDemand,
-                supplyBound=CommercialReconsideration.MaxSupply});
-        var demandIds=demand.Select(o=>o.Id).ToArray();var supplyIds=supply.Select(c=>c.Id).ToArray();
-        var existing=(await db.BlissMatches.AsNoTracking()
-            .Where(m=>demandIds.Contains(m.AdvertiserOpportunityId)&&supplyIds.Contains(m.CreatorId))
-            .Select(m=>new{m.AdvertiserOpportunityId,m.CreatorId}).ToArrayAsync(ct))
-            .Select(x=>(x.AdvertiserOpportunityId,x.CreatorId)).ToHashSet();
-        return Ok(CommercialReconsideration.Reconsider(demand,supply,existing,rules[0]));
+        // Task 7: the shared bounded load (same supply predicate as staff formation and the automatic pass).
+        var load=await CommercialReconsideration.LoadAsync(db,DateTime.UtcNow,ct);
+        if(load.Result is null)return Conflict(new{error=load.Error,demandBound=CommercialReconsideration.MaxDemand,supplyBound=CommercialReconsideration.MaxSupply});
+        return Ok(load.Result);
     }
 }

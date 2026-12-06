@@ -125,21 +125,29 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/fleet", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-placement-quote", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-placement-quote/rate", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-placement-quote/review", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/lead-generation", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer/hold", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-proposal/offer/hold/release", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-authorization", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-dispatch", StringComparison.OrdinalIgnoreCase))) return true;
         if (staffCreativePreparationEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && (string.Equals(value, "/api/internal/creative-preparation/queue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-country-closure-report", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/creative-preparation/quality-rejections", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/reconsideration", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-opportunities/reconsideration/auto-status", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/orders", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/research-leads", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-opportunities/creator-market-map", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/creator-industry", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/drafts", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offers", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-proposal/slot-ledger", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
@@ -149,7 +157,15 @@ public static class PublicAdvertiserRegistrationGate
             var segments = value.Split('/');
             if (segments.Length == 6 && segments[0] == "" && segments[1] == "api" && segments[2] == "internal"
                 && segments[3] == "factory-artwork" && Guid.TryParseExact(segments[4], "D", out var assetId) && assetId != Guid.Empty
-                && segments[5] is "artwork" or "branded") return true;
+                && segments[5] is "artwork" or "branded" or "quality") return true;
+            // Task 6: read-only Factory geometry parity.
+            if (string.Equals(value, "/api/internal/factory-artwork/real-estate-geometry", StringComparison.Ordinal)) return true;
+            // Task 4: read-only internal Treatment C previews of an existing asset (list, then exact MP4 by source digest).
+            if (segments.Length is 6 or 7 && segments[0] == "" && segments[1] == "api" && segments[2] == "internal"
+                && segments[3] == "factory-artwork" && Guid.TryParseExact(segments[4], "D", out var previewAsset) && previewAsset != Guid.Empty
+                && segments[5] == "previews"
+                && (segments.Length == 6 || (segments[6].Length == 68 && segments[6].EndsWith(".mp4", StringComparison.Ordinal)
+                    && segments[6][..64].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f')))) return true;
         }
         if (staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/creative-readiness", StringComparison.OrdinalIgnoreCase)) return true;

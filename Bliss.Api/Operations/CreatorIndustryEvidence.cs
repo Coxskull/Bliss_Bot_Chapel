@@ -37,19 +37,34 @@ public static class CreatorIndustryEvidenceStore
     public static async Task<bool> SchemaPresent(BlissDbContext db, CancellationToken ct) =>
         await db.Database.SqlQuery<bool>($"""SELECT to_regclass('"CreatorIndustryEvidence"') IS NOT NULL AS "Value" """).SingleAsync(ct);
 
-    // Verified creators in a market with currently available inventory AND active evidence for the industry,
-    // ranked by available slots in the database before the cap (limit + 1 detects more). Content-scoped evidence
-    // counts only that content item's slots; creator-wide evidence counts all of the creator's available slots.
-    public static Task<List<Candidate>> RankedAsync(BlissDbContext db, string market, string industry, int limit, CancellationToken ct) =>
-        db.Database.SqlQuery<Candidate>($"""
-            SELECT c."Id" AS "CreatorId", c."Name" AS "Name", c."PrimaryLanguage" AS "PrimaryLanguage", count(DISTINCT s."Id")::int AS "AvailableSlots"
+    public sealed class SlotRow
+    {
+        public Guid CreatorId { get; set; } public string Name { get; set; } = ""; public string? PrimaryLanguage { get; set; } public Guid SlotId { get; set; }
+    }
+
+    // Verified creators in a market with effectively available inventory (IsAvailable and placeable per the canonical
+    // hold ledger, Task 6) AND active evidence for the industry, ranked by those slots before the cap (limit + 1 detects
+    // more). Content-scoped evidence counts only that content item's slots; creator-wide evidence counts all of them.
+    // Over the slot bound the read fails (callers report unknown, never a partial ranking).
+    public static async Task<List<Candidate>> RankedAsync(BlissDbContext db, string market, string industry, int limit, CancellationToken ct,
+        DateTime? now = null)
+    {
+        var bound = CommercialPlacementOffer.MaxLedgerSlots;
+        var rows = await db.Database.SqlQuery<SlotRow>($"""
+            SELECT DISTINCT c."Id" AS "CreatorId", c."Name" AS "Name", c."PrimaryLanguage" AS "PrimaryLanguage", s."Id" AS "SlotId"
             FROM "Creators" c
             JOIN "CreatorIndustryEvidence" e ON e."CreatorId" = c."Id" AND e."Industry" = {industry} AND e."RevokedAt" IS NULL
             JOIN "ContentItems" i ON i."CreatorId" = c."Id" AND (e."ContentItemId" IS NULL OR e."ContentItemId" = i."Id")
             JOIN "AdInventorySlots" s ON s."ContentItemId" = i."Id" AND s."IsAvailable"
             WHERE c."AuthorityStatus" = 'VERIFIED' AND upper(c."CountryCode") = {market}
-            GROUP BY c."Id", c."Name", c."PrimaryLanguage"
-            ORDER BY count(DISTINCT s."Id") DESC, c."Id"
-            LIMIT {limit + 1}
+            ORDER BY c."Id", s."Id"
+            LIMIT {bound + 1}
             """).ToListAsync(ct);
+        if (rows.Count > bound) throw new InvalidOperationException("Inventory ledger bound exceeded.");
+        var states = await CommercialPlacementOffer.LedgerStates(db, rows.Select(r => r.SlotId).Distinct().ToArray(), now ?? DateTime.UtcNow, ct);
+        return rows.Where(r => InventoryHoldLedger.Available(states[r.SlotId]))
+            .GroupBy(r => (r.CreatorId, r.Name, r.PrimaryLanguage))
+            .Select(g => new Candidate { CreatorId = g.Key.CreatorId, Name = g.Key.Name, PrimaryLanguage = g.Key.PrimaryLanguage, AvailableSlots = g.Select(r => r.SlotId).Distinct().Count() })
+            .OrderByDescending(c => c.AvailableSlots).ThenBy(c => c.CreatorId).Take(limit + 1).ToList();
+    }
 }

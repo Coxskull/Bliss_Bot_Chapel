@@ -19,7 +19,9 @@ RUN --mount=type=secret,id=proxy_ca \
     && test -s /app/publish/frontend/operations/financial-review/index.html \
     && sh scripts/package-academy-references.sh /src/assets/alpha-prototypes/creative-academy /app/publish/assets/alpha-prototypes/creative-academy \
     && install -m 0644 /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv \
-    && cmp /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv
+    && cmp /src/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv /app/publish/assets/alpha-prototypes/OWNER-REGRESSION-BASELINES.tsv \
+    && install -m 0644 /src/assets/alpha-prototypes/OWNER-GEOMETRY.tsv /app/publish/assets/alpha-prototypes/OWNER-GEOMETRY.tsv \
+    && cmp /src/assets/alpha-prototypes/OWNER-GEOMETRY.tsv /app/publish/assets/alpha-prototypes/OWNER-GEOMETRY.tsv
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble AS runtime
 WORKDIR /app

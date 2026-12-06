@@ -38,7 +38,8 @@
         if(c.length===1&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(c[0].sourceId||"")&&/^[0-9a-f]{64}$/.test(c[0].sha256||""))return {sourceCopyId:c[0].sourceId,sha256:c[0].sha256};
       }
       if(i>1||order.packageRevision||!Array.isArray(order.paidArtwork))return null;
-      const matches=order.paidArtwork.filter(r=>r.outputId===id);
+      // Task 5: the approved run of an output is the one that PASSed (original or its correction retry; at most one can).
+      const matches=order.paidArtwork.filter(r=>r.outputId===id&&r.qualityDecision==="PASS");
       if(matches.length!==1)return null;
       const r=matches[0];
       return r.status==="SUCCEEDED_PENDING_REVIEW"&&r.qualityDecision==="PASS"
@@ -318,6 +319,79 @@
       finally{if(current===latentGeneration)latentLoad.disabled=false;}
     });
   }
+  // Single-placement Economics desk: rate -> draft quote at the recommended target -> second-reviewer decision.
+  const pq=id=>el("pq-"+id);
+  if(pq("rate")&&pq("create")&&pq("review")){
+    let recommendation=null,plan=null,draft=null;
+    const send=async(path,body)=>{const csrf=await session();const r=await fetch(path,{method:"POST",credentials:"same-origin",cache:"no-store",
+      headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));
+      if(!r.ok)throw Error(d.error||"Not recorded (HTTP "+r.status+").");return d;};
+    const sync=()=>{pq("create").disabled=!recommendation||!plan||!pq("plan-reviewed").checked||pq("plan").value.trim()!==plan||!uuid.test(pq("workspace").value.trim());
+      pq("review").disabled=!draft||!pq("terms-reviewed").checked||pq("rationale").value.trim().length<10;};
+    for(const id of ["match","slot","market","model"])pq(id).addEventListener("input",()=>{recommendation=null;plan=null;draft=null;pq("rate-status").textContent="";sync();});
+    for(const id of ["workspace","plan","plan-reviewed","rationale","terms-reviewed"])pq(id).addEventListener("input",sync);
+    for(const id of ["plan-reviewed","terms-reviewed"])pq(id).addEventListener("change",sync);
+    pq("rate").addEventListener("click",async()=>{
+      const ids=["match","slot","market"].map(id=>pq(id).value.trim()),model=pq("model").value.trim();
+      if(!ids.every(x=>uuid.test(x))||!model){pq("rate-status").textContent="Enter match, slot and market IDs and a pricing model code.";return;}
+      pq("rate").disabled=true;pq("rate-status").textContent="Pricing from evidence…";
+      try{
+        const d=await send("/api/internal/commercial-placement-quote/rate",{matchId:ids[0],inventorySlotId:ids[1],geographicMarketId:ids[2],pricingModelCode:model});
+        if(!uuid.test(d.recommendationId||"")||d.quoted!==false||d.inventoryReserved!==false)throw Error("Unexpected rate response.");
+        if(!hex.test(d.planSha256||""))throw Error("Unexpected rate response.");
+        recommendation=d.recommendationId;plan=d.planSha256;pq("plan").value=plan;
+        pq("rate-status").textContent="Target "+d.target+" "+d.currency+" (range "+d.low+"–"+d.high+", confidence "+d.confidence+"; benchmark "
+          +(d.benchmarkAgeDays??"?")+" days old)"+(d.replay?" — existing recommendation priced at "+d.pricedAt+", not re-priced.":" — freshly priced.")
+          +" Plan hash filled in from the server; review it before drafting.";
+      }catch(e){recommendation=null;plan=null;pq("rate-status").textContent=e.message;}finally{pq("rate").disabled=false;sync();}
+    });
+    pq("create").addEventListener("click",async()=>{
+      pq("create").disabled=true;pq("create-status").textContent="Recording draft quote…";
+      try{
+        const d=await send("/api/internal/commercial-placement-quote",{matchId:pq("match").value.trim(),recommendationId:recommendation,
+          workspaceId:pq("workspace").value.trim(),planEvidenceSha256:pq("plan").value.trim(),planReviewed:true});
+        if(!uuid.test(d.quoteId||"")||d.approvalGranted!==false||d.paymentAuthorized!==false)throw Error("Unexpected quote response.");
+        draft={quoteId:d.quoteId,quoteVersionId:d.quoteVersionId,workspaceId:pq("workspace").value.trim()};
+        pq("create-status").textContent="Draft quote "+d.quoteId+": "+d.amount+" "+d.currency+(d.replay?" (already recorded)":"")+". A different reviewer must decide it.";
+      }catch(e){pq("create-status").textContent=e.message;}finally{sync();}
+    });
+    pq("review").addEventListener("click",async()=>{
+      pq("review").disabled=true;pq("review-status").textContent="Recording decision…";
+      try{
+        const d=await send("/api/internal/commercial-placement-quote/review",{...draft,decision:pq("decision").value,rationale:pq("rationale").value.trim(),termsReviewed:true});
+        if(d.quoteId!==draft.quoteId||d.paymentAuthorized!==false||d.offered!==false)throw Error("Unexpected review response.");
+        pq("review-status").textContent="Quote "+d.status+(d.replay?" (already recorded)":"")+". Approved quotes appear as options in Commercial matches for the proposal draft.";
+      }catch(e){pq("review-status").textContent=e.message;}finally{sync();}
+    });
+  }
+  // Task 5: read-only ACA-6 quality tally (counts only; unknown is never shown as zero).
+  const tallyButton=el("quality-tally-load"),tallyStatus=el("quality-tally-status"),tallyContent=el("quality-tally-content");
+  if(tallyButton&&tallyStatus&&tallyContent){
+    let tallyGeneration=0;
+    const say=t=>{const p=document.createElement("p");p.textContent=t;tallyContent.append(p);};
+    const count=v=>Number.isInteger(v)&&v>=0;
+    tallyButton.addEventListener("click",async()=>{
+      const current=++tallyGeneration;tallyButton.disabled=true;tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent="Reading recorded quality reviews…";
+      try{
+        await session();const r=await get("/api/internal/creative-preparation/quality-rejections");
+        if(!r.ok)throw Error(r.status===409?"Quality tally bound exceeded; nothing counted.":"Quality tally unavailable (HTTP "+r.status+"). Nothing is shown as zero.");
+        const d=await r.json();if(current!==tallyGeneration)return;
+        const ind=d.independence||{},reg=d.regression||{};
+        if(d.schema!=="alpha.starter-artwork-quality-tally/v1"||d.providerCalls!==0||d.observations!=="HUMAN_STAFF_QA_NO_AUTOMATIC_VISUAL_EVALUATION"
+          ||![d.reviews,d.pass,d.revise,d.fail,d.unreadable,d.withoutRecordedReasons,ind.independentOfRequester,ind.samePrincipalAsRequester,ind.unknownIdentity].every(count)
+          ||d.pass+d.revise+d.fail+d.unreadable!==d.reviews||!d.byRejectionCode||typeof d.byRejectionCode!=="object"||!d.byFailedGate
+          ||reg.passed!==false&&reg.passed!==true||!count(reg.acceptedBaselines)||!count(reg.proposedRows))throw Error("Unexpected quality tally response.");
+        say("Reviews "+d.reviews+": PASS "+d.pass+", REVISE "+d.revise+", FAIL "+d.fail+", unverifiable "+d.unreadable+" (bound to the paid run by metadata; image bytes not re-read).");
+        say("Reviewer vs requester: independent "+ind.independentOfRequester+", same principal "+ind.samePrincipalAsRequester+", identity unknown "+ind.unknownIdentity+".");
+        const codes=Object.entries(d.byRejectionCode).filter(([,n])=>count(n)&&n>0).sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+" "+n).join(", ");
+        const gates=Object.entries(d.byFailedGate).filter(([,n])=>count(n)&&n>0).map(([k,n])=>k+" "+n).join(", ");
+        say("Rejection reasons: "+(codes||"none recorded")+"; without recorded reasons "+d.withoutRecordedReasons+". Failed gates: "+(gates||"none")+".");
+        say("Regression baselines: "+reg.acceptedBaselines+" accepted, "+reg.proposedRows+" proposed (awaiting owner acceptance)"+(reg.baselineFilePresent?"":"; owner baseline file not present on this host")+". Status "+String(reg.status)+" — "+(reg.passed?"passed":"not passed; no comparison has run")+".");
+        tallyContent.hidden=false;tallyStatus.textContent="Read-only. Counts only; no subjects, rationale or images.";
+      }catch(e){if(current===tallyGeneration){tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent=e.message;}}
+      finally{if(current===tallyGeneration)tallyButton.disabled=false;}
+    });
+  }
   const leadsMarket=el("research-leads-market"),leadsButton=el("research-leads-load"),leadsStatus=el("research-leads-status"),leadsContent=el("research-leads-content");
   if(leadsMarket&&leadsButton&&leadsStatus&&leadsContent){
     let leadsGeneration=0,leadsTimer=null;
@@ -339,10 +413,13 @@
         if(!Number.isFinite(generated)||Date.now()-generated>5*60*1000)throw Error("Research leads snapshot is not current. Read again.");
         const totals=v=>v===null?"unknown (above 500)":Object.entries(v).map(([k,n])=>k+" "+n).join(", ")||"none";
         line(leadsContent,"Market "+market+". Generated "+d.generatedAt+". Matched "+d.summary.matched+", listed "+d.summary.listed+(d.summary.truncated?" (truncated at 20)":"")+
-          ". By industry: "+totals(d.summary.byIndustry)+". Creator supply: "+d.creatorSupply+".");
+          ". By industry: "+totals(d.summary.byIndustry)+". Creator supply: "+d.creatorSupply+" (creator country self-declared, not verified)."+
+          // v2 only: distinct businesses after the Factory's canonical (shared-phone) dedup; v1 shows no claim.
+          (d.summary.canonicalIdentity===true?" Distinct businesses: "+(Number.isInteger(d.summary.distinctBusinesses)?d.summary.distinctBusinesses:"unknown (above 500)")+" (shared-phone heuristic).":""));
         for(const l of d.leads){
           const box=document.createElement("div");box.className="research-lead";
-          line(box,"Lead "+l.discoveryId+" · "+l.industry+" · "+l.contactStage+" · contact data "+l.contactData+" · research lead, consent none");
+          line(box,"Lead "+l.discoveryId+" · "+l.industry+" · "+l.contactStage+" · contact data "+l.contactData+" · research lead, consent none"+
+            (typeof l.duplicateOf==="string"&&uuid.test(l.duplicateOf)?" · same business as "+l.duplicateOf:""));
           const fitText={EVIDENCED:"Industry fit evidenced",NOT_EVIDENCED:"No creator has reviewed evidence for this industry",UNAVAILABLE:"Industry evidence unavailable (unknown, not none)",NOT_APPLICABLE_OTHER:"Industry OTHER is never a positive fit"}[l.industryFit]||"Industry fit unknown";
           line(box,fitText+(l.industryFit==="EVIDENCED"&&Array.isArray(l.industryCandidates)?" ("+l.industryCandidateBasis+"): "+l.industryCandidates.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+".");
           line(box,"Market-only fallback — "+l.candidateBasis+(Array.isArray(l.candidateCreators)&&l.candidateCreators.length?": "+l.candidateCreators.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+". Not a commercial match.");
@@ -355,6 +432,47 @@
       finally{if(current===leadsGeneration)leadsButton.disabled=false;}
     });
     window.addEventListener("pagehide",()=>{leadsGeneration++;clearLeads();leadsStatus.textContent="";leadsButton.disabled=false;});
+  }
+  const mapButton=el("market-map-load"),mapStatus=el("market-map-status"),mapContent=el("market-map-content");
+  if(leadsMarket&&mapButton&&mapStatus&&mapContent){
+    let mapGeneration=0;
+    const say=(text)=>{const p=document.createElement("p");p.textContent=text;mapContent.append(p);};
+    const clearMap=()=>{mapContent.replaceChildren();mapContent.hidden=true;};
+    const n=v=>Number.isInteger(v)?String(v):"unknown";
+    leadsMarket.addEventListener("change",()=>{mapGeneration++;clearMap();mapStatus.textContent="";mapButton.disabled=false;});
+    mapButton.addEventListener("click",async()=>{
+      const current=++mapGeneration,market=leadsMarket.value;mapButton.disabled=true;clearMap();
+      mapStatus.textContent="Reading the Factory market intelligence and Bliss creator supply…";
+      try{
+        await session();const r=await get("/api/internal/commercial-opportunities/creator-market-map?market="+encodeURIComponent(market));
+        if(!r.ok)throw Error("Creator market map unavailable (HTTP "+r.status+").");
+        const d=await r.json();if(current!==mapGeneration||market!==leadsMarket.value)return;
+        if(d.schema!=="alpha.creator-market-map/v1"||d.market!==market||d.consent!=="NONE"||d.outreachAuthorized!==false||d.commercialMatch!==false
+          ||d.geographyVerified!==false||d.languageVerified!==false||!d.factory)throw Error("Unexpected creator market map response.");
+        say("Factory market intelligence: "+d.factory.status+(d.factory.reason?" ("+d.factory.reason+")":"")+". Evidence "+(d.factory.evidenceSha256||"not available")+".");
+        if(d.demand){const m=d.demand;
+          say("Demand (held listing fields, heuristic, not verified"+(m.complete?"":"; incomplete observation — lower bounds")+"): "+m.listings+" listings in "+m.cityMarkets+" city market(s), "+
+            m.verifiedResearchListings+" verified research, "+m.unreviewedListings+" unreviewed. Phone calling code in market "+m.phoneNative+", other "+m.phoneForeign+", unknown "+m.phoneUnknown+
+            ". Own website "+m.ownWebsites+", market ccTLD "+m.websiteNative+" (calling codes and ccTLDs are not city or language proof). Multi-location "+m.multiLocationListings+". Big Fish groups "+n(m.bigFishCandidates)+
+            (m.bigFishTruncated?" (list capped)":"")+", cross-market listed "+m.bigFishCrossMarketListed+
+            (Number.isInteger(m.bigFishUnknownGroupingListed)?" (phone identity: "+m.bigFishMultiplePhoneIdentitiesListed+" multiple, "+m.bigFishUnknownGroupingListed+" unknown)":"")+".");
+          say("Factory "+m.schema+". Listing language evidence: "+m.languageEvidence+". Mission market: "+(m.operationallyApproved===true?"approved":m.operationallyApproved===false?"not approved (historical)":"unknown")+".");
+          if(m.lineage){const g=m.lineage;
+            say("Stored source lineage (not verification): linked "+g.sourceLinked+", mismatched "+g.sourceMismatched+", unlinked "+g.sourceUnlinked+
+              "; invalid evidence digests "+g.evidenceDigestInvalid+". Addresses "+g.addresses+": naming the city "+g.addressCity+", the country "+g.addressCountry+", neither "+g.addressUnattributed+" (unknown, not elsewhere).");}
+        }else say("Demand unknown for this read. Nothing is shown as zero.");
+        if(d.supply){const s=d.supply;
+          say("Supply: "+s.verifiedCreatorsWithAvailableInventory+" verified creator(s) declaring "+market+", "+s.availableSlots+" available slot(s) placeable ("+n(s.heldSlots)+" held, "+n(s.exhaustedSlots)+" hold ledger exhausted, "+n(s.ledgerInvalidSlots)+" ledger unreadable); "+n(s.localLanguageCreators)+" declare a market-local language.");
+          for(const l of s.byDeclaredLanguage)say("· "+(l.language==="UNKNOWN"?"language not declared (unknown)":l.language==="UNRECOGNIZED_DECLARATION"?"unrecognized language declaration (unknown)":l.language+(l.marketLanguage?" (market-local)":" (not market-local)"))+": "+l.creators+" creator(s), "+l.availableSlots+" slot(s).");
+          if(s.languagesTruncated)say("Language list capped at 20.");
+        }else say("Creator supply "+(d.creatorSupply==="SUPPLY_BOUND_EXCEEDED"?"above the read bound":"unavailable")+" (unknown, not none).");
+        say("Verified creators with no usable declared country (not attributed to any market): "+n(d.unattributedGeographyCreators)+".");
+        say("Coverage: "+d.coverage+". Geography "+d.geographyBasis+"; language "+d.languageBasis+". Not consent, a match or permission to contact.");
+        mapContent.hidden=false;mapStatus.textContent="Read-only. Counts only.";
+      }catch(e){if(current===mapGeneration){clearMap();mapStatus.textContent=e.message;}}
+      finally{if(current===mapGeneration)mapButton.disabled=false;}
+    });
+    window.addEventListener("pagehide",()=>{mapGeneration++;clearMap();mapStatus.textContent="";mapButton.disabled=false;});
   }
   const industryEls=Object.fromEntries(["creator","read","content","key","reference","sha","reviewed","record","revoke-id","revoke-reason","revoke","status"].map(k=>[k,el("industry-"+k)]));
   if(Object.values(industryEls).every(Boolean)&&el("industry-evidence-list")){
@@ -745,7 +863,9 @@
     const call=async(payload)=>{const csrf=await session();if(!still())throw Error("Order changed; reload.");const response=await fetch("/api/internal/creative-image-reservation",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(payload)});if(!response.ok)throw Error("Paid artwork action unavailable (HTTP "+response.status+").");if(!still())throw Error("Order changed; reload.");return response;};
     for(const outputId of packageIds.slice(0,2)){
       const slot=document.createElement("div"),heading=document.createElement("h4");heading.textContent=outputId.endsWith("_1")?"Static creative 1":"Static creative 2";slot.appendChild(heading);section.appendChild(slot);
-      const run=records.find(r=>r.outputId===outputId&&uuid.test(r.runId||"")&&uuid.test(r.briefId||"")&&r.briefSha256===manifest.briefSha256);
+      // Task 5: the original run and, if reserved, its one correction retry (each reviewed separately).
+      const outputRuns=records.filter(r=>r.outputId===outputId&&uuid.test(r.runId||"")&&uuid.test(r.briefId||"")&&r.briefSha256===manifest.briefSha256);
+      const run=outputRuns.find(r=>(r.revisionRound??0)===0);
       const payload={...manifest,workspaceId:target.workspaceId,briefId:run?.briefId??target.briefId,offerId:order.offerId,reconciliationId:order.reconciliationId,outputId,operatorBudgetApproved:false};
       if(!run){
         const consent=order.paidConsentReceiptId;
@@ -753,7 +873,38 @@
         const intake=field(slot,"Complete intake reviewed"),budget=field(slot,"Configured budget approved");intake.type=budget.type="checkbox";
         button(slot,"Reserve artwork (held)",async()=>{if(!intake.checked||!budget.checked)throw Error("Confirm intake and budget first.");const receipt=await (await call({...payload,action:"RESERVE_PAID_STARTER",consentReceiptId:consent,operatorBudgetApproved:true,completeIntakeReviewed:true})).json();if(!uuid.test(receipt.runId||"")||receipt.outputId!==outputId||receipt.budgetReserved!==true||receipt.dispatchAuthorized!==false||receipt.release!=="HELD")throw Error("Unexpected reservation receipt.");notice.textContent="Reservation "+receipt.runId+" recorded. Reload order for status. No generation dispatched by this action.";intake.checked=budget.checked=false;});continue;
       }
-      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"");slot.appendChild(progress);
+      for(const run of outputRuns.filter(r=>(r.revisionRound??0)===0||r.revisionRound===1&&r.retryOfRunId===outputRuns.find(o=>(o.revisionRound??0)===0)?.runId)){
+      if(run.revisionRound===1){const h=document.createElement("p");h.textContent="Correction retry of "+run.retryOfRunId+" — applied fixed corrections: "
+        +(Array.isArray(run.appliedCorrectionLines)?run.appliedCorrectionLines.map(String).join(" · "):"none");slot.appendChild(h);}
+      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"")+(run.qaIndependence==="INDEPENDENT_OF_REQUESTER"?" | QA independent of requester":run.qaIndependence==="SAME_PRINCIPAL_AS_REQUESTER"?" | QA by the requesting principal (not independent)":run.qaIndependence==="UNKNOWN_IDENTITY"?" | QA independence unknown (missing identity)":"");slot.appendChild(progress);
+      // Task 5: evidence-backed correction plan from the recorded QA. Held: no retry, reservation or provider call is made here.
+      const plan=run.correctionPlan;
+      // Shown only when bound to this exact run: output, artwork digest, recorded decision and a known status.
+      if(plan&&plan.schema==="alpha.starter-artwork-correction-plan/v1"&&plan.runId===run.runId&&plan.paidGenerationAuthorized===false
+        &&plan.providerCalls===0&&hex.test(run.correctionPlanSha256||"")&&Array.isArray(plan.correctionLines)
+        &&["HELD_BUDGET_APPROVAL_REQUIRED","NOT_ELIGIBLE_NO_RECORDED_REASONS"].includes(plan.status)
+        &&plan.outputId===run.outputId&&plan.sourceArtworkSha256===run.artworkSha256&&plan.decision===run.qualityDecision
+        &&["REVISE","FAIL"].includes(plan.decision)&&(plan.status!=="HELD_BUDGET_APPROVAL_REQUIRED"||plan.correctionLines.length>0)){
+        const box=document.createElement("div");box.className="correction-plan";
+        const head=document.createElement("p");
+        head.textContent=plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"
+          ?"Correction plan for "+plan.decision+" of "+plan.sourceArtworkSha256.slice(0,12)+" (held — a retry needs separate owner budget approval; nothing generated). Server-provided plan SHA-256: "+run.correctionPlanSha256
+          :"No correction plan: this rejection was recorded without ACA-6 reasons. Nothing is inferred.";
+        box.appendChild(head);
+        if(plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"){const list=document.createElement("ul");
+          for(const line of plan.correctionLines){const li=document.createElement("li");li.textContent=String(line);list.appendChild(li);}box.appendChild(list);}
+        slot.appendChild(box);
+        // One retry per output, explicitly budget-approved by the operator for this exact plan. It reserves only; no generation.
+        if(plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"&&run.retryReserved===false&&(run.revisionRound??0)===0&&uuid.test(order.paidConsentReceiptId||"")){
+          const intakeR=field(box,"Complete intake reviewed"),budgetR=field(box,"I approve the budget for exactly one correction retry of this output");intakeR.type=budgetR.type="checkbox";
+          const planSha=run.correctionPlanSha256;
+          button(box,"Reserve one correction retry (held)",async()=>{if(!intakeR.checked||!budgetR.checked)throw Error("Confirm intake and the one-retry budget first.");
+            const receipt=await(await call({...payload,action:"RESERVE_PAID_STARTER_RETRY",consentReceiptId:order.paidConsentReceiptId,operatorBudgetApproved:true,completeIntakeReviewed:true,correctionPlanSha256:planSha})).json();
+            if(!uuid.test(receipt.runId||"")||receipt.retryOfRunId!==run.runId||receipt.revisionRound!==1||receipt.correctionPlanSha256!==planSha
+              ||receipt.budgetReserved!==true||receipt.dispatchAuthorized!==false||receipt.providerCalls!==0||receipt.release!=="HELD")throw Error("Unexpected retry reservation receipt.");
+            notice.textContent="Correction retry "+receipt.runId+" reserved (held). Reload order for status. No generation dispatched by this action.";intakeR.checked=budgetR.checked=false;});
+        }
+      }
       if(run.status!=="SUCCEEDED_PENDING_REVIEW"||!hex.test(run.artworkSha256||""))continue;
       const exact={...payload,runId:run.runId,artworkSha256:run.artworkSha256};
       let viewed=false;
@@ -771,7 +922,8 @@
       if(run.qualityDecision==="PASS"){const sourceNote=document.createElement("p");sourceNote.textContent="Approved original is automatically selected for the six-output package. No download or re-upload required.";slot.appendChild(sourceNote);}
       if(run.qualityDecision==="PASS"&&copyReady()&&!order.packageRevision&&order.packageEvidence.outputs.some(x=>x.id===outputId&&x.sha256===run.artworkSha256)){
         const approved=field(slot,"Current payment and private copy reviewed");approved.type="checkbox";
-        button(slot,"Store original in private package",async()=>{if(!approved.checked)throw Error("Confirm current payment and private copy approval.");const csrf=await session();if(!still())return;const ev=order.packageEvidence;const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:manifest.campaignId,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId,sourceRunId:run.runId,currentPaymentReviewed:true,privateCopyApproved:true})});if(!response.ok)throw Error("Original custody unavailable (HTTP "+response.status+").");const receipt=await response.json();if(!still())return;if(receipt.outputId!==outputId||receipt.sha256!==run.artworkSha256||receipt.evidenceId!==ev.evidenceId||receipt.status!=="PRIVATE_COPY_STORED"||receipt.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");notice.textContent="Exact original stored. Customer receipt remains separate.";approved.checked=false;});
+        button(slot,run.revisionRound===1?"Store approved retry in private package":"Store original in private package",async()=>{if(!approved.checked)throw Error("Confirm current payment and private copy approval.");const csrf=await session();if(!still())return;const ev=order.packageEvidence;const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:manifest.campaignId,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId,sourceRunId:run.runId,currentPaymentReviewed:true,privateCopyApproved:true})});if(!response.ok)throw Error("Original custody unavailable (HTTP "+response.status+").");const receipt=await response.json();if(!still())return;if(receipt.outputId!==outputId||receipt.sha256!==run.artworkSha256||receipt.evidenceId!==ev.evidenceId||receipt.status!=="PRIVATE_COPY_STORED"||receipt.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");notice.textContent="Exact original stored. Customer receipt remains separate.";approved.checked=false;});
+      }
       }
     }
 

@@ -244,6 +244,14 @@ jobs:
         run: node scripts/latent-demand-ui.test.mjs
       - name: Matched placement offer UI (exact terms, no payment or reservation)
         run: node scripts/placement-offers-ui.test.mjs
+      - name: Placement quote desk UI (evidence-priced, second reviewer)
+        run: node scripts/placement-quote-desk-ui.test.mjs
+      - name: Creator market map UI (counts only, declared geography never verified)
+        run: node scripts/creator-market-map.test.mjs
+      - name: Starter correction plan UI (held, evidence-derived, no generation)
+        run: node scripts/starter-correction-plan-ui.test.mjs
+      - name: Quality tally UI (counts only, regression evidence never a pass)
+        run: node scripts/quality-tally-ui.test.mjs
 
       - name: Verify Commercial Desk order ledger view (exact envelope, freshness, unknown never zero)
         run: node scripts/commercial-order-ledger-view.test.mjs

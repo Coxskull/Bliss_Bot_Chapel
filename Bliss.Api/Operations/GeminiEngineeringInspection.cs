@@ -113,6 +113,8 @@ public sealed class GeminiInspectionTools
             ["market"] = snapshot.Market,
             ["generated_at_utc"] = snapshot.GeneratedAt.ToString("O"),
             ["verified_research_leads"] = snapshot.Matched,
+            // v2 only: distinct businesses after canonical dedup; null when identity is not provided or not exact.
+            ["distinct_businesses"] = snapshot.DistinctBusinesses,
             ["by_industry"] = snapshot.ByIndustry?.DeepClone(),
             ["grouped_totals_complete"] = snapshot.ByIndustry is not null,
             ["consent"] = "NONE_RESEARCH_LEADS_ONLY",

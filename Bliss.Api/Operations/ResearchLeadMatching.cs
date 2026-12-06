@@ -11,6 +11,9 @@ namespace Bliss.Api.Operations;
 public static class ResearchLeadMatching
 {
     public const string Schema = "alpha.research-leads/v1";
+    // v2 (Factory migration 063): each lead names its canonical business (duplicate_of, 062's representative rule)
+    // and the summary carries distinctBusinesses. Both versions are accepted; each is parsed exactly.
+    public const string SchemaV2 = "alpha.research-leads/v2";
     public const int MaxLeads = 20;
     public const int MaxCandidates = 5;
     // Producer reads at most 500 rows (MAX_PROSPECTS); grouped totals are exact up to that and null only above it.
@@ -23,13 +26,17 @@ public static class ResearchLeadMatching
         { "REPLIED", "DELIVERED", "SENT_DELIVERY_UNKNOWN", "BOUNCED", "NOT_CONTACTED" };
     private static readonly string[] TopKeys = ["consent", "generatedAt", "leads", "market", "outreachAuthorized", "schema", "summary"];
     private static readonly string[] SummaryKeys = ["byIndustry", "byMarket", "listed", "matched", "truncated"];
+    private static readonly string[] SummaryKeysV2 = ["byIndustry", "byMarket", "distinctBusinesses", "listed", "matched", "truncated"];
     private static readonly string[] RowKeys = ["classification", "contact_data", "contact_stage", "discovery_id", "industry", "market",
+        "observed_at_utc", "review_id", "verification"];
+    private static readonly string[] RowKeysV2 = ["classification", "contact_data", "contact_stage", "discovery_id", "duplicate_of", "industry", "market",
         "observed_at_utc", "review_id", "verification"];
 
     public sealed record Lead(Guid DiscoveryId, Guid ReviewId, string Market, string Industry, string ContactStage,
-        string ContactData, DateTimeOffset ObservedAtUtc);
+        string ContactData, DateTimeOffset ObservedAtUtc, Guid? DuplicateOf = null);
+    // DistinctBusinesses: null for v1 (identity not provided) or when the producer could not count every row.
     public sealed record Snapshot(string Market, DateTimeOffset GeneratedAt, int Matched, bool Truncated, IReadOnlyList<Lead> Leads,
-        JsonNode? ByMarket, JsonNode? ByIndustry);
+        JsonNode? ByMarket, JsonNode? ByIndustry, bool CanonicalIdentity = false, int? DistinctBusinesses = null);
     public sealed record CreatorSupply(Guid CreatorId, string Name, string? PrimaryLanguage, int AvailableSlots);
     // Complete = every eligible creator in the market was read (no more than MaxCandidates exist).
     public sealed record Supply(IReadOnlyList<CreatorSupply> Candidates, bool Complete);
@@ -70,12 +77,13 @@ public static class ResearchLeadMatching
     // Exact contract: any deviation refuses the whole snapshot (returns null); nothing is silently truncated.
     public static Snapshot? Parse(JsonElement data, string market, DateTimeOffset nowUtc)
     {
-        if (!Markets.Contains(market) || !Keys(data, TopKeys) || S(data, "schema") != Schema || S(data, "market") != market
+        var v2 = S(data, "schema") == SchemaV2;
+        if (!Markets.Contains(market) || !Keys(data, TopKeys) || (S(data, "schema") != Schema && !v2) || S(data, "market") != market
             || S(data, "consent") != "NONE_RESEARCH_LEADS_ONLY" || data.GetProperty("outreachAuthorized").ValueKind != JsonValueKind.False
             || !Utc(S(data, "generatedAt"), out var generated) || generated > nowUtc.AddMinutes(1) || nowUtc - generated > MaxAge) return null;
         var rows = data.GetProperty("leads");
         var summary = data.GetProperty("summary");
-        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > MaxLeads || !Keys(summary, SummaryKeys)
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > MaxLeads || !Keys(summary, v2 ? SummaryKeysV2 : SummaryKeys)
             || !Count(summary.GetProperty("matched"), out var matched) || !Count(summary.GetProperty("listed"), out var listed)
             || listed != rows.GetArrayLength() || matched < listed
             || summary.GetProperty("truncated").ValueKind != (matched > MaxLeads ? JsonValueKind.True : JsonValueKind.False)
@@ -89,21 +97,49 @@ public static class ResearchLeadMatching
         var leads = new List<Lead>();
         foreach (var row in rows.EnumerateArray())
         {
-            if (!Keys(row, RowKeys) || !Guid.TryParseExact(S(row, "discovery_id"), "D", out var discovery) || discovery == Guid.Empty
+            Guid? duplicateOf = null;
+            if (v2)
+            {
+                var d = row.ValueKind == JsonValueKind.Object && row.TryGetProperty("duplicate_of", out var dv) ? dv : default;
+                if (d.ValueKind == JsonValueKind.String && Guid.TryParseExact(d.GetString(), "D", out var canonical) && canonical != Guid.Empty) duplicateOf = canonical;
+                else if (d.ValueKind != JsonValueKind.Null) return null;
+            }
+            if (!Keys(row, v2 ? RowKeysV2 : RowKeys) || !Guid.TryParseExact(S(row, "discovery_id"), "D", out var discovery) || discovery == Guid.Empty
+                || duplicateOf == discovery
                 || !Guid.TryParseExact(S(row, "review_id"), "D", out var review) || review == Guid.Empty
                 || S(row, "market") != market || S(row, "verification") != "VERIFIED" || S(row, "classification") != "RESEARCH_LEAD"
                 || S(row, "contact_data") is not ("COMPLETE" or "INCOMPLETE" or "NONE")
                 || S(row, "contact_stage") is not { } stage || !Stages.Contains(stage)
                 || S(row, "industry") is not { } industry || !Industries.Contains(industry)
                 || !Utc(S(row, "observed_at_utc"), out var observed) || observed > generated) return null;
-            leads.Add(new(discovery, review, market, industry, stage, S(row, "contact_data")!, observed));
+            leads.Add(new(discovery, review, market, industry, stage, S(row, "contact_data")!, observed, duplicateOf));
         }
         if (leads.Select(x => x.DiscoveryId).Distinct().Count() != leads.Count) return null;
+        int? distinct = null;
+        if (v2)
+        {
+            // A listed representative is itself canonical (no chains); exact counts only when every row was read.
+            var byId = leads.ToDictionary(l => l.DiscoveryId);
+            if (leads.Any(l => l.DuplicateOf is Guid rep && byId.TryGetValue(rep, out var listedLead) && listedLead.DuplicateOf is not null)) return null;
+            var dist = summary.GetProperty("distinctBusinesses");
+            if (dist.ValueKind == JsonValueKind.Null)
+            {
+                if (matched <= ProducerMaxRows) return null;
+            }
+            else
+            {
+                if (matched > ProducerMaxRows || !Count(dist, out var n) || n > matched || (matched > 0 && n == 0)) return null;
+                // Untruncated: every lead was listed, so the count and every representative are checkable here.
+                if (!truncated && (n != leads.Count(l => l.DuplicateOf is null)
+                    || leads.Any(l => l.DuplicateOf is Guid target && !byId.ContainsKey(target)))) return null;
+                distinct = n;
+            }
+        }
         // Untruncated: grouped totals must equal the listed rows exactly, key by key.
         if (!truncated && (!SameTally(summary.GetProperty("byMarket"), leads.GroupBy(l => l.Market))
             || !SameTally(summary.GetProperty("byIndustry"), leads.GroupBy(l => l.Industry)))) return null;
         return new(market, generated, matched, matched > MaxLeads, leads,
-            JsonNode.Parse(summary.GetProperty("byMarket").GetRawText()), JsonNode.Parse(summary.GetProperty("byIndustry").GetRawText()));
+            JsonNode.Parse(summary.GetProperty("byMarket").GetRawText()), JsonNode.Parse(summary.GetProperty("byIndustry").GetRawText()), v2, distinct);
     }
 
     // Per lead: an industry shortlist of verified same-market creators with available inventory AND active
@@ -122,6 +158,8 @@ public static class ResearchLeadMatching
                 discoveryId = l.DiscoveryId, reviewId = l.ReviewId, market = l.Market, industry = l.Industry,
                 contactStage = l.ContactStage, contactData = l.ContactData, observedAtUtc = l.ObservedAtUtc,
                 classification = "RESEARCH_LEAD", consent = "NONE",
+                // v2 only: the lead's canonical business; null when it is its own representative or identity is unknown (v1).
+                duplicateOf = l.DuplicateOf,
                 industryFit = fit,
                 industryCandidates = fit == "EVIDENCED" ? Shortlist(evidenced!) : null,
                 industryCandidateBasis = fit != "EVIDENCED" ? null : evidenced!.Complete

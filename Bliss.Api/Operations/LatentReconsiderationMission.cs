@@ -1,0 +1,119 @@
+using System.Data;
+using Bliss.Api.Controllers;
+using Bliss.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace Bliss.Api.Operations;
+
+// AGM-019 Task 7, Pumpkin Principle (automatic half): retained unmatched demand and supply are reconsidered without a
+// staff click whenever the inputs change. The durable events are the existing ledgers: hold placements, releases and
+// expiries (InventoryHoldLedger), opportunities, creators, slots and matches. A pass re-derives everything from them,
+// so nothing is lost on restart; the in-process signal only shortens latency after a release.
+//
+// A pass forms at most MaxFormationsPerPass matches with the existing MatchFormationService (evaluated by the active
+// deterministic rule), each in its own serializable transaction that re-validates the exact candidate first (same
+// check as staff formation). Idempotency key = latent:<evidence SHA-256>, shared with staff formation, so a pair is
+// formed once whoever gets there first. Every automatically formed match still needs a human review decision
+// (MatchReviewService) before any quote, proposal or offer can use it (CommercialPlacementOffer.BasisCurrent and
+// StaffPlacementQuoteController require the newest APPROVE review). Nothing is priced, held, offered, contacted or paid.
+// Default-off: Runtime:LatentDemandFormation:Enabled and Runtime:LatentReconsideration:AutoEnabled must both be true.
+public sealed class LatentReconsiderationMission(BlissDbContext db, MatchFormationService formation)
+{
+    public const string SourceSystem = "BLISS_LATENT_AUTO";
+    public const string AutoEnabledKey = "Runtime:LatentReconsideration:AutoEnabled";
+    public const string IntervalKey = "Runtime:LatentReconsideration:IntervalMinutes";
+    public const int MaxFormationsPerPass = 10;
+
+    public static bool Enabled(IConfiguration config) =>
+        config.GetValue<bool>(StaffLatentDemandController.EnabledKey) && config.GetValue<bool>(AutoEnabledKey);
+    public static int IntervalMinutes(IConfiguration config) => Math.Clamp(config.GetValue<int?>(IntervalKey) ?? 15, 1, 1440);
+
+    public sealed record PassSummary(DateTime StartedAtUtc, DateTime CompletedAtUtc, string Trigger, string Status, string? Error,
+        int Candidates, int Formed, int AlreadyFormed, int Stale, int Contended, int Deferred, IReadOnlyList<Guid> FormedMatchIds);
+
+    public async Task<PassSummary> RunPass(DateTime now, string trigger, CancellationToken ct)
+    {
+        var started = DateTime.UtcNow;
+        var load = await CommercialReconsideration.LoadAsync(db, now, ct);
+        if (load.Result is null)
+            return new(started, DateTime.UtcNow, trigger, "SKIPPED_FAIL_CLOSED", load.Error, 0, 0, 0, 0, 0, 0, []);
+        int formed = 0, already = 0, stale = 0, contended = 0;
+        var ids = new List<Guid>();
+        var candidates = load.Result.Candidates;
+        foreach (var c in candidates.Take(MaxFormationsPerPass))
+        {
+            db.ChangeTracker.Clear();
+            var key = StaffLatentDemandController.FormationKey(c.EvidenceSha256);
+            try
+            {
+                // Check-then-form in one serializable transaction; MatchFormationService joins it. A candidate that changed
+                // since the load (inventory held, demand matched, rule changed) is skipped and nothing is written.
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+                if (await db.MatchFormationRuns.AsNoTracking().AnyAsync(x => x.IdempotencyKey == key
+                        && (x.SourceSystem == SourceSystem || x.SourceSystem == StaffLatentDemandController.SourceSystem), ct)) { already++; continue; }
+                var current = await StaffLatentDemandController.CurrentCandidate(db, c.OpportunityId, c.CreatorId, ct, now);
+                if (current is null || current.RuleVersionId != c.RuleVersionId || current.EvidenceSha256 != c.EvidenceSha256) { stale++; continue; }
+                var r = await formation.FormAsync(new MatchFormationCommand(SourceSystem, key, c.CreatorId, c.OpportunityId, c.RuleVersionId, true), ct);
+                if (r.IsReplay || r.CreatorId != c.CreatorId || r.AdvertiserOpportunityId != c.OpportunityId) { stale++; continue; }
+                await tx.CommitAsync(ct);
+                formed++; ids.Add(r.BlissMatchId);
+            }
+            catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { contended++; }
+            catch (InvalidOperationException) { stale++; }
+        }
+        db.ChangeTracker.Clear();
+        var deferred = Math.Max(0, candidates.Count - MaxFormationsPerPass);
+        return new(started, DateTime.UtcNow, trigger, "COMPLETED", null, candidates.Count, formed, already, stale, contended, deferred, ids);
+    }
+}
+
+// Coalescing wake-up for the worker plus the last pass summary of this process (status only; durability is in the ledgers).
+public sealed class LatentReconsiderationSignal
+{
+    private readonly SemaphoreSlim pending = new(0, 1);
+    private volatile LatentReconsiderationMission.PassSummary? last;
+    private volatile string? reason;
+    public LatentReconsiderationMission.PassSummary? Last => last;
+    public void Notify(string why)
+    {
+        reason = why;
+        try { pending.Release(); } catch (SemaphoreFullException) { /* already pending: coalesced */ }
+    }
+    public async Task<string?> WaitAsync(TimeSpan timeout, CancellationToken ct) => await pending.WaitAsync(timeout, ct) ? reason ?? "EVENT" : null;
+    public void Record(LatentReconsiderationMission.PassSummary summary) => last = summary;
+}
+
+// Runs a pass at startup, after a coalesced event (hold release, deferred candidates) and at the configured interval
+// (which also observes hold expiries and supply/demand changes made elsewhere). Passes are at least MinSpacing apart.
+public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, IConfiguration config, LatentReconsiderationSignal signal,
+    ILogger<LatentReconsiderationWorker> logger) : BackgroundService
+{
+    public static readonly TimeSpan MinSpacing = TimeSpan.FromSeconds(30);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var trigger = "STARTUP";
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            if (LatentReconsiderationMission.Enabled(config))
+            {
+                try
+                {
+                    using var scope = scopes.CreateScope();
+                    var summary = await scope.ServiceProvider.GetRequiredService<LatentReconsiderationMission>().RunPass(DateTime.UtcNow, trigger, stoppingToken);
+                    signal.Record(summary);
+                    if (summary.Deferred > 0) signal.Notify("DEFERRED_CANDIDATES");
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception) { logger.LogWarning("Latent reconsideration pass failed; each formation commits alone and the next pass retries."); }
+            }
+            try
+            {
+                await Task.Delay(MinSpacing, stoppingToken);
+                var interval = TimeSpan.FromMinutes(LatentReconsiderationMission.IntervalMinutes(config));
+                trigger = await signal.WaitAsync(interval > MinSpacing ? interval - MinSpacing : TimeSpan.Zero, stoppingToken) ?? "INTERVAL";
+            }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+}

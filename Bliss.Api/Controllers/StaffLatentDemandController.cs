@@ -29,16 +29,20 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
     private bool Allowed() => config.GetValue<bool>(EnabledKey) && auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
 
     // The candidate exactly as GET .../reconsideration would compute it now, or null when the pair is no longer latent.
-    public static async Task<CommercialReconsideration.Candidate?> CurrentCandidate(BlissDbContext db, Guid opportunityId, Guid creatorId, CancellationToken ct)
+    // Supply uses the shared effective-availability predicate (CommercialReconsideration.EffectiveSupply), so a creator
+    // whose only slots are actively held is not supply, while an expired or released hold no longer blocks.
+    public static async Task<CommercialReconsideration.Candidate?> CurrentCandidate(BlissDbContext db, Guid opportunityId, Guid creatorId, CancellationToken ct,
+        DateTime? now = null)
     {
         var rules = await db.RuleVersions.AsNoTracking().Where(r => r.IsActive).Take(2).ToArrayAsync(ct);
         if (rules.Length != 1) return null;
         var demand = await db.AdvertiserOpportunities.AsNoTracking()
             .Where(o => o.Id == opportunityId && o.AuthorityStatus == "VERIFIED" && o.Status == "ACTIVE" && o.AdvertiserProgram.Status == "ACTIVE"
                 && !db.BlissMatches.Any(m => m.AdvertiserOpportunityId == o.Id && m.Status == "APPROVED")).ToArrayAsync(ct);
-        var supply = await db.Creators.AsNoTracking()
-            .Where(c => c.Id == creatorId && c.AuthorityStatus == "VERIFIED" && db.AdInventorySlots.Any(s => s.IsAvailable && s.ContentItem.CreatorId == c.Id)).ToArrayAsync(ct);
+        var supply = await db.Creators.AsNoTracking().Where(c => c.Id == creatorId && c.AuthorityStatus == "VERIFIED").ToArrayAsync(ct);
         if (demand.Length != 1 || supply.Length != 1) return null;
+        var placeable = await CommercialReconsideration.EffectiveSupply(db, [creatorId], now ?? DateTime.UtcNow, ct);
+        if (placeable is null || !placeable.Contains(creatorId)) return null;
         if (await db.BlissMatches.AsNoTracking().AnyAsync(m => m.AdvertiserOpportunityId == opportunityId && m.CreatorId == creatorId, ct)) return null;
         var result = CommercialReconsideration.Reconsider(demand, supply, new HashSet<(Guid, Guid)>(), rules[0]);
         return result.Candidates.SingleOrDefault();
@@ -87,6 +91,24 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
     }
 
     public static string FormationKey(string evidenceSha256) => "latent:" + evidenceSha256;
+
+    // Read-only status of the automatic pass: configuration, the last pass in this process, and durable totals of
+    // automatically formed matches (MatchFormationRuns) by resulting status. Nothing is formed, priced or contacted here.
+    [HttpGet("reconsideration/auto-status")]
+    public async Task<IActionResult> AutoStatus([FromServices] LatentReconsiderationSignal signal, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!auth.StaffCreativePreparationRequested || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
+        var runs = await db.MatchFormationRuns.AsNoTracking().Where(x => x.SourceSystem == LatentReconsiderationMission.SourceSystem)
+            .GroupBy(x => x.BlissMatch.Status).Select(g => new { status = g.Key, count = g.Count() }).ToArrayAsync(ct);
+        return Ok(new
+        {
+            schema = "alpha.latent-reconsideration-auto-status/v1", enabled = LatentReconsiderationMission.Enabled(config),
+            intervalMinutes = LatentReconsiderationMission.IntervalMinutes(config), maxFormationsPerPass = LatentReconsiderationMission.MaxFormationsPerPass,
+            lastPass = signal.Last, durableAutoFormations = runs.Sum(x => x.count), byMatchStatus = runs,
+            reviewRequired = true, quoted = false, offered = false, contacted = false, paymentAuthorized = false
+        });
+    }
     public static string ReviewKey(Guid matchId, Guid evaluationId, string decision) =>
         "review:" + matchId.ToString("N") + ":" + evaluationId.ToString("N") + ":" + decision;
 
@@ -107,7 +129,9 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
             // Serializable: the status/evaluation check and the decision commit together, so two competing terminal
             // decisions cannot both succeed (the loser fails serialization and gets 409).
             await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, ct);
-            if (!await db.MatchFormationRuns.AsNoTracking().AnyAsync(x => x.BlissMatchId == request.MatchId && x.SourceSystem == SourceSystem, ct)) return NotFound();
+            // Matches formed by staff or by the automatic pass are reviewed the same way (human decision required).
+            if (!await db.MatchFormationRuns.AsNoTracking().AnyAsync(x => x.BlissMatchId == request.MatchId
+                    && (x.SourceSystem == SourceSystem || x.SourceSystem == LatentReconsiderationMission.SourceSystem), ct)) return NotFound();
             var prior = await db.MatchReviewDecisions.AsNoTracking().SingleOrDefaultAsync(x => x.SourceSystem == SourceSystem && x.IdempotencyKey == key, ct);
             if (prior is not null)
             {
