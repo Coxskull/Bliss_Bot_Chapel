@@ -4,7 +4,7 @@ import vm from "node:vm";
 // AGM-019 Task 5: the read-only quality tally panel shows counts and regression evidence, never a fabricated pass,
 // and shows nothing (not zeros) when the tally is unavailable, over its bound or inconsistent.
 const js=readFileSync("frontend/public/staff-creative-preparation.js","utf8");
-const a=js.indexOf("  // Task 5: read-only ACA-6 quality tally"),b=js.indexOf("  const ordersButton=el(\"commercial-orders-load\")",a);
+const a=js.indexOf("  // Task 5: read-only ACA-6 quality tally"),b=js.indexOf("  const leadsMarket=el(\"research-leads-market\")",a);
 assert.ok(a>0&&b>a);const source=js.slice(a,b);
 assert.doesNotMatch(source,/method\s*:\s*["']POST|post\(/);
 const node=()=>{const n={children:[],hidden:true,textContent:"",disabled:false,listeners:{},append(c){n.children.push(c);},replaceChildren(){n.children=[];},addEventListener(t,f){n.listeners[t]=f;}};return n;};

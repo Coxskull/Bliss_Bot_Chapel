@@ -213,34 +213,6 @@
       ["Predicted lifetime value",usd(predicted)],["Recurring revenue",usd(recurring)],["Net revenue",usd(net)]],
       note:state==="UNAVAILABLE"?"Customer value ledger unavailable. Nothing is shown as zero.":state==="TEST"?"Test environment figures. Never report these as production revenue.":"Historical reconciled Starter payments only; not a forecast, subscription or profit measure."};
   }
-  // Task 5: read-only ACA-6 quality tally (counts only; unknown is never shown as zero).
-  const tallyButton=el("quality-tally-load"),tallyStatus=el("quality-tally-status"),tallyContent=el("quality-tally-content");
-  if(tallyButton&&tallyStatus&&tallyContent){
-    let tallyGeneration=0;
-    const say=t=>{const p=document.createElement("p");p.textContent=t;tallyContent.append(p);};
-    const count=v=>Number.isInteger(v)&&v>=0;
-    tallyButton.addEventListener("click",async()=>{
-      const current=++tallyGeneration;tallyButton.disabled=true;tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent="Reading recorded quality reviews…";
-      try{
-        await session();const r=await get("/api/internal/creative-preparation/quality-rejections");
-        if(!r.ok)throw Error(r.status===409?"Quality tally bound exceeded; nothing counted.":"Quality tally unavailable (HTTP "+r.status+"). Nothing is shown as zero.");
-        const d=await r.json();if(current!==tallyGeneration)return;
-        const ind=d.independence||{},reg=d.regression||{};
-        if(d.schema!=="alpha.starter-artwork-quality-tally/v1"||d.providerCalls!==0||d.observations!=="HUMAN_STAFF_QA_NO_AUTOMATIC_VISUAL_EVALUATION"
-          ||![d.reviews,d.pass,d.revise,d.fail,d.unreadable,d.withoutRecordedReasons,ind.independentOfRequester,ind.samePrincipalAsRequester,ind.unknownIdentity].every(count)
-          ||d.pass+d.revise+d.fail+d.unreadable!==d.reviews||!d.byRejectionCode||typeof d.byRejectionCode!=="object"||!d.byFailedGate
-          ||reg.passed!==false&&reg.passed!==true||!count(reg.acceptedBaselines)||!count(reg.proposedRows))throw Error("Unexpected quality tally response.");
-        say("Reviews "+d.reviews+": PASS "+d.pass+", REVISE "+d.revise+", FAIL "+d.fail+", unverifiable "+d.unreadable+" (bound to the paid run by metadata; image bytes not re-read).");
-        say("Reviewer vs requester: independent "+ind.independentOfRequester+", same principal "+ind.samePrincipalAsRequester+", identity unknown "+ind.unknownIdentity+".");
-        const codes=Object.entries(d.byRejectionCode).filter(([,n])=>count(n)&&n>0).sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+" "+n).join(", ");
-        const gates=Object.entries(d.byFailedGate).filter(([,n])=>count(n)&&n>0).map(([k,n])=>k+" "+n).join(", ");
-        say("Rejection reasons: "+(codes||"none recorded")+"; without recorded reasons "+d.withoutRecordedReasons+". Failed gates: "+(gates||"none")+".");
-        say("Regression baselines: "+reg.acceptedBaselines+" accepted, "+reg.proposedRows+" proposed (awaiting owner acceptance)"+(reg.baselineFilePresent?"":"; owner baseline file not present on this host")+". Status "+String(reg.status)+" — "+(reg.passed?"passed":"not passed; no comparison has run")+".");
-        tallyContent.hidden=false;tallyStatus.textContent="Read-only. Counts only; no subjects, rationale or images.";
-      }catch(e){if(current===tallyGeneration){tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent=e.message;}}
-      finally{if(current===tallyGeneration)tallyButton.disabled=false;}
-    });
-  }
   const ordersButton=el("commercial-orders-load"),ordersStatus=el("commercial-orders-status"),ordersContent=el("commercial-orders-content");
   const customerValueButton=el("commercial-customer-value-load");
   if(ordersButton&&ordersStatus&&ordersContent){
@@ -281,6 +253,34 @@
         const d=await r.json().catch(()=>({}));
         provStatus.textContent=r.ok?(d.replay?"Already recorded with the same provenance.":"Provenance recorded ("+d.basis+"). Read the order ledger again."):(d.error||"Not recorded (HTTP "+r.status+").");
       }catch(e){provStatus.textContent=e.message;}finally{provSubmit.disabled=false;}
+    });
+  }
+  // Task 5: read-only ACA-6 quality tally (counts only; unknown is never shown as zero).
+  const tallyButton=el("quality-tally-load"),tallyStatus=el("quality-tally-status"),tallyContent=el("quality-tally-content");
+  if(tallyButton&&tallyStatus&&tallyContent){
+    let tallyGeneration=0;
+    const say=t=>{const p=document.createElement("p");p.textContent=t;tallyContent.append(p);};
+    const count=v=>Number.isInteger(v)&&v>=0;
+    tallyButton.addEventListener("click",async()=>{
+      const current=++tallyGeneration;tallyButton.disabled=true;tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent="Reading recorded quality reviews…";
+      try{
+        await session();const r=await get("/api/internal/creative-preparation/quality-rejections");
+        if(!r.ok)throw Error(r.status===409?"Quality tally bound exceeded; nothing counted.":"Quality tally unavailable (HTTP "+r.status+"). Nothing is shown as zero.");
+        const d=await r.json();if(current!==tallyGeneration)return;
+        const ind=d.independence||{},reg=d.regression||{};
+        if(d.schema!=="alpha.starter-artwork-quality-tally/v1"||d.providerCalls!==0||d.observations!=="HUMAN_STAFF_QA_NO_AUTOMATIC_VISUAL_EVALUATION"
+          ||![d.reviews,d.pass,d.revise,d.fail,d.unreadable,d.withoutRecordedReasons,ind.independentOfRequester,ind.samePrincipalAsRequester,ind.unknownIdentity].every(count)
+          ||d.pass+d.revise+d.fail+d.unreadable!==d.reviews||!d.byRejectionCode||typeof d.byRejectionCode!=="object"||!d.byFailedGate
+          ||reg.passed!==false&&reg.passed!==true||!count(reg.acceptedBaselines)||!count(reg.proposedRows))throw Error("Unexpected quality tally response.");
+        say("Reviews "+d.reviews+": PASS "+d.pass+", REVISE "+d.revise+", FAIL "+d.fail+", unverifiable "+d.unreadable+" (bound to the paid run by metadata; image bytes not re-read).");
+        say("Reviewer vs requester: independent "+ind.independentOfRequester+", same principal "+ind.samePrincipalAsRequester+", identity unknown "+ind.unknownIdentity+".");
+        const codes=Object.entries(d.byRejectionCode).filter(([,n])=>count(n)&&n>0).sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+" "+n).join(", ");
+        const gates=Object.entries(d.byFailedGate).filter(([,n])=>count(n)&&n>0).map(([k,n])=>k+" "+n).join(", ");
+        say("Rejection reasons: "+(codes||"none recorded")+"; without recorded reasons "+d.withoutRecordedReasons+". Failed gates: "+(gates||"none")+".");
+        say("Regression baselines: "+reg.acceptedBaselines+" accepted, "+reg.proposedRows+" proposed (awaiting owner acceptance)"+(reg.baselineFilePresent?"":"; owner baseline file not present on this host")+". Status "+String(reg.status)+" — "+(reg.passed?"passed":"not passed; no comparison has run")+".");
+        tallyContent.hidden=false;tallyStatus.textContent="Read-only. Counts only; no subjects, rationale or images.";
+      }catch(e){if(current===tallyGeneration){tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent=e.message;}}
+      finally{if(current===tallyGeneration)tallyButton.disabled=false;}
     });
   }
   const leadsMarket=el("research-leads-market"),leadsButton=el("research-leads-load"),leadsStatus=el("research-leads-status"),leadsContent=el("research-leads-content");
