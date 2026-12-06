@@ -356,7 +356,9 @@ public sealed class CommercialMatchmakingPostgresTests
             await using (var db = new BlissDbContext(options))
             {
                 var row = await db.WeddingPlannerAuditEvents.SingleAsync(x => x.Action == CommercialPlacementOffer.HoldAction);
-                var expired = CommercialPlacementOffer.ParseHold(row)! with { HeldAtUtc = DateTime.UtcNow.AddHours(-80), ExpiresAtUtc = DateTime.UtcNow.AddHours(-8) };
+                // One instant: the canonical ledger (Task 6) requires the exact 72 h duration.
+                var heldAt = DateTime.UtcNow.AddHours(-80);
+                var expired = CommercialPlacementOffer.ParseHold(row)! with { HeldAtUtc = heldAt, ExpiresAtUtc = heldAt + CommercialPlacementOffer.HoldDuration };
                 row.Detail = CommercialPlacementOffer.HoldDetail(expired); await db.SaveChangesAsync();
             }
             heldStates = Body(await Mine()).GetProperty("items").EnumerateArray()
