@@ -56,6 +56,15 @@ public sealed class BlueprintPhaseService(BlissDbContext database, IWebHostEnvir
             ReferenceLibrary.ReadRegression(ReferenceLibrary.ParseRegressionBaselines(ReadRegressionBaselines(), references)));
     }
 
+    // Task 5: regression baseline visibility for staff (read-only). Never accepts a PROPOSED row and never reports a
+    // comparison that did not run; a missing owner file is reported as absent, not as an empty acceptance.
+    public (RegressionSuiteResult Suite, bool BaselineFilePresent) ReadRegressionSuite()
+    {
+        var present = File.Exists(Path.Combine(PrototypeRoot(), "OWNER-REGRESSION-BASELINES.tsv"));
+        var suite = ReferenceLibrary.ReadRegression(ReferenceLibrary.ParseRegressionBaselines(ReadRegressionBaselines(), ReadReferences()));
+        return (suite, present);
+    }
+
     public IReadOnlyList<AcademyReferenceRecord> ReadReferences()
     {
         var assets = ReadAssets();

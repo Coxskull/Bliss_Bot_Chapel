@@ -61,7 +61,7 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
         var receipt=await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
         if(receipt is null||!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation,accepted.VersionId,request.CampaignId,receipt)
             ||!await StarterPayerEvidence.Recorded(db,accepted,request.ReconciliationId,receipt,ct))return null;
-        var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,request.ReconciliationId,request.SourceOutputId,ct);
+        var run=await PaidStarterArtworkReview.FindRun(db,accepted,request.CampaignId,request.ReconciliationId,request.SourceOutputId,request.SourceRunId,ct);
         var binding=run is null?null:PaidStarterExecution.Parse(run);
         if(run is null||binding is null||run.Id!=request.SourceRunId||run.OutputSha256!=request.SourceArtworkSha256
             ||binding.BriefId!=request.BriefId||binding.CampaignDigest!=request.BriefSha256

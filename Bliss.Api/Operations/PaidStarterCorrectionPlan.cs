@@ -49,6 +49,9 @@ public static class PaidStarterCorrectionPlan
         ["GEOGRAPHIC_AUTHENTICITY"] = "Re-apply the approved brief's market, language and culture constraints exactly; no foreign landmarks, scripts or currency."
     };
 
+    public static readonly IReadOnlySet<string> AllowedLines = CodeLines.Values.Concat(GateLines.Values).ToHashSet(StringComparer.Ordinal);
+    public const int MaxLines = 20;
+
     public sealed record Plan(string Schema, Guid RunId, string OutputId, string SourceArtworkSha256, Guid ReviewId, string Decision,
         string[] RejectionCodes, string[] FailedGates, string[] CorrectionLines, bool CriticalDefect, string RetryKeySuffix,
         string Status, bool PaidGenerationAuthorized, int ProviderCalls);
