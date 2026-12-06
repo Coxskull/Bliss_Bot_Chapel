@@ -114,6 +114,18 @@ public static class CommercialPlacementOffer
         return release;
     }
 
+    // AGM-019 Task 7: effective availability, the one predicate shared by pricing, quoting, approval, offers, acceptance,
+    // latent reconsideration and formation. The slot's own flag and creator/content ownership plus the canonical hold
+    // ledger (InventoryHoldLedger.Available): a slot held for another offer, exhausted, or with an unreadable ledger is
+    // not available; an expired or released hold no longer blocks.
+    public static async Task<bool> SlotEffectivelyAvailable(BlissDbContext db, Guid slotId, Guid creatorId, Guid? contentItemId, DateTime now,
+        CancellationToken ct, Guid? forOffer = null)
+    {
+        if (!await db.AdInventorySlots.AsNoTracking().AnyAsync(x => x.Id == slotId && x.IsAvailable && x.ContentItem.CreatorId == creatorId
+                && (!contentItemId.HasValue || x.ContentItemId == contentItemId), ct)) return false;
+        return InventoryHoldLedger.Available(await Ledger(db, slotId, now, ct), forOffer);
+    }
+
     public static Terms For(Guid proposalId, string proposalDetail, CommercialProposalDraft.Draft draft) =>
         new(Schema, proposalId, ControlledAiService.Hash(proposalDetail), draft.Model, draft.Scope, draft.Basis.Market, draft.Basis.Language,
             draft.Basis.Currency, draft.Basis.FixedAdvertisingFee, draft.Basis.AffiliatePercentage, 1,
@@ -184,13 +196,9 @@ public static class CommercialPlacementOffer
         if (line is null || line.Quantity != 1 || line.LineAmount != b.FixedAdvertisingFee || line.UnitAmount != line.LineAmount
             || line.CurrencyCode != b.Currency || line.RateCurrency != b.Currency || line.CreatorId != b.CreatorId
             || line.BlissMatchId != b.MatchId || line.AdInventorySlotId != b.InventorySlotId) return false;
-        if (!await db.AdInventorySlots.AsNoTracking().AnyAsync(x => x.Id == b.InventorySlotId && x.IsAvailable
-            && x.ContentItem.CreatorId == b.CreatorId && (!line.ContentItemId.HasValue || x.ContentItemId == line.ContentItemId), ct)) return false;
-        // Task 6: one eligibility. A slot held for a different offer, with every hold generation used (PlaceHold refuses another),
-        // or with an unreadable ledger is not available to this one.
-        var reading = await Ledger(db, b.InventorySlotId, now ?? DateTime.UtcNow, ct);
-        if (reading.State is InventoryHoldLedger.State.Invalid or InventoryHoldLedger.State.Exhausted
-            || reading.State == InventoryHoldLedger.State.Held && reading.Active!.OfferId != offerId) return false;
+        // Task 6/7: one eligibility (SlotEffectivelyAvailable). A slot held for a different offer, with every hold generation
+        // used (PlaceHold refuses another), or with an unreadable ledger is not available to this one.
+        if (!await SlotEffectivelyAvailable(db, b.InventorySlotId, b.CreatorId, line.ContentItemId, now ?? DateTime.UtcNow, ct, offerId)) return false;
         return await db.WeddingPlannerWorkspaces.AsNoTracking().AnyAsync(x => x.Id == b.WorkspaceId && x.AdvertiserId == advertiserId
             && x.IsPrimary && x.Status == "ACTIVE", ct);
     }

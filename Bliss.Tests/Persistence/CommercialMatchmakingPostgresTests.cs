@@ -448,4 +448,189 @@ public sealed class CommercialMatchmakingPostgresTests
             await command.ExecuteNonQueryAsync();
         }
     }
+
+    private static T As<T>(T controller, string subject, string role) where T : ControllerBase
+    {
+        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {
+            User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", subject),
+                new Claim("roles", role, ClaimValueTypes.String, Auth.Authority, Auth.Authority) }, "test", "name", "roles"))
+        }};
+        return controller;
+    }
+
+    // Single-placement Economics desk on real PostgreSQL: evidence-backed rate -> one-line DRAFT quote at the
+    // recommended target -> a different reviewer approves -> the quote is exactly what Commercial Opportunities
+    // offers for the proposal draft (the #795 offer precondition). No hand-typed price, reservation or payment.
+    [CampaignAuthorityPostgresFact]
+    public async Task Placement_quote_desk_prices_from_evidence_and_requires_a_second_reviewer()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var schema = "c06d_test_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(connection);
+        await admin.OpenAsync();
+        await using (var command = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", admin)) await command.ExecuteNonQueryAsync();
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>()
+                .UseNpgsql(new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema }.ConnectionString).Options;
+            var auth = new BlissAuthenticationOptions
+            {
+                Enabled = true, SupabaseEnabled = true, Authority = Auth.Authority,
+                StaffCreativeReadinessRequested = true, StaffCreativePreparationRequested = true,
+                ApprovedTestSubjects = ["staff", "lead"], ApprovedRegistrationOperatorSubjects = ["staff", "lead"]
+            };
+            var on = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [StaffPlacementQuoteController.EnabledKey] = "true" }).Build();
+            var off = new ConfigurationBuilder().Build();
+            var f = new Fixture();
+            var a = f.AddCreator("Creator A");
+            var otherMarket = Guid.NewGuid();
+            f.Rows.Add(new GeographicMarket { Id = otherMarket, CountryCode = "CO", CityName = "Medellin", MarketCode = "C06D-" + otherMarket.ToString("N"),
+                CurrencyCode = "USD", IsActive = true, CreatedAt = f.Now });
+            f.Rows.Add(new InventoryRateBenchmark { Id = Guid.NewGuid(), GeographicMarketId = f.Market, PricingModelId = f.PricingModel,
+                InventorySlotType = "MID_ROLL", RangeLow = 100m, RangeHigh = 200m, CurrencyCode = "USD", EffectiveAt = f.Now.AddDays(-1), CreatedAt = f.Now });
+            await using (var db = new BlissDbContext(options))
+            {
+                await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
+                db.AddRange(f.Rows);
+                await db.SaveChangesAsync();
+            }
+            string model;
+            await using (var db = new BlissDbContext(options)) model = (await db.PricingModels.SingleAsync()).Code;
+            StaffPlacementQuoteController Desk(BlissDbContext db, IConfiguration config) =>
+                new(db, auth, config, new RateRecommendationService(db), new QuoteService(db));
+            int Status(IActionResult r) => Assert.IsAssignableFrom<IStatusCodeActionResult>(r).StatusCode ?? 200;
+
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(403, Status(await As(Desk(db, off), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default)));
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(409, Status(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, otherMarket, model), default)));
+            JsonElement rate;
+            await using (var db = new BlissDbContext(options))
+                rate = Body(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default));
+            Assert.Equal(150m, rate.GetProperty("target").GetDecimal());
+            Assert.Equal("USD", rate.GetProperty("currency").GetString());
+            var recommendation = rate.GetProperty("recommendationId").GetGuid();
+            await using (var db = new BlissDbContext(options))
+                Assert.True(Body(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default)).GetProperty("replay").GetBoolean());
+
+            var planSha = rate.GetProperty("planSha256").GetString()!;
+            Assert.Matches("^[0-9a-f]{64}$", planSha);
+            Assert.True(rate.GetProperty("freshlyPriced").GetBoolean());
+            async Task<IActionResult> Create(string subject, string plan, bool reviewed = true)
+            {
+                await using var db = new BlissDbContext(options);
+                return await As(Desk(db, on), subject, "bliss.operator").Create(new(a.Match, recommendation, f.Workspace, plan, reviewed), default);
+            }
+            async Task<IActionResult> Decide(string subject, string role, Guid q, Guid v, string why)
+            {
+                await using var db = new BlissDbContext(options);
+                return await As(Desk(db, on), subject, role).Review(new(q, v, f.Workspace, "APPROVED", why, true), default);
+            }
+            // Canonical ledger rows (Task 6 shape: exact 72 h, OccurredAt = HeldAtUtc), so "held" really reads HELD, not INVALID.
+            async Task Hold(int generation, Guid offer, DateTime heldAt)
+            {
+                await using var db = new BlissDbContext(options);
+                heldAt = DateTime.SpecifyKind(new DateTime(heldAt.Ticks - heldAt.Ticks % 10), DateTimeKind.Utc);
+                var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, offer, a.Slot, generation, heldAt, heldAt + CommercialPlacementOffer.HoldDuration);
+                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = CommercialPlacementOffer.HoldId(a.Slot, generation), AdvertiserId = f.Advertiser,
+                    WorkspaceId = f.Workspace, Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "fixture", Outcome = "HELD",
+                    RequestId = a.Slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = heldAt });
+                await db.SaveChangesAsync();
+            }
+            async Task<InventoryHoldLedger.State> LedgerState()
+            {
+                await using var db = new BlissDbContext(options);
+                return (await CommercialPlacementOffer.Ledger(db, a.Slot, DateTime.UtcNow, default)).State;
+            }
+            async Task ClearHolds()
+            {
+                await using var db = new BlissDbContext(options);
+                db.WeddingPlannerAuditEvents.RemoveRange(db.WeddingPlannerAuditEvents.Where(x => x.Action == CommercialPlacementOffer.HoldAction));
+                await db.SaveChangesAsync();
+            }
+
+            // Plan evidence is the canonical recommendation hash, not any syntactically valid hash.
+            Assert.Equal(409, Status(await Create("staff", Hash)));
+            Assert.Equal(400, Status(await Create("staff", planSha, reviewed: false)));
+            // A slot held for another offer is not effectively available for pricing or quoting.
+            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(-1));
+            Assert.Equal(InventoryHoldLedger.State.Held, await LedgerState());
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal(409, Status(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default)));
+            Assert.Equal(409, Status(await Create("staff", planSha)));
+            await ClearHolds();
+            // A malformed ledger (generation gap) fails closed.
+            await Hold(1, Guid.NewGuid(), DateTime.UtcNow.AddHours(-1));
+            Assert.Equal(InventoryHoldLedger.State.Invalid, await LedgerState());
+            Assert.Equal(409, Status(await Create("staff", planSha)));
+            await ClearHolds();
+            // An expired hold (past 72 h) no longer blocks: the same predicate the ledger, offers and reconsideration use.
+            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(-80));
+            Assert.Equal(InventoryHoldLedger.State.Free, await LedgerState());
+            await using (var db = new BlissDbContext(options))
+                Assert.True(await CommercialPlacementOffer.SlotEffectivelyAvailable(db, a.Slot, (await db.AdInventorySlots.Where(x => x.Id == a.Slot)
+                    .Select(x => x.ContentItem.CreatorId).SingleAsync()), null, DateTime.UtcNow, default));
+            await ClearHolds();
+
+            var quote = Body(await Create("staff", planSha));
+            Assert.Equal("DRAFT", quote.GetProperty("status").GetString());
+            Assert.Equal(150m, quote.GetProperty("amount").GetDecimal());
+            var quoteId = quote.GetProperty("quoteId").GetGuid(); var versionId = quote.GetProperty("quoteVersionId").GetGuid();
+            Assert.True(Body(await Create("staff", planSha)).GetProperty("replay").GetBoolean());
+            // Replay never substitutes the author.
+            Assert.Equal(409, Status(await Create("lead", planSha)));
+
+            const string why = "Reviewed rate evidence and slot.";
+            // The author cannot approve; an operator without review authority cannot either.
+            Assert.Equal(403, Status(await Decide("staff", "bliss.admin", quoteId, versionId, why)));
+            Assert.Equal(403, Status(await Decide("lead", "bliss.operator", quoteId, versionId, why)));
+            // Stale recommendation and held slot block approval.
+            DateTime pricedAt, benchmarkAsOf;
+            await using (var db = new BlissDbContext(options))
+            {
+                var r = await db.RateRecommendations.SingleAsync(x => x.Id == recommendation);
+                (pricedAt, benchmarkAsOf) = (r.CreatedAt, r.BenchmarkAsOf!.Value);
+                r.CreatedAt = DateTime.UtcNow.AddDays(-8); await db.SaveChangesAsync();
+            }
+            Assert.Equal(409, Status(await Decide("lead", "bliss.admin", quoteId, versionId, why)));
+            // Changed recommendation evidence (benchmark date, still fresh, same amount) no longer matches the reviewed plan digest.
+            await using (var db = new BlissDbContext(options))
+            {
+                var r = await db.RateRecommendations.SingleAsync(x => x.Id == recommendation);
+                r.CreatedAt = pricedAt; r.BenchmarkAsOf = benchmarkAsOf.AddDays(-1); await db.SaveChangesAsync();
+            }
+            Assert.Equal(409, Status(await Decide("lead", "bliss.admin", quoteId, versionId, why)));
+            await using (var db = new BlissDbContext(options))
+            {
+                var r = await db.RateRecommendations.SingleAsync(x => x.Id == recommendation);
+                r.BenchmarkAsOf = benchmarkAsOf; await db.SaveChangesAsync();
+            }
+            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(-1));
+            Assert.Equal(InventoryHoldLedger.State.Held, await LedgerState());
+            Assert.Equal(409, Status(await Decide("lead", "bliss.admin", quoteId, versionId, why)));
+            await ClearHolds();
+
+            var approved = Body(await Decide("lead", "bliss.admin", quoteId, versionId, why));
+            Assert.Equal("APPROVED", approved.GetProperty("status").GetString());
+            Assert.False(approved.GetProperty("paymentAuthorized").GetBoolean());
+            Assert.True(Body(await Decide("lead", "bliss.admin", quoteId, versionId, why)).GetProperty("replay").GetBoolean());
+            // Replay is exact: a different rationale is not a replay.
+            Assert.Equal(409, Status(await Decide("lead", "bliss.admin", quoteId, versionId, why + " Edited.")));
+
+            // Integration: Commercial Opportunities now offers exactly this quote for the sponsored proposal draft.
+            await using (var db = new BlissDbContext(options))
+            {
+                var read = Body(await Staff(new StaffCommercialOpportunityController(db, Auth)).Read(null, a.Match, 1, default));
+                Assert.True(Ids(read, "quoteOptions").SetEquals(new[] { quoteId }));
+            }
+            await using (var db = new BlissDbContext(options))
+                Assert.Equal("DRAFT_HELD", Body(await Staff(new StaffCommercialProposalController(db, Auth)).Prepare(new(a.Match, quoteId, f.Workspace,
+                    "SPONSORED_PARTNERSHIP", "One mid-roll placement in Manila", Hash, true), default)).GetProperty("status").GetString());
+        }
+        finally
+        {
+            await using var command = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", admin);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
 }

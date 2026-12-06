@@ -98,6 +98,12 @@ public static class InventoryHoldLedger
     }
 
     // The fail-closed sentinel: an unreadable ledger reads as held by nobody's offer until a human fixes it.
+    // AGM-019 Task 7: the single availability rule over a ledger reading. Free, or actively held by exactly `forOffer`.
+    // Held by anyone else, Exhausted (no further hold can be placed) and Invalid (fail closed) are unavailable.
+    public static bool Available(Reading reading, Guid? forOffer = null) => Available(reading.State, reading.State == State.Held ? reading.Active?.OfferId : null, forOffer);
+    public static bool Available(State state, Guid? activeOffer = null, Guid? forOffer = null) =>
+        state == State.Free || state == State.Held && activeOffer.HasValue && forOffer.HasValue && activeOffer == forOffer;
+
     public static CommercialPlacementOffer.Hold Unknown(Guid slotId, DateTime now) =>
         new(CommercialPlacementOffer.HoldSchema, Guid.Empty, slotId, -1, now, DateTime.MaxValue);
 }

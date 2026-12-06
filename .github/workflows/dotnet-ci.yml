@@ -242,6 +242,8 @@ jobs:
         run: node scripts/starter-video-follow-render.test.mjs
       - name: Matched placement offer UI (exact terms, no payment or reservation)
         run: node scripts/placement-offers-ui.test.mjs
+      - name: Placement quote desk UI (evidence-priced, second reviewer)
+        run: node scripts/placement-quote-desk-ui.test.mjs
       - name: Creator market map UI (counts only, declared geography never verified)
         run: node scripts/creator-market-map.test.mjs
       - name: Starter correction plan UI (held, evidence-derived, no generation)

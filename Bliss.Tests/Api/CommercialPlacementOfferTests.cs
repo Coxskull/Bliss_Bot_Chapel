@@ -83,4 +83,15 @@ public sealed class CommercialPlacementOfferTests
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/advertisers/my-placement-offers/accept")));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("DELETE", new PathString("/api/advertisers/my-placement-offers")));
     }
+
+    [Fact]
+    public void Placement_quote_desk_gate_is_exact_staff_post_only()
+    {
+        foreach (var path in new[] { "/api/internal/commercial-placement-quote", "/api/internal/commercial-placement-quote/rate", "/api/internal/commercial-placement-quote/review" })
+        {
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path)));
+            Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), staffCreativePreparationEnabled: true));
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), staffCreativePreparationEnabled: true));
+        }
+    }
 }
