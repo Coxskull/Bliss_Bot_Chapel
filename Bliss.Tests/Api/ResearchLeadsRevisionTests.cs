@@ -84,18 +84,111 @@ public sealed class ResearchLeadsRevisionTests
         Assert.Equal("UNKNOWN", ResearchLeadsRevision.Compare(known, miscounted));
     }
 
+    // research_leads v2 for PH with `matched` rows (all listed), generated at `at`.
+    private static GeminiFactoryInspectionReads.Observation Leads(DateTimeOffset at, int matched = 4)
+    {
+        var rows = string.Join(",", Enumerable.Range(0, matched).Select(i => "{\"discovery_id\":\"" + new Guid(i + 1, 0, 0, new byte[8]) + "\",\"review_id\":\""
+            + new Guid(i + 100, 0, 0, new byte[8]) + "\",\"market\":\"PH\",\"industry\":\"HOTEL\",\"contact_stage\":\"NOT_CONTACTED\",\"verification\":\"VERIFIED\","
+            + "\"contact_data\":\"COMPLETE\",\"classification\":\"RESEARCH_LEAD\",\"observed_at_utc\":\"2026-11-30T06:07:30.432Z\",\"duplicate_of\":null}"));
+        var json = "{\"schema\":\"alpha.research-leads/v2\",\"generatedAt\":\"" + at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", System.Globalization.CultureInfo.InvariantCulture) + "\",\"market\":\"PH\",\"leads\":[" + rows
+            + "],\"summary\":{\"matched\":" + matched + ",\"listed\":" + matched + ",\"truncated\":false,\"distinctBusinesses\":" + matched
+            + ",\"byMarket\":{\"PH\":" + matched + "},\"byIndustry\":{\"HOTEL\":" + matched + "}},\"consent\":\"NONE_RESEARCH_LEADS_ONLY\",\"outreachAuthorized\":false}";
+        return new("factory", "research_leads/PH", at, "OK", null, JsonDocument.Parse(json).RootElement.Clone(), "factory://research-leads", new string('d', 64));
+    }
+
+    private sealed class Factory
+    {
+        public DateTimeOffset Clock = Observed;
+        public string Digest = ResearchLeadsRevisionTests.Digest;
+        public bool RevisionThrows, LeadsThrows;
+        public int LeadsMatched = 4, LeadsReads;
+        public Task<GeminiFactoryInspectionReads.Observation> Revision(string market, CancellationToken ct) =>
+            RevisionThrows ? throw new HttpRequestException("down")
+            : Task.FromResult(market == "PH" ? Ok(Data.Replace(ResearchLeadsRevisionTests.Digest, Digest), Clock)
+                : new GeminiFactoryInspectionReads.Observation("factory", "research_leads_revision/" + market, Clock, "UNAVAILABLE", "NO_FIXTURE", null, null, null));
+        public Task<GeminiFactoryInspectionReads.Observation> Leads(string market, CancellationToken ct)
+        {
+            LeadsReads++;
+            return LeadsThrows ? throw new HttpRequestException("down") : Task.FromResult(ResearchLeadsRevisionTests.Leads(Clock, LeadsMatched));
+        }
+    }
+
     [Fact]
-    public void Tracker_keeps_the_last_trusted_baseline_through_unknown_readings()
+    public async Task Changed_digest_is_consumed_only_after_an_exact_agreeing_reread_and_retried_after_failure()
+    {
+        var f = new Factory();
+        var tracker = new ResearchLeadsRevisionTracker(() => f.Clock);
+        // First digest: BASELINE, re-read once, consumed. Other markets: UNKNOWN (gap), never re-read.
+        Assert.Equal(new[] { "PH" }, await tracker.PollAsync(f.Revision, f.Leads, default));
+        Assert.Equal(1, f.LeadsReads);
+        Assert.Equal((Digest, "OK"), (tracker.Snapshot["PH"].Consumed!.RevisionSha256, tracker.Snapshot["PH"].LastReread!.Status));
+        Assert.Equal(("UNKNOWN", "NO_FIXTURE"), (tracker.Snapshot["RO"].Last.Status, tracker.Snapshot["RO"].Last.Reason));
+        // Unchanged digest: no re-read, nothing to reconsider.
+        f.Clock = f.Clock.AddMinutes(1);
+        Assert.Empty(await tracker.PollAsync(f.Revision, f.Leads, default));
+        Assert.Equal(1, f.LeadsReads);
+        // Digest changed past the 20 listed rows: the re-read returns the same listed leads, and it is still consumed
+        // (reconsideration is not skipped because the visible rows look identical).
+        f.Clock = f.Clock.AddMinutes(1); f.Digest = new string('a', 64);
+        Assert.Equal(new[] { "PH" }, await tracker.PollAsync(f.Revision, f.Leads, default));
+        Assert.Equal(new string('a', 64), tracker.Snapshot["PH"].Consumed!.RevisionSha256);
+        // Failed re-read: the change is not consumed and is retried on the next poll.
+        f.Clock = f.Clock.AddMinutes(1); f.Digest = new string('b', 64); f.LeadsThrows = true;
+        Assert.Empty(await tracker.PollAsync(f.Revision, f.Leads, default));
+        Assert.Equal(new string('a', 64), tracker.Snapshot["PH"].Consumed!.RevisionSha256);
+        Assert.Equal(("FAILED", "REREAD_FAILED"), (tracker.Snapshot["PH"].LastReread!.Status, tracker.Snapshot["PH"].LastReread!.Reason));
+        Assert.Equal("CHANGED", tracker.Snapshot["PH"].Change);
+        // A re-read that disagrees with the revision (different matched count) is not consumed either.
+        f.Clock = f.Clock.AddMinutes(1); f.LeadsThrows = false; f.LeadsMatched = 3;
+        Assert.Empty(await tracker.PollAsync(f.Revision, f.Leads, default));
+        Assert.Equal("REREAD_DISAGREES_WITH_REVISION", tracker.Snapshot["PH"].LastReread!.Reason);
+        Assert.Equal(new string('a', 64), tracker.Snapshot["PH"].Consumed!.RevisionSha256);
+        // Retry succeeds: consumed now.
+        f.Clock = f.Clock.AddMinutes(1); f.LeadsMatched = 4;
+        Assert.Equal(new[] { "PH" }, await tracker.PollAsync(f.Revision, f.Leads, default));
+        Assert.Equal(new string('b', 64), tracker.Snapshot["PH"].Consumed!.RevisionSha256);
+        Assert.Equal(f.Clock, tracker.Snapshot["PH"].LastReread!.AtUtc);
+    }
+
+    [Fact]
+    public async Task Poll_failures_and_expiry_read_as_unknown_with_history_kept_separately()
+    {
+        var f = new Factory();
+        var tracker = new ResearchLeadsRevisionTracker(() => f.Clock);
+        await tracker.PollAsync(f.Revision, f.Leads, default);
+        Assert.Equal(("KNOWN", "BASELINE"), (tracker.View("PH", f.Clock).Status, tracker.View("PH", f.Clock).Change));
+        // Expired on read: no new poll for 11 minutes -> UNKNOWN/STALE now; the old observation remains as history.
+        var stale = tracker.View("PH", f.Clock.AddMinutes(11));
+        Assert.Equal(("UNKNOWN", "STALE", "UNKNOWN"), (stale.Status, stale.Reason, stale.Change));
+        Assert.True(stale.Observation!.Known);
+        Assert.Equal(Digest, stale.Consumed!.RevisionSha256);
+        // Unexpected poll exception: every market gets its own UNKNOWN/POLL_FAILED at that poll's clock; baseline kept.
+        f.Clock = f.Clock.AddMinutes(2); f.RevisionThrows = true;
+        Assert.Empty(await tracker.PollAsync(f.Revision, f.Leads, default));
+        foreach (var m in ResearchLeadMatching.Markets)
+        {
+            var v = tracker.View(m, f.Clock);
+            Assert.Equal(("UNKNOWN", "POLL_FAILED", "UNKNOWN"), (v.Status, v.Reason, v.Change));
+            Assert.Equal(f.Clock, v.Observation!.ObservedAtUtc);
+        }
+        Assert.Equal(Digest, tracker.Snapshot["PH"].Consumed!.RevisionSha256);
+        Assert.Equal(("UNKNOWN", "NOT_OBSERVED"), (new ResearchLeadsRevisionTracker().View("PH", f.Clock).Status, new ResearchLeadsRevisionTracker().View("PH", f.Clock).Reason));
+    }
+
+    [Fact]
+    public void Tracker_keeps_the_consumed_baseline_through_unknown_readings()
     {
         var tracker = new ResearchLeadsRevisionTracker();
         var known = ResearchLeadsRevision.Interpret(Ok(Data), "PH", Observed);
         Assert.Equal("BASELINE", tracker.Observe(known));
+        Assert.True(tracker.ConsumeAfterReread("PH", Leads(Observed), Observed));
         Assert.Equal("UNKNOWN", tracker.Observe(ResearchLeadsRevision.Interpret(Ok(Data), "PH", Observed.AddMinutes(30))));
-        Assert.Equal("UNKNOWN", tracker.Snapshot["PH"].Change);
         Assert.Equal("STALE", tracker.Snapshot["PH"].Last.Reason);
-        Assert.Equal(Digest, tracker.Snapshot["PH"].LastKnown!.RevisionSha256);
+        Assert.Equal(Digest, tracker.Snapshot["PH"].Consumed!.RevisionSha256);
         Assert.Equal("UNKNOWN", tracker.Observe(ResearchLeadsRevision.Interpret(Ok(Data.Replace("\"matched\":4", "\"matched\":5")), "PH", Observed)));
         Assert.Equal("UNCHANGED", tracker.Observe(known));
+        // Not CHANGED/BASELINE: nothing to consume.
+        Assert.False(tracker.ConsumeAfterReread("PH", Leads(Observed), Observed));
         Assert.Equal("CHANGED", tracker.Observe(ResearchLeadsRevision.Interpret(Ok(Data.Replace(Digest, new string('b', 64))), "PH", Observed)));
         Assert.Equal("UNKNOWN", tracker.Observe(ResearchLeadsRevision.Interpret(Ok(Data), "US", Observed)));
         Assert.False(tracker.Snapshot.ContainsKey("US"));

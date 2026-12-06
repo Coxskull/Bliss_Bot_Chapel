@@ -71,34 +71,86 @@ public static class ResearchLeadsRevision
     }
 }
 
-// Per-market last known digest and last observation, for this process only (a restart re-baselines, which at most
-// causes one extra idempotent reconsideration pass). Bounded: one entry per allowed market.
-public sealed class ResearchLeadsRevisionTracker
+// Per-market revision state for this process (a restart re-baselines: at most one extra idempotent reconsideration).
+// Bounded: one entry per allowed market. Following the #509 contract, a CHANGED (or first, BASELINE) digest is only
+// "consumed" after research_leads for that market has actually been re-read and parsed exactly and agrees with the
+// revision (same leads schema and matched count). A failed or disagreeing re-read leaves the consumed baseline where it
+// was, so the next poll sees the change again and retries. Every observation carries its own clock reading.
+public sealed class ResearchLeadsRevisionTracker(Func<DateTimeOffset>? clock = null)
 {
-    public sealed record MarketState(ResearchLeadsRevision.Reading Last, string Change, ResearchLeadsRevision.Reading? LastKnown);
+    private readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow);
+
+    public sealed record Reread(string Status, string? Reason, DateTimeOffset AtUtc, int? Matched, int? Listed, string? EvidenceSha256);
+    // Last: newest observation (may be UNKNOWN). Change: its comparison with Consumed. Consumed: last digest whose leads
+    // were re-read successfully. LastReread: newest re-read attempt.
+    public sealed record MarketState(ResearchLeadsRevision.Reading Last, string Change, ResearchLeadsRevision.Reading? Consumed, Reread? LastReread);
+    // Read-time view: a KNOWN observation older than MaxAge (or from the future) is reported as UNKNOWN/STALE now; the
+    // historical observation stays visible separately.
+    public sealed record MarketView(string Market, string Status, string? Reason, string Change, ResearchLeadsRevision.Reading? Observation,
+        ResearchLeadsRevision.Reading? Consumed, Reread? LastReread);
+
     private readonly ConcurrentDictionary<string, MarketState> markets = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<string, MarketState> Snapshot => new Dictionary<string, MarketState>(markets);
 
+    public MarketView View(string market, DateTimeOffset nowUtc)
+    {
+        if (!markets.TryGetValue(market, out var s)) return new(market, "UNKNOWN", "NOT_OBSERVED", "UNKNOWN", null, null, null);
+        var age = nowUtc - s.Last.ObservedAtUtc;
+        if (s.Last.Known && (age > ResearchLeadsRevision.MaxAge || age < -ResearchLeadsRevision.MaxClockSkew))
+            return new(market, "UNKNOWN", "STALE", "UNKNOWN", s.Last, s.Consumed, s.LastReread);
+        return new(market, s.Last.Status, s.Last.Reason, s.Change, s.Last, s.Consumed, s.LastReread);
+    }
+
+    // Records one revision reading. Returns the change relative to the consumed baseline. A CHANGED/BASELINE result
+    // still needs ConsumeAfterReread to advance the baseline.
     public string Observe(ResearchLeadsRevision.Reading reading)
     {
         if (!ResearchLeadMatching.Markets.Contains(reading.Market)) return "UNKNOWN";
-        var previous = markets.TryGetValue(reading.Market, out var s) ? s.LastKnown : null;
-        var change = ResearchLeadsRevision.Compare(previous, reading);
-        // An untrusted pair (UNKNOWN on a known reading) does not replace the stored baseline.
-        var known = reading.Known && change != "UNKNOWN" ? reading : previous;
-        markets[reading.Market] = new(reading, change, known);
+        var previous = markets.TryGetValue(reading.Market, out var s) ? s : null;
+        var change = ResearchLeadsRevision.Compare(previous?.Consumed, reading);
+        markets[reading.Market] = new(reading, change, previous?.Consumed, previous?.LastReread);
         return change;
     }
 
-    // Reads every allowed market once (bounded: 7 reads through the existing channel), returns the markets that changed.
-    public async Task<IReadOnlyList<string>> PollAsync(GeminiFactoryInspectionReads reads, DateTimeOffset nowUtc, CancellationToken ct)
+    // Applies a research_leads re-read for the newest observation of `market`. Consumes the digest only when the
+    // snapshot parsed exactly and agrees with the revision; otherwise the baseline is unchanged (retry next poll).
+    public bool ConsumeAfterReread(string market, GeminiFactoryInspectionReads.Observation? leads, DateTimeOffset atUtc, string? failure = null)
     {
-        var changed = new List<string>();
+        if (!markets.TryGetValue(market, out var s) || !s.Last.Known || s.Change is not ("CHANGED" or "BASELINE")) return false;
+        ResearchLeadMatching.Snapshot? snapshot = null;
+        if (failure is null && leads is { Status: "OK", Data: JsonElement d }) snapshot = ResearchLeadMatching.Parse(d, market, atUtc);
+        string? reason = failure ?? (leads is null ? "NOT_READ" : leads.Status != "OK" ? leads.Reason ?? leads.Status
+            : snapshot is null ? "RESEARCH_LEADS_CONTRACT_INVALID" : null);
+        var schema = snapshot is null ? null : snapshot.CanonicalIdentity ? "alpha.research-leads/v2" : "alpha.research-leads/v1";
+        if (reason is null && (schema != s.Last.LeadsSchema || snapshot!.Matched != s.Last.Matched)) reason = "REREAD_DISAGREES_WITH_REVISION";
+        var reread = new Reread(reason is null ? "OK" : "FAILED", reason, atUtc, snapshot?.Matched, snapshot?.Leads.Count, leads?.EvidenceSha256);
+        markets[market] = s with { Consumed = reason is null ? s.Last : s.Consumed, LastReread = reread };
+        return reason is null;
+    }
+
+    // One bounded poll: per allowed market (7), read the revision; on CHANGED/BASELINE re-read research_leads once.
+    // Any failure is recorded for that market (UNKNOWN / FAILED) and never stops the other markets. Returns the
+    // markets whose change was consumed (leads re-read), which is the signal to reconsider.
+    public async Task<IReadOnlyList<string>> PollAsync(Func<string, CancellationToken, Task<GeminiFactoryInspectionReads.Observation>> revision,
+        Func<string, CancellationToken, Task<GeminiFactoryInspectionReads.Observation>> leads, CancellationToken ct)
+    {
+        var consumed = new List<string>();
         foreach (var market in ResearchLeadMatching.Markets.OrderBy(x => x, StringComparer.Ordinal))
         {
-            var reading = ResearchLeadsRevision.Interpret(await reads.ResearchLeadsRevisionAsync(market, ct), market, nowUtc);
-            if (Observe(reading) == "CHANGED") changed.Add(market);
+            ResearchLeadsRevision.Reading reading;
+            try { var o = await revision(market, ct); reading = ResearchLeadsRevision.Interpret(o, market, now()); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { reading = new(market, "UNKNOWN", "POLL_FAILED", null, null, null, now(), null); }
+            if (Observe(reading) is not ("CHANGED" or "BASELINE")) continue;
+            GeminiFactoryInspectionReads.Observation? read = null; string? failure = null;
+            try { read = await leads(market, ct); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { failure = "REREAD_FAILED"; }
+            if (ConsumeAfterReread(market, read, now(), failure)) consumed.Add(market);
         }
-        return changed;
+        return consumed;
     }
+
+    public Task<IReadOnlyList<string>> PollAsync(GeminiFactoryInspectionReads reads, CancellationToken ct) =>
+        PollAsync(reads.ResearchLeadsRevisionAsync, reads.ResearchLeadsAsync, ct);
 }

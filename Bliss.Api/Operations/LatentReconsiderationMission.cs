@@ -99,7 +99,8 @@ public sealed class LatentReconsiderationSignal
 // Runs a pass at startup, after a coalesced event (hold release, deferred candidates) and at the configured interval
 // (which also observes hold expiries and supply/demand changes made elsewhere). Passes are at least MinSpacing apart.
 // On startup and interval passes it first polls the Factory research-lead revision of every allowed market (7 bounded
-// reads, existing channel); a CHANGED digest is recorded in the pass trigger. Research leads are a signal only: they are
+// reads, existing channel); for a CHANGED or first digest it re-reads research_leads once for that market and records
+// the consumed markets in the pass trigger. Research leads are a signal only: they are
 // never turned into demand, consent or contact, and an UNKNOWN revision is never treated as unchanged.
 public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, IConfiguration config, LatentReconsiderationSignal signal,
     ResearchLeadsRevisionTracker revisions, ILogger<LatentReconsiderationWorker> logger) : BackgroundService
@@ -118,8 +119,10 @@ public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, ICo
                 {
                     try
                     {
-                        var changed = await revisions.PollAsync(new GeminiFactoryInspectionReads(config), DateTimeOffset.UtcNow, stoppingToken);
-                        if (changed.Count > 0) trigger += "+FACTORY_RESEARCH_REVISION_CHANGED:" + string.Join(",", changed);
+                        // Markets whose changed revision was consumed (research_leads re-read and agreeing). Per-market
+                        // failures are recorded in the tracker and retried on the next poll.
+                        var changed = await revisions.PollAsync(new GeminiFactoryInspectionReads(config), stoppingToken);
+                        if (changed.Count > 0) trigger += "+FACTORY_RESEARCH_LEADS_REREAD:" + string.Join(",", changed);
                     }
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
                     catch (Exception) { logger.LogWarning("Factory research-lead revision poll failed; revisions stay unknown for this pass."); }

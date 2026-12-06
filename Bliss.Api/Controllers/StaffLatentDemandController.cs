@@ -126,10 +126,11 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
                 scope = "THIS_PROCESS_ONLY_RESEARCH_SIGNAL_NOT_DEMAND_NOT_CONSENT", maxAgeMinutes = ResearchLeadsRevision.MaxAge.TotalMinutes,
                 markets = ResearchLeadMatching.Markets.OrderBy(x => x, StringComparer.Ordinal).Select(m =>
                 {
-                    var st = revisions?.Snapshot.GetValueOrDefault(m);
-                    return new { market = m, status = st?.Last.Status ?? "NOT_OBSERVED", reason = st?.Last.Reason, change = st?.Change ?? "UNKNOWN",
-                        leadsSchema = st?.Last.LeadsSchema, matched = st?.Last.Matched, revisionSha256 = st?.Last.RevisionSha256,
-                        observedAtUtc = st?.Last.ObservedAtUtc, evidenceSha256 = st?.Last.EvidenceSha256 };
+                    // Freshness is derived now, on read: an old KNOWN observation reads as UNKNOWN/STALE.
+                    var v = revisions?.View(m, DateTimeOffset.UtcNow);
+                    return new { market = m, status = v?.Status ?? "UNKNOWN", reason = v?.Reason ?? "TRACKER_NOT_AVAILABLE", change = v?.Change ?? "UNKNOWN",
+                        historicalObservation = v?.Observation is { } o ? new { o.Status, o.Reason, o.LeadsSchema, o.Matched, o.RevisionSha256, o.ObservedAtUtc, o.EvidenceSha256 } : null,
+                        consumedRevisionSha256 = v?.Consumed?.RevisionSha256, consumedObservedAtUtc = v?.Consumed?.ObservedAtUtc, lastReread = v?.LastReread };
                 }).ToArray()
             },
             reviewRequired = true, quoted = false, offered = false, contacted = false, paymentAuthorized = false
