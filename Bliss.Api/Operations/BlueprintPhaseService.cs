@@ -277,6 +277,13 @@ public sealed class BlueprintPhaseService(BlissDbContext database, IWebHostEnvir
         return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
     }
 
+    // Task 6: the exact owner geometry file bytes (for digest parity with the Factory), or null when not present on this host.
+    public byte[]? OwnerGeometryBytes()
+    {
+        var path = Path.Combine(PrototypeRoot(), "OWNER-GEOMETRY.tsv");
+        return File.Exists(path) ? File.ReadAllBytes(path) : null;
+    }
+
     private string ReadGeometry()
     {
         var path = Path.Combine(PrototypeRoot(), "OWNER-GEOMETRY.tsv");

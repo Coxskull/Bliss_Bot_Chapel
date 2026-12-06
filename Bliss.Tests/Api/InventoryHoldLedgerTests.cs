@@ -13,17 +13,18 @@ public sealed class InventoryHoldLedgerTests
     private static readonly Guid Slot = Guid.Parse("77777777-7777-4777-8777-777777777777");
     private static readonly Guid OfferA = Guid.Parse("88888888-8888-4888-8888-888888888888"), OfferB = Guid.Parse("99999999-9999-4999-8999-999999999999");
     private static readonly DateTime T0 = new(2026, 12, 6, 0, 0, 0, DateTimeKind.Utc);
+    internal static readonly Guid Adv = Guid.Parse("14141414-1414-4414-8414-141414141414"), Ws = Guid.Parse("15151515-1515-4515-8515-151515151515");
 
     internal static WeddingPlannerAuditEvent HoldRow(Guid slot, int generation, Guid offer, DateTime heldAt)
     {
         var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, offer, slot, generation, heldAt, heldAt + CommercialPlacementOffer.HoldDuration);
-        return new() { Id = CommercialPlacementOffer.HoldId(slot, generation), Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "staff",
+        return new() { Id = CommercialPlacementOffer.HoldId(slot, generation), AdvertiserId = Adv, WorkspaceId = Ws, Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "staff",
             Outcome = "HELD", RequestId = slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = heldAt };
     }
     internal static WeddingPlannerAuditEvent ReleaseRow(Guid slot, int generation, Guid offer, DateTime at, string reason = "ADVERTISER_WITHDREW")
     {
         var r = new InventoryHoldLedger.Release(InventoryHoldLedger.ReleaseSchema, CommercialPlacementOffer.HoldId(slot, generation), offer, slot, generation, at, reason);
-        return new() { Id = InventoryHoldLedger.ReleaseId(slot, generation), Action = InventoryHoldLedger.ReleaseAction, ActorType = "OPERATOR", ActorLabel = "staff",
+        return new() { Id = InventoryHoldLedger.ReleaseId(slot, generation), AdvertiserId = Adv, WorkspaceId = Ws, Action = InventoryHoldLedger.ReleaseAction, ActorType = "OPERATOR", ActorLabel = "staff",
             Outcome = "RELEASED", RequestId = slot.ToString("N"), Detail = InventoryHoldLedger.ReleaseDetail(r), OccurredAt = at };
     }
     private static InventoryHoldLedger.Reading Eval(WeddingPlannerAuditEvent[] holds, WeddingPlannerAuditEvent[] releases, DateTime now) =>
@@ -82,7 +83,7 @@ public sealed class InventoryHoldLedgerTests
     private static WeddingPlannerAuditEvent RawHold(Guid slot, int generation, Guid offer, DateTime heldAt, DateTime expires)
     {
         var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, offer, slot, generation, heldAt, expires);
-        return new() { Id = CommercialPlacementOffer.HoldId(slot, generation), Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "staff",
+        return new() { Id = CommercialPlacementOffer.HoldId(slot, generation), AdvertiserId = Adv, WorkspaceId = Ws, Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "staff",
             Outcome = "HELD", RequestId = slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = heldAt };
     }
 
@@ -110,6 +111,35 @@ public sealed class InventoryHoldLedgerTests
         // Back-to-back: a new generation exactly at the previous expiry or release instant is valid.
         Assert.Equal(InventoryHoldLedger.State.Held, Eval([g0, HoldRow(Slot, 1, OfferB, T0.AddHours(72))], [], T0.AddHours(73)).State);
         Assert.Equal(InventoryHoldLedger.State.Held, Eval([g0, HoldRow(Slot, 1, OfferB, T0.AddHours(3))], [ReleaseRow(Slot, 0, OfferA, T0.AddHours(3))], T0.AddHours(4)).State);
+    }
+
+    [Fact]
+    public void Row_metadata_must_match_the_writer_and_timestamps_compare_at_database_precision()
+    {
+        var g0 = HoldRow(Slot, 0, OfferA, T0.AddTicks(1234567));
+        // PostgreSQL keeps microseconds: a stored OccurredAt truncated to the microsecond still matches the full-tick detail.
+        var stored = HoldRow(Slot, 0, OfferA, T0.AddTicks(1234567)); stored.OccurredAt = InventoryHoldLedger.Microseconds(stored.OccurredAt);
+        Assert.Equal(InventoryHoldLedger.State.Held, Eval([stored], [], T0.AddHours(1)).State);
+        WeddingPlannerAuditEvent With(WeddingPlannerAuditEvent row, Action<WeddingPlannerAuditEvent> change) { change(row); return row; }
+        foreach (var bad in new[]
+        {
+            With(HoldRow(Slot, 0, OfferA, T0), r => r.ActorType = "OPERATOR"),
+            With(HoldRow(Slot, 0, OfferA, T0), r => r.ActorLabel = " "),
+            With(HoldRow(Slot, 0, OfferA, T0), r => r.Outcome = "RELEASED"),
+            With(HoldRow(Slot, 0, OfferA, T0), r => r.AdvertiserId = Guid.Empty),
+            With(HoldRow(Slot, 0, OfferA, T0), r => r.WorkspaceId = null),
+            With(HoldRow(Slot, 0, OfferA, T0), r => r.OccurredAt = T0.AddSeconds(1)),
+        })
+            Assert.Equal(InventoryHoldLedger.State.Invalid, Eval([bad], [], T0.AddHours(1)).State);
+        foreach (var bad in new[]
+        {
+            With(ReleaseRow(Slot, 0, OfferA, T0.AddHours(1)), r => r.AdvertiserId = Guid.NewGuid()),
+            With(ReleaseRow(Slot, 0, OfferA, T0.AddHours(1)), r => r.WorkspaceId = Guid.NewGuid()),
+            With(ReleaseRow(Slot, 0, OfferA, T0.AddHours(1)), r => r.OccurredAt = T0.AddHours(2)),
+            With(ReleaseRow(Slot, 0, OfferA, T0.AddHours(1)), r => r.ActorType = "SYSTEM"),
+        })
+            Assert.Equal(InventoryHoldLedger.State.Invalid, Eval([HoldRow(Slot, 0, OfferA, T0)], [bad], T0.AddHours(3)).State);
+        Assert.Equal(InventoryHoldLedger.State.Held, Eval([g0], [], T0.AddHours(1)).State);
     }
 
     [Fact]

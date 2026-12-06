@@ -152,6 +152,8 @@ public static class PublicAdvertiserRegistrationGate
             if (segments.Length == 6 && segments[0] == "" && segments[1] == "api" && segments[2] == "internal"
                 && segments[3] == "factory-artwork" && Guid.TryParseExact(segments[4], "D", out var assetId) && assetId != Guid.Empty
                 && segments[5] is "artwork" or "branded" or "quality") return true;
+            // Task 6: read-only Factory geometry parity.
+            if (string.Equals(value, "/api/internal/factory-artwork/real-estate-geometry", StringComparison.Ordinal)) return true;
             // Task 4: read-only internal Treatment C previews of an existing asset (list, then exact MP4 by source digest).
             if (segments.Length is 6 or 7 && segments[0] == "" && segments[1] == "api" && segments[2] == "internal"
                 && segments[3] == "factory-artwork" && Guid.TryParseExact(segments[4], "D", out var previewAsset) && previewAsset != Guid.Empty

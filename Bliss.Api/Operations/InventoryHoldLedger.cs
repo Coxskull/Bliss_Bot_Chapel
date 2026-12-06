@@ -39,6 +39,18 @@ public static class InventoryHoldLedger
         catch (JsonException) { return null; }
     }
 
+    // PostgreSQL timestamptz keeps microseconds; .NET DateTime keeps 100 ns ticks. The JSON detail keeps full ticks, so a
+    // row's stored OccurredAt is compared with the detail time truncated to the microsecond.
+    public static DateTime Microseconds(DateTime t) => new(t.Ticks - t.Ticks % 10, t.Kind);
+    public static bool SameInstant(DateTime stored, DateTime detail) =>
+        Microseconds(DateTime.SpecifyKind(stored, DateTimeKind.Utc)) == Microseconds(detail);
+
+    // Hold rows are written only by CommercialPlacementOffer.PlaceHold: SYSTEM actor with the staff subject as label,
+    // outcome HELD, the slot as request id, the offer's advertiser and workspace, and OccurredAt equal to HeldAtUtc.
+    private static bool HoldRowConsistent(WeddingPlannerAuditEvent row, CommercialPlacementOffer.Hold h) =>
+        row.ActorType == "SYSTEM" && !string.IsNullOrWhiteSpace(row.ActorLabel) && row.Outcome == "HELD" && row.AdvertiserId != Guid.Empty
+        && row.WorkspaceId is Guid w && w != Guid.Empty && row.RequestId == h.SlotId.ToString("N") && SameInstant(row.OccurredAt, h.HeldAtUtc);
+
     // Pure evaluation over the slot's hold rows and release rows read in one transaction.
     public static Reading Evaluate(Guid slotId, IReadOnlyCollection<WeddingPlannerAuditEvent> holdRows,
         IReadOnlyCollection<WeddingPlannerAuditEvent> releaseRows, DateTime now)
@@ -46,6 +58,9 @@ public static class InventoryHoldLedger
         var invalid = new Reading(State.Invalid, holdRows.Count, Unknown(slotId, now), []);
         if (holdRows.Count > CommercialPlacementOffer.MaxHoldGenerations || releaseRows.Count > holdRows.Count) return invalid;
         var holds = holdRows.Select(CommercialPlacementOffer.ParseHold).ToArray();
+        var rowByGeneration = new Dictionary<int, WeddingPlannerAuditEvent>();
+        foreach (var (row, h) in holdRows.Zip(holds))
+            if (h is null || !HoldRowConsistent(row, h) || !rowByGeneration.TryAdd(h.Generation, row)) return invalid;
         if (holds.Any(h => h is null || h.SlotId != slotId)
             || !holds.Select(h => h!.Generation).OrderBy(g => g).SequenceEqual(Enumerable.Range(0, holds.Length)))
             return invalid;
@@ -61,6 +76,9 @@ public static class InventoryHoldLedger
             if (ParseRelease(row) is not { } r || r.SlotId != slotId || r.Generation >= ordered.Length || !releases.TryAdd(r.Generation, r)) return invalid;
             var h = ordered[r.Generation];
             if (r.OfferId != h.OfferId || r.ReleasedAtUtc < h.HeldAtUtc || r.ReleasedAtUtc >= h.ExpiresAtUtc) return invalid;
+            // The release belongs to the same advertiser and workspace as the hold it ends, recorded at its own instant.
+            var holdRow = rowByGeneration[r.Generation];
+            if (row.AdvertiserId != holdRow.AdvertiserId || row.WorkspaceId != holdRow.WorkspaceId || !SameInstant(row.OccurredAt, r.ReleasedAtUtc)) return invalid;
         }
         // Chronology: each generation starts only after the previous one ended (released or expired). Overlap means tampering.
         for (var g = 1; g < ordered.Length; g++)

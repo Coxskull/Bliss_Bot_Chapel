@@ -162,6 +162,8 @@ public sealed class CreatorMarketMapTests
         return new()
         {
             Id = CommercialPlacementOffer.HoldId(slot, generation), Action = CommercialPlacementOffer.HoldAction, Outcome = "HELD",
+            ActorType = "SYSTEM", ActorLabel = "staff", AdvertiserId = Guid.Parse("12121212-1212-4212-8212-121212121212"),
+            WorkspaceId = Guid.Parse("13131313-1313-4313-8313-131313131313"), OccurredAt = h.HeldAtUtc,
             RequestId = slot.ToString("N"), Detail = detail ?? CommercialPlacementOffer.HoldDetail(h)
         };
     }

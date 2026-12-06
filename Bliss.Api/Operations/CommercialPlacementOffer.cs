@@ -99,11 +99,13 @@ public static class CommercialPlacementOffer
     // Ends the exact active hold of this offer before its expiry (staff, recorded reason). Inside the caller's
     // serializable transaction; returns null when the offer holds nothing active on the slot. Ledger record only.
     public static async Task<InventoryHoldLedger.Release?> ReleaseHold(BlissDbContext db, WeddingPlannerAuditEvent offer, Guid slotId,
-        string reason, string actor, DateTime now, CancellationToken ct)
+        string reason, string actor, DateTime now, CancellationToken ct, int? generation = null)
     {
         if (!InventoryHoldLedger.ReleaseReasons.Contains(reason) || string.IsNullOrWhiteSpace(actor)) return null;
         var reading = await Ledger(db, slotId, now, ct);
-        if (reading.State != InventoryHoldLedger.State.Held || reading.Active is not { } active || active.OfferId != offer.Id) return null;
+        // Exactly the intended hold: the active generation of this offer (and, when given, the generation the operator saw).
+        if (reading.State != InventoryHoldLedger.State.Held || reading.Active is not { } active || active.OfferId != offer.Id
+            || generation is int g && g != active.Generation) return null;
         var release = new InventoryHoldLedger.Release(InventoryHoldLedger.ReleaseSchema, HoldId(slotId, active.Generation), offer.Id, slotId,
             active.Generation, now, reason);
         db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = InventoryHoldLedger.ReleaseId(slotId, active.Generation),

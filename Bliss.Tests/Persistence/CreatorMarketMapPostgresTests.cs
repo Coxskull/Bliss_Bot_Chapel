@@ -45,17 +45,19 @@ public sealed class CreatorMarketMapPostgresTests
                         db.Add(new AdInventorySlot { Id = Guid.NewGuid(), ContentItemId = item.Id, SlotType = "MID_ROLL", IsAvailable = i < available });
                 }
                 // es's only slot carries an active commercial hold; fil's second slot carries an expired one.
-                var advertiser = Guid.NewGuid();
+                var advertiser = Guid.NewGuid(); var workspace = Guid.NewGuid();
                 db.Add(new Advertiser { Id = advertiser, Name = "TEST Holds", CreatedAt = now });
+                db.Add(new WeddingPlannerWorkspace { Id = workspace, AdvertiserId = advertiser, IsPrimary = true, Status = "ACTIVE", SourceSystem = "HOLD_TEST",
+                    IdempotencyKey = "holds-" + workspace.ToString("N"), CreatedAt = now, UpdatedAt = now });
                 await db.SaveChangesAsync();
                 var esSlot = await db.AdInventorySlots.Where(x => x.ContentItem.CreatorId == es.Id).Select(x => x.Id).SingleAsync();
                 var filSlot = await db.AdInventorySlots.Where(x => x.ContentItem.CreatorId == fil.Id && x.IsAvailable).OrderBy(x => x.Id).Select(x => x.Id).FirstAsync();
                 foreach (var (slot, expires) in new[] { (esSlot, now.AddHours(48)), (filSlot, now.AddHours(-1)) })
                 {
                     var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, Guid.NewGuid(), slot, 0, expires.AddHours(-72), expires);
-                    db.Add(new WeddingPlannerAuditEvent { Id = CommercialPlacementOffer.HoldId(slot, 0), AdvertiserId = advertiser,
+                    db.Add(new WeddingPlannerAuditEvent { Id = CommercialPlacementOffer.HoldId(slot, 0), AdvertiserId = advertiser, WorkspaceId = workspace,
                         Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "test", Outcome = "HELD",
-                        RequestId = slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = now });
+                        RequestId = slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = h.HeldAtUtc });
                 }
                 await db.SaveChangesAsync();
             }

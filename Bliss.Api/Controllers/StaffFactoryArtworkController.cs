@@ -330,6 +330,30 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         return new(reference, subjects, reviews, commit);
     }
 
+    // AGM-019 Task 6: read-only parity of the Factory's rendering geometry (#508) with the owner geometry file and catalog.
+    [HttpGet("real-estate-geometry")]
+    public async Task<IActionResult> GeometryParityRead([FromServices] BlueprintPhaseService blueprint, CancellationToken ct)
+    {
+        NoStore();
+        if (!Allowed()) return StatusCode(403);
+        if (Token is not { } token || !Hex.IsMatch(token)) return StatusCode(503);
+        Bliss.Domain.AdvertisingRealEstate.GeometryParity.Result result;
+        try
+        {
+            using var doc = await Read("owner/ad-jobs/real-estate-geometry", 16 * 1024, ct);
+            result = Bliss.Domain.AdvertisingRealEstate.GeometryParity.Compare(doc.RootElement, blueprint.OwnerGeometryBytes());
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or TaskCanceledException)
+        { return StatusCode(503, new { status = "FACTORY_UNAVAILABLE", error = "Factory geometry unavailable; parity unknown, not matched." }); }
+        return Ok(new
+        {
+            status = result.Status, differences = result.Differences, comparedSlots = result.ComparedSlots, factoryVersion = result.FactoryVersion,
+            localFileSha256 = result.LocalFileSha256, factoryFileSha256 = result.FactoryFileSha256,
+            statedSourceCommit = result.StatedCommit, sourceCommitVerified = false,
+            scope = "GEOMETRY_ONLY", stock = "NOT_IMPLIED", availability = "NOT_IMPLIED", pricing = "NOT_IMPLIED", providerCalls = 0
+        });
+    }
+
     [HttpGet("{assetId:guid}/quality")]
     public async Task<IActionResult> Quality(Guid assetId, CancellationToken ct)
     {
