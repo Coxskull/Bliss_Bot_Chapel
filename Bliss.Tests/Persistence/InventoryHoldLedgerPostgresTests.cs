@@ -106,6 +106,10 @@ public sealed class InventoryHoldLedgerPostgresTests
                 Assert.Null(await CommercialPlacementOffer.ReleaseHold(db, offerA, slot, "OPERATOR_CORRECTION", "staff-a", t0.AddHours(77), default));
                 var (_, active) = await CommercialPlacementOffer.SlotHold(db, slot, t0.AddHours(200), default);
                 Assert.Equal(Guid.Empty, active!.OfferId);
+                // Read-only catalogs use the same eligibility in bulk: free, held and unreadable slots are told apart.
+                var free = Guid.NewGuid();
+                var states = await CommercialPlacementOffer.LedgerStates(db, [slot, free], t0.AddHours(200), default);
+                Assert.Equal((InventoryHoldLedger.State.Invalid, InventoryHoldLedger.State.Free), (states[slot], states[free]));
             }
         }
         finally

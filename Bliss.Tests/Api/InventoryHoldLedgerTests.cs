@@ -79,6 +79,39 @@ public sealed class InventoryHoldLedgerTests
         Assert.Equal(InventoryHoldLedger.State.Invalid, Eval([g0], [ReleaseRow(Slot, 0, OfferA, T0.AddHours(1), "BECAUSE")], T0.AddHours(2)).State);
     }
 
+    private static WeddingPlannerAuditEvent RawHold(Guid slot, int generation, Guid offer, DateTime heldAt, DateTime expires)
+    {
+        var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, offer, slot, generation, heldAt, expires);
+        return new() { Id = CommercialPlacementOffer.HoldId(slot, generation), Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "staff",
+            Outcome = "HELD", RequestId = slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = heldAt };
+    }
+
+    [Fact]
+    public void Exact_72_hour_utc_duration_boundary_chronology_and_no_future_records()
+    {
+        var g0 = HoldRow(Slot, 0, OfferA, T0);
+        // Boundary: held one tick before expiry, free at exactly heldAt + 72 h.
+        Assert.Equal(InventoryHoldLedger.State.Held, Eval([g0], [], T0.Add(CommercialPlacementOffer.HoldDuration).AddTicks(-1)).State);
+        Assert.Equal(InventoryHoldLedger.State.Free, Eval([g0], [], T0.Add(CommercialPlacementOffer.HoldDuration)).State);
+        // Sub-millisecond precision survives the stored record.
+        var precise = T0.AddTicks(1234567);
+        Assert.Equal(InventoryHoldLedger.State.Held, Eval([HoldRow(Slot, 0, OfferA, precise)], [], precise.AddHours(71)).State);
+        foreach (var (holds, releases, now) in new (WeddingPlannerAuditEvent[], WeddingPlannerAuditEvent[], DateTime)[]
+        {
+            ([RawHold(Slot, 0, OfferA, T0, T0.AddHours(73))], [], T0.AddHours(1)),                                         // not exactly 72 h
+            ([RawHold(Slot, 0, OfferA, T0, T0.AddHours(71))], [], T0.AddHours(1)),
+            ([RawHold(Slot, 0, OfferA, DateTime.SpecifyKind(T0, DateTimeKind.Unspecified), DateTime.SpecifyKind(T0.AddHours(72), DateTimeKind.Unspecified))], [], T0.AddHours(1)), // not UTC
+            ([HoldRow(Slot, 0, OfferA, T0.AddHours(5))], [], T0),                                                       // a future hold
+            ([g0, HoldRow(Slot, 1, OfferB, T0.AddHours(71))], [], T0.AddHours(200)),                                    // overlaps the previous generation
+            ([g0, HoldRow(Slot, 1, OfferB, T0.AddHours(2))], [ReleaseRow(Slot, 0, OfferA, T0.AddHours(3))], T0.AddHours(200)), // starts before the release
+            ([g0], [ReleaseRow(Slot, 0, OfferA, T0.AddHours(5))], T0.AddHours(4)),                                     // a future release
+        })
+            Assert.Equal(InventoryHoldLedger.State.Invalid, Eval(holds, releases, now).State);
+        // Back-to-back: a new generation exactly at the previous expiry or release instant is valid.
+        Assert.Equal(InventoryHoldLedger.State.Held, Eval([g0, HoldRow(Slot, 1, OfferB, T0.AddHours(72))], [], T0.AddHours(73)).State);
+        Assert.Equal(InventoryHoldLedger.State.Held, Eval([g0, HoldRow(Slot, 1, OfferB, T0.AddHours(3))], [ReleaseRow(Slot, 0, OfferA, T0.AddHours(3))], T0.AddHours(4)).State);
+    }
+
     [Fact]
     public void Release_and_ledger_routes_are_exact_staff_routes()
     {

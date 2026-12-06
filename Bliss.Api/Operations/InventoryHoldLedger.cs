@@ -50,6 +50,10 @@ public static class InventoryHoldLedger
             || !holds.Select(h => h!.Generation).OrderBy(g => g).SequenceEqual(Enumerable.Range(0, holds.Length)))
             return invalid;
         var ordered = holds.OrderBy(h => h!.Generation).Select(h => h!).ToArray();
+        // Every hold is exactly the 72 h duration in UTC and was placed no later than now (a future hold is not a fact).
+        if (ordered.Any(h => h.HeldAtUtc.Kind != DateTimeKind.Utc || h.ExpiresAtUtc.Kind != DateTimeKind.Utc
+                || h.ExpiresAtUtc - h.HeldAtUtc != CommercialPlacementOffer.HoldDuration || h.HeldAtUtc > now))
+            return invalid;
         var releases = new Dictionary<int, Release>();
         foreach (var row in releaseRows)
         {
@@ -58,6 +62,13 @@ public static class InventoryHoldLedger
             var h = ordered[r.Generation];
             if (r.OfferId != h.OfferId || r.ReleasedAtUtc < h.HeldAtUtc || r.ReleasedAtUtc >= h.ExpiresAtUtc) return invalid;
         }
+        // Chronology: each generation starts only after the previous one ended (released or expired). Overlap means tampering.
+        for (var g = 1; g < ordered.Length; g++)
+        {
+            var previousEnd = releases.TryGetValue(g - 1, out var pr) ? pr.ReleasedAtUtc : ordered[g - 1].ExpiresAtUtc;
+            if (ordered[g].HeldAtUtc < previousEnd) return invalid;
+        }
+        if (releases.Values.Any(r => r.ReleasedAtUtc.Kind != DateTimeKind.Utc || r.ReleasedAtUtc > now)) return invalid;
         var entries = ordered.Select(h => new Entry(h,
             releases.TryGetValue(h.Generation, out var r) ? "RELEASED" : h.ExpiresAtUtc > now ? "HELD" : "EXPIRED",
             releases.GetValueOrDefault(h.Generation))).ToArray();

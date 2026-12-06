@@ -76,6 +76,26 @@ public static class CommercialPlacementOffer
             rows.Where(x => x.Action == InventoryHoldLedger.ReleaseAction).ToArray(), now);
     }
 
+    // Bulk canonical states for read-only inventory catalogs (bounded; over the bound the caller reports unknown).
+    public const int MaxLedgerSlots = 5000;
+    public static async Task<IReadOnlyDictionary<Guid, InventoryHoldLedger.State>> LedgerStates(BlissDbContext db, IReadOnlyCollection<Guid> slotIds,
+        DateTime now, CancellationToken ct)
+    {
+        if (slotIds.Count > MaxLedgerSlots) throw new InvalidOperationException("Inventory ledger bound exceeded.");
+        var keys = slotIds.Select(x => x.ToString("N")).Distinct().ToArray();
+        var rows = keys.Length == 0 ? new List<WeddingPlannerAuditEvent>() : await db.WeddingPlannerAuditEvents.AsNoTracking()
+            .Where(x => (x.Action == HoldAction || x.Action == InventoryHoldLedger.ReleaseAction) && x.RequestId != null && keys.Contains(x.RequestId))
+            .Take(4 * MaxLedgerSlots + 1).ToListAsync(ct);
+        if (rows.Count > 4 * MaxLedgerSlots) throw new InvalidOperationException("Inventory ledger bound exceeded.");
+        var bySlot = rows.ToLookup(x => x.RequestId!, StringComparer.Ordinal);
+        return slotIds.Distinct().ToDictionary(id => id, id =>
+        {
+            var mine = bySlot[id.ToString("N")].ToArray();
+            return InventoryHoldLedger.Evaluate(id, mine.Where(x => x.Action == HoldAction).ToArray(),
+                mine.Where(x => x.Action == InventoryHoldLedger.ReleaseAction).ToArray(), now).State;
+        });
+    }
+
     // Ends the exact active hold of this offer before its expiry (staff, recorded reason). Inside the caller's
     // serializable transaction; returns null when the offer holds nothing active on the slot. Ledger record only.
     public static async Task<InventoryHoldLedger.Release?> ReleaseHold(BlissDbContext db, WeddingPlannerAuditEvent offer, Guid slotId,
@@ -164,9 +184,11 @@ public static class CommercialPlacementOffer
             || line.BlissMatchId != b.MatchId || line.AdInventorySlotId != b.InventorySlotId) return false;
         if (!await db.AdInventorySlots.AsNoTracking().AnyAsync(x => x.Id == b.InventorySlotId && x.IsAvailable
             && x.ContentItem.CreatorId == b.CreatorId && (!line.ContentItemId.HasValue || x.ContentItemId == line.ContentItemId), ct)) return false;
-        // A slot actively held for a different offer is not available to this one.
-        var (_, active) = await SlotHold(db, b.InventorySlotId, now ?? DateTime.UtcNow, ct);
-        if (active is not null && active.OfferId != offerId) return false;
+        // Task 6: one eligibility. A slot held for a different offer, with every hold generation used (PlaceHold refuses another),
+        // or with an unreadable ledger is not available to this one.
+        var reading = await Ledger(db, b.InventorySlotId, now ?? DateTime.UtcNow, ct);
+        if (reading.State is InventoryHoldLedger.State.Invalid or InventoryHoldLedger.State.Exhausted
+            || reading.State == InventoryHoldLedger.State.Held && reading.Active!.OfferId != offerId) return false;
         return await db.WeddingPlannerWorkspaces.AsNoTracking().AnyAsync(x => x.Id == b.WorkspaceId && x.AdvertiserId == advertiserId
             && x.IsPrimary && x.Status == "ACTIVE", ct);
     }

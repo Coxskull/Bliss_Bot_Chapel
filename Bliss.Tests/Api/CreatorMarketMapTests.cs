@@ -176,19 +176,22 @@ public sealed class CreatorMarketMapTests
         // An older generation still active beside a newer one cannot arise from PlaceHold: the canonical ledger fails closed.
         Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(1)), Hold(s, 1, Now.AddHours(-1))], Now));
         Assert.Equal(CreatorMarketMap.SlotLedger.Invalid, CreatorMarketMap.HoldState(s, [Hold(s, 0, Now.AddHours(1)), Hold(s, 1, Now.AddHours(-1))], Now));
-        Assert.True(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-5)), Hold(s, 1, Now.AddHours(-1))], Now));
-        Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-5)), Hold(s, 1, Now.AddHours(1))], Now));
+        Assert.True(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-80)), Hold(s, 1, Now.AddHours(-1))], Now));
+        Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-80)), Hold(s, 1, Now.AddHours(1))], Now));
         Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 1, Now.AddHours(-1))], Now));                      // generation gap
         Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-1), detail: "{}")], Now));        // unreadable record
         Assert.False(CreatorMarketMap.HoldFree(s, Enumerable.Range(0, CommercialPlacementOffer.MaxHoldGenerations + 1)
             .Select(g => Hold(s, g, Now.AddHours(-1))).ToArray(), Now));                                      // over the cap
         // Exactly the cap, all expired: PlaceHold refuses generation 50, so the slot is exhausted, not placeable.
-        var full = Enumerable.Range(0, CommercialPlacementOffer.MaxHoldGenerations).Select(g => Hold(s, g, Now.AddHours(-1))).ToArray();
+        // Chronological generations (each starts 1 h after the previous expired), the last one expired an hour ago.
+        var full = Enumerable.Range(0, CommercialPlacementOffer.MaxHoldGenerations)
+            .Select(g => Hold(s, g, Now.AddHours(-1 - 73 * (CommercialPlacementOffer.MaxHoldGenerations - 1 - g)))).ToArray();
         Assert.Equal(CreatorMarketMap.SlotLedger.Exhausted, CreatorMarketMap.HoldState(s, full, Now));
         Assert.False(CreatorMarketMap.HoldFree(s, full, Now));
         // One below the cap, all expired: still placeable. At the cap with the newest active: held (not exhausted).
         Assert.Equal(CreatorMarketMap.SlotLedger.Free, CreatorMarketMap.HoldState(s, full[..^1], Now));
-        Assert.Equal(CreatorMarketMap.SlotLedger.Held, CreatorMarketMap.HoldState(s, [.. full[..^1], Hold(s, 49, Now.AddHours(1))], Now));
+        Assert.Equal(CreatorMarketMap.SlotLedger.Held, CreatorMarketMap.HoldState(s, [.. full[..^1].Select((_, g) => Hold(s, g, Now.AddHours(-74 - 73 * (48 - g)))),
+            Hold(s, 49, Now.AddHours(1))], Now));
         Assert.Equal(CreatorMarketMap.SlotLedger.Invalid, CreatorMarketMap.HoldState(s, [Hold(s, 1, Now.AddHours(-1))], Now));
     }
 
