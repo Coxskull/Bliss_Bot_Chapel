@@ -26,7 +26,9 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
     public const string EnabledKey = "Runtime:PlacementQuotes:Enabled";
     public const string Source = "BLISS_PLACEMENT_DESK";
     // Explicit freshness policy: a quote may be drafted or approved only from a recommendation priced within the
-    // last 7 days on a benchmark effective within the last 180 days.
+    // last 7 days on a benchmark effective within the last 180 days. ENGINEERING DEFAULT (fail-closed staleness guard),
+    // not an owner-approved commercial pricing policy; the owner may set different windows.
+    public const string FreshnessPolicyStatus = "ENGINEERING_DEFAULT_NOT_OWNER_APPROVED";
     public static readonly TimeSpan MaxRecommendationAge = TimeSpan.FromDays(7), MaxBenchmarkAge = TimeSpan.FromDays(180);
     public static bool Fresh(RateRecommendation r, DateTime now) =>
         r.CreatedAt <= now && now - r.CreatedAt <= MaxRecommendationAge && r.BenchmarkAsOf is DateTime b && b <= now && now - b <= MaxBenchmarkAge;
@@ -42,6 +44,9 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
         pricingRuleVersionId = r.PricingRuleVersionId,
         pricedAt = r.CreatedAt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", System.Globalization.CultureInfo.InvariantCulture)
     }));
+
+    // The reviewed plan digest is stored on the quote version; approval recomputes it from the current recommendation.
+    public static string PlanNote(string planSha256) => "Reviewed single-placement plan SHA-256: " + planSha256;
 
     public sealed record RateRequest(Guid MatchId, Guid InventorySlotId, Guid GeographicMarketId, string PricingModelCode);
     public sealed record QuoteRequest(Guid MatchId, Guid RecommendationId, Guid WorkspaceId, string PlanEvidenceSha256, bool PlanReviewed);
@@ -110,6 +115,7 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
             return Ok(new { recommendationId = x.Id, currency = x.CurrencyCode, low = x.RangeLow, target = x.RangeTarget, high = x.RangeHigh,
                 confidence = x.ConfidenceLevel, benchmarkAsOf = x.BenchmarkAsOf, benchmarkAgeDays = x.BenchmarkAsOf is DateTime b ? Math.Floor((now - b).TotalDays) : (double?)null,
                 pricedAt = x.CreatedAt, planSha256 = PlanSha256(m.Id, x),
+                freshnessPolicy = new { maxRecommendationAgeDays = MaxRecommendationAge.TotalDays, maxBenchmarkAgeDays = MaxBenchmarkAge.TotalDays, status = FreshnessPolicyStatus },
                 factors = x.Factors.OrderBy(f => f.SortOrder).Select(f => new { f.FactorCode, f.AdjustmentMultiplier, f.Rationale }),
                 // A replay is today's existing recommendation, priced at pricedAt, not a fresh pricing run.
                 replay = r.IsReplay, freshlyPriced = !r.IsReplay, quoted = false, inventoryReserved = false });
@@ -149,7 +155,7 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
             var key = ControlledAiService.Hash(string.Join(":", m.Id.ToString("D"), r.Id.ToString("D"), request.WorkspaceId.ToString("D"), request.PlanEvidenceSha256));
             // The quote amount is the recommended target, never a hand-typed number.
             var result = await quotes.CreateAsync(new CreateQuoteCommand(m.AdvertiserOpportunityId, subject,
-                "Reviewed single-placement plan SHA-256: " + request.PlanEvidenceSha256,
+                PlanNote(request.PlanEvidenceSha256),
                 [new QuoteLineCommand(r.Id, "Creator placement", 1m, r.RangeTarget)], Source, key), ct);
             var q = result.Quote; var v = q.Versions.SingleOrDefault(x => x.Id == result.NewQuoteVersionId);
             if (q.AdvertiserOpportunityId != m.AdvertiserOpportunityId || v is null || v.LineItems.Count != 1 || v.TotalAmount != r.RangeTarget
@@ -203,6 +209,10 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
                 if (market is null || !market.IsActive || market.CountryCode != m.AdvertiserOpportunity.MarketCountryCode)
                     return Conflict(new { error = "Quoted market is no longer active for this opportunity." });
                 if (!Fresh(rate, now)) return Conflict(new { error = "Quoted recommendation is outside the freshness policy; re-price before approval." });
+                // The digest the author reviewed must still equal the digest of the current recommendation evidence
+                // (match, slot, market, currency, target, benchmark date, pricing rule, priced-at), not only amount/currency.
+                if (rate.SourceSystem != Source || v.RevisionReason != PlanNote(PlanSha256(m.Id, rate)))
+                    return Conflict(new { error = "Reviewed plan evidence no longer matches the current recommendation; re-price and redraft." });
                 if (rate.AdInventorySlotId is not Guid slot || !await CommercialPlacementOffer.SlotEffectivelyAvailable(db, slot, m.CreatorId, rate.ContentItemId, now, ct))
                     return Conflict(new { error = "Quoted inventory is unavailable, held, or its hold ledger is unreadable." });
                 if (line.Quantity != 1 || line.UnitAmount != rate.RangeTarget || line.LineAmount != rate.RangeTarget || v.TotalAmount != rate.RangeTarget

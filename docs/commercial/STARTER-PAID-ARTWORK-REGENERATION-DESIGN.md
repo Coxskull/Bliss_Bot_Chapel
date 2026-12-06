@@ -1,7 +1,11 @@
-# Starter paid artwork: bounded regeneration after a recorded rejection (design only)
+# Starter paid artwork: bounded regeneration after a recorded rejection
 
-Status: **proposed, not implemented, not activated.** It authorizes no paid generation. It needs owner approval
-of the extra spend, then a reviewed PR. AGM-MCIOI-013 #02/#03; blueprint ACA-6 ("rejected work teaches QA").
+Status: **implemented, not activated** (AGM-019 Task 5). Code paths: `PaidStarterCorrectionPlan` (plan and tally),
+`PaidStarterReservation.ReserveRetry`, `PaidStarterExecution.Parse`/`ProviderInput` (round 1), and
+`PaidStarterArtworkReview.FindRetry`/`FindRun`/`Approved`/`RetryStillBound`, plus the staff action `RESERVE_PAID_STARTER_RETRY`.
+Every retry needs the operator's explicit per-retry budget approval and the original's billing reconciled. Execution still
+requires the existing separately pinned dispatch run, so nothing is generated or charged by this code alone.
+AGM-MCIOI-013 #02/#03; blueprint ACA-6 ("rejected work teaches QA").
 
 ## Problem
 

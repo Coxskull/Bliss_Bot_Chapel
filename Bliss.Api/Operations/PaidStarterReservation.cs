@@ -16,6 +16,10 @@ public static class PaidStarterReservation
     public const string Prefix="starter-paid:";
     public static string Key(Guid offer,Guid reconciliation,string output) =>
         Prefix+StaffCreativeImageReservationController.PaidStarterPreparationKey(offer,reconciliation,output);
+    // Task 5: the one bounded correction retry per output uses its own key; the original key and run stay immutable.
+    public static string RetryKey(Guid offer,Guid reconciliation,string output)=>Key(offer,reconciliation,output)+PaidStarterCorrectionPlan.RetrySuffix;
+    public static string AuditDetail(Guid runId,PaidStarterExecution.OrderBinding b)=>
+        $"{runId:N}:{b.OfferId:N}:{b.ReconciliationId:N}:{b.OutputId}"+(b.RevisionRound==1?PaidStarterCorrectionPlan.RetrySuffix:"");
     public static bool Capacity(ControlledAiOptions options,int calls,decimal daily,decimal total) =>
         options.Enabled && options.ImageReservationUsd>0 && decimal.Round(options.ImageReservationUsd,6)==options.ImageReservationUsd
         && calls<options.MaxCallsPerDay && daily+options.ImageReservationUsd<=options.DailyBudgetUsd
@@ -31,6 +35,32 @@ public static class PaidStarterReservation
         var snapshot=JsonSerializer.Serialize(new{offerId=accepted.VersionId,reconciliationId,outputId=output,revisionRound=0,
             campaignId=grant.CampaignId,campaignDigest=grant.CampaignDigest,briefId,recipeSha256=grant.RecipeDigest,
             productionRecipe=grant.Recipe,consentReceiptId=grant.ReceiptId,staffIntakeReviewed=true});
+        return await Commit(db,options,accepted,grant,briefId,reconciliationId,output,key,snapshot,actor,0,ct);
+    }
+
+    // One correction retry for a rejected original: same order, brief, recipe and consent; bound to the original run and
+    // the exact plan derived from its recorded QA. Same ledger, caps and unresolved-billing refusal as the original;
+    // nothing is dispatched (execution still requires the separately pinned run).
+    public static async Task<(ControlledAiRun Run,bool Replay)> ReserveRetry(BlissDbContext db,ControlledAiOptions options,
+        StarterServiceOffer.Accepted accepted,CampaignImageAuthorization.Grant grant,ControlledAiRun original,
+        PaidStarterCorrectionPlan.Plan plan,string actor,CancellationToken ct)
+    {
+        var b=PaidStarterExecution.Parse(original);
+        if(db.Database.CurrentTransaction is null||b is null||b.RevisionRound!=0||plan.RunId!=original.Id||plan.Status!=PaidStarterCorrectionPlan.Held
+            ||plan.CorrectionLines.Length is <1 or >PaidStarterCorrectionPlan.MaxLines||b.OfferId!=accepted.VersionId
+            ||string.IsNullOrWhiteSpace(actor)||actor.Length>128)throw new WeddingPlannerConflictException("Exact rejected original and held plan required.");
+        var key=RetryKey(b.OfferId,b.ReconciliationId,b.OutputId);
+        var snapshot=JsonSerializer.Serialize(new{offerId=b.OfferId,reconciliationId=b.ReconciliationId,outputId=b.OutputId,revisionRound=1,
+            campaignId=grant.CampaignId,campaignDigest=grant.CampaignDigest,briefId=b.BriefId,recipeSha256=grant.RecipeDigest,
+            productionRecipe=grant.Recipe,consentReceiptId=grant.ReceiptId,staffIntakeReviewed=true,
+            retryOfRunId=original.Id,correctionPlanSha256=PaidStarterCorrectionPlan.Sha256(plan),correctionLines=plan.CorrectionLines});
+        return await Commit(db,options,accepted,grant,b.BriefId,b.ReconciliationId,b.OutputId,key,snapshot,actor,1,ct);
+    }
+
+    private static async Task<(ControlledAiRun Run,bool Replay)> Commit(BlissDbContext db,ControlledAiOptions options,
+        StarterServiceOffer.Accepted accepted,CampaignImageAuthorization.Grant grant,Guid briefId,Guid reconciliationId,
+        string output,string key,string snapshot,string actor,int round,CancellationToken ct)
+    {
         if(snapshot.Length>24000||CampaignImageAuthorization.ProviderInput(snapshot,grant) is null)
             throw new WeddingPlannerConflictException("Exact bounded recipe required.");
         var fingerprint=ControlledAiService.Hash(snapshot);
@@ -66,7 +96,7 @@ public static class PaidStarterReservation
         db.Add(run);db.Add(new ControlledAiEvent{Id=Guid.NewGuid(),RunId=run.Id,Action=Held,ActorLabel=actor,CreatedAt=run.CreatedAt});
         db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=Guid.NewGuid(),AdvertiserId=accepted.AdvertiserId,
             WorkspaceId=accepted.WorkspaceId,Action="STARTER_PAID_ARTWORK_RESERVED",ActorType="OPERATOR",ActorLabel=actor,
-            Outcome="RESERVED_HELD",Detail=$"{run.Id:N}:{accepted.VersionId:N}:{reconciliationId:N}:{output}",OccurredAt=run.CreatedAt});
+            Outcome="RESERVED_HELD",Detail=$"{run.Id:N}:{accepted.VersionId:N}:{reconciliationId:N}:{output}"+(round==1?PaidStarterCorrectionPlan.RetrySuffix:""),OccurredAt=run.CreatedAt});
         await db.SaveChangesAsync(ct);return(run,false);
     }
 }

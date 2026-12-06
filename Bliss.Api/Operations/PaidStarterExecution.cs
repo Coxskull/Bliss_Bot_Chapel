@@ -22,8 +22,11 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
         var now=DateTime.UtcNow.Ticks;var next=Interlocked.Read(ref nextPreflightTicks);
         return now>=next&&Interlocked.CompareExchange(ref nextPreflightTicks,now+TimeSpan.FromSeconds(30).Ticks,next)==next;
     }
+    // RevisionRound 1 is the one bounded correction retry (Task 5): bound to the rejected original run and the hashed,
+    // code-owned correction lines derived from that original's recorded QA. Round 0 is the unchanged original.
     public sealed record OrderBinding(Guid OfferId,Guid ReconciliationId,Guid CampaignId,string CampaignDigest,
-        Guid BriefId,string OutputId,Guid ConsentReceiptId,string RecipeDigest,string Recipe);
+        Guid BriefId,string OutputId,Guid ConsentReceiptId,string RecipeDigest,string Recipe,
+        int RevisionRound=0,Guid? RetryOfRunId=null,string? CorrectionPlanSha256=null,string[]? CorrectionLines=null);
     private sealed record Readback(OrderBinding Binding,StarterStripeReceipt Receipt,string ProviderInput);
 
     public static OrderBinding? Parse(ControlledAiRun run)
@@ -35,16 +38,29 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
         try
         {
             using var doc=JsonDocument.Parse(run.InputSnapshotJson);var x=doc.RootElement;
-            if(x.ValueKind!=JsonValueKind.Object||x.EnumerateObject().Count()!=11||x.GetProperty("revisionRound").GetInt32()!=0
+            if(x.ValueKind!=JsonValueKind.Object)return null;
+            var round=x.GetProperty("revisionRound").GetInt32();
+            if(!(round==0&&x.EnumerateObject().Count()==11||round==1&&x.EnumerateObject().Count()==14)
                 ||!x.GetProperty("staffIntakeReviewed").GetBoolean())return null;
+            Guid? retryOf=null;string? planSha=null;string[]? lines=null;
+            if(round==1){
+                retryOf=x.GetProperty("retryOfRunId").GetGuid();planSha=x.GetProperty("correctionPlanSha256").GetString();
+                var arr=x.GetProperty("correctionLines");
+                if(retryOf==Guid.Empty||retryOf==run.Id||!CreatorCompensationProposal.ValidDocumentHash(planSha)
+                    ||arr.ValueKind!=JsonValueKind.Array||arr.GetArrayLength() is <1 or >PaidStarterCorrectionPlan.MaxLines)return null;
+                lines=arr.EnumerateArray().Select(l=>l.GetString()!).ToArray();
+                // Only fixed code-owned lines, never free text, each once.
+                if(lines.Any(l=>!PaidStarterCorrectionPlan.AllowedLines.Contains(l))||lines.Distinct(StringComparer.Ordinal).Count()!=lines.Length)return null;
+            }
             var b=new OrderBinding(x.GetProperty("offerId").GetGuid(),x.GetProperty("reconciliationId").GetGuid(),
                 x.GetProperty("campaignId").GetGuid(),x.GetProperty("campaignDigest").GetString()!,x.GetProperty("briefId").GetGuid(),
                 x.GetProperty("outputId").GetString()!,x.GetProperty("consentReceiptId").GetGuid(),
-                x.GetProperty("recipeSha256").GetString()!,x.GetProperty("productionRecipe").GetString()!);
+                x.GetProperty("recipeSha256").GetString()!,x.GetProperty("productionRecipe").GetString()!,round,retryOf,planSha,lines);
             if(b.OfferId==Guid.Empty||b.ReconciliationId==Guid.Empty||b.CampaignId==Guid.Empty||b.ConsentReceiptId==Guid.Empty
                 ||b.BriefId==Guid.Empty||b.BriefId!=run.BriefId||b.OutputId is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2")
                 ||string.IsNullOrWhiteSpace(b.Recipe)||ControlledAiService.Hash(b.Recipe)!=b.RecipeDigest
-                ||run.IdempotencyKey!=PaidStarterReservation.Key(b.OfferId,b.ReconciliationId,b.OutputId))return null;
+                ||run.IdempotencyKey!=(round==0?PaidStarterReservation.Key(b.OfferId,b.ReconciliationId,b.OutputId)
+                    :PaidStarterReservation.RetryKey(b.OfferId,b.ReconciliationId,b.OutputId)))return null;
             return b;
         }
         catch(Exception e) when(e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or OverflowException){return null;}
@@ -59,7 +75,11 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
             "static_or_carousel_creative_1"=>"Produce the first distinct static advertising creative of the accepted two-creative package.",
             "static_or_carousel_creative_2"=>"Produce the second distinct static advertising creative of the accepted two-creative package; use a different composition from the first while preserving the approved brief.",
             _=>null};
-        return direction is null?null:JsonSerializer.Serialize(new{productionRecipe=b.Recipe+"\n\n"+direction});
+        if(direction is null)return null;
+        // Retry: append only the hashed, code-owned correction lines bound in the reservation (never staff free text).
+        var corrections=b.RevisionRound==1&&b.CorrectionLines is {Length:>0} c
+            ?"\n\nCorrections required by the recorded quality review:\n- "+string.Join("\n- ",c):"";
+        return JsonSerializer.Serialize(new{productionRecipe=b.Recipe+"\n\n"+direction+corrections});
     }
     private async Task<Readback?> Current(ControlledAiRun run,CancellationToken ct)
     {
@@ -79,7 +99,9 @@ public sealed class PaidStarterExecution(BlissDbContext db,BlissRuntimeOptions r
         var revised=StarterPackageEvidence.RevisedId(b.OfferId);
         if(await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x=>x.Id==original||x.Id==revision||x.Id==revised,ct)
             ||await db.ControlledAiRuns.AsNoTracking().AnyAsync(x=>x.WorkspaceId==run.WorkspaceId&&x.IdempotencyKey==CampaignImageAuthorization.RunKey(b.BriefId),ct))return null;
-        var detail=$"{run.Id:N}:{b.OfferId:N}:{b.ReconciliationId:N}:{b.OutputId}";
+        var detail=PaidStarterReservation.AuditDetail(run.Id,b);
+        // A retry stays bound to its rejected original: the original's recorded QA must still yield the exact plan.
+        if(b.RevisionRound==1&&!await PaidStarterArtworkReview.RetryStillBound(db,accepted,run,b,ct))return null;
         if(!await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x=>x.AdvertiserId==accepted.AdvertiserId&&x.WorkspaceId==run.WorkspaceId
             &&x.Action=="STARTER_PAID_ARTWORK_RESERVED"&&x.ActorType=="OPERATOR"&&x.ActorLabel==run.ActorLabel
             &&x.Outcome=="RESERVED_HELD"&&x.Detail==detail,ct))return null;

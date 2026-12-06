@@ -356,8 +356,10 @@ public sealed class CommercialMatchmakingPostgresTests
             await using (var db = new BlissDbContext(options))
             {
                 var row = await db.WeddingPlannerAuditEvents.SingleAsync(x => x.Action == CommercialPlacementOffer.HoldAction);
-                var expired = CommercialPlacementOffer.ParseHold(row)! with { HeldAtUtc = DateTime.UtcNow.AddHours(-80), ExpiresAtUtc = DateTime.UtcNow.AddHours(-8) };
-                row.Detail = CommercialPlacementOffer.HoldDetail(expired); await db.SaveChangesAsync();
+                // One instant: the canonical ledger (Task 6) requires the exact 72 h duration.
+                var heldAt = DateTime.UtcNow.AddHours(-80);
+                var expired = CommercialPlacementOffer.ParseHold(row)! with { HeldAtUtc = heldAt, ExpiresAtUtc = heldAt + CommercialPlacementOffer.HoldDuration };
+                row.Detail = CommercialPlacementOffer.HoldDetail(expired); row.OccurredAt = heldAt; await db.SaveChangesAsync();
             }
             heldStates = Body(await Mine()).GetProperty("items").EnumerateArray()
                 .ToDictionary(x => x.GetProperty("offerId").GetGuid(), x => x.GetProperty("state").GetString());
@@ -383,6 +385,37 @@ public sealed class CommercialMatchmakingPostgresTests
             Assert.True(Body(await Rehold()).GetProperty("replay").GetBoolean());
             Assert.Equal("ACCEPTED_HELD", Body(await Mine()).GetProperty("items").EnumerateArray()
                 .Single(x => x.GetProperty("offerId").GetGuid() == offerId).GetProperty("state").GetString());
+            // Task 6: explicit release binds the exact hold the operator saw (generation, hold id, reason).
+            Guid slotA;
+            await using (var db = new BlissDbContext(options))
+                slotA = CommercialPlacementOffer.ParseHold(await db.WeddingPlannerAuditEvents.AsNoTracking().FirstAsync(x => x.Action == CommercialPlacementOffer.HoldAction))!.SlotId;
+            async Task<IActionResult> Release(int generation, Guid holdId, string reason, Guid? offer = null)
+            {
+                await using var db = new BlissDbContext(options);
+                return await Staff(new StaffCommercialPlacementOfferController(db, CustomerAuth, on))
+                    .Release(new(offer ?? offerId, generation, holdId, reason, true), default);
+            }
+            Assert.Equal(409, Status(await Release(0, CommercialPlacementOffer.HoldId(slotA, 0), "ADVERTISER_WITHDREW")));    // expired generation, not active
+            Assert.Equal(409, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 0), "ADVERTISER_WITHDREW")));    // hold id of another generation
+            Assert.Equal(409, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW", rival.GetProperty("offerId").GetGuid()))); // another offer
+            Assert.Equal(400, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "BECAUSE")));
+            var released = Body(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW"));
+            Assert.Equal((1, false, false), (released.GetProperty("generation").GetInt32(), released.GetProperty("replay").GetBoolean(), released.GetProperty("inventoryMutated").GetBoolean()));
+            Assert.True(Body(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW")).GetProperty("replay").GetBoolean());
+            Assert.Equal(409, Status(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "OPERATOR_CORRECTION")));   // same hold, different reason
+            Assert.Equal("ACCEPTED_UNRESERVED", Body(await Mine()).GetProperty("items").EnumerateArray()
+                .Single(x => x.GetProperty("offerId").GetGuid() == offerId).GetProperty("state").GetString());
+            // Re-hold (generation 2); a request naming generation 1 replays that release and never touches generation 2.
+            Assert.Equal(200, Status(await Rehold()));
+            Assert.True(Body(await Release(1, CommercialPlacementOffer.HoldId(slotA, 1), "ADVERTISER_WITHDREW")).GetProperty("replay").GetBoolean());
+            Assert.Equal("ACCEPTED_HELD", Body(await Mine()).GetProperty("items").EnumerateArray()
+                .Single(x => x.GetProperty("offerId").GetGuid() == offerId).GetProperty("state").GetString());
+            await using (var db = new BlissDbContext(options))
+            {
+                Assert.Equal(1, await db.WeddingPlannerAuditEvents.CountAsync(x => x.Action == InventoryHoldLedger.ReleaseAction));
+                Assert.True((await db.AdInventorySlots.AsNoTracking().SingleAsync(x => x.Id == slotA)).IsAvailable);
+            }
+
             // An offer that is not accepted cannot be held.
             Assert.Equal(409, Status(await Staff(new StaffCommercialPlacementOfferController(new BlissDbContext(options), CustomerAuth, on))
                 .Hold(new(rival.GetProperty("offerId").GetGuid()), default)));
@@ -493,14 +526,21 @@ public sealed class CommercialMatchmakingPostgresTests
                 await using var db = new BlissDbContext(options);
                 return await As(Desk(db, on), subject, role).Review(new(q, v, f.Workspace, "APPROVED", why, true), default);
             }
-            async Task Hold(int generation, Guid offer, DateTime expires)
+            // Canonical ledger rows (Task 6 shape: exact 72 h, OccurredAt = HeldAtUtc), so "held" really reads HELD, not INVALID.
+            async Task Hold(int generation, Guid offer, DateTime heldAt)
             {
                 await using var db = new BlissDbContext(options);
-                var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, offer, a.Slot, generation, DateTime.UtcNow.AddMinutes(-1), expires);
+                heldAt = DateTime.SpecifyKind(new DateTime(heldAt.Ticks - heldAt.Ticks % 10), DateTimeKind.Utc);
+                var h = new CommercialPlacementOffer.Hold(CommercialPlacementOffer.HoldSchema, offer, a.Slot, generation, heldAt, heldAt + CommercialPlacementOffer.HoldDuration);
                 db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = CommercialPlacementOffer.HoldId(a.Slot, generation), AdvertiserId = f.Advertiser,
                     WorkspaceId = f.Workspace, Action = CommercialPlacementOffer.HoldAction, ActorType = "SYSTEM", ActorLabel = "fixture", Outcome = "HELD",
-                    RequestId = a.Slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = DateTime.UtcNow });
+                    RequestId = a.Slot.ToString("N"), Detail = CommercialPlacementOffer.HoldDetail(h), OccurredAt = heldAt });
                 await db.SaveChangesAsync();
+            }
+            async Task<InventoryHoldLedger.State> LedgerState()
+            {
+                await using var db = new BlissDbContext(options);
+                return (await CommercialPlacementOffer.Ledger(db, a.Slot, DateTime.UtcNow, default)).State;
             }
             async Task ClearHolds()
             {
@@ -513,14 +553,23 @@ public sealed class CommercialMatchmakingPostgresTests
             Assert.Equal(409, Status(await Create("staff", Hash)));
             Assert.Equal(400, Status(await Create("staff", planSha, reviewed: false)));
             // A slot held for another offer is not effectively available for pricing or quoting.
-            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(10));
+            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(-1));
+            Assert.Equal(InventoryHoldLedger.State.Held, await LedgerState());
             await using (var db = new BlissDbContext(options))
                 Assert.Equal(409, Status(await As(Desk(db, on), "staff", "bliss.operator").Rate(new(a.Match, a.Slot, f.Market, model), default)));
             Assert.Equal(409, Status(await Create("staff", planSha)));
             await ClearHolds();
             // A malformed ledger (generation gap) fails closed.
             await Hold(1, Guid.NewGuid(), DateTime.UtcNow.AddHours(-1));
+            Assert.Equal(InventoryHoldLedger.State.Invalid, await LedgerState());
             Assert.Equal(409, Status(await Create("staff", planSha)));
+            await ClearHolds();
+            // An expired hold (past 72 h) no longer blocks: the same predicate the ledger, offers and reconsideration use.
+            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(-80));
+            Assert.Equal(InventoryHoldLedger.State.Free, await LedgerState());
+            await using (var db = new BlissDbContext(options))
+                Assert.True(await CommercialPlacementOffer.SlotEffectivelyAvailable(db, a.Slot, (await db.AdInventorySlots.Where(x => x.Id == a.Slot)
+                    .Select(x => x.ContentItem.CreatorId).SingleAsync()), null, DateTime.UtcNow, default));
             await ClearHolds();
 
             var quote = Body(await Create("staff", planSha));
@@ -536,18 +585,28 @@ public sealed class CommercialMatchmakingPostgresTests
             Assert.Equal(403, Status(await Decide("staff", "bliss.admin", quoteId, versionId, why)));
             Assert.Equal(403, Status(await Decide("lead", "bliss.operator", quoteId, versionId, why)));
             // Stale recommendation and held slot block approval.
+            DateTime pricedAt, benchmarkAsOf;
             await using (var db = new BlissDbContext(options))
             {
                 var r = await db.RateRecommendations.SingleAsync(x => x.Id == recommendation);
+                (pricedAt, benchmarkAsOf) = (r.CreatedAt, r.BenchmarkAsOf!.Value);
                 r.CreatedAt = DateTime.UtcNow.AddDays(-8); await db.SaveChangesAsync();
+            }
+            Assert.Equal(409, Status(await Decide("lead", "bliss.admin", quoteId, versionId, why)));
+            // Changed recommendation evidence (benchmark date, still fresh, same amount) no longer matches the reviewed plan digest.
+            await using (var db = new BlissDbContext(options))
+            {
+                var r = await db.RateRecommendations.SingleAsync(x => x.Id == recommendation);
+                r.CreatedAt = pricedAt; r.BenchmarkAsOf = benchmarkAsOf.AddDays(-1); await db.SaveChangesAsync();
             }
             Assert.Equal(409, Status(await Decide("lead", "bliss.admin", quoteId, versionId, why)));
             await using (var db = new BlissDbContext(options))
             {
                 var r = await db.RateRecommendations.SingleAsync(x => x.Id == recommendation);
-                r.CreatedAt = DateTime.UtcNow.AddMinutes(-5); await db.SaveChangesAsync();
+                r.BenchmarkAsOf = benchmarkAsOf; await db.SaveChangesAsync();
             }
-            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(10));
+            await Hold(0, Guid.NewGuid(), DateTime.UtcNow.AddHours(-1));
+            Assert.Equal(InventoryHoldLedger.State.Held, await LedgerState());
             Assert.Equal(409, Status(await Decide("lead", "bliss.admin", quoteId, versionId, why)));
             await ClearHolds();
 

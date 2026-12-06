@@ -26,11 +26,20 @@
 <label><input type="checkbox" id="offer-provenance-reviewed"> I reviewed the evidence for this offer's provenance</label>
 <button type="button" id="offer-provenance-submit">Record provenance</button><p id="offer-provenance-status" role="status"></p>
 </details>
+<details id="quality-tally-panel"><summary>Paid artwork quality tally (ACA-6)</summary>
+<p>Counts of recorded staff quality reviews of paid Starter artwork: decisions, rejection reasons, failed gates and whether the reviewer was independent of the requester. Human observations only; no automatic visual evaluation. Rejected work is never a positive reference. Academy regression baselines are shown as evidence, never as a pass.</p>
+<button type="button" id="quality-tally-load">Read quality tally</button><p id="quality-tally-status" role="status"></p>
+<div id="quality-tally-content" hidden></div>
+</details>
 <details id="research-leads-panel"><summary>Factory research leads and creator supply</summary>
 <p>Verified Factory research leads for one market, with verified Bliss creators in the same market who hold available inventory. Research leads are not customers, consented demand or permission to contact. A market-only shortlist is not a commercial match; industry fit is not evidenced.</p>
 <label for="research-leads-market">Market</label><select id="research-leads-market"><option value="PH">Philippines (PH)</option><option value="RO">Romania (RO)</option><option value="ID">Indonesia (ID)</option><option value="MY">Malaysia (MY)</option><option value="CO">Colombia (CO)</option><option value="PA">Panama (PA)</option><option value="DO">Dominican Republic (DO)</option></select>
 <button type="button" id="research-leads-load">Read research leads</button><p id="research-leads-status" role="status"></p>
 <div id="research-leads-content" hidden></div>
+<h3>Creator market map</h3>
+<p>For the selected market: the Factory's held-listing signals (local phone and website, Big Fish multi-location groups) beside counted verified Bliss creators with available inventory, by declared language. Creator country and language are self-declared at registration and are never shown as verified; a missing language stays unknown. Counts only: no creator names, lead identifiers or contacts. Nothing here is consent, a match or permission to contact.</p>
+<button type="button" id="market-map-load">Read creator market map</button><p id="market-map-status" role="status"></p>
+<div id="market-map-content" hidden></div>
 <h3>Creator industry evidence</h3>
 <p>Record a reviewed industry for a verified creator, optionally scoped to one of its content items. Each record keeps the evidence reference, its SHA-256, your identity and the time. Records cannot be edited or deleted; a wrong record is revoked once with a reason. Without active evidence, industry fit stays not evidenced. Recording evidence creates no match, consent, quote or placement.</p>
 <label for="industry-creator">Creator ID</label><input id="industry-creator" maxlength="36">
@@ -119,6 +128,7 @@
 <label for="factory-library-rights">Rights review</label><select id="factory-library-rights"><option value="">All rights states</option><option value="UNREVIEWED">Unreviewed</option><option value="INTERNAL_ONLY">Internal only</option><option value="CLEARED_FOR_CLIENT">Cleared for client review</option><option value="RESTRICTED">Restricted</option></select>
 <button type="button" id="factory-library-search">Search existing artwork</button>
 <button type="button" id="factory-library-next" disabled>Next page</button>
+<button type="button" id="factory-geometry-parity">Check Factory geometry parity</button><div id="factory-geometry-result"></div>
 <p id="factory-library-status" role="status" aria-live="polite"></p><div id="factory-library-results"></div>
 <figure id="factory-library-preview" hidden><img id="factory-library-image" alt="Verified Factory artwork" style="max-width:100%;height:auto"><figcaption id="factory-library-caption"></figcaption><a id="factory-library-download">Download full-resolution PNG</a> · <a id="factory-library-receipt">Download verification receipt (JSON)</a></figure></section>
 <details><summary>Commercial configuration readback</summary><p>Requested flags only. Does not prove working routes, payment capability, consent or delivery authorization.</p><div id="commercial-configuration">Commercial configuration not verified.</div></details><h2>Eligible advertiser campaigns</h2>

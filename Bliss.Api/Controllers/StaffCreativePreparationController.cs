@@ -232,6 +232,53 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    // AGM-019 Task 5: ACA-6 learning tally of recorded paid-output QA (counts only; no subjects, rationale, images or
+    // customer identifiers). Each review counts only when bound to its canonical paid run by metadata (image bytes are not
+    // loaded). Bounded; over the bound the tally is refused rather than partial; a read failure is unavailable, never zero.
+    public const int MaxQualityReviews=2000;
+    [HttpGet("quality-rejections")]
+    public async Task<IActionResult> QualityRejections([FromServices] BlueprintPhaseService blueprint,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
+            ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        PaidStarterCorrectionPlan.Tally tally;
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+            var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==PaidStarterArtworkReview.Action)
+                .OrderBy(x=>x.Id).Take(MaxQualityReviews+1).ToListAsync(ct);
+            if(rows.Count>MaxQualityReviews){await tx.RollbackAsync(ct);return Conflict(new{error="Quality tally bound exceeded; nothing counted.",bound=MaxQualityReviews});}
+            var runIds=rows.Select(r=>{try{return System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}
+                catch(System.Text.Json.JsonException){return null;}}).OfType<Guid>().Distinct().ToArray();
+            // Metadata only: never the stored image bytes.
+            var runs=await db.ControlledAiRuns.AsNoTracking().Where(x=>runIds.Contains(x.Id)).Select(x=>new ControlledAiRun{Id=x.Id,WorkspaceId=x.WorkspaceId,
+                BriefId=x.BriefId,Kind=x.Kind,Provider=x.Provider,Model=x.Model,IdempotencyKey=x.IdempotencyKey,InputSnapshotJson=x.InputSnapshotJson,
+                InputSha256=x.InputSha256,RequestSha256=x.RequestSha256,ReservedUsd=x.ReservedUsd,ActorLabel=x.ActorLabel,Status=x.Status,
+                OutputSha256=x.OutputSha256}).ToDictionaryAsync(x=>x.Id,ct);
+            var workspaceIds=rows.Select(r=>r.WorkspaceId).OfType<Guid>().Distinct().ToArray();
+            var advertisers=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>workspaceIds.Contains(w.Id))
+                .ToDictionaryAsync(w=>w.Id,w=>w.AdvertiserId,ct);
+            await tx.CommitAsync(ct);
+            tally=PaidStarterCorrectionPlan.Count(rows.Select(r=>{
+                Guid? id=null;try{id=System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}catch(System.Text.Json.JsonException){}
+                return (r,id is Guid g&&runs.TryGetValue(g,out var run)?run:null,
+                    r.WorkspaceId is Guid w&&advertisers.TryGetValue(w,out var adv)?adv:(Guid?)null);}));
+        }catch(Exception e) when(e is System.Data.Common.DbException or InvalidOperationException or DbUpdateException)
+        {return StatusCode(503,new{error="Quality tally unavailable; nothing is reported as zero."});}
+        var regression=blueprint.ReadRegressionSuite();
+        return Ok(new{schema="alpha.starter-artwork-quality-tally/v1",reviews=tally.Reviews,pass=tally.Pass,revise=tally.Revise,fail=tally.Fail,
+            unreadable=tally.Unreadable,withoutRecordedReasons=tally.WithoutRecordedReasons,
+            independence=new{independentOfRequester=tally.Independent,samePrincipalAsRequester=tally.SamePrincipal,unknownIdentity=tally.UnknownIdentity},
+            byRejectionCode=tally.ByCode,byFailedGate=tally.ByFailedGate,
+            validation="METADATA_BOUND_TO_CANONICAL_PAID_RUN_NOT_IMAGE_BYTES",observations="HUMAN_STAFF_QA_NO_AUTOMATIC_VISUAL_EVALUATION",
+            basis="RECORDED_STAFF_QA_ACA6",learning="REJECTED_WORK_IS_NEVER_A_POSITIVE_REFERENCE",
+            // Owner-accepted Academy regression baselines: evidence only; no baseline is accepted and no comparison is invented here.
+            regression=new{status=regression.Suite.Status,passed=regression.Suite.Passed,briefs=regression.Suite.Cases.Count,
+                acceptedBaselines=regression.Suite.Cases.Count(c=>c.BaselineAsset!="BASELINE_NOT_RECORDED"),
+                proposedRows=regression.ProposedRows,baselineFilePresent=regression.BaselineFilePresent,notice=regression.Suite.Notice},
+            providerCalls=0});
+    }
+
     [HttpGet("starter-country-closure-report")]
     public async Task<IActionResult> CountryClosureReport([FromQuery] string? from,[FromQuery] string? through,CancellationToken ct)
     {
@@ -384,7 +431,7 @@ public sealed class StaffCreativePreparationController(
                 if(receipt is null||!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation,accepted.VersionId,request.CampaignId,receipt)
                     ||!await StarterPayerEvidence.Recorded(db,accepted,rid,receipt,ct))return Conflict(new{error="Exact signed payment and recorded payer evidence required."});
                 if(revised is not null)return Conflict(new{error="Starter video revision requires a separately bound revision manifest."});
-                var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rid,request.VideoSourceOutputId!,ct);
+                var run=request.VideoRunId is Guid selectedVideoRun?await PaidStarterArtworkReview.FindRun(db,accepted,request.CampaignId,rid,request.VideoSourceOutputId!,selectedVideoRun,ct):null;
                 var binding=run is null?null:PaidStarterExecution.Parse(run);
                 if(run is null||run.Id!=request.VideoRunId||!PaidStarterArtworkReview.ValidArtwork(run)
                     ||!await PaidStarterArtworkReview.Passed(db,accepted,run,ct))return Conflict(new{error="Exact original PASS artwork required."});
@@ -435,7 +482,7 @@ public sealed class StaffCreativePreparationController(
             }
             if(request.SourceRunId.HasValue){
                 if(revised is not null||output.Id is not ("static_or_carousel_creative_1" or "static_or_carousel_creative_2"))return Conflict();
-                var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rid,output.Id,ct);
+                var run=await PaidStarterArtworkReview.FindRun(db,accepted,request.CampaignId,rid,output.Id,request.SourceRunId.Value,ct);
                 if(run is null||run.Id!=request.SourceRunId||run.OutputSha256!=output.Sha256
                     ||!await PaidStarterArtworkReview.Passed(db,accepted,run,ct))return Conflict(new{error="Exact generated output and PASS review required."});
                 bytes=run.OutputImage;
@@ -486,7 +533,8 @@ public sealed class StaffCreativePreparationController(
                 foreach(var output in staticOutputs){
                     var key=PaidStarterReservation.Key(accepted.VersionId,request.ReconciliationId,output.Id);
                     if(await db.ControlledAiRuns.AsNoTracking().AnyAsync(x=>x.WorkspaceId==accepted.WorkspaceId&&x.IdempotencyKey==key,ct)){
-                        var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,request.ReconciliationId,output.Id,ct);
+                        // The approved run: a PASSed correction retry, else the PASSed original.
+                        var run=await PaidStarterArtworkReview.Approved(db,accepted,request.CampaignId,request.ReconciliationId,output.Id,ct);
                         if(run is null||run.OutputSha256!=output.Sha256||!await PaidStarterArtworkReview.Passed(db,accepted,run,ct))
                             return Conflict(new{error="Generated paid artwork requires exact PASS quality review and matching output hash."});
                     }
@@ -796,16 +844,28 @@ public sealed class StaffCreativePreparationController(
                             paidConsentReceiptId=paidGrant?.ReceiptId;
                         }
                         foreach(var outputId in new[]{"static_or_carousel_creative_1","static_or_carousel_creative_2"}){
-                            var run=await PaidStarterArtworkReview.Find(db,accepted,draft.Id,paidRec,outputId,ct);
-                            if(run is null)continue;
+                          var original=await PaidStarterArtworkReview.Find(db,accepted,draft.Id,paidRec,outputId,ct);
+                          var retryRun=original is null?null:await PaidStarterArtworkReview.FindRetry(db,accepted,draft.Id,paidRec,outputId,ct);
+                          // Original first, then its one correction retry (Task 5), each with its own immutable QA.
+                          foreach(var run in new[]{original,retryRun}.OfType<ControlledAiRun>()){
                             var binding=PaidStarterExecution.Parse(run)!;
                             var qaId=PaidStarterArtworkReview.Id(run.Id);
                             var qa=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==qaId,ct);
                             var assessment=PaidStarterArtworkReview.Read(qa,accepted,run);
+                            // Task 5: evidence-backed correction plan (held, provider-free) and QA separation-of-duties evidence.
+                            var correction=PaidStarterCorrectionPlan.For(assessment,qaId);
                             paidArtwork.Add(new{runId=run.Id,outputId,briefId=binding.BriefId,briefSha256=binding.CampaignDigest,
                                 status=run.Status,artworkSha256=run.OutputSha256,qualityDecision=assessment?.Review.Decision,
                                 rejectionCodes=assessment?.Review.RejectionCodes,
+                                qaIndependence=assessment is null?null:PaidStarterCorrectionPlan.Independence(qa!,run),
+                                // A plan is actionable only on the original and only while no retry exists (one retry per output).
+                                correctionPlan=binding.RevisionRound==0?correction:null,
+                                correctionPlanSha256=binding.RevisionRound==0&&correction is not null?PaidStarterCorrectionPlan.Sha256(correction):null,
+                                revisionRound=binding.RevisionRound,retryOfRunId=binding.RetryOfRunId,
+                                retryReserved=binding.RevisionRound==0&&retryRun is not null,
+                                appliedCorrectionLines=binding.CorrectionLines,
                                 reservedUsd=run.ReservedUsd,costStatus=run.CostStatus});
+                          }
                         }
                     }
                     var copySources=accepted is not null&&currentPackage is not null?await StarterPackageCopySource.Recorded(db,accepted,currentPackage,ct):[];

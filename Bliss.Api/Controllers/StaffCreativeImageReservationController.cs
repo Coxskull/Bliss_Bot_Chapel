@@ -28,15 +28,16 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
         if(request.Action is "PREPARE_STARTER_VIDEO" or "ADMIT_STARTER_VIDEO_SOURCE" or "READ_STARTER_VIDEO_STATUS" or "PREVIEW_STARTER_VIDEO")return await PrepareVideo(request,ct);
         if(request.VideoPreparation is not null||request.VideoManifestSha256 is not null||request.VideoSourceTransferApproved)return BadRequest();
+        if(request.CorrectionPlanSha256 is not null&&request.Action!="RESERVE_PAID_STARTER_RETRY")return BadRequest();
         if(request.Action=="RECONCILE_PAID_ARTWORK_COST")return await ReconcileCost(request,ct);
         if(request.CostEvidence is not null)return BadRequest();
         if(request.Action is "PREVIEW_PAID_ARTWORK" or "RECORD_PAID_ARTWORK_QA")return await ReviewOutput(request,ct);
         if(request.RunId.HasValue||request.ArtworkSha256 is not null||request.ArtworkReview is not null)return BadRequest();
         if (request.CampaignId == Guid.Empty || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty
-            || request.BriefSha256 is not { Length: 64 } || request.Action is not ("REVIEW" or "RESERVE" or "REVIEW_PAID_STARTER" or "RESERVE_PAID_STARTER")
+            || request.BriefSha256 is not { Length: 64 } || request.Action is not ("REVIEW" or "RESERVE" or "REVIEW_PAID_STARTER" or "RESERVE_PAID_STARTER" or "RESERVE_PAID_STARTER_RETRY")
             || (request.Action == "RESERVE" && (request.ConsentReceiptId is null || request.ConsentReceiptId == Guid.Empty
                 || !request.OperatorBudgetApproved))) return BadRequest();
-        if (request.Action is "REVIEW_PAID_STARTER" or "RESERVE_PAID_STARTER")
+        if (request.Action is "REVIEW_PAID_STARTER" or "RESERVE_PAID_STARTER" or "RESERVE_PAID_STARTER_RETRY")
             return await ReviewPaidStarter(request, ct);
         if (request.OfferId.HasValue || request.ReconciliationId.HasValue || request.OutputId is not null || request.CompleteIntakeReviewed)
             return BadRequest(new { error = "Paid Starter references require the dedicated read-only review action." });
@@ -89,14 +90,19 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
         request.Action == "RESERVE_PAID_STARTER" && request.OperatorBudgetApproved && request.CompleteIntakeReviewed
         && ValidPaidStarterReview(request with {Action="REVIEW_PAID_STARTER",OperatorBudgetApproved=false,CompleteIntakeReviewed=false});
 
+    public static bool ValidPaidStarterRetry(StaffImageReservationRequest request) =>
+        request.Action == "RESERVE_PAID_STARTER_RETRY" && CreatorCompensationProposal.ValidDocumentHash(request.CorrectionPlanSha256)
+        && ValidPaidStarterReservation(request with {Action="RESERVE_PAID_STARTER",CorrectionPlanSha256=null});
+
     public static string PaidStarterPreparationKey(Guid offer, Guid reconciliation, string output) =>
         ControlledAiService.Hash($"starter-paid-artwork-preparation/v1\\n{offer:N}\\n{reconciliation:N}\\n{output}\\n0");
 
     private async Task<IActionResult> ReviewPaidStarter(StaffImageReservationRequest request, CancellationToken ct)
     {
         if (!auth.StarterServiceOfferRequested || !auth.StarterPaymentReconciliationRequested) return StatusCode(403);
-        var reserve=request.Action=="RESERVE_PAID_STARTER";
-        if (reserve ? !ValidPaidStarterReservation(request) : !ValidPaidStarterReview(request)) return BadRequest();
+        var retry=request.Action=="RESERVE_PAID_STARTER_RETRY";
+        var reserve=retry||request.Action=="RESERVE_PAID_STARTER";
+        if (retry ? !ValidPaidStarterRetry(request) : reserve ? !ValidPaidStarterReservation(request) : !ValidPaidStarterReview(request)) return BadRequest();
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
@@ -154,6 +160,23 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
                     return Conflict(new{error="Current reconciliation or production state changed."});
                 var options=HttpContext.RequestServices.GetRequiredService<BlissRuntimeOptions>().ControlledAi;
                 var subject=User.FindFirst("sub")!.Value;
+                if(retry){
+                    // Task 5: one correction retry, only for a rejected original whose recorded QA yields the exact held plan the
+                    // operator approved; same brief and recipe; separate key; the original run and QA stay immutable.
+                    var original=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,request.ReconciliationId.Value,request.OutputId!,ct);
+                    var ob=original is null?null:PaidStarterExecution.Parse(original);
+                    if(original is null||ob is null||ob.RevisionRound!=0||ob.BriefId!=request.BriefId||!PaidStarterArtworkReview.ValidArtwork(original)
+                        ||ob.CampaignDigest!=grant.CampaignDigest||ob.RecipeDigest!=grant.RecipeDigest)
+                        return Conflict(new{error="Exact generated original with the same approved recipe required."});
+                    var plan=await PaidStarterArtworkReview.CurrentPlan(db,accepted,original,ct);
+                    if(plan is null||PaidStarterCorrectionPlan.Sha256(plan)!=request.CorrectionPlanSha256)
+                        return Conflict(new{error="Exact held correction plan from the recorded rejection required."});
+                    var again=await PaidStarterReservation.ReserveRetry(db,options,accepted,grant,original,plan,subject,ct);
+                    await reserveTx.CommitAsync(ct);
+                    return StatusCode(again.Replay?200:202,new{runId=again.Run.Id,retryOfRunId=original.Id,outputId=request.OutputId,revisionRound=1,
+                        correctionPlanSha256=request.CorrectionPlanSha256,reservationKey=again.Run.IdempotencyKey,reservedUsd=again.Run.ReservedUsd,
+                        status=again.Run.Status,budgetReserved=true,providerCalls=0,dispatchAuthorized=false,release="HELD",delivery="NOT_SENT"});
+                }
                 var reserved=await PaidStarterReservation.Reserve(db,options,accepted,grant,request.BriefId,request.ReconciliationId.Value,request.OutputId!,subject,ct);
                 await reserveTx.CommitAsync(ct);
                 return StatusCode(reserved.Replay?200:202,new{runId=reserved.Run.Id,outputId=request.OutputId,revisionRound=0,
@@ -203,7 +226,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             if(progress.ReconciliationId!=rec||reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId))return Conflict();
             var receipt=await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
             if(receipt is null||!await StarterPayerEvidence.Recorded(db,accepted,rec,receipt,ct))return Conflict();
-            var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rec,request.OutputId,ct);
+            var run=await PaidStarterArtworkReview.FindRun(db,accepted,request.CampaignId,rec,request.OutputId,runId,ct);
             var binding=run is null?null:PaidStarterExecution.Parse(run);
             if(run is null||binding is null||run.Id!=runId||run.OutputSha256!=request.ArtworkSha256
                 ||binding.BriefId!=request.BriefId||binding.CampaignDigest!=request.BriefSha256
@@ -300,7 +323,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             if(accepted is null||accepted.WorkspaceId!=request.WorkspaceId)return Conflict();
             var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,request.CampaignId,ct);
             if(progress.ReconciliationId!=rec||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,request.CampaignId,rec,ct) is null)return Conflict();
-            var run=await PaidStarterArtworkReview.Find(db,accepted,request.CampaignId,rec,request.OutputId,ct);
+            var run=await PaidStarterArtworkReview.FindRun(db,accepted,request.CampaignId,rec,request.OutputId,runId,ct);
             var binding=run is null?null:PaidStarterExecution.Parse(run);
             if(run is null||binding is null||run.Id!=runId||binding.BriefId!=request.BriefId||binding.CampaignDigest!=request.BriefSha256
                 ||run.OutputSha256!=request.ArtworkSha256||!PaidStarterArtworkReview.ValidArtwork(run))return Conflict(new{error="Exact generated artwork unavailable."});
@@ -332,4 +355,4 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
 }
 public sealed record StaffImageReservationRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId,
     Guid BriefId, string Action, Guid? ConsentReceiptId, bool OperatorBudgetApproved,
-    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null, PaidStarterCostReconciliation.Input? CostEvidence = null, StarterVideoManifest.Request? VideoPreparation = null, string? VideoManifestSha256 = null, bool VideoSourceTransferApproved = false);
+    Guid? OfferId = null, Guid? ReconciliationId = null, string? OutputId = null, bool CompleteIntakeReviewed = false, Guid? RunId = null, string? ArtworkSha256 = null, PaidStarterArtworkReview.Judgment? ArtworkReview = null, PaidStarterCostReconciliation.Input? CostEvidence = null, StarterVideoManifest.Request? VideoPreparation = null, string? VideoManifestSha256 = null, bool VideoSourceTransferApproved = false, string? CorrectionPlanSha256 = null);

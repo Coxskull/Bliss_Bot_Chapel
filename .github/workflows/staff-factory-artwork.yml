@@ -5,6 +5,7 @@ on:
       - 'frontend/public/staff-factory-artwork.js'
       - 'frontend/public/staff-creative-preparation.html'
       - 'scripts/staff-factory-artwork.test.mjs'
+      - 'scripts/staff-factory-preview.test.mjs'
       - '.github/workflows/staff-factory-artwork.yml'
 permissions:
   contents: read
@@ -21,3 +22,4 @@ jobs:
           node-version: '22'
       - run: node --check frontend/public/staff-factory-artwork.js
       - run: node --test scripts/staff-factory-artwork.test.mjs
+      - run: node --test scripts/staff-factory-preview.test.mjs
