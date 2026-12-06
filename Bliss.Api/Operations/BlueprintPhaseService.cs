@@ -56,6 +56,19 @@ public sealed class BlueprintPhaseService(BlissDbContext database, IWebHostEnvir
             ReferenceLibrary.ReadRegression(ReferenceLibrary.ParseRegressionBaselines(ReadRegressionBaselines(), references)));
     }
 
+    // AGM-019 Task 8: the same catalog board as ReadAsync, strictly read-only (no product mirroring, no references,
+    // no asset inventory), for the public Ask Alpha catalog projection.
+    public async Task<(CatalogBoard Board, IReadOnlyDictionary<string, OwnerSlotGeometry> Geometry)> PublicCatalogAsync(CancellationToken cancellationToken)
+    {
+        var approval = OwnerAuthorizationFile.Read(ReadAuthorization());
+        var geometry = OwnerGeometryFile.Read(ReadGeometry());
+        var overrides = new Dictionary<string, string>(approval.LifecycleOverrides, StringComparer.Ordinal);
+        foreach (var stored in await LifecycleOverridesAsync(cancellationToken)) overrides.TryAdd(stored.Key, stored.Value);
+        var board = RealEstateCatalog.Board(new Dictionary<string, bool>(StringComparer.Ordinal), approval.CreatorAuthorized,
+            lifecycleOverrides: overrides, deviceStatus: approval.DeviceStatus, platformStatus: approval.PlatformStatus, geometry: geometry);
+        return (board, geometry);
+    }
+
     // Task 5: regression baseline visibility for staff (read-only). Never accepts a PROPOSED row and never reports a
     // comparison that did not run; a missing owner file is reported as absent, not as an empty acceptance.
     public (RegressionSuiteResult Suite, bool BaselineFilePresent, int ProposedRows) ReadRegressionSuite()

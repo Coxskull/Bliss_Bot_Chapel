@@ -551,6 +551,7 @@
   async function get(path) {
     return fetch(path,{credentials:"same-origin",cache:"no-store",headers:{"Accept":"application/json"}});
   }
+  let draftDeepLinked = false;
   async function load() {
     const current = generation, sequence = ++loadSequence;
     const stillCurrent = () => current === generation && sequence === loadSequence && !el("profile-panel").hidden;
@@ -573,6 +574,8 @@
       if (!validRows(rows)) throw Error("readback");
       csrf = data.csrfToken; render(rows); save.disabled = busy;
       readback.textContent = "Saved campaigns refreshed from your account.";
+      // Ask Alpha deep link (#draft-panel): the panel is shown only after this authorized read; scroll once, then.
+      if (location.hash === "#draft-panel" && !draftDeepLinked) { draftDeepLinked = true; panel.scrollIntoView({ block: "start" }); }
     } catch {
       if (!stillCurrent()) return;
       csrf = null; save.disabled = true;

@@ -128,7 +128,7 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
                 {
                     // Freshness is derived now, on read: an old KNOWN observation reads as UNKNOWN/STALE.
                     var v = revisions?.View(m, DateTimeOffset.UtcNow);
-                    return new { market = m, status = v?.Status ?? "UNKNOWN", reason = v?.Reason ?? "TRACKER_NOT_AVAILABLE", change = v?.Change ?? "UNKNOWN",
+                    return new { market = m, status = v?.Status ?? "UNKNOWN", reason = v is null ? "TRACKER_NOT_AVAILABLE" : v.Reason, change = v?.Change ?? "UNKNOWN",
                         historicalObservation = v?.Observation is { } o ? new { o.Status, o.Reason, o.LeadsSchema, o.Matched, o.RevisionSha256, o.ObservedAtUtc, o.EvidenceSha256 } : null,
                         consumedRevisionSha256 = v?.Consumed?.RevisionSha256, consumedObservedAtUtc = v?.Consumed?.ObservedAtUtc, lastReread = v?.LastReread };
                 }).ToArray()

@@ -261,6 +261,8 @@ jobs:
 
       - name: Ask Alpha creator placement route (advertiser journey, no invented price or booking)
         run: node scripts/ask-alpha-creator-placement.test.mjs
+      - name: Ask Alpha Task 8 (order navigation, live catalog fail-closed, latent demand; no provider call)
+        run: node scripts/ask-alpha-task8.test.mjs
 
       - name: Verify Gemini evidence handoff and correlation binding
         run: node --test scripts/agm-gemini-engineering.test.mjs
