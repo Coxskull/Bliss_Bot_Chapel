@@ -38,7 +38,8 @@
         if(c.length===1&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(c[0].sourceId||"")&&/^[0-9a-f]{64}$/.test(c[0].sha256||""))return {sourceCopyId:c[0].sourceId,sha256:c[0].sha256};
       }
       if(i>1||order.packageRevision||!Array.isArray(order.paidArtwork))return null;
-      const matches=order.paidArtwork.filter(r=>r.outputId===id);
+      // Task 5: the approved run of an output is the one that PASSed (original or its correction retry; at most one can).
+      const matches=order.paidArtwork.filter(r=>r.outputId===id&&r.qualityDecision==="PASS");
       if(matches.length!==1)return null;
       const r=matches[0];
       return r.status==="SUCCEEDED_PENDING_REVIEW"&&r.qualityDecision==="PASS"
@@ -252,6 +253,34 @@
         const d=await r.json().catch(()=>({}));
         provStatus.textContent=r.ok?(d.replay?"Already recorded with the same provenance.":"Provenance recorded ("+d.basis+"). Read the order ledger again."):(d.error||"Not recorded (HTTP "+r.status+").");
       }catch(e){provStatus.textContent=e.message;}finally{provSubmit.disabled=false;}
+    });
+  }
+  // Task 5: read-only ACA-6 quality tally (counts only; unknown is never shown as zero).
+  const tallyButton=el("quality-tally-load"),tallyStatus=el("quality-tally-status"),tallyContent=el("quality-tally-content");
+  if(tallyButton&&tallyStatus&&tallyContent){
+    let tallyGeneration=0;
+    const say=t=>{const p=document.createElement("p");p.textContent=t;tallyContent.append(p);};
+    const count=v=>Number.isInteger(v)&&v>=0;
+    tallyButton.addEventListener("click",async()=>{
+      const current=++tallyGeneration;tallyButton.disabled=true;tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent="Reading recorded quality reviews…";
+      try{
+        await session();const r=await get("/api/internal/creative-preparation/quality-rejections");
+        if(!r.ok)throw Error(r.status===409?"Quality tally bound exceeded; nothing counted.":"Quality tally unavailable (HTTP "+r.status+"). Nothing is shown as zero.");
+        const d=await r.json();if(current!==tallyGeneration)return;
+        const ind=d.independence||{},reg=d.regression||{};
+        if(d.schema!=="alpha.starter-artwork-quality-tally/v1"||d.providerCalls!==0||d.observations!=="HUMAN_STAFF_QA_NO_AUTOMATIC_VISUAL_EVALUATION"
+          ||![d.reviews,d.pass,d.revise,d.fail,d.unreadable,d.withoutRecordedReasons,ind.independentOfRequester,ind.samePrincipalAsRequester,ind.unknownIdentity].every(count)
+          ||d.pass+d.revise+d.fail+d.unreadable!==d.reviews||!d.byRejectionCode||typeof d.byRejectionCode!=="object"||!d.byFailedGate
+          ||reg.passed!==false&&reg.passed!==true||!count(reg.acceptedBaselines)||!count(reg.proposedRows))throw Error("Unexpected quality tally response.");
+        say("Reviews "+d.reviews+": PASS "+d.pass+", REVISE "+d.revise+", FAIL "+d.fail+", unverifiable "+d.unreadable+" (bound to the paid run by metadata; image bytes not re-read).");
+        say("Reviewer vs requester: independent "+ind.independentOfRequester+", same principal "+ind.samePrincipalAsRequester+", identity unknown "+ind.unknownIdentity+".");
+        const codes=Object.entries(d.byRejectionCode).filter(([,n])=>count(n)&&n>0).sort((a,b)=>b[1]-a[1]).map(([k,n])=>k+" "+n).join(", ");
+        const gates=Object.entries(d.byFailedGate).filter(([,n])=>count(n)&&n>0).map(([k,n])=>k+" "+n).join(", ");
+        say("Rejection reasons: "+(codes||"none recorded")+"; without recorded reasons "+d.withoutRecordedReasons+". Failed gates: "+(gates||"none")+".");
+        say("Regression baselines: "+reg.acceptedBaselines+" accepted, "+reg.proposedRows+" proposed (awaiting owner acceptance)"+(reg.baselineFilePresent?"":"; owner baseline file not present on this host")+". Status "+String(reg.status)+" — "+(reg.passed?"passed":"not passed; no comparison has run")+".");
+        tallyContent.hidden=false;tallyStatus.textContent="Read-only. Counts only; no subjects, rationale or images.";
+      }catch(e){if(current===tallyGeneration){tallyContent.replaceChildren();tallyContent.hidden=true;tallyStatus.textContent=e.message;}}
+      finally{if(current===tallyGeneration)tallyButton.disabled=false;}
     });
   }
   const leadsMarket=el("research-leads-market"),leadsButton=el("research-leads-load"),leadsStatus=el("research-leads-status"),leadsContent=el("research-leads-content");
@@ -725,7 +754,9 @@
     const call=async(payload)=>{const csrf=await session();if(!still())throw Error("Order changed; reload.");const response=await fetch("/api/internal/creative-image-reservation",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify(payload)});if(!response.ok)throw Error("Paid artwork action unavailable (HTTP "+response.status+").");if(!still())throw Error("Order changed; reload.");return response;};
     for(const outputId of packageIds.slice(0,2)){
       const slot=document.createElement("div"),heading=document.createElement("h4");heading.textContent=outputId.endsWith("_1")?"Static creative 1":"Static creative 2";slot.appendChild(heading);section.appendChild(slot);
-      const run=records.find(r=>r.outputId===outputId&&uuid.test(r.runId||"")&&uuid.test(r.briefId||"")&&r.briefSha256===manifest.briefSha256);
+      // Task 5: the original run and, if reserved, its one correction retry (each reviewed separately).
+      const outputRuns=records.filter(r=>r.outputId===outputId&&uuid.test(r.runId||"")&&uuid.test(r.briefId||"")&&r.briefSha256===manifest.briefSha256);
+      const run=outputRuns.find(r=>(r.revisionRound??0)===0);
       const payload={...manifest,workspaceId:target.workspaceId,briefId:run?.briefId??target.briefId,offerId:order.offerId,reconciliationId:order.reconciliationId,outputId,operatorBudgetApproved:false};
       if(!run){
         const consent=order.paidConsentReceiptId;
@@ -733,7 +764,38 @@
         const intake=field(slot,"Complete intake reviewed"),budget=field(slot,"Configured budget approved");intake.type=budget.type="checkbox";
         button(slot,"Reserve artwork (held)",async()=>{if(!intake.checked||!budget.checked)throw Error("Confirm intake and budget first.");const receipt=await (await call({...payload,action:"RESERVE_PAID_STARTER",consentReceiptId:consent,operatorBudgetApproved:true,completeIntakeReviewed:true})).json();if(!uuid.test(receipt.runId||"")||receipt.outputId!==outputId||receipt.budgetReserved!==true||receipt.dispatchAuthorized!==false||receipt.release!=="HELD")throw Error("Unexpected reservation receipt.");notice.textContent="Reservation "+receipt.runId+" recorded. Reload order for status. No generation dispatched by this action.";intake.checked=budget.checked=false;});continue;
       }
-      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"");slot.appendChild(progress);
+      for(const run of outputRuns.filter(r=>(r.revisionRound??0)===0||r.revisionRound===1&&r.retryOfRunId===outputRuns.find(o=>(o.revisionRound??0)===0)?.runId)){
+      if(run.revisionRound===1){const h=document.createElement("p");h.textContent="Correction retry of "+run.retryOfRunId+" — applied fixed corrections: "
+        +(Array.isArray(run.appliedCorrectionLines)?run.appliedCorrectionLines.map(String).join(" · "):"none");slot.appendChild(h);}
+      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"")+(run.qaIndependence==="INDEPENDENT_OF_REQUESTER"?" | QA independent of requester":run.qaIndependence==="SAME_PRINCIPAL_AS_REQUESTER"?" | QA by the requesting principal (not independent)":run.qaIndependence==="UNKNOWN_IDENTITY"?" | QA independence unknown (missing identity)":"");slot.appendChild(progress);
+      // Task 5: evidence-backed correction plan from the recorded QA. Held: no retry, reservation or provider call is made here.
+      const plan=run.correctionPlan;
+      // Shown only when bound to this exact run: output, artwork digest, recorded decision and a known status.
+      if(plan&&plan.schema==="alpha.starter-artwork-correction-plan/v1"&&plan.runId===run.runId&&plan.paidGenerationAuthorized===false
+        &&plan.providerCalls===0&&hex.test(run.correctionPlanSha256||"")&&Array.isArray(plan.correctionLines)
+        &&["HELD_BUDGET_APPROVAL_REQUIRED","NOT_ELIGIBLE_NO_RECORDED_REASONS"].includes(plan.status)
+        &&plan.outputId===run.outputId&&plan.sourceArtworkSha256===run.artworkSha256&&plan.decision===run.qualityDecision
+        &&["REVISE","FAIL"].includes(plan.decision)&&(plan.status!=="HELD_BUDGET_APPROVAL_REQUIRED"||plan.correctionLines.length>0)){
+        const box=document.createElement("div");box.className="correction-plan";
+        const head=document.createElement("p");
+        head.textContent=plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"
+          ?"Correction plan for "+plan.decision+" of "+plan.sourceArtworkSha256.slice(0,12)+" (held — a retry needs separate owner budget approval; nothing generated). Server-provided plan SHA-256: "+run.correctionPlanSha256
+          :"No correction plan: this rejection was recorded without ACA-6 reasons. Nothing is inferred.";
+        box.appendChild(head);
+        if(plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"){const list=document.createElement("ul");
+          for(const line of plan.correctionLines){const li=document.createElement("li");li.textContent=String(line);list.appendChild(li);}box.appendChild(list);}
+        slot.appendChild(box);
+        // One retry per output, explicitly budget-approved by the operator for this exact plan. It reserves only; no generation.
+        if(plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"&&run.retryReserved===false&&(run.revisionRound??0)===0&&uuid.test(order.paidConsentReceiptId||"")){
+          const intakeR=field(box,"Complete intake reviewed"),budgetR=field(box,"I approve the budget for exactly one correction retry of this output");intakeR.type=budgetR.type="checkbox";
+          const planSha=run.correctionPlanSha256;
+          button(box,"Reserve one correction retry (held)",async()=>{if(!intakeR.checked||!budgetR.checked)throw Error("Confirm intake and the one-retry budget first.");
+            const receipt=await(await call({...payload,action:"RESERVE_PAID_STARTER_RETRY",consentReceiptId:order.paidConsentReceiptId,operatorBudgetApproved:true,completeIntakeReviewed:true,correctionPlanSha256:planSha})).json();
+            if(!uuid.test(receipt.runId||"")||receipt.retryOfRunId!==run.runId||receipt.revisionRound!==1||receipt.correctionPlanSha256!==planSha
+              ||receipt.budgetReserved!==true||receipt.dispatchAuthorized!==false||receipt.providerCalls!==0||receipt.release!=="HELD")throw Error("Unexpected retry reservation receipt.");
+            notice.textContent="Correction retry "+receipt.runId+" reserved (held). Reload order for status. No generation dispatched by this action.";intakeR.checked=budgetR.checked=false;});
+        }
+      }
       if(run.status!=="SUCCEEDED_PENDING_REVIEW"||!hex.test(run.artworkSha256||""))continue;
       const exact={...payload,runId:run.runId,artworkSha256:run.artworkSha256};
       let viewed=false;
@@ -751,7 +813,8 @@
       if(run.qualityDecision==="PASS"){const sourceNote=document.createElement("p");sourceNote.textContent="Approved original is automatically selected for the six-output package. No download or re-upload required.";slot.appendChild(sourceNote);}
       if(run.qualityDecision==="PASS"&&copyReady()&&!order.packageRevision&&order.packageEvidence.outputs.some(x=>x.id===outputId&&x.sha256===run.artworkSha256)){
         const approved=field(slot,"Current payment and private copy reviewed");approved.type="checkbox";
-        button(slot,"Store original in private package",async()=>{if(!approved.checked)throw Error("Confirm current payment and private copy approval.");const csrf=await session();if(!still())return;const ev=order.packageEvidence;const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:manifest.campaignId,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId,sourceRunId:run.runId,currentPaymentReviewed:true,privateCopyApproved:true})});if(!response.ok)throw Error("Original custody unavailable (HTTP "+response.status+").");const receipt=await response.json();if(!still())return;if(receipt.outputId!==outputId||receipt.sha256!==run.artworkSha256||receipt.evidenceId!==ev.evidenceId||receipt.status!=="PRIVATE_COPY_STORED"||receipt.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");notice.textContent="Exact original stored. Customer receipt remains separate.";approved.checked=false;});
+        button(slot,run.revisionRound===1?"Store approved retry in private package":"Store original in private package",async()=>{if(!approved.checked)throw Error("Confirm current payment and private copy approval.");const csrf=await session();if(!still())return;const ev=order.packageEvidence;const response=await fetch("/api/internal/creative-preparation/starter-package-file",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json","X-CSRF-TOKEN":csrf},body:JSON.stringify({campaignId:manifest.campaignId,offerId:order.offerId,evidenceId:ev.evidenceId,manifestSha256:ev.manifestSha256,outputId,sourceRunId:run.runId,currentPaymentReviewed:true,privateCopyApproved:true})});if(!response.ok)throw Error("Original custody unavailable (HTTP "+response.status+").");const receipt=await response.json();if(!still())return;if(receipt.outputId!==outputId||receipt.sha256!==run.artworkSha256||receipt.evidenceId!==ev.evidenceId||receipt.status!=="PRIVATE_COPY_STORED"||receipt.deliveryExecuted!==false)throw Error("Unexpected private copy receipt.");notice.textContent="Exact original stored. Customer receipt remains separate.";approved.checked=false;});
+      }
       }
     }
 

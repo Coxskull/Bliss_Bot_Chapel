@@ -46,6 +46,41 @@
     note.textContent = "Verified internal Treatment C preview · 1080 × 1920 · 10 s · 24 fps · H.264 · no audio · SHA-256 "+p.videoSha256+" · HELD · not an order deliverable · not sent.";
     box.replaceChildren(player, note);
   }
+  // Task 5: Factory owner quality reviews (read-only). Owner-channel assertions: reviewer unknown, not independently verified,
+  // no pixel inspection; Brand DNA not verified. Unavailable is never shown as NOT_REVIEWED.
+  async function quality(id, box) {
+    if (panel.hidden || !uuid.test(id)) return;
+    const {signal,current} = begin(); clearPreview(); status.textContent = "Reading Factory quality reviews…";
+    try {
+      const r = await get("/"+id+"/quality", signal);
+      if (!r.ok) throw Error("unavailable");
+      const d = await r.json();
+      const decisions = ["PASS","REVISE","FAIL","NOT_REVIEWED"];
+      if (!d || d.assetId !== id || d.brandDnaBinding !== "NOT_VERIFIED" || d.reviewAuthority !== "OWNER_CHANNEL_ASSERTION" || d.reviewerPrincipal !== "UNKNOWN"
+        || d.independentVerification !== false || d.rationale !== "OWNER_ONLY_NOT_EXPOSED" || d.release !== "HELD" || d.delivery !== "NOT_SENT" || d.providerCalls !== 0
+        || !Array.isArray(d.subjects) || !d.subjects.length || !Array.isArray(d.reviews)
+        || !d.subjects.every(x => hex.test(x.sha256) && ["PARENT_ARTWORK","CORRECTED_DERIVATIVE"].includes(x.kind) && decisions.includes(x.decision) && Number.isInteger(x.reviews))
+        || d.reviews.some(x => "rationale" in x || "evidenceSha256" in x)
+        || !d.taxonomy || d.taxonomy.codesMatchBliss !== true || d.taxonomy.commitVerified !== false || !hex.test(d.taxonomy.codesSha256 || "")) throw Error("invalid");
+      if (!active(current)) return;
+      const lines = d.subjects.map(x => {
+        const p = document.createElement("p");
+        p.textContent = (x.kind === "PARENT_ARTWORK" ? "Parent artwork " : "Corrected derivative ") + x.sha256.slice(0,12) + ": " + x.decision
+          + " (" + x.reviews + " review(s)" + (Number.isInteger(x.correctsReview) ? "; corrects review #" + x.correctsReview : "") + ")";
+        return p;
+      });
+      for (const rv of d.reviews) {
+        const p = document.createElement("p");
+        p.textContent = "#" + rv.sequence + " " + rv.decision + " of " + String(rv.subjectSha256).slice(0,12) + " · gates " + [rv.customization,rv.qualityParity,rv.originality,rv.geographicAuthenticity].join("/")
+          + (rv.criticalDefect ? " · critical defect" : "") + (Array.isArray(rv.rejectionCodes) && rv.rejectionCodes.length ? " · " + rv.rejectionCodes.map(String).join(", ") : "") + " · " + rv.at;
+        lines.push(p);
+      }
+      const note = document.createElement("p");
+      note.textContent = "Owner-channel assertions; reviewer unknown; not independently verified; no pixel inspection. Brand DNA not verified. Academy reference: " + (d.academyReferenceId || "none recorded") + ". Rejection taxonomy matches Bliss (codes SHA-256 "+d.taxonomy.codesSha256.slice(0,12)+"); source commit stated, not verified. Rationale is owner-only.";
+      box.replaceChildren(...lines, note);
+      status.textContent = "Quality reviews read. Held; nothing released.";
+    } catch(e) { if (active(current)) { box.replaceChildren(); status.textContent = "Quality reviews unavailable — unknown, not NOT_REVIEWED."; } }
+  }
   async function previews(id, box) {
     if (panel.hidden || !uuid.test(id)) return;
     const {signal,current} = begin(); clearPreview(); status.textContent = "Reading internal Treatment C previews…";
@@ -141,6 +176,8 @@
         const videos=document.createElement("div");videos.className="factory-preview-videos";
         const read=document.createElement("button");read.type="button";read.textContent="Internal Treatment C previews";
         read.addEventListener("click",()=>previews(row.assetId,videos));card.append(read,videos);
+        const qualityBox=document.createElement("div"),qualityButton=document.createElement("button");qualityButton.type="button";qualityButton.textContent="Quality reviews";
+        qualityButton.addEventListener("click",()=>quality(row.assetId,qualityBox));card.append(qualityButton,qualityBox);
         results.append(card);
       }
       cursor=data.nextCursor||null;next.disabled=!cursor;status.textContent=results.children.length+" internal assets loaded.";

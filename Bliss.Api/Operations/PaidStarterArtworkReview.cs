@@ -65,6 +65,61 @@ public static class PaidStarterArtworkReview
         var b=run is null?null:PaidStarterExecution.Parse(run);
         return b is not null&&b.OfferId==accepted.VersionId&&b.CampaignId==campaignId&&b.ReconciliationId==reconciliationId&&b.OutputId==output?run:null;
     }
+    // Task 5: the one correction retry of an output, bound to the exact original run of the same order and output.
+    public static async Task<ControlledAiRun?> FindRetry(BlissDbContext db,StarterServiceOffer.Accepted accepted,
+        Guid campaignId,Guid reconciliationId,string output,CancellationToken ct)
+    {
+        var original=await Find(db,accepted,campaignId,reconciliationId,output,ct);
+        if(original is null)return null;
+        var key=PaidStarterReservation.RetryKey(accepted.VersionId,reconciliationId,output);
+        var run=await db.ControlledAiRuns.AsNoTracking().SingleOrDefaultAsync(x=>x.WorkspaceId==accepted.WorkspaceId&&x.IdempotencyKey==key,ct);
+        var b=run is null?null:PaidStarterExecution.Parse(run);
+        return b is not null&&b.RevisionRound==1&&b.RetryOfRunId==original.Id&&b.OfferId==accepted.VersionId&&b.CampaignId==campaignId
+            &&b.ReconciliationId==reconciliationId&&b.OutputId==output?run:null;
+    }
+
+    // The exact run (original or its one retry) of this order and output with the given id; null otherwise.
+    // Every selection site then requires its own PASS review, so the approved run is whichever one PASSed
+    // (an original with a retry was rejected, and reviews are immutable, so at most one can PASS).
+    public static async Task<ControlledAiRun?> FindRun(BlissDbContext db,StarterServiceOffer.Accepted accepted,
+        Guid campaignId,Guid reconciliationId,string output,Guid runId,CancellationToken ct)
+    {
+        var original=await Find(db,accepted,campaignId,reconciliationId,output,ct);
+        if(original?.Id==runId)return original;
+        var retry=original is null?null:await FindRetry(db,accepted,campaignId,reconciliationId,output,ct);
+        return retry?.Id==runId?retry:null;
+    }
+
+    // The approved run for an output: a PASSed retry, else a PASSed original, else null.
+    public static async Task<ControlledAiRun?> Approved(BlissDbContext db,StarterServiceOffer.Accepted accepted,
+        Guid campaignId,Guid reconciliationId,string output,CancellationToken ct)
+    {
+        var retry=await FindRetry(db,accepted,campaignId,reconciliationId,output,ct);
+        if(retry is not null&&await Passed(db,accepted,retry,ct))return retry;
+        var original=await Find(db,accepted,campaignId,reconciliationId,output,ct);
+        return original is not null&&await Passed(db,accepted,original,ct)?original:null;
+    }
+
+    // The plan a retry was reserved with must still be exactly what the original's immutable QA yields.
+    public static async Task<PaidStarterCorrectionPlan.Plan?> CurrentPlan(BlissDbContext db,StarterServiceOffer.Accepted accepted,
+        ControlledAiRun original,CancellationToken ct)
+    {
+        var id=Id(original.Id);
+        var row=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+        var plan=PaidStarterCorrectionPlan.For(Read(row,accepted,original),id);
+        return plan?.Status==PaidStarterCorrectionPlan.Held?plan:null;
+    }
+    public static async Task<bool> RetryStillBound(BlissDbContext db,StarterServiceOffer.Accepted accepted,ControlledAiRun retry,
+        PaidStarterExecution.OrderBinding b,CancellationToken ct)
+    {
+        if(b.RevisionRound!=1||b.RetryOfRunId is not Guid originalId)return false;
+        var original=await Find(db,accepted,b.CampaignId,b.ReconciliationId,b.OutputId,ct);
+        if(original is null||original.Id!=originalId||PaidStarterExecution.Parse(original)?.RevisionRound!=0)return false;
+        var plan=await CurrentPlan(db,accepted,original,ct);
+        return plan is not null&&PaidStarterCorrectionPlan.Sha256(plan)==b.CorrectionPlanSha256
+            &&b.CorrectionLines is not null&&plan.CorrectionLines.SequenceEqual(b.CorrectionLines,StringComparer.Ordinal);
+    }
+
     public static async Task<bool> Passed(BlissDbContext db,StarterServiceOffer.Accepted accepted,ControlledAiRun run,CancellationToken ct)
     {
         var id=Id(run.Id);var row=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
