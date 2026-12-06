@@ -94,6 +94,41 @@ public sealed class CommercialReconsiderationTests
         "{\"discovery_id\":\"" + id + "\",\"review_id\":\"" + Guid.NewGuid() + "\",\"market\":\"PH\",\"industry\":\"" + industry +
         "\",\"contact_stage\":\"" + stage + "\",\"verification\":\"VERIFIED\",\"contact_data\":\"COMPLETE\",\"classification\":\"RESEARCH_LEAD\",\"observed_at_utc\":\"" + observed + "\"" + extra + "}";
 
+    private static System.Text.Json.JsonElement LeadsV2(string rows, int matched, int listed, bool truncated, string byMarket, string byIndustry, string distinct) =>
+        System.Text.Json.JsonDocument.Parse(Leads(rows, matched, listed, truncated, byMarket, byIndustry).GetRawText()
+            .Replace("\"schema\":\"alpha.research-leads/v1\"", "\"schema\":\"alpha.research-leads/v2\"")
+            .Replace("\"truncated\":" + (truncated ? "true" : "false") + ",", "\"truncated\":" + (truncated ? "true" : "false") + ",\"distinctBusinesses\":" + distinct + ",")).RootElement;
+    private static string Dup(Guid? of) => ",\"duplicate_of\":" + (of is Guid g ? "\"" + g + "\"" : "null");
+
+    [Fact]
+    public void Research_leads_v2_carry_canonical_business_identity_and_exact_distinct_counts()
+    {
+        var a = Guid.NewGuid(); var b = Guid.NewGuid(); var c = Guid.NewGuid();
+        var rows = Row(a, extra: Dup(null)) + "," + Row(b, extra: Dup(a)) + "," + Row(c, "RESTAURANT_CAFE", extra: Dup(null));
+        const string byMarket = "{\"PH\":3}", byIndustry = "{\"HOTEL\":2,\"RESTAURANT_CAFE\":1}";
+        var ok = ResearchLeadMatching.Parse(LeadsV2(rows, 3, 3, false, byMarket, byIndustry, "2"), "PH", LeadsNow)!;
+        Assert.True(ok.CanonicalIdentity);
+        Assert.Equal(2, ok.DistinctBusinesses);
+        Assert.Equal(a, ok.Leads.Single(l => l.DiscoveryId == b).DuplicateOf);
+        Assert.Null(ok.Leads.Single(l => l.DiscoveryId == a).DuplicateOf);
+        // v1 stays exactly v1: no identity, no distinct count.
+        var v1 = ResearchLeadMatching.Parse(Leads(Row(a), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}"), "PH", LeadsNow)!;
+        Assert.False(v1.CanonicalIdentity); Assert.Null(v1.DistinctBusinesses);
+        // Refusals: wrong distinct count, missing/unknown key shapes, self reference, chain, unlisted representative, v1 rows under v2.
+        Assert.Null(ResearchLeadMatching.Parse(LeadsV2(rows, 3, 3, false, byMarket, byIndustry, "3"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(LeadsV2(rows, 3, 3, false, byMarket, byIndustry, "null"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(LeadsV2(Row(a, extra: Dup(a)), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}", "1"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(LeadsV2(Row(a, extra: Dup(b)) + "," + Row(b, extra: Dup(c)), 2, 2, false, "{\"PH\":2}", "{\"HOTEL\":2}", "1"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(LeadsV2(Row(a, extra: Dup(null)) + "," + Row(b, extra: Dup(c)), 2, 2, false, "{\"PH\":2}", "{\"HOTEL\":2}", "1"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(LeadsV2(Row(a), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}", "1"), "PH", LeadsNow));
+        Assert.Null(ResearchLeadMatching.Parse(LeadsV2(Row(a, extra: ",\"duplicate_of\":\"x\""), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}", "1"), "PH", LeadsNow));
+        // A v1 envelope may not carry v2 fields.
+        Assert.Null(ResearchLeadMatching.Parse(Leads(Row(a, extra: Dup(null)), 1, 1, false, "{\"PH\":1}", "{\"HOTEL\":1}"), "PH", LeadsNow));
+        // Matching output carries the canonical identity through.
+        var matched = System.Text.Json.JsonSerializer.SerializeToElement(ResearchLeadMatching.Match(ok, null), new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+        Assert.Equal(a.ToString(), matched.EnumerateArray().Single(x => x.GetProperty("discoveryId").GetGuid() == b).GetProperty("duplicateOf").GetString());
+    }
+
     [Fact]
     public void Research_leads_enforce_the_exact_481_contract()
     {

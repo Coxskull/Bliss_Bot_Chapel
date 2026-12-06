@@ -190,7 +190,8 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){industry=null;industryEvidence="UNAVAILABLE";}
         return Ok(new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,
             evidenceReference=read.EvidenceReference,market,generatedAt=snapshot.GeneratedAt,
-            summary=new{matched=snapshot.Matched,listed=snapshot.Leads.Count,truncated=snapshot.Truncated,byMarket=snapshot.ByMarket,byIndustry=snapshot.ByIndustry},
+            summary=new{matched=snapshot.Matched,listed=snapshot.Leads.Count,truncated=snapshot.Truncated,byMarket=snapshot.ByMarket,byIndustry=snapshot.ByIndustry,
+                canonicalIdentity=snapshot.CanonicalIdentity,distinctBusinesses=snapshot.DistinctBusinesses},
             leads=ResearchLeadMatching.Match(snapshot,supply,industry),creatorSupply=supply is null?"UNAVAILABLE":supply.Complete?"COMPLETE":"TOP_"+ResearchLeadMatching.MaxCandidates,
             industryEvidence,consent="NONE",outreachAuthorized=false});
     }

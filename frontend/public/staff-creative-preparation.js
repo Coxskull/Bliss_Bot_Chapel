@@ -275,10 +275,13 @@
         if(!Number.isFinite(generated)||Date.now()-generated>5*60*1000)throw Error("Research leads snapshot is not current. Read again.");
         const totals=v=>v===null?"unknown (above 500)":Object.entries(v).map(([k,n])=>k+" "+n).join(", ")||"none";
         line(leadsContent,"Market "+market+". Generated "+d.generatedAt+". Matched "+d.summary.matched+", listed "+d.summary.listed+(d.summary.truncated?" (truncated at 20)":"")+
-          ". By industry: "+totals(d.summary.byIndustry)+". Creator supply: "+d.creatorSupply+".");
+          ". By industry: "+totals(d.summary.byIndustry)+". Creator supply: "+d.creatorSupply+"."+
+          // v2 only: distinct businesses after the Factory's canonical (shared-phone) dedup; v1 shows no claim.
+          (d.summary.canonicalIdentity===true?" Distinct businesses: "+(Number.isInteger(d.summary.distinctBusinesses)?d.summary.distinctBusinesses:"unknown (above 500)")+" (shared-phone heuristic).":""));
         for(const l of d.leads){
           const box=document.createElement("div");box.className="research-lead";
-          line(box,"Lead "+l.discoveryId+" · "+l.industry+" · "+l.contactStage+" · contact data "+l.contactData+" · research lead, consent none");
+          line(box,"Lead "+l.discoveryId+" · "+l.industry+" · "+l.contactStage+" · contact data "+l.contactData+" · research lead, consent none"+
+            (typeof l.duplicateOf==="string"&&uuid.test(l.duplicateOf)?" · same business as "+l.duplicateOf:""));
           const fitText={EVIDENCED:"Industry fit evidenced",NOT_EVIDENCED:"No creator has reviewed evidence for this industry",UNAVAILABLE:"Industry evidence unavailable (unknown, not none)",NOT_APPLICABLE_OTHER:"Industry OTHER is never a positive fit"}[l.industryFit]||"Industry fit unknown";
           line(box,fitText+(l.industryFit==="EVIDENCED"&&Array.isArray(l.industryCandidates)?" ("+l.industryCandidateBasis+"): "+l.industryCandidates.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+".");
           line(box,"Market-only fallback — "+l.candidateBasis+(Array.isArray(l.candidateCreators)&&l.candidateCreators.length?": "+l.candidateCreators.map(c=>c.name+" ("+c.availableSlots+" slots)").join(", "):"")+". Not a commercial match.");
