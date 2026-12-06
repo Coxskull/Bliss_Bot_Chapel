@@ -186,6 +186,19 @@ function wireAskAlphaIllustration() {
   window.addEventListener("pagehide",clearImage);
   form.addEventListener("input",()=>{epoch++;clearImage();output.value="";output.hidden=true;copy.hidden=true;status.textContent="";});
 }
+// Refunds, cancellations, disputes, complaints, chargebacks and failed delivery (EN/ES/RO) take precedence over every
+// other branch, including order, placement, catalog and latent-demand wording, and are never sent to an AI provider.
+function isAskAlphaSupportQuestion(question) {
+  return /refund|dispute|complaint|cancel|chargeback|charge ?back|charged (?:twice|two times|double)|double[- ]charged|failed delivery|not delivered|never (?:received|arrived)|reembols|devoluci[oó]n|disputa|reclamaci[oó]n|queja|cancelar|anular|cobro (?:doble|duplicado)|no (?:lleg[oó]|recib[ií])|rambursare|dispută|disputa|reclamați|reclamatie|plângere|plangere|anula|anulare|taxat de două ori|nu a sosit|nu am primit/i.test(String(question||""));
+}
+const askAlphaSupportAnswers = Object.freeze({
+  en: "For a cancellation, refund, dispute, double charge or delivery problem, use the Contact page to request human support. Your accepted order and the applicable terms must be reviewed before any decision. Ask Alpha cannot approve refunds, cancel orders, change a placement or create a support case. Do not enter payment details here.",
+  es: "Para una cancelación, reembolso, disputa, cobro duplicado o problema de entrega, use la página de Contacto para solicitar ayuda humana. Su pedido aceptado y los términos aplicables deben revisarse antes de cualquier decisión. Ask Alpha no puede aprobar reembolsos, cancelar pedidos, cambiar un espacio ni abrir un caso de soporte. No introduzca datos de pago aquí.",
+  ro: "Pentru o anulare, rambursare, dispută, taxare dublă sau problemă de livrare, folosiți pagina de Contact pentru asistență umană. Comanda acceptată și termenii aplicabili trebuie analizați înainte de orice decizie. Ask Alpha nu poate aproba rambursări, anula comenzi, modifica o plasare sau deschide un caz de suport. Nu introduceți aici date de plată."
+});
+function askAlphaSupportAnswer(question = "") {
+  return {answer: askAlphaSupportAnswers[askAlphaOrderLanguage(question)] || askAlphaSupportAnswers.en, actions: [askAlphaActions.contact]};
+}
 // Order, payment and delivery status questions are answered locally and never sent to an AI provider:
 // the only authorized status is the signed-in customer's own dashboard readback. Ask Alpha routes to the exact
 // panel (Starter orders vs matched creator placement orders) and never reads, changes or confirms an order.
@@ -213,33 +226,34 @@ const askAlphaOrderText = Object.freeze({
     starter: "Starter package and campaign orders are under Your campaign drafts: open the campaign's service offer and use Refresh order progress. It shows acceptance, payment instructions, whether Stripe's payment notification was received, reconciliation and your private deliverables.",
     placement: "Matched creator placement orders are under Creator placement offers on the same dashboard. Accepting there records your order for the exact terms shown; no payment is taken on that page, and the placement is not reserved until ALPHA confirms it.",
     both: "Your orders are on the signed-in advertiser dashboard: Starter package and campaign orders under Your campaign drafts, and matched creator placement orders under Creator placement offers.",
-    signedOut: "Order, payment and delivery status is shown only to the signed-in customer in the advertiser dashboard.",
+    signedOut: "Order, payment and delivery status is shown only to the signed-in customer in the advertiser dashboard; sign in first if you are not signed in.",
     limits: "Ask Alpha cannot see, change or confirm any order or payment. Pay only through the secure link shown for your own order, and never twice. For a delivery problem, refund or dispute, use the Contact page for human support."
   },
   es: {
     starter: "Los pedidos del paquete Starter y de campañas están en Sus borradores de campaña: abra la oferta de servicio de la campaña y use Actualizar progreso del pedido. Muestra la aceptación, las instrucciones de pago, si se recibió la notificación de pago de Stripe, la conciliación y sus entregables privados.",
     placement: "Los pedidos de espacios con creadores están en Ofertas de espacios con creadores, en el mismo panel. Aceptar allí registra su pedido con los términos exactos mostrados; en esa página no se cobra nada y el espacio no queda reservado hasta que ALPHA lo confirme.",
     both: "Sus pedidos están en el panel del anunciante con sesión iniciada: los del paquete Starter y de campañas en Sus borradores de campaña, y los de espacios con creadores en Ofertas de espacios con creadores.",
-    signedOut: "El estado de pedidos, pagos y entregas solo se muestra al cliente con sesión iniciada en el panel del anunciante.",
+    signedOut: "El estado de pedidos, pagos y entregas solo se muestra al cliente con sesión iniciada en el panel del anunciante; inicie sesión primero si aún no lo ha hecho.",
     limits: "Ask Alpha no puede ver, cambiar ni confirmar ningún pedido o pago. Pague solo mediante el enlace seguro de su propio pedido, y nunca dos veces. Para un problema de entrega, reembolso o disputa, use la página de Contacto para recibir ayuda humana."
   },
   ro: {
     starter: "Comenzile pentru pachetul Starter și campanii sunt la Ciornele campaniilor dvs.: deschideți oferta de serviciu a campaniei și folosiți Actualizează progresul comenzii. Arată acceptarea, instrucțiunile de plată, dacă notificarea de plată Stripe a fost primită, reconcilierea și livrabilele private.",
     placement: "Comenzile pentru plasări cu creatori sunt la Oferte de plasare cu creatori, în același panou. Acceptarea acolo înregistrează comanda pentru termenii exacți afișați; pe acea pagină nu se încasează nimic, iar plasarea nu este rezervată până când ALPHA nu o confirmă.",
     both: "Comenzile dvs. sunt în panoul advertiserului autentificat: cele pentru pachetul Starter și campanii la Ciornele campaniilor dvs., iar cele pentru plasări cu creatori la Oferte de plasare cu creatori.",
-    signedOut: "Starea comenzilor, plăților și livrărilor este afișată doar clientului autentificat, în panoul advertiserului.",
+    signedOut: "Starea comenzilor, plăților și livrărilor este afișată doar clientului autentificat, în panoul advertiserului; autentificați-vă mai întâi dacă nu sunteți autentificat.",
     limits: "Ask Alpha nu poate vedea, modifica sau confirma nicio comandă sau plată. Plătiți doar prin linkul securizat afișat pentru propria comandă și niciodată de două ori. Pentru o problemă de livrare, rambursare sau dispută, folosiți pagina de Contact pentru asistență umană."
   }
 });
 // Order phrases are often typed without accents ("mi pedido", "comanda mea"), so they decide the language first.
 function askAlphaOrderLanguage(question) {
   const q = String(question||"").toLowerCase();
-  if (/\b(?:comanda mea|plata mea|oferta mea|rezervarea mea|plasarea mea|starea comenzii)\b/.test(q)) return "ro";
-  if (/\b(?:mi (?:pedido|pago|oferta|reserva|entrega)|estado de mi|mis pedidos)\b/.test(q)) return "es";
+  if (/\b(?:comanda mea|plata mea|oferta mea|rezervarea mea|plasarea mea|starea comenzii|vreau|rambursare|anulare|anula|taxat|plângere|plangere|reclamați[ea]|reclamatie|nu am primit|nu a sosit)\b/.test(q)) return "ro";
+  if (/\b(?:mi (?:pedido|pago|oferta|reserva|entrega)|estado de mi|mis pedidos|quiero|reembolso|devoluci[oó]n|cancelar|anular|cobro|queja|reclamaci[oó]n|no (?:lleg[oó]|recib[ií]))\b/.test(q)) return "es";
   return askAlphaLanguage(q);
 }
+// Ask Alpha does not know whether the visitor is signed in (a page path is not authentication), so the guidance is
+// conditional and the sign-in action is always offered; the dashboard itself enforces the session.
 function askAlphaOrderStatusAnswer(question = "") {
-  const signedIn = location.pathname === "/advertiser-dashboard.html";
   const language = askAlphaOrderLanguage(question), kind = askAlphaOrderKind(question);
   const t = askAlphaOrderText[language] || askAlphaOrderText.en;
   const where = kind === "placement" ? t.placement + " " + (askAlphaPlacementStates[language] || askAlphaPlacementStates.en)
@@ -247,8 +261,8 @@ function askAlphaOrderStatusAnswer(question = "") {
   const panels = kind === "placement" ? [askAlphaActions.placementOffers] : kind === "starter" ? [askAlphaActions.orderStatus]
     : [askAlphaActions.orderStatus, askAlphaActions.placementOffers];
   return {
-    answer: (signedIn ? where : t.signedOut + " " + where) + " " + t.limits,
-    actions: signedIn ? [...panels, askAlphaActions.contact] : [askAlphaActions.advertiserSignIn, ...panels, askAlphaActions.contact]
+    answer: t.signedOut + " " + where + " " + t.limits,
+    actions: [askAlphaActions.advertiserSignIn, ...panels, askAlphaActions.contact]
   };
 }
 // Creator assistance from the published creator-account and inquiry pages only; answered locally, never by
@@ -366,16 +380,33 @@ function askAlphaCatalogLines(data, language) {
       : t.unrecorded)
     + "; " + (p.offeredForSale ? t.forSale : t.notForSale) + ".").join(" ");
 }
+// Envelope consistency only (the server owns the geometry rules): constants, unique products and slots, lifecycle vs
+// offeredForSale, and for a verified product positive canvas, in-canvas positive rectangles, and area and coverage that
+// add up; an unverified product carries no rectangles or coverage. Anything else is "cannot verify".
 function askAlphaValidCatalog(d) {
-  const int = v => Number.isInteger(v) && v >= 0;
-  return d && d.schema === "alpha.advertising-real-estate-catalog/v1" && d.status === "OK" && d.pricing === "INDIVIDUALLY_QUOTED_NO_PUBLIC_PRICE"
-    && d.availability === "REQUIRES_REVIEW" && d.creatorIdentities === false && d.modelCalls === 0
-    && Array.isArray(d.products) && d.products.length > 0 && d.products.length <= 20
-    && d.products.every(p => /^ARE-[A-Z]\d{2}$/.test(p.productId) && askAlphaTierNames[p.tier] && Number.isInteger(p.maximumAdvertisers)
-      && p.maximumAdvertisers >= 1 && Array.isArray(p.slots) && p.slots.length >= 1 && p.slots.length <= 8 && typeof p.offeredForSale === "boolean"
-      && (p.geometryStatus === "GEOMETRY_VERIFIED" ? int(p.coverageBasisPoints) && p.coverageBasisPoints <= 10000 && int(p.canvasWidth) && int(p.canvasHeight)
-        : p.geometryStatus === "GEOMETRY_UNRECORDED" || p.geometryStatus === "GEOMETRY_INVALID")
-      && !("price" in p) && !("amount" in p) && !("available" in p));
+  const pos = v => Number.isInteger(v) && v > 0, nat = v => Number.isInteger(v) && v >= 0;
+  const keys = (o, k) => o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).sort().join(",") === [...k].sort().join(",");
+  if (!keys(d, ["schema","status","observedAtUtc","products","pricing","availability","booking","creatorIdentities","modelCalls","notice"])
+    || d.schema !== "alpha.advertising-real-estate-catalog/v1" || d.status !== "OK" || d.pricing !== "INDIVIDUALLY_QUOTED_NO_PUBLIC_PRICE"
+    || d.availability !== "REQUIRES_REVIEW" || d.booking !== "NOT_AVAILABLE_FROM_THIS_CATALOG" || d.creatorIdentities !== false || d.modelCalls !== 0
+    || !Array.isArray(d.products) || d.products.length < 1 || d.products.length > 20
+    || new Set(d.products.map(p => p && p.productId)).size !== d.products.length) return false;
+  const productKeys = ["productId","version","tier","exclusivity","maximumAdvertisers","lifecycle","offeredForSale","description","geometryStatus",
+    "canvasWidth","canvasHeight","advertisingArea","coverageBasisPoints","slots"];
+  return d.products.every(p => {
+    if (!keys(p, productKeys) || !/^ARE-[A-Z]\d{2}$/.test(p.productId) || !askAlphaTierNames[p.tier] || !pos(p.maximumAdvertisers) || p.maximumAdvertisers > 10
+      || !["DRAFT","ACTIVE","NEEDS_REVIEW"].includes(p.lifecycle) || p.offeredForSale !== (p.lifecycle === "ACTIVE")
+      || !Array.isArray(p.slots) || p.slots.length < 1 || p.slots.length > 8
+      || !p.slots.every(s => keys(s, ["slotId","x","y","width","height"]) && /^[A-Z_]{1,32}$/.test(s.slotId))
+      || new Set(p.slots.map(s => s.slotId)).size !== p.slots.length) return false;
+    if (p.geometryStatus !== "GEOMETRY_VERIFIED")
+      return (p.geometryStatus === "GEOMETRY_UNRECORDED" || p.geometryStatus === "GEOMETRY_INVALID")
+        && p.coverageBasisPoints === null && p.advertisingArea === null && p.slots.every(s => [s.x,s.y,s.width,s.height].every(v => v === null));
+    if (!pos(p.canvasWidth) || !pos(p.canvasHeight) || !pos(p.advertisingArea) || !nat(p.coverageBasisPoints) || p.coverageBasisPoints > 10000
+      || !p.slots.every(s => nat(s.x) && nat(s.y) && pos(s.width) && pos(s.height) && s.x + s.width <= p.canvasWidth && s.y + s.height <= p.canvasHeight)) return false;
+    const area = p.slots.reduce((sum, s) => sum + s.width * s.height, 0), canvas = p.canvasWidth * p.canvasHeight;
+    return area === p.advertisingArea && area <= canvas && Math.abs(Math.round(area * 10000 / canvas) - p.coverageBasisPoints) <= 1;
+  });
 }
 async function askAlphaRealEstateAnswer(question = "") {
   const language = askAlphaLanguage(question);
@@ -543,7 +574,11 @@ async function sendAskAlpha(question) {
   appendAskAlphaMessage("visitor",cleaned);
   askAlphaInput.value = "";
   if (!isAskAlphaIllustrationRequest(cleaned)) askAlphaTurns++;
-  if (isAskAlphaIllustrationRequest(cleaned)) {
+  if (isAskAlphaSupportQuestion(cleaned)) {
+    const result=askAlphaSupportAnswer(cleaned);
+    appendAskAlphaMessage("guide",result.answer,result.actions);
+    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup, refund or cancellation action was made.";
+  } else if (isAskAlphaIllustrationRequest(cleaned)) {
     const imagePanel=document.querySelector("#ask-alpha-illustration");
     const instant=imagePanel?.dataset.imageEnabled==="true"&&Boolean(askAlphaSessionId);
     appendAskAlphaMessage("guide",instant?"I can generate an illustration directly here. Review your description, choose the style and format, consent to image processing and press Generate illustration.":"I can prepare an illustration request for creative review. No image has been generated or paid API request made.",instant?[]:[askAlphaActions.illustration]);

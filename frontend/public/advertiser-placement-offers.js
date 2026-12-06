@@ -16,7 +16,13 @@
   const status = document.createElement("p"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
   const list = document.createElement("div");
   section.append(title, note, status, list);
-  let generation = 0, busy = false;
+  let generation = 0, busy = false, deepLinked = false;
+  // Ask Alpha links here as /advertiser-dashboard.html#placement-offers. The panel is created and shown only after the
+  // authorized own-offer read, so the browser cannot scroll to it on load: scroll once, after that read, never before.
+  const revealDeepLink = () => {
+    if (deepLinked || location.hash !== "#placement-offers" || section.hidden) return;
+    deepLinked = true; section.scrollIntoView({ block: "start" });
+  };
   const money = (amount, currency) => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(amount); } catch { return amount + " " + currency; } };
   const valid = item => item && uuid.test(item.offerId || "") && hex.test(item.offerSha256 || "") && item.terms && item.terms.placements === 1
     && item.terms.payment === "NOT_COLLECTED_BY_THIS_OFFER" && item.terms.inventory === "NOT_RESERVED" && typeof item.terms.scope === "string"
@@ -77,8 +83,11 @@
       const d = await r.json();
       if (current !== generation) return;
       if (!Array.isArray(d.items) || d.items.length > 20 || d.paymentCollected !== false || !d.items.every(valid)) throw Error("Unable to verify offers.");
-      section.hidden = d.items.length === 0;
+      // A deep link with no offers shows the authorized truthful empty state; otherwise an empty panel stays hidden.
+      section.hidden = d.items.length === 0 && location.hash !== "#placement-offers";
       render(d.items, current);
+      if (d.items.length === 0 && !section.hidden) status.textContent = "You have no creator placement offers right now.";
+      revealDeepLink();
     } catch (e) { if (current === generation) { list.replaceChildren(); section.hidden = false; status.textContent = e.message; } }
   }
   function clear() { generation++; busy = false; section.hidden = true; list.replaceChildren(); status.textContent = ""; }

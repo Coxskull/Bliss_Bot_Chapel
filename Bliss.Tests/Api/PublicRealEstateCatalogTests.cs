@@ -49,11 +49,21 @@ public sealed class PublicRealEstateCatalogTests
             }
         }
         Assert.Equal(new[] { 2778, 4444, 2222, 2778 }, products.Select(p => p.GetProperty("coverageBasisPoints").GetInt32()));
-        // Never price, availability counts, identities, showcases, approval authority or delivery.
+        // Exact, recursive property-name allowlist: never a price, availability count, identity, showcase, approval authority,
+        // Economics or delivery field. creatorIdentities is the explicit false privacy flag.
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        void Collect(JsonElement e)
+        {
+            if (e.ValueKind == JsonValueKind.Object) foreach (var p in e.EnumerateObject()) { names.Add(p.Name); Collect(p.Value); }
+            else if (e.ValueKind == JsonValueKind.Array) foreach (var i in e.EnumerateArray()) Collect(i);
+        }
+        Collect(body);
+        Assert.Equal(new[] { "advertisingArea", "availability", "booking", "canvasHeight", "canvasWidth", "coverageBasisPoints", "creatorIdentities",
+            "description", "exclusivity", "geometryStatus", "height", "lifecycle", "maximumAdvertisers", "modelCalls", "notice", "observedAtUtc",
+            "offeredForSale", "pricing", "productId", "products", "schema", "slotId", "slots", "status", "tier", "version", "width", "x", "y" },
+            names.OrderBy(n => n, StringComparer.Ordinal));
+        Assert.Equal(JsonValueKind.False, body.GetProperty("creatorIdentities").ValueKind);
         var raw = body.GetRawText();
-        foreach (var forbidden in new[] { "\"price", "\"amount", "\"available\"", "\"availableSlots", "\"creatorId\"", "\"showcase", "\"approvingAuthority",
-                     "\"approvedOn", "\"deliveries", "\"creatorAuthorized", "\"economics\"" })
-            Assert.DoesNotContain(forbidden, raw, StringComparison.OrdinalIgnoreCase);
         foreach (var name in geometry.Values.Select(g => g.ApprovingAuthority).Where(a => a.Length > 3).Distinct())
             Assert.DoesNotContain(name, raw, StringComparison.Ordinal);
     }
