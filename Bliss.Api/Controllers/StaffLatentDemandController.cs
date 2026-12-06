@@ -92,20 +92,33 @@ public sealed class StaffLatentDemandController(BlissDbContext db, BlissAuthenti
 
     public static string FormationKey(string evidenceSha256) => "latent:" + evidenceSha256;
 
-    // Read-only status of the automatic pass: configuration, the last pass in this process, and durable totals of
-    // automatically formed matches (MatchFormationRuns) by resulting status. Nothing is formed, priced or contacted here.
+    // Read-only status of the automatic pass, in two clearly separate parts:
+    //  - process: the last pass observed by THIS process only (not durable; lost on restart; another instance may differ).
+    //    A skipped (fail-closed) or failed pass carries null counts, never zeros.
+    //  - durable: automatically formed matches recorded in MatchFormationRuns, by current match status. A failed read is
+    //    reported as UNKNOWN, never as zero.
     [HttpGet("reconsideration/auto-status")]
     public async Task<IActionResult> AutoStatus([FromServices] LatentReconsiderationSignal signal, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
         if (!auth.StaffCreativePreparationRequested || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
-        var runs = await db.MatchFormationRuns.AsNoTracking().Where(x => x.SourceSystem == LatentReconsiderationMission.SourceSystem)
-            .GroupBy(x => x.BlissMatch.Status).Select(g => new { status = g.Key, count = g.Count() }).ToArrayAsync(ct);
+        object durable;
+        try
+        {
+            var runs = await db.MatchFormationRuns.AsNoTracking().Where(x => x.SourceSystem == LatentReconsiderationMission.SourceSystem)
+                .GroupBy(x => x.BlissMatch.Status).Select(g => new { status = g.Key, count = g.Count() }).ToArrayAsync(ct);
+            durable = new { status = "READ", source = "MatchFormationRuns", autoFormations = runs.Sum(x => x.count), byMatchStatus = runs };
+        }
+        catch (System.Data.Common.DbException) { durable = new { status = "UNKNOWN", source = "MatchFormationRuns", autoFormations = (int?)null, byMatchStatus = (object?)null }; }
+        var hosted = HttpContext?.RequestServices?.GetService<IEnumerable<IHostedService>>();
+        var last = signal.Last;
         return Ok(new
         {
-            schema = "alpha.latent-reconsideration-auto-status/v1", enabled = LatentReconsiderationMission.Enabled(config),
+            schema = "alpha.latent-reconsideration-auto-status/v2", enabled = LatentReconsiderationMission.Enabled(config),
+            workerRegistered = hosted is null ? "UNKNOWN" : hosted.OfType<LatentReconsiderationWorker>().Any() ? "YES" : "NO",
             intervalMinutes = LatentReconsiderationMission.IntervalMinutes(config), maxFormationsPerPass = LatentReconsiderationMission.MaxFormationsPerPass,
-            lastPass = signal.Last, durableAutoFormations = runs.Sum(x => x.count), byMatchStatus = runs,
+            process = new { scope = "THIS_PROCESS_ONLY_NOT_DURABLE", lastPassStatus = last?.Status ?? "NO_PASS_RECORDED_IN_THIS_PROCESS", lastPass = last },
+            durable,
             reviewRequired = true, quoted = false, offered = false, contacted = false, paymentAuthorized = false
         });
     }

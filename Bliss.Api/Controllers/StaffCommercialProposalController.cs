@@ -62,9 +62,9 @@ public sealed class StaffCommercialProposalController(BlissDbContext db,BlissAut
                 ||rate.CurrencyCode!=version.CurrencyCode||rate.CreatorId!=match.CreatorId||rate.BlissMatchId!=match.Id
                 ||rate.AdvertiserOpportunityId!=opportunity.Id||rate.AdInventorySlotId is not Guid slot
                 ||!rate.GeographicMarket.IsActive||rate.GeographicMarket.CountryCode!=opportunity.MarketCountryCode)return Conflict(new{error="Exact matching quote, creator, market and inventory required."});
-            if(!await db.AdInventorySlots.AsNoTracking().AnyAsync(x=>x.Id==slot&&x.IsAvailable
-                &&x.ContentItem.CreatorId==match.CreatorId&&(!rate.ContentItemId.HasValue||x.ContentItemId==rate.ContentItemId),ct))
-                return Conflict(new{error="Quoted inventory is unavailable."});
+            // Task 7: canonical effective availability (slot flag, ownership and hold ledger), not IsAvailable alone.
+            if(!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,slot,match.CreatorId,rate.ContentItemId,DateTime.UtcNow,ct))
+                return Conflict(new{error="Quoted inventory is unavailable, held, or its hold ledger is unreadable."});
             decimal? percentage=null;string? affiliateEvidence=null;
             if(request.Model=="HYBRID_PARTNERSHIP"){
                 // The affiliate leg is a separate reviewed term, never inferred

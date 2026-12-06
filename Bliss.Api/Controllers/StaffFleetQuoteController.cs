@@ -38,6 +38,10 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
             .Select(r=>new{recommendationId=r.Id,matchId=r.BlissMatchId,creatorId=r.CreatorId,
                 creatorName=r.Creator.Name,inventorySlotId=r.AdInventorySlotId,currency=r.CurrencyCode,amount=r.RangeTarget})
             .ToArrayAsync(ct);
+        // Task 7: only candidates whose slot is effectively available per the canonical hold ledger.
+        var placeable=await CommercialPlacementOffer.LedgerAvailableSlots(db,rows.Select(x=>x.inventorySlotId!.Value).ToArray(),DateTime.UtcNow,ct);
+        if(placeable is null)return Conflict(new{error="Inventory ledger bound exceeded; no candidates shown."});
+        rows=rows.Where(x=>placeable.Contains(x.inventorySlotId!.Value)).ToArray();
         return Ok(new{opportunityId,workspaceId,items=rows,scope="EXISTING_RATE_CANDIDATES_ONLY",approvalGranted=false,inventoryReserved=false});
     }
     private async Task<bool> WorkspaceMatches(Guid opportunityId,Guid workspaceId,CancellationToken ct)
@@ -88,6 +92,12 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
             var v=q?.Versions.SingleOrDefault(x=>x.VersionNumber==q.CurrentVersionNumber);
             if(q is null||v is null||q.AdvertiserOpportunityId!=request.OpportunityId||q.SourceSystem!=Source
                 ||v.SourceSystem!=Source||v.Id!=request.QuoteVersionId||v.LineItems.Count<2||v.LineItems.Count>10)return Conflict();
+            // Task 7: approval re-checks every placement's inventory with the canonical predicate (rejection does not need it).
+            if(request.Decision=="APPROVED")
+                foreach(var l in v.LineItems)
+                    if(l.RateRecommendation.AdInventorySlotId is not Guid ls||!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,ls,
+                        l.RateRecommendation.CreatorId,l.RateRecommendation.ContentItemId,DateTime.UtcNow,ct))
+                        return Conflict(new{error="A placement's inventory is unavailable, held, or its hold ledger is unreadable; nothing approved."});
             var key=ControlledAiService.Hash(q.Id.ToString("D")+":"+v.Id.ToString("D")+":"+request.Decision+":"+request.Rationale.Trim());
             var result=await quotes.DecideApprovalAsync(new DecideQuoteApprovalCommand(q.Id,v.Id,request.Decision,
                 subject,request.Rationale.Trim(),"BLISS_FLEET_REVIEW",key),ct);
@@ -134,8 +144,9 @@ public sealed class StaffFleetQuoteController(BlissDbContext db,QuoteService quo
                     ||evaluation.CreatorId!=m.CreatorId||review is null||review.Status!="COMPLETED"||review.CreatorId!=m.CreatorId
                     ||review.MatchEvaluationRunId!=evaluation.Id||review.Decision!="APPROVE"||review.ResultingMatchStatus!="APPROVED"
                     ||review.CompletedAt<evaluation.CompletedAt)return Conflict(new{error="Current approved match review required."});
-                if(!await db.AdInventorySlots.AsNoTracking().AnyAsync(x=>x.Id==slot&&x.IsAvailable
-                    &&x.ContentItem.CreatorId==r.CreatorId&&(!r.ContentItemId.HasValue||x.ContentItemId==r.ContentItemId),ct))return Conflict();
+                // Task 7: canonical effective availability (slot flag, ownership and hold ledger).
+                if(!await CommercialPlacementOffer.SlotEffectivelyAvailable(db,slot,r.CreatorId,r.ContentItemId,DateTime.UtcNow,ct))
+                    return Conflict(new{error="Fleet placement inventory unavailable, held, or its hold ledger is unreadable."});
             }
             var key=ControlledAiService.Hash(request.OpportunityId.ToString("D")+":"+request.WorkspaceId.ToString("D")+":"
                 +request.PlanEvidenceSha256+":"+string.Join(",",rates.Select(r=>r.Id.ToString("D"))));

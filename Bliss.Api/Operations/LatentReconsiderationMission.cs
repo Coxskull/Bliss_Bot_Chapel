@@ -28,20 +28,29 @@ public sealed class LatentReconsiderationMission(BlissDbContext db, MatchFormati
         config.GetValue<bool>(StaffLatentDemandController.EnabledKey) && config.GetValue<bool>(AutoEnabledKey);
     public static int IntervalMinutes(IConfiguration config) => Math.Clamp(config.GetValue<int?>(IntervalKey) ?? 15, 1, 1440);
 
-    public sealed record PassSummary(DateTime StartedAtUtc, DateTime CompletedAtUtc, string Trigger, string Status, string? Error,
-        int Candidates, int Formed, int AlreadyFormed, int Stale, int Contended, int Deferred, IReadOnlyList<Guid> FormedMatchIds);
+    // Status: COMPLETED (every listed count is exact); SKIPPED_FAIL_CLOSED (no active rule or a bound was exceeded:
+    // nothing evaluated, counts are null = unknown, never zero); FAILED (an unexpected error: counts cover only what
+    // happened before it, Complete=false; formations already committed are listed and remain durable).
+    public const string Completed = "COMPLETED", SkippedFailClosed = "SKIPPED_FAIL_CLOSED", Failed = "FAILED";
+    public sealed record PassSummary(DateTime StartedAtUtc, DateTime CompletedAtUtc, string Trigger, string Status, string? Error, bool Complete,
+        int? Candidates, int? Formed, int? AlreadyFormed, int? Stale, int? Contended, int? Deferred, IReadOnlyList<Guid> FormedMatchIds);
+    public static PassSummary FailedBeforeLoad(DateTime started, string trigger) =>
+        new(started, DateTime.UtcNow, trigger, Failed, "Pass failed before candidates were read; nothing is known about this pass.", false,
+            null, null, null, null, null, null, []);
 
     public async Task<PassSummary> RunPass(DateTime now, string trigger, CancellationToken ct)
     {
         var started = DateTime.UtcNow;
         var load = await CommercialReconsideration.LoadAsync(db, now, ct);
         if (load.Result is null)
-            return new(started, DateTime.UtcNow, trigger, "SKIPPED_FAIL_CLOSED", load.Error, 0, 0, 0, 0, 0, 0, []);
+            return new(started, DateTime.UtcNow, trigger, SkippedFailClosed, load.Error, false, null, null, null, null, null, null, []);
         int formed = 0, already = 0, stale = 0, contended = 0;
         var ids = new List<Guid>();
         var candidates = load.Result.Candidates;
+        string? failure = null;
         foreach (var c in candidates.Take(MaxFormationsPerPass))
         {
+            if (failure is not null) break;
             db.ChangeTracker.Clear();
             var key = StaffLatentDemandController.FormationKey(c.EvidenceSha256);
             try
@@ -60,10 +69,14 @@ public sealed class LatentReconsiderationMission(BlissDbContext db, MatchFormati
             }
             catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { contended++; }
             catch (InvalidOperationException) { stale++; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception) { failure = "Unexpected error while forming a candidate; the pass stopped. Earlier formations are committed."; }
         }
         db.ChangeTracker.Clear();
         var deferred = Math.Max(0, candidates.Count - MaxFormationsPerPass);
-        return new(started, DateTime.UtcNow, trigger, "COMPLETED", null, candidates.Count, formed, already, stale, contended, deferred, ids);
+        return failure is null
+            ? new(started, DateTime.UtcNow, trigger, Completed, null, true, candidates.Count, formed, already, stale, contended, deferred, ids)
+            : new(started, DateTime.UtcNow, trigger, Failed, failure, false, candidates.Count, formed, already, stale, contended, null, ids);
     }
 }
 
@@ -97,6 +110,7 @@ public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, ICo
         {
             if (LatentReconsiderationMission.Enabled(config))
             {
+                var started = DateTime.UtcNow;
                 try
                 {
                     using var scope = scopes.CreateScope();
@@ -105,7 +119,12 @@ public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, ICo
                     if (summary.Deferred > 0) signal.Notify("DEFERRED_CANDIDATES");
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-                catch (Exception) { logger.LogWarning("Latent reconsideration pass failed; each formation commits alone and the next pass retries."); }
+                catch (Exception)
+                {
+                    // Recorded as FAILED with unknown counts: never shown as an empty or successful pass.
+                    signal.Record(LatentReconsiderationMission.FailedBeforeLoad(started, trigger));
+                    logger.LogWarning("Latent reconsideration pass failed; each formation commits alone and the next pass retries.");
+                }
             }
             try
             {

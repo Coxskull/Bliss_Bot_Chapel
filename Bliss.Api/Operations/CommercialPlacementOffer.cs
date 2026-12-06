@@ -114,6 +114,20 @@ public static class CommercialPlacementOffer
         return release;
     }
 
+    // AGM-019 Task 7: bulk form of SlotEffectivelyAvailable's ledger half for read-only option lists (slot flag and
+    // ownership are filtered by the caller's query). Null when the bounded ledger read is exceeded: callers show no
+    // options rather than unverified ones.
+    public static async Task<HashSet<Guid>?> LedgerAvailableSlots(BlissDbContext db, IReadOnlyCollection<Guid> slotIds, DateTime now, CancellationToken ct)
+    {
+        if (slotIds.Count == 0) return [];
+        try
+        {
+            var states = await LedgerStates(db, slotIds, now, ct);
+            return states.Where(x => InventoryHoldLedger.Available(x.Value)).Select(x => x.Key).ToHashSet();
+        }
+        catch (InvalidOperationException) { return null; }
+    }
+
     // AGM-019 Task 7: effective availability, the one predicate shared by pricing, quoting, approval, offers, acceptance,
     // latent reconsideration and formation. The slot's own flag and creator/content ownership plus the canonical hold
     // ledger (InventoryHoldLedger.Available): a slot held for another offer, exhausted, or with an unreadable ledger is
