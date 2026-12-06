@@ -126,6 +126,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/lead-generation", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer/hold", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-proposal/offer/hold/release", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-authorization", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-dispatch", StringComparison.OrdinalIgnoreCase))) return true;
         if (staffCreativePreparationEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
@@ -140,6 +141,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-opportunities/creator-industry", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/drafts", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offers", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-proposal/slot-ledger", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.

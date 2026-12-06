@@ -107,6 +107,76 @@ public sealed class StaffCommercialPlacementOfferController(BlissDbContext db, B
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    public sealed record ReleaseRequest(Guid OfferId, string? Reason, bool Confirmed);
+
+    // AGM-019 Task 6: end this offer's active hold before expiry, with a recorded reason. Append-only release record bound
+    // to the exact hold generation (one per generation); the slot's IsAvailable flag is not changed. Same flag and staff
+    // gate as holds. A slot with an unreadable ledger is never released (it stays held until a human repairs it).
+    [HttpPost("offer/hold/release")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(512)]
+    public async Task<IActionResult> Release([FromBody] ReleaseRequest request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!CommercialPlacementOffer.Enabled(config) || !auth.StaffCreativePreparationRequested || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
+        var subject = User.FindFirst("sub")?.Value; if (string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
+        if (request.OfferId == Guid.Empty || !request.Confirmed || request.Reason is null || !InventoryHoldLedger.ReleaseReasons.Contains(request.Reason)) return BadRequest();
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+            var offer = await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.OfferId && x.Action == CommercialPlacementOffer.OfferAction, ct);
+            var terms = CommercialPlacementOffer.Parse(offer?.Detail);
+            if (offer?.WorkspaceId is not Guid workspaceId || terms is null || offer.Id != CommercialPlacementOffer.OfferId(terms.ProposalId)
+                || !CommercialPlacementOffer.IsOffer(offer, offer.Detail!)) return NotFound();
+            var draft = await AdvertiserPlacementOffersController.Draft(db, offer.AdvertiserId, workspaceId, terms, ct);
+            if (draft is null) return NotFound();
+            var now = DateTime.UtcNow;
+            var slot = draft.Basis.InventorySlotId;
+            var reading = await CommercialPlacementOffer.Ledger(db, slot, now, ct);
+            // Replay: the newest generation of this offer was already released.
+            var last = reading.Entries.LastOrDefault();
+            if (reading.State != InventoryHoldLedger.State.Invalid && last?.Release is { } done && done.OfferId == offer.Id)
+            {
+                await tx.CommitAsync(ct);
+                return Ok(new { offerId = offer.Id, slotReleased = true, generation = done.Generation, reason = done.Reason, releasedAtUtc = done.ReleasedAtUtc,
+                    replay = true, state = "ACCEPTED_UNRESERVED", inventoryMutated = false });
+            }
+            var release = await CommercialPlacementOffer.ReleaseHold(db, offer, slot, request.Reason, subject, now, ct);
+            if (release is null) return Conflict(new { error = reading.State == InventoryHoldLedger.State.Invalid
+                ? "Slot hold ledger is unreadable; nothing released." : "This offer holds nothing active on its slot; nothing released." });
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return Ok(new { offerId = offer.Id, slotReleased = true, generation = release.Generation, reason = release.Reason, releasedAtUtc = release.ReleasedAtUtc,
+                replay = false, state = "ACCEPTED_UNRESERVED", inventoryMutated = false });
+        }
+        catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return Conflict(new { error = "Concurrent change on this slot; read the ledger again." }); }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
+    // AGM-019 Task 6: expiry and release audit of one slot's hold ledger (read-only). Every generation with its status
+    // (HELD, EXPIRED, RELEASED with reason) and the effective state; INVALID when the ledger cannot be read exactly.
+    [HttpGet("slot-ledger")]
+    public async Task<IActionResult> SlotLedger([FromQuery] Guid slotId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!CommercialPlacementOffer.Enabled(config) || !auth.StaffCreativePreparationRequested || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
+        if (slotId == Guid.Empty) return BadRequest();
+        var slot = await db.AdInventorySlots.AsNoTracking().Where(x => x.Id == slotId).Select(x => new { x.IsAvailable }).SingleOrDefaultAsync(ct);
+        if (slot is null) return NotFound();
+        var now = DateTime.UtcNow;
+        var reading = await CommercialPlacementOffer.Ledger(db, slotId, now, ct);
+        return Ok(new
+        {
+            schema = "alpha.inventory-hold-ledger/v1", slotId, observedAtUtc = now, slotIsAvailable = slot.IsAvailable,
+            state = reading.State.ToString().ToUpperInvariant(), generations = reading.Generations, maxGenerations = CommercialPlacementOffer.MaxHoldGenerations,
+            activeOfferId = reading.State == InventoryHoldLedger.State.Held ? reading.Active?.OfferId : null,
+            activeUntilUtc = reading.State == InventoryHoldLedger.State.Held ? reading.Active?.ExpiresAtUtc : null,
+            entries = reading.Entries.Select(e => new { generation = e.Hold.Generation, offerId = e.Hold.OfferId, heldAtUtc = e.Hold.HeldAtUtc,
+                expiresAtUtc = e.Hold.ExpiresAtUtc, status = e.Status, releasedAtUtc = e.Release?.ReleasedAtUtc, releaseReason = e.Release?.Reason }),
+            holdDuration = "PT72H", inventoryMutatedByHolds = false, payment = "NOT_COLLECTED", delivery = "NOT_STARTED"
+        });
+    }
+
     [HttpGet("offers")]
     public async Task<IActionResult> Read([FromQuery] Guid workspaceId, CancellationToken ct)
     {

@@ -191,20 +191,19 @@ public static class CreatorMarketMap
         return t is { Length: 2 } && t.All(c => c is >= 'A' and <= 'Z') ? t : null;
     }
 
-    // The commercial hold ledger's effective-availability rule (as #802's SlotHold), evaluated over rows already read in the
-    // same snapshot: no hold rows = free; an unreadable record, a generation gap/duplicate, or more rows than the cap = held
-    // (fail closed); otherwise held while the newest generation has not expired.
+    // The commercial hold ledger's effective availability (InventoryHoldLedger, the one canonical reading), evaluated over
+    // hold and release rows already read in the same snapshot.
     public static SlotLedger HoldState(Guid slotId, IReadOnlyCollection<WeddingPlannerAuditEvent> rows, DateTime now)
     {
-        if (rows.Count == 0) return SlotLedger.Free;
-        if (rows.Count > CommercialPlacementOffer.MaxHoldGenerations) return SlotLedger.Invalid;
-        var holds = rows.Select(CommercialPlacementOffer.ParseHold).ToArray();
-        if (holds.Any(h => h is null || h.SlotId != slotId)
-            || !holds.Select(h => h!.Generation).OrderBy(g => g).SequenceEqual(Enumerable.Range(0, holds.Length)))
-            return SlotLedger.Invalid;
-        if (holds.MaxBy(h => h!.Generation)!.ExpiresAtUtc > now) return SlotLedger.Held;
-        // Every generation used: PlaceHold refuses another, so the slot cannot be placed again.
-        return holds.Length >= CommercialPlacementOffer.MaxHoldGenerations ? SlotLedger.Exhausted : SlotLedger.Free;
+        var reading = InventoryHoldLedger.Evaluate(slotId, rows.Where(x => x.Action == CommercialPlacementOffer.HoldAction).ToArray(),
+            rows.Where(x => x.Action == InventoryHoldLedger.ReleaseAction).ToArray(), now);
+        return reading.State switch
+        {
+            InventoryHoldLedger.State.Free => SlotLedger.Free,
+            InventoryHoldLedger.State.Held => SlotLedger.Held,
+            InventoryHoldLedger.State.Exhausted => SlotLedger.Exhausted,
+            _ => SlotLedger.Invalid
+        };
     }
     public static bool HoldFree(Guid slotId, IReadOnlyCollection<WeddingPlannerAuditEvent> rows, DateTime now) =>
         HoldState(slotId, rows, now) == SlotLedger.Free;
@@ -231,7 +230,8 @@ public static class CreatorMarketMap
         if (slots.Count > MaxSupplySlots) { await tx.RollbackAsync(ct); return new(null, null, "SUPPLY_BOUND_EXCEEDED"); }
         var keys = slots.Select(s => s.SlotId.ToString("N")).ToArray();
         var holdRows = keys.Length == 0 ? new List<WeddingPlannerAuditEvent>() : await db.WeddingPlannerAuditEvents.AsNoTracking()
-            .Where(x => x.Action == CommercialPlacementOffer.HoldAction && x.RequestId != null && keys.Contains(x.RequestId))
+            .Where(x => (x.Action == CommercialPlacementOffer.HoldAction || x.Action == InventoryHoldLedger.ReleaseAction)
+                && x.RequestId != null && keys.Contains(x.RequestId))
             .OrderBy(x => x.Id).Take(MaxHoldRows + 1).ToListAsync(ct);
         await tx.CommitAsync(ct);
         if (holdRows.Count > MaxHoldRows) return new(null, null, "SUPPLY_BOUND_EXCEEDED");

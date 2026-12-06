@@ -58,17 +58,38 @@ public static class CommercialPlacementOffer
         catch (JsonException) { return null; }
     }
 
-    // Slot hold ledger: generations so far and the newest hold if still active at `now`.
+    // Slot hold ledger: generations so far and the newest hold if still active at `now`. One canonical reading
+    // (InventoryHoldLedger, Task 6): explicit releases end a hold early; any unreadable record, generation gap or
+    // duplicate, over-cap ledger or unmatched release reads as held (fail closed).
     public static async Task<(int Generations, Hold? Active)> SlotHold(BlissDbContext db, Guid slotId, DateTime now, CancellationToken ct)
     {
+        var reading = await Ledger(db, slotId, now, ct);
+        return (reading.Generations, reading.Active);
+    }
+    public static async Task<InventoryHoldLedger.Reading> Ledger(BlissDbContext db, Guid slotId, DateTime now, CancellationToken ct)
+    {
         var key = slotId.ToString("N");
-        var rows = await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.Action == HoldAction && x.RequestId == key)
-            .Take(MaxHoldGenerations + 1).ToListAsync(ct);
-        var holds = rows.Select(ParseHold).ToArray();
-        // Any unreadable hold record makes the slot's state unknown: treat it as held (fail closed).
-        if (holds.Any(h => h is null || h.SlotId != slotId)) return (rows.Count, new Hold(HoldSchema, Guid.Empty, slotId, -1, now, DateTime.MaxValue));
-        var newest = holds.OrderByDescending(h => h!.Generation).FirstOrDefault();
-        return (rows.Count, newest is not null && newest.ExpiresAtUtc > now ? newest : null);
+        var rows = await db.WeddingPlannerAuditEvents.AsNoTracking()
+            .Where(x => (x.Action == HoldAction || x.Action == InventoryHoldLedger.ReleaseAction) && x.RequestId == key)
+            .Take(2 * MaxHoldGenerations + 2).ToListAsync(ct);
+        return InventoryHoldLedger.Evaluate(slotId, rows.Where(x => x.Action == HoldAction).ToArray(),
+            rows.Where(x => x.Action == InventoryHoldLedger.ReleaseAction).ToArray(), now);
+    }
+
+    // Ends the exact active hold of this offer before its expiry (staff, recorded reason). Inside the caller's
+    // serializable transaction; returns null when the offer holds nothing active on the slot. Ledger record only.
+    public static async Task<InventoryHoldLedger.Release?> ReleaseHold(BlissDbContext db, WeddingPlannerAuditEvent offer, Guid slotId,
+        string reason, string actor, DateTime now, CancellationToken ct)
+    {
+        if (!InventoryHoldLedger.ReleaseReasons.Contains(reason) || string.IsNullOrWhiteSpace(actor)) return null;
+        var reading = await Ledger(db, slotId, now, ct);
+        if (reading.State != InventoryHoldLedger.State.Held || reading.Active is not { } active || active.OfferId != offer.Id) return null;
+        var release = new InventoryHoldLedger.Release(InventoryHoldLedger.ReleaseSchema, HoldId(slotId, active.Generation), offer.Id, slotId,
+            active.Generation, now, reason);
+        db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = InventoryHoldLedger.ReleaseId(slotId, active.Generation),
+            AdvertiserId = offer.AdvertiserId, WorkspaceId = offer.WorkspaceId, Action = InventoryHoldLedger.ReleaseAction, ActorType = "OPERATOR",
+            ActorLabel = actor, Outcome = "RELEASED", RequestId = slotId.ToString("N"), Detail = InventoryHoldLedger.ReleaseDetail(release), OccurredAt = now });
+        return release;
     }
 
     public static Terms For(Guid proposalId, string proposalDetail, CommercialProposalDraft.Draft draft) =>
