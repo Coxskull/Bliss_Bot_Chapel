@@ -232,6 +232,33 @@ public sealed class StaffCreativePreparationController(
         catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    // AGM-019 Task 5: ACA-6 learning tally of recorded paid-output QA (counts only; no subjects, rationale, images or
+    // customer identifiers). Bounded; over the bound the tally is refused rather than partial.
+    public const int MaxQualityReviews=5000;
+    [HttpGet("quality-rejections")]
+    public async Task<IActionResult> QualityRejections(CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
+            ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+        var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==PaidStarterArtworkReview.Action)
+            .OrderBy(x=>x.Id).Take(MaxQualityReviews+1).ToListAsync(ct);
+        if(rows.Count>MaxQualityReviews){await tx.RollbackAsync(ct);return Conflict(new{error="Quality tally bound exceeded; nothing counted.",bound=MaxQualityReviews});}
+        // Requester = the principal that reserved the reviewed run (separation-of-duties evidence, counted only).
+        var runIds=rows.Select(r=>{try{return System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}
+            catch(System.Text.Json.JsonException){return null;}}).OfType<Guid>().Distinct().ToArray();
+        var requesters=await db.ControlledAiRuns.AsNoTracking().Where(x=>runIds.Contains(x.Id)).Select(x=>new{x.Id,x.ActorLabel}).ToDictionaryAsync(x=>x.Id,x=>x.ActorLabel,ct);
+        await tx.CommitAsync(ct);
+        var tally=PaidStarterCorrectionPlan.Count(rows.Select(r=>{
+            Guid? run=null;try{run=System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}catch(System.Text.Json.JsonException){}
+            return (r,run is Guid g&&requesters.TryGetValue(g,out var label)?label:(string?)null);}));
+        return Ok(new{schema="alpha.starter-artwork-quality-tally/v1",reviews=tally.Reviews,pass=tally.Pass,revise=tally.Revise,fail=tally.Fail,
+            unreadable=tally.Unreadable,withoutRecordedReasons=tally.WithoutRecordedReasons,samePrincipalAsRequester=tally.SamePrincipal,
+            byRejectionCode=tally.ByCode,byFailedGate=tally.ByFailedGate,
+            basis="RECORDED_STAFF_QA_ACA6",learning="REJECTED_WORK_IS_NEVER_A_POSITIVE_REFERENCE",providerCalls=0});
+    }
+
     [HttpGet("starter-country-closure-report")]
     public async Task<IActionResult> CountryClosureReport([FromQuery] string? from,[FromQuery] string? through,CancellationToken ct)
     {
@@ -802,9 +829,13 @@ public sealed class StaffCreativePreparationController(
                             var qaId=PaidStarterArtworkReview.Id(run.Id);
                             var qa=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==qaId,ct);
                             var assessment=PaidStarterArtworkReview.Read(qa,accepted,run);
+                            // Task 5: evidence-backed correction plan (held, provider-free) and QA separation-of-duties evidence.
+                            var correction=PaidStarterCorrectionPlan.For(assessment,qaId);
                             paidArtwork.Add(new{runId=run.Id,outputId,briefId=binding.BriefId,briefSha256=binding.CampaignDigest,
                                 status=run.Status,artworkSha256=run.OutputSha256,qualityDecision=assessment?.Review.Decision,
                                 rejectionCodes=assessment?.Review.RejectionCodes,
+                                qaIndependence=assessment is null?null:PaidStarterCorrectionPlan.Independence(qa!,run),
+                                correctionPlan=correction,correctionPlanSha256=correction is null?null:PaidStarterCorrectionPlan.Sha256(correction),
                                 reservedUsd=run.ReservedUsd,costStatus=run.CostStatus});
                         }
                     }

@@ -733,7 +733,21 @@
         const intake=field(slot,"Complete intake reviewed"),budget=field(slot,"Configured budget approved");intake.type=budget.type="checkbox";
         button(slot,"Reserve artwork (held)",async()=>{if(!intake.checked||!budget.checked)throw Error("Confirm intake and budget first.");const receipt=await (await call({...payload,action:"RESERVE_PAID_STARTER",consentReceiptId:consent,operatorBudgetApproved:true,completeIntakeReviewed:true})).json();if(!uuid.test(receipt.runId||"")||receipt.outputId!==outputId||receipt.budgetReserved!==true||receipt.dispatchAuthorized!==false||receipt.release!=="HELD")throw Error("Unexpected reservation receipt.");notice.textContent="Reservation "+receipt.runId+" recorded. Reload order for status. No generation dispatched by this action.";intake.checked=budget.checked=false;});continue;
       }
-      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"");slot.appendChild(progress);
+      const progress=document.createElement("p");progress.textContent=run.status+" | USD "+run.reservedUsd+" reserved | Cost: "+run.costStatus+" | QA: "+(run.qualityDecision??"pending")+(Array.isArray(run.rejectionCodes)&&run.rejectionCodes.length?" | Reasons: "+run.rejectionCodes.filter(c=>REJECTION_CODES.includes(c)).join(", "):"")+(run.qaIndependence==="INDEPENDENT_OF_REQUESTER"?" | QA independent of requester":run.qaIndependence==="SAME_PRINCIPAL_AS_REQUESTER"?" | QA by the requesting principal (not independent)":"");slot.appendChild(progress);
+      // Task 5: evidence-backed correction plan from the recorded QA. Held: no retry, reservation or provider call is made here.
+      const plan=run.correctionPlan;
+      if(plan&&plan.schema==="alpha.starter-artwork-correction-plan/v1"&&plan.runId===run.runId&&plan.paidGenerationAuthorized===false
+        &&plan.providerCalls===0&&hex.test(run.correctionPlanSha256||"")&&Array.isArray(plan.correctionLines)){
+        const box=document.createElement("div");box.className="correction-plan";
+        const head=document.createElement("p");
+        head.textContent=plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"
+          ?"Correction plan (held — a retry needs separate owner budget approval; nothing generated): "+run.correctionPlanSha256
+          :"No correction plan: this rejection was recorded without ACA-6 reasons. Nothing is inferred.";
+        box.appendChild(head);
+        if(plan.status==="HELD_BUDGET_APPROVAL_REQUIRED"){const list=document.createElement("ul");
+          for(const line of plan.correctionLines){const li=document.createElement("li");li.textContent=String(line);list.appendChild(li);}box.appendChild(list);}
+        slot.appendChild(box);
+      }
       if(run.status!=="SUCCEEDED_PENDING_REVIEW"||!hex.test(run.artworkSha256||""))continue;
       const exact={...payload,runId:run.runId,artworkSha256:run.artworkSha256};
       let viewed=false;
