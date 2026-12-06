@@ -402,10 +402,18 @@ function askAlphaValidCatalog(d) {
     if (p.geometryStatus !== "GEOMETRY_VERIFIED")
       return (p.geometryStatus === "GEOMETRY_UNRECORDED" || p.geometryStatus === "GEOMETRY_INVALID")
         && p.coverageBasisPoints === null && p.advertisingArea === null && p.slots.every(s => [s.x,s.y,s.width,s.height].every(v => v === null));
-    if (!pos(p.canvasWidth) || !pos(p.canvasHeight) || !pos(p.advertisingArea) || !nat(p.coverageBasisPoints) || p.coverageBasisPoints > 10000
-      || !p.slots.every(s => nat(s.x) && nat(s.y) && pos(s.width) && pos(s.height) && s.x + s.width <= p.canvasWidth && s.y + s.height <= p.canvasHeight)) return false;
+    // Bounded dimensions keep every product of two values an exact safe integer.
+    const dim = v => pos(v) && v <= 20000;
+    if (!dim(p.canvasWidth) || !dim(p.canvasHeight) || !pos(p.advertisingArea) || !nat(p.coverageBasisPoints) || p.coverageBasisPoints > 10000
+      || !p.slots.every(s => nat(s.x) && nat(s.y) && dim(s.width) && dim(s.height) && s.x + s.width <= p.canvasWidth && s.y + s.height <= p.canvasHeight)) return false;
+    // Same consistency the server's geometry verification guarantees: no two areas overlap.
+    for (let i = 0; i < p.slots.length; i++) for (let j = i + 1; j < p.slots.length; j++) {
+      const a = p.slots[i], b = p.slots[j];
+      if (a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height) return false;
+    }
     const area = p.slots.reduce((sum, s) => sum + s.width * s.height, 0), canvas = p.canvasWidth * p.canvasHeight;
-    return area === p.advertisingArea && area <= canvas && Math.abs(Math.round(area * 10000 / canvas) - p.coverageBasisPoints) <= 1;
+    // Exact: the server rounds area*10000/canvas half away from zero (equal to Math.round for these positive values).
+    return area === p.advertisingArea && area <= canvas && Math.round(area * 10000 / canvas) === p.coverageBasisPoints;
   });
 }
 async function askAlphaRealEstateAnswer(question = "") {

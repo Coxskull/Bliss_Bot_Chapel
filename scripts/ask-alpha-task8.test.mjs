@@ -133,6 +133,10 @@ const respond=(body,{status=200,type="application/json"}={})=>async(url,init)=>{
     respond({...catalog,products:[{...catalog.products[0],slots:[{...catalog.products[0].slots[0],x:1700}]}]}), // out of canvas
     respond({...catalog,products:[{...catalog.products[0],advertisingArea:1}]}),                                // area mismatch
     respond({...catalog,products:[{...catalog.products[0],coverageBasisPoints:5000}]}),                         // coverage mismatch
+    respond({...catalog,products:[{...catalog.products[0],coverageBasisPoints:catalog.products[0].coverageBasisPoints+1}]}), // off by one bp
+    // Overlapping areas whose sum still matches advertisingArea (LEFT_VERTICAL moved onto BOTTOM_FULL's columns).
+    respond({...catalog,products:[{...catalog.products[0],slots:[{...catalog.products[0].slots[0],x:400},catalog.products[0].slots[1]]}]}),
+    respond({...catalog,products:[{...catalog.products[0],canvasWidth:20001}]}),                                // unbounded canvas
     respond({...catalog,products:[{...catalog.products[2],coverageBasisPoints:2778}]}),                         // unverified with coverage
     respond({...catalog,products:[{...catalog.products[2],slots:catalog.products[0].slots}]}),                  // unverified with rectangles
     async()=>{throw Error("offline");}];
@@ -140,6 +144,10 @@ const respond=(body,{status=200,type="application/json"}={})=>async(url,init)=>{
     const c=context({fetchImpl:f});
     assert.match((await c.askAlphaRealEstateAnswer("What are your placement formats?")).answer,unavailable);
   }
+  // Coverage equals the server's rounding exactly for every real product (2778/4444/2222).
+  for(const [ids,bp] of [[["LEFT_VERTICAL","BOTTOM_FULL"],2778],[["LEFT_VERTICAL","BOTTOM_LEFT","RIGHT_VERTICAL","BOTTOM_RIGHT"],4444],[["TOP_LEFT","TOP_RIGHT","BOTTOM_LEFT","BOTTOM_RIGHT"],2222]])
+    assert.equal(product("ARE-X01","PREMIUM",ids).coverageBasisPoints,bp);
+  assert.equal(context().askAlphaValidCatalog({...catalog,products:[product("ARE-P02","PREMIUM",["LEFT_VERTICAL","BOTTOM_LEFT","RIGHT_VERTICAL","BOTTOM_RIGHT"])]}),true);
   // Same-origin (Railway page): relative URL.
   const local=context({fetchImpl:respond(catalog)});
   await local.askAlphaRealEstateAnswer("advertising real estate");
