@@ -15,8 +15,8 @@ const ok={schema:"alpha.creator-market-map/v1",market:"PH",
     lineage:{addresses:5,addressCity:3,addressCountry:2,addressUnattributed:1,sourceLinked:3,sourceMismatched:1,sourceUnlinked:1,evidenceDigestInvalid:1},
     bigFishMultiplePhoneIdentitiesListed:0,bigFishUnknownGroupingListed:1,basis:"HELD_LISTING_FIELDS_ONLY",verification:"HEURISTIC_NOT_VERIFIED",complete:true,cityMarkets:1,marketsComplete:true,listings:5,verifiedResearchListings:2,
     unreviewedListings:3,phoneNative:3,phoneForeign:1,phoneUnknown:0,ownWebsites:2,websiteNative:0,multiLocationListings:2,bigFishCandidates:1,bigFishCrossMarketListed:1,bigFishTruncated:false},
-  supply:{verifiedCreatorsWithAvailableInventory:2,availableSlots:3,heldSlots:1,localLanguageCreators:1,languagesTruncated:false,
-    byDeclaredLanguage:[{language:"fil",creators:1,availableSlots:2,marketLanguage:true},{language:"UNKNOWN",creators:1,availableSlots:1,marketLanguage:null}]},
+  supply:{verifiedCreatorsWithAvailableInventory:2,availableSlots:3,heldSlots:1,exhaustedSlots:1,ledgerInvalidSlots:0,localLanguageCreators:1,languagesTruncated:false,
+    byDeclaredLanguage:[{language:"fil",creators:1,availableSlots:2,marketLanguage:true},{language:"UNKNOWN",creators:1,availableSlots:1,marketLanguage:null},{language:"UNRECOGNIZED_DECLARATION",creators:1,availableSlots:1,marketLanguage:null}]},
   creatorSupply:"READ",unattributedGeographyCreators:1,geographyBasis:"SELF_DECLARED_AT_REGISTRATION",geographyVerified:false,
   languageBasis:"SELF_DECLARED_OPTIONAL_ABSENT_IS_UNKNOWN",languageVerified:false,coverage:"VERIFIED_RESEARCH_DEMAND_AND_DECLARED_SUPPLY",
   consent:"NONE",outreachAuthorized:false,commercialMatch:false};
@@ -35,7 +35,7 @@ assert.equal(r.hidden,false);assert.equal(r.status,"Read-only. Counts only.");
 assert.match(r.text,/heuristic, not verified/);assert.match(r.text,/Big Fish groups 1/);
 assert.match(r.text,/fil \(market-local\): 1 creator/);assert.match(r.text,/language not declared \(unknown\): 1 creator/);
 assert.match(r.text,/not attributed to any market\): 1/);
-assert.match(r.text,/not on hold \(1 held\)/);assert.match(r.text,/Listing language evidence: UNKNOWN/);assert.match(r.text,/not approved \(historical\)/);
+assert.match(r.text,/placeable \(1 held, 1 hold ledger exhausted, 0 ledger unreadable\)/);assert.match(r.text,/unrecognized language declaration \(unknown\): 1 creator/);assert.match(r.text,/Listing language evidence: UNKNOWN/);assert.match(r.text,/not approved \(historical\)/);
 assert.match(r.text,/not verification\): linked 3, mismatched 1, unlinked 1/);assert.match(r.text,/1 unknown\)/);
 // v1 demand: no lineage line, eligibility unknown.
 r=await run({...ok,demand:{...ok.demand,schema:"alpha.market-intelligence/v1",languageEvidence:"NOT_PROVIDED",operationallyApproved:null,lineage:null,

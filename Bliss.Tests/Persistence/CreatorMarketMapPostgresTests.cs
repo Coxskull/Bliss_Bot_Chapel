@@ -30,13 +30,14 @@ public sealed class CreatorMarketMapPostgresTests
                 { Id = Guid.NewGuid(), Name = "Creator", CountryCode = country, PrimaryLanguage = language, AuthorityStatus = status, CreatedAt = now, UpdatedAt = now };
             var fil = C("PH", "FIL"); var en = C("ph", "en-PH"); var none = C("PH", null); var es = C("PH", "es");
             var unverified = C("PH", "fil", "UNVERIFIED"); var noSlot = C("PH", "fil"); var ro = C("RO", "ro"); var nowhere = C(null, "fil");
-            var creators = new[] { fil, en, none, es, unverified, noSlot, ro, nowhere };
+            var malformed = C("P1", "fil"); var legacy = C("PH", "English / Tagalog");
+            var creators = new[] { fil, en, none, es, unverified, noSlot, ro, nowhere, malformed, legacy };
             await using (var db = new BlissDbContext(options))
             {
                 await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
                 db.AddRange(creators);
                 foreach (var (creator, available, unavailable) in new[] { (fil, 2, 1), (en, 1, 0), (none, 1, 0), (es, 1, 0), (unverified, 3, 0),
-                    (noSlot, 0, 2), (ro, 1, 0), (nowhere, 1, 0) })
+                    (noSlot, 0, 2), (ro, 1, 0), (nowhere, 1, 0), (malformed, 1, 0), (legacy, 1, 0) })
                 {
                     var item = new ContentItem { Id = Guid.NewGuid(), CreatorId = creator.Id, ContentType = "VIDEO", Title = "Item", CreatedAt = now };
                     db.Add(item);
@@ -64,18 +65,19 @@ public sealed class CreatorMarketMapPostgresTests
                 var snap = await CreatorMarketMap.ReadSupplyAsync(db, "PH", now, default);
                 Assert.Equal("READ", snap.Status);
                 var ph = snap.Market!;
-                // fil (2, one with an expired hold), en ("ph" still declares PH), none: 3 creators, 4 slots. es is held (1 slot),
-                // unverified, slot-less, other-market and unattributed creators are excluded.
-                Assert.Equal((3, 4, 1, false), (ph.Creators, ph.AvailableSlots, ph.HeldSlots, ph.LanguagesTruncated));
+                // fil (2, one with an expired hold), en ("ph" still declares PH), none, legacy: 4 creators, 5 slots. es is held (1 slot);
+                // unverified, slot-less, other-market, missing and malformed-country creators are excluded from supply.
+                Assert.Equal((4, 5, 1, 0, 0, false), (ph.Creators, ph.AvailableSlots, ph.HeldSlots, ph.ExhaustedSlots, ph.LedgerInvalidSlots, ph.LanguagesTruncated));
                 var byLanguage = ph.ByLanguage.ToDictionary(l => l.Language);
-                Assert.Equal(new[] { "UNKNOWN", "en-ph", "fil" }, byLanguage.Keys.Order(StringComparer.Ordinal));
+                Assert.Equal(new[] { "UNKNOWN", "UNRECOGNIZED_DECLARATION", "en-ph", "fil" }, byLanguage.Keys.Order(StringComparer.Ordinal));
+                Assert.Null(byLanguage["UNRECOGNIZED_DECLARATION"].MarketLanguage);   // legacy free text is never mapped
                 Assert.Equal((1, 2, (bool?)true), (byLanguage["fil"].Creators, byLanguage["fil"].AvailableSlots, byLanguage["fil"].MarketLanguage));
                 Assert.True(byLanguage["en-ph"].MarketLanguage);
                 // Absent language is UNKNOWN: never assigned a market language.
                 Assert.Null(byLanguage["UNKNOWN"].MarketLanguage);
                 Assert.Equal(2, CreatorMarketMap.LocalLanguageCreators(ph));
-                // The creator with no declared country is reported, not attributed to a market.
-                Assert.Equal(1, snap.UnattributedCreators);
+                // Missing ("nowhere") and malformed ("P1") countries are reported, not attributed to a market; RO is out of scope.
+                Assert.Equal(2, snap.UnattributedCreators);
                 Assert.Null(db.Database.CurrentTransaction);   // the snapshot transaction is closed
 
                 var roSupply = (await CreatorMarketMap.ReadSupplyAsync(db, "RO", now, default)).Market!;
@@ -84,7 +86,7 @@ public sealed class CreatorMarketMapPostgresTests
                 Assert.Equal((0, 0, 0), (co.Creators, co.AvailableSlots, co.ByLanguage.Count));
                 // After the hold on es expires, es counts again.
                 var later = (await CreatorMarketMap.ReadSupplyAsync(db, "PH", now.AddHours(49), default)).Market!;
-                Assert.Equal((4, 5, 0), (later.Creators, later.AvailableSlots, later.HeldSlots));
+                Assert.Equal((5, 6, 0), (later.Creators, later.AvailableSlots, later.HeldSlots));
             }
         }
         finally

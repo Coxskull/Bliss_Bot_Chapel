@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
@@ -21,6 +22,7 @@ public static class CreatorMarketMap
     public const string GeographyBasis = "SELF_DECLARED_AT_REGISTRATION";
     public const string LanguageBasis = "SELF_DECLARED_OPTIONAL_ABSENT_IS_UNKNOWN";
     public const string Unknown = "UNKNOWN";
+    public const string Unrecognized = "UNRECOGNIZED_DECLARATION";
     public const int MaxLanguages = 20;
     public const int MaxSupplySlots = 5000;
     public const int MaxHoldRows = 20000;
@@ -41,7 +43,11 @@ public static class CreatorMarketMap
         int? BigFishCandidates, int BigFishCrossMarketListed, bool BigFishTruncated, bool Complete,
         bool? OperationallyApproved, Lineage? Lineage, int? BigFishMultiplePhoneIdentitiesListed, int? BigFishUnknownGroupingListed);
     public sealed record LanguageSupply(string Language, int Creators, int AvailableSlots, bool? MarketLanguage);
-    public sealed record Supply(int Creators, int AvailableSlots, int HeldSlots, IReadOnlyList<LanguageSupply> ByLanguage, bool LanguagesTruncated);
+    // Slots on available inventory that the hold ledger makes unplaceable: an active hold, an exhausted ledger (PlaceHold
+    // refuses generation >= MaxHoldGenerations), or an unreadable/inconsistent ledger (fail closed).
+    public sealed record Supply(int Creators, int AvailableSlots, int HeldSlots, int ExhaustedSlots, int LedgerInvalidSlots,
+        IReadOnlyList<LanguageSupply> ByLanguage, bool LanguagesTruncated);
+    public enum SlotLedger { Free, Held, Exhausted, Invalid }
     public sealed record SupplySnapshot(Supply? Market, int? UnattributedCreators, string Status);
 
     private static readonly string[] TopV1 = ["basis", "big_fish_candidates", "big_fish_candidates_total", "big_fish_candidates_truncated",
@@ -75,6 +81,13 @@ public static class CreatorMarketMap
     // Strict: the exact v1 or v2 shape for the requested market, internally consistent; anything else is refused
     // (null), never partially reported. The version is taken from the schema and every key set must match it exactly.
     public static Demand? ParseDemand(JsonElement data, string market)
+    {
+        if (data.ValueKind != JsonValueKind.Object) return null;
+        try { return ParseObject(data, market); }
+        catch (Exception e) when (e is OverflowException or InvalidOperationException) { return null; }
+    }
+
+    private static Demand? ParseObject(JsonElement data, string market)
     {
         var version = S(data, "schema");
         var v2 = version == FactorySchemaV2;
@@ -155,25 +168,46 @@ public static class CreatorMarketMap
             v2 ? multiple : null, v2 ? unknownGrouping : null);
     }
 
-    public static string NormalizeLanguage(string? declared) =>
-        string.IsNullOrWhiteSpace(declared) ? Unknown : declared.Trim().ToLowerInvariant();
+    // Registration rule (CreatorRegistrationController): optional, <= 35 chars, ASCII letters/digits/hyphen. Legacy free text
+    // ("English / Tagalog", "Spanish") is kept as UNRECOGNIZED_DECLARATION, never mapped to a language. Conservative tag shape:
+    // a 2-3 letter primary subtag and 1-8 alphanumeric subtags; anything else is unrecognized as well.
+    private static readonly Regex LanguageTag = new(@"\A[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*\z", RegexOptions.CultureInvariant);
+    public static string NormalizeLanguage(string? declared)
+    {
+        if (string.IsNullOrWhiteSpace(declared)) return Unknown;
+        var t = declared.Trim();
+        return t.Length <= 35 && LanguageTag.IsMatch(t) ? t.ToLowerInvariant() : Unrecognized;
+    }
 
+    // Only a recognized tag can be labelled market-local; absent or unrecognized stays null (unknown), never inferred.
     public static bool? IsMarketLanguage(string market, string language) =>
-        language == Unknown ? null : MarketLanguages.TryGetValue(market, out var local) && local.Contains(language.Split('-')[0], StringComparer.Ordinal);
+        language is Unknown or Unrecognized ? null
+            : MarketLanguages.TryGetValue(market, out var local) && local.Contains(language.Split('-')[0], StringComparer.Ordinal);
+
+    // Registration rule: trimmed, upper-cased, exactly two ASCII A-Z letters. Null when absent or malformed.
+    public static string? CanonicalCountry(string? declared)
+    {
+        var t = declared?.Trim().ToUpperInvariant();
+        return t is { Length: 2 } && t.All(c => c is >= 'A' and <= 'Z') ? t : null;
+    }
 
     // The commercial hold ledger's effective-availability rule (as #802's SlotHold), evaluated over rows already read in the
     // same snapshot: no hold rows = free; an unreadable record, a generation gap/duplicate, or more rows than the cap = held
     // (fail closed); otherwise held while the newest generation has not expired.
-    public static bool HoldFree(Guid slotId, IReadOnlyCollection<WeddingPlannerAuditEvent> rows, DateTime now)
+    public static SlotLedger HoldState(Guid slotId, IReadOnlyCollection<WeddingPlannerAuditEvent> rows, DateTime now)
     {
-        if (rows.Count == 0) return true;
-        if (rows.Count > CommercialPlacementOffer.MaxHoldGenerations) return false;
+        if (rows.Count == 0) return SlotLedger.Free;
+        if (rows.Count > CommercialPlacementOffer.MaxHoldGenerations) return SlotLedger.Invalid;
         var holds = rows.Select(CommercialPlacementOffer.ParseHold).ToArray();
         if (holds.Any(h => h is null || h.SlotId != slotId)
             || !holds.Select(h => h!.Generation).OrderBy(g => g).SequenceEqual(Enumerable.Range(0, holds.Length)))
-            return false;
-        return holds.MaxBy(h => h!.Generation)!.ExpiresAtUtc <= now;
+            return SlotLedger.Invalid;
+        if (holds.MaxBy(h => h!.Generation)!.ExpiresAtUtc > now) return SlotLedger.Held;
+        // Every generation used: PlaceHold refuses another, so the slot cannot be placed again.
+        return holds.Length >= CommercialPlacementOffer.MaxHoldGenerations ? SlotLedger.Exhausted : SlotLedger.Free;
     }
+    public static bool HoldFree(Guid slotId, IReadOnlyCollection<WeddingPlannerAuditEvent> rows, DateTime now) =>
+        HoldState(slotId, rows, now) == SlotLedger.Free;
 
     private sealed record SlotRow(Guid SlotId, Guid CreatorId, string? Country, string? Language);
 
@@ -186,8 +220,11 @@ public static class CreatorMarketMap
         await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         var slots = await db.AdInventorySlots.AsNoTracking()
             .Where(s => s.IsAvailable && s.ContentItem.Creator.AuthorityStatus == "VERIFIED"
-                && (s.ContentItem.Creator.CountryCode == null || s.ContentItem.Creator.CountryCode.Trim().Length != 2
-                    || s.ContentItem.Creator.CountryCode.Trim().ToUpper() == market))
+                // Declared market, or a missing/malformed country (reported unattributed). Valid other markets are out of scope.
+                && (s.ContentItem.Creator.CountryCode == null
+                    || !Regex.IsMatch(s.ContentItem.Creator.CountryCode, @"^\s*[A-Za-z]{2}\s*$")
+                    // Superset (whitespace handling differs between SQL and .NET); Compose classifies with the registration rule.
+                    || s.ContentItem.Creator.CountryCode.ToUpper().Contains(market)))
             .OrderBy(s => s.Id)
             .Select(s => new SlotRow(s.Id, s.ContentItem.CreatorId, s.ContentItem.Creator.CountryCode, s.ContentItem.Creator.PrimaryLanguage))
             .Take(MaxSupplySlots + 1).ToListAsync(ct);
@@ -206,16 +243,18 @@ public static class CreatorMarketMap
     public static SupplySnapshot Compose(string market, IReadOnlyList<(Guid SlotId, Guid CreatorId, string? Country, string? Language)> slots,
         ILookup<string, WeddingPlannerAuditEvent> holds, DateTime now)
     {
-        var free = slots.Where(s => HoldFree(s.SlotId, holds[s.SlotId.ToString("N")].ToArray(), now)).ToArray();
-        static bool Usable(string? c) => c is not null && c.Trim().Length == 2;
-        var inMarket = slots.Where(s => Usable(s.Country) && s.Country!.Trim().ToUpperInvariant() == market).ToArray();
-        var freeInMarket = free.Where(s => Usable(s.Country) && s.Country!.Trim().ToUpperInvariant() == market).ToArray();
+        var rows = slots.Select(s => (Slot: s, Country: CanonicalCountry(s.Country), State: HoldState(s.SlotId, holds[s.SlotId.ToString("N")].ToArray(), now)))
+            .ToArray();
+        var inMarket = rows.Where(r => r.Country == market).ToArray();
+        var freeInMarket = inMarket.Where(r => r.State == SlotLedger.Free).Select(r => r.Slot).ToArray();
         var groups = freeInMarket.GroupBy(s => NormalizeLanguage(s.Language), StringComparer.Ordinal)
             .Select(g => new LanguageSupply(g.Key, g.Select(s => s.CreatorId).Distinct().Count(), g.Count(), IsMarketLanguage(market, g.Key)))
             .OrderByDescending(g => g.Creators).ThenBy(g => g.Language, StringComparer.Ordinal).ToArray();
-        var supply = new Supply(freeInMarket.Select(s => s.CreatorId).Distinct().Count(), freeInMarket.Length, inMarket.Length - freeInMarket.Length,
-            groups.Take(MaxLanguages).ToArray(), groups.Length > MaxLanguages);
-        var unattributed = free.Where(s => !Usable(s.Country)).Select(s => s.CreatorId).Distinct().Count();
+        var supply = new Supply(freeInMarket.Select(s => s.CreatorId).Distinct().Count(), freeInMarket.Length,
+            inMarket.Count(r => r.State == SlotLedger.Held), inMarket.Count(r => r.State == SlotLedger.Exhausted),
+            inMarket.Count(r => r.State == SlotLedger.Invalid), groups.Take(MaxLanguages).ToArray(), groups.Length > MaxLanguages);
+        // Missing or malformed country only; a valid declaration of another market is out of scope, not unattributed.
+        var unattributed = rows.Where(r => r.Country is null && r.State == SlotLedger.Free).Select(r => r.Slot.CreatorId).Distinct().Count();
         return new(supply, unattributed, "READ");
     }
 

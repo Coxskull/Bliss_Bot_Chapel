@@ -75,7 +75,7 @@ public sealed class CreatorMarketMapTests
         var empty = CreatorMarketMap.ParseDemand(Read(V2EmptyCo, "CO").Data!.Value, "CO")!;
         Assert.Equal(("v2", (bool?)null, 0, 0, (int?)0), (empty.Version, empty.OperationallyApproved, empty.Listings, empty.CityMarkets, empty.BigFishCandidates));
         Assert.True(empty.MarketsComplete);
-        Assert.Equal("NO_OBSERVED_SIGNAL", CreatorMarketMap.Coverage(empty, new(0, 0, 0, [], false)));
+        Assert.Equal("NO_OBSERVED_SIGNAL", CreatorMarketMap.Coverage(empty, new(0, 0, 0, 0, 0, [], false)));
     }
 
     [Fact]
@@ -83,6 +83,15 @@ public sealed class CreatorMarketMapTests
     {
         Assert.Null(CreatorMarketMap.ParseDemand(Data(V1Ph), "RO"));
         Assert.Null(CreatorMarketMap.ParseDemand(Data(V1Ph), "ES"));   // not a Bliss market
+        foreach (var json in new[] { "null", "[]", "\"x\"", "1" })
+            Assert.Null(CreatorMarketMap.ParseDemand(JsonDocument.Parse(json).RootElement, "PH"));
+        // Counts that are individually valid but overflow when summed are refused, not a 500.
+        var huge = Data(V1Ph).GetRawText();
+        var hugeRow = huge[(huge.IndexOf("\"markets\":[", StringComparison.Ordinal) + 11)..huge.IndexOf("],\"big_fish", StringComparison.Ordinal)];
+        string Big(string name) => hugeRow.Replace("Manila, Philippines", name).Replace("\"listings\":5", "\"listings\":2000000000")
+            .Replace("\"unreviewed\":3", "\"unreviewed\":1999999998");
+        Assert.Null(CreatorMarketMap.ParseDemand(JsonDocument.Parse(huge.Replace(hugeRow, Big("A, Philippines") + "," + Big("B, Philippines"))
+            .Replace("\"listings_total\":5", "\"listings_total\":null").Replace("\"markets_truncated\":false", "\"markets_truncated\":true")).RootElement, "PH"));
         // v1 data labelled v2, and v2 data labelled v1, are refused (exact key sets per version).
         Assert.Null(CreatorMarketMap.ParseDemand(Mutate(V1Ph, "alpha.market-intelligence/v1", "alpha.market-intelligence/v2"), "PH"));
         Assert.Null(CreatorMarketMap.ParseDemand(Mutate(V2Ph, "alpha.market-intelligence/v2", "alpha.market-intelligence/v1"), "PH"));
@@ -171,6 +180,14 @@ public sealed class CreatorMarketMapTests
         Assert.False(CreatorMarketMap.HoldFree(s, [Hold(s, 0, Now.AddHours(-1), detail: "{}")], Now));        // unreadable record
         Assert.False(CreatorMarketMap.HoldFree(s, Enumerable.Range(0, CommercialPlacementOffer.MaxHoldGenerations + 1)
             .Select(g => Hold(s, g, Now.AddHours(-1))).ToArray(), Now));                                      // over the cap
+        // Exactly the cap, all expired: PlaceHold refuses generation 50, so the slot is exhausted, not placeable.
+        var full = Enumerable.Range(0, CommercialPlacementOffer.MaxHoldGenerations).Select(g => Hold(s, g, Now.AddHours(-1))).ToArray();
+        Assert.Equal(CreatorMarketMap.SlotLedger.Exhausted, CreatorMarketMap.HoldState(s, full, Now));
+        Assert.False(CreatorMarketMap.HoldFree(s, full, Now));
+        // One below the cap, all expired: still placeable. At the cap with the newest active: held (not exhausted).
+        Assert.Equal(CreatorMarketMap.SlotLedger.Free, CreatorMarketMap.HoldState(s, full[..^1], Now));
+        Assert.Equal(CreatorMarketMap.SlotLedger.Held, CreatorMarketMap.HoldState(s, [.. full[..^1], Hold(s, 49, Now.AddHours(1))], Now));
+        Assert.Equal(CreatorMarketMap.SlotLedger.Invalid, CreatorMarketMap.HoldState(s, [Hold(s, 1, Now.AddHours(-1))], Now));
     }
 
     [Fact]
@@ -178,17 +195,23 @@ public sealed class CreatorMarketMapTests
     {
         Guid a = Guid.NewGuid(), b = Guid.NewGuid(), c = Guid.NewGuid(), x = Guid.NewGuid();
         Guid a1 = Guid.NewGuid(), a2 = Guid.NewGuid(), b1 = Guid.NewGuid(), c1 = Guid.NewGuid(), x1 = Guid.NewGuid();
-        var slots = new (Guid, Guid, string?, string?)[] { (a1, a, "PH", "fil"), (a2, a, "PH", "fil"), (b1, b, " ph ", null), (c1, c, "PH", "en"), (x1, x, null, "fil") };
+        Guid y = Guid.NewGuid(), z = Guid.NewGuid(), w = Guid.NewGuid(), y1 = Guid.NewGuid(), z1 = Guid.NewGuid(), w1 = Guid.NewGuid();
+        var slots = new (Guid, Guid, string?, string?)[] { (a1, a, "PH", "fil"), (a2, a, "PH", "fil"), (b1, b, " ph ", null), (c1, c, "PH", "en"), (x1, x, null, "fil"),
+            // Malformed two-character country: unattributed. Valid other market: out of scope (neither supply nor unattributed).
+            (y1, y, "P1", "fil"), (z1, z, "RO", "ro"),
+            // Legacy free-text language: unrecognized, never mapped to a language or labelled local.
+            (w1, w, "PH", "English / Tagalog") };
         var holds = new[] { Hold(c1, 0, Now.AddHours(10)), Hold(a2, 0, Now.AddHours(-1)) }.ToLookup(r => r.RequestId!, StringComparer.Ordinal);
         var snap = CreatorMarketMap.Compose("PH", slots, holds, Now);
         Assert.Equal("READ", snap.Status);
         var s = snap.Market!;
         // c's only slot is held: c is not counted. a2's hold expired: counted.
-        Assert.Equal((2, 3, 1), (s.Creators, s.AvailableSlots, s.HeldSlots));
-        Assert.Equal(new[] { ("UNKNOWN", 1, 1, (bool?)null), ("fil", 1, 2, (bool?)true) }.OrderBy(t => t.Item1, StringComparer.Ordinal),
+        Assert.Equal((3, 4, 1, 0, 0), (s.Creators, s.AvailableSlots, s.HeldSlots, s.ExhaustedSlots, s.LedgerInvalidSlots));
+        Assert.Equal(new[] { ("UNKNOWN", 1, 1, (bool?)null), ("UNRECOGNIZED_DECLARATION", 1, 1, (bool?)null), ("fil", 1, 2, (bool?)true) }
+            .OrderBy(t => t.Item1, StringComparer.Ordinal),
             s.ByLanguage.Select(l => (l.Language, l.Creators, l.AvailableSlots, l.MarketLanguage)).OrderBy(t => t.Item1, StringComparer.Ordinal));
         Assert.Equal(1, CreatorMarketMap.LocalLanguageCreators(s));
-        Assert.Equal(1, snap.UnattributedCreators);
+        Assert.Equal(2, snap.UnattributedCreators);   // x (no country) and y ("P1")
     }
 
     [Fact]
@@ -197,6 +220,11 @@ public sealed class CreatorMarketMapTests
         Assert.Equal("UNKNOWN", CreatorMarketMap.NormalizeLanguage(null));
         Assert.Equal("UNKNOWN", CreatorMarketMap.NormalizeLanguage("  "));
         Assert.Equal("fil-ph", CreatorMarketMap.NormalizeLanguage(" FIL-PH "));
+        foreach (var bad in new[] { "fil-!!!", "English", "English / Tagalog", "Spanish", "f", "fil--ph", "fil-", "-fil", "e1", "fil-abcdefghi", new string('a', 2) + new string('-', 1) + new string('b', 40) })
+            Assert.Equal("UNRECOGNIZED_DECLARATION", CreatorMarketMap.NormalizeLanguage(bad));
+        Assert.Null(CreatorMarketMap.IsMarketLanguage("PH", "UNRECOGNIZED_DECLARATION"));
+        Assert.Equal("PH", CreatorMarketMap.CanonicalCountry(" ph "));
+        foreach (var bad in new[] { null, "", "P1", "PHL", "P", "Ph1", "\u00C9S" }) Assert.Null(CreatorMarketMap.CanonicalCountry(bad));
         Assert.Null(CreatorMarketMap.IsMarketLanguage("PH", "UNKNOWN"));
         Assert.True(CreatorMarketMap.IsMarketLanguage("PH", "fil-ph"));
         Assert.True(CreatorMarketMap.IsMarketLanguage("CO", "es-419"));
@@ -205,7 +233,7 @@ public sealed class CreatorMarketMapTests
 
         var d = CreatorMarketMap.ParseDemand(Data(V1Ph), "PH")!;
         var none = CreatorMarketMap.ParseDemand(Data(V1Ro), "RO")!;
-        CreatorMarketMap.Supply S(int creators, bool truncated = false) => new(creators, creators, 0,
+        CreatorMarketMap.Supply S(int creators, bool truncated = false) => new(creators, creators, 0, 0, 0,
             creators == 0 ? [] : [new("fil", creators, creators, true), new("UNKNOWN", 0, 0, null)], truncated);
         Assert.Equal("UNKNOWN", CreatorMarketMap.Coverage(null, S(1)));
         Assert.Equal("UNKNOWN", CreatorMarketMap.Coverage(d, null));

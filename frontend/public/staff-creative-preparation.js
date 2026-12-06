@@ -324,8 +324,8 @@
               "; invalid evidence digests "+g.evidenceDigestInvalid+". Addresses "+g.addresses+": naming the city "+g.addressCity+", the country "+g.addressCountry+", neither "+g.addressUnattributed+" (unknown, not elsewhere).");}
         }else say("Demand unknown for this read. Nothing is shown as zero.");
         if(d.supply){const s=d.supply;
-          say("Supply: "+s.verifiedCreatorsWithAvailableInventory+" verified creator(s) declaring "+market+", "+s.availableSlots+" available slot(s) not on hold ("+n(s.heldSlots)+" held); "+n(s.localLanguageCreators)+" declare a market-local language.");
-          for(const l of s.byDeclaredLanguage)say("· "+(l.language==="UNKNOWN"?"language not declared (unknown)":l.language+(l.marketLanguage?" (market-local)":" (not market-local)"))+": "+l.creators+" creator(s), "+l.availableSlots+" slot(s).");
+          say("Supply: "+s.verifiedCreatorsWithAvailableInventory+" verified creator(s) declaring "+market+", "+s.availableSlots+" available slot(s) placeable ("+n(s.heldSlots)+" held, "+n(s.exhaustedSlots)+" hold ledger exhausted, "+n(s.ledgerInvalidSlots)+" ledger unreadable); "+n(s.localLanguageCreators)+" declare a market-local language.");
+          for(const l of s.byDeclaredLanguage)say("· "+(l.language==="UNKNOWN"?"language not declared (unknown)":l.language==="UNRECOGNIZED_DECLARATION"?"unrecognized language declaration (unknown)":l.language+(l.marketLanguage?" (market-local)":" (not market-local)"))+": "+l.creators+" creator(s), "+l.availableSlots+" slot(s).");
           if(s.languagesTruncated)say("Language list capped at 20.");
         }else say("Creator supply "+(d.creatorSupply==="SUPPLY_BOUND_EXCEEDED"?"above the read bound":"unavailable")+" (unknown, not none).");
         say("Verified creators with no usable declared country (not attributed to any market): "+n(d.unattributedGeographyCreators)+".");
