@@ -135,6 +135,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-opportunities/reconsideration", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/orders", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/research-leads", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/commercial-opportunities/creator-market-map", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-opportunities/creator-industry", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/drafts", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offers", StringComparison.OrdinalIgnoreCase)

@@ -38,6 +38,11 @@ public sealed class GeminiFactoryInspectionReads(IConfiguration config)
         ResearchLeadMatching.Markets.Contains(market)
             ? ReadAsync("research_leads","factory",new Dictionary<string,string>{{"market",market}},ct)
             : Task.FromResult(Gap("factory","unrecognized","FORBIDDEN","ARGUMENT_INVALID"));
+    // AGM-019 Task 3: the existing 059 market intelligence (aggregate, heuristic), one ISO market per read.
+    public Task<Observation> MarketIntelligenceAsync(string market,CancellationToken ct) =>
+        CreatorMarketMap.MarketLanguages.ContainsKey(market)
+            ? ReadAsync("market_intelligence","factory",new Dictionary<string,string>{{"market",market}},ct)
+            : Task.FromResult(Gap("factory","unrecognized","FORBIDDEN","ARGUMENT_INVALID"));
     private static Observation Gap(string source,string resource,string status,string reason) =>
         new(source,resource,DateTimeOffset.UtcNow,status,reason,null,null,null);
     private static string Resource(string tool,IReadOnlyDictionary<string,string> args) =>

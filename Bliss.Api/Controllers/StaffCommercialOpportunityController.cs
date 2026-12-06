@@ -193,7 +193,42 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             summary=new{matched=snapshot.Matched,listed=snapshot.Leads.Count,truncated=snapshot.Truncated,byMarket=snapshot.ByMarket,byIndustry=snapshot.ByIndustry,
                 canonicalIdentity=snapshot.CanonicalIdentity,distinctBusinesses=snapshot.DistinctBusinesses},
             leads=ResearchLeadMatching.Match(snapshot,supply,industry),creatorSupply=supply is null?"UNAVAILABLE":supply.Complete?"COMPLETE":"TOP_"+ResearchLeadMatching.MaxCandidates,
-            industryEvidence,consent="NONE",outreachAuthorized=false});
+            industryEvidence,creatorGeographyBasis=CreatorMarketMap.GeographyBasis,creatorGeographyVerified=false,
+            creatorLanguageBasis=CreatorMarketMap.LanguageBasis,consent="NONE",outreachAuthorized=false});
+    }
+
+    // AGM-019 Task 3: localized creator opportunity map for one market. Factory 059 demand aggregates (heuristic, no
+    // identifiers) beside counted verified-creator supply by declared language. Declared geography/language is never verified.
+    [HttpGet("creator-market-map")]
+    public async Task<IActionResult> CreatorMarketMapRead([FromQuery] string? market,[FromServices] IConfiguration config,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        if(market is null||!CreatorMarketMap.MarketLanguages.ContainsKey(market))return BadRequest();
+        var read=await new GeminiFactoryInspectionReads(config).MarketIntelligenceAsync(market,ct);
+        var demand=read.Status=="OK"&&read.Data is System.Text.Json.JsonElement data?CreatorMarketMap.ParseDemand(data,market):null;
+        var status=read.Status=="OK"&&demand is null?"ERROR":read.Status;
+        var reason=read.Status=="OK"&&demand is null?"MARKET_INTELLIGENCE_CONTRACT_INVALID":read.Reason;
+        CreatorMarketMap.Supply? supply=null;int? unattributed=null;
+        try{supply=await CreatorMarketMap.ReadSupplyAsync(db,market,ct);unattributed=await CreatorMarketMap.UnattributedAsync(db,ct);}
+        catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){supply=null;unattributed=null;}
+        return Ok(new{schema=CreatorMarketMap.Schema,market,
+            factory=new{source=read.Source,status,reason,observedAtUtc=read.ObservedAtUtc,evidenceSha256=read.EvidenceSha256,evidenceReference=read.EvidenceReference},
+            demand=demand is null?null:new{basis="HELD_LISTING_FIELDS_ONLY",verification="HEURISTIC_NOT_VERIFIED",complete=demand.Complete,
+                cityMarkets=demand.CityMarkets,marketsComplete=demand.MarketsComplete,listings=demand.Listings,verifiedResearchListings=demand.Verified,
+                unreviewedListings=demand.Unreviewed,phoneNative=demand.PhoneNative,phoneForeign=demand.PhoneForeign,phoneUnknown=demand.PhoneUnknown,
+                ownWebsites=demand.OwnWebsites,websiteNative=demand.WebsiteNative,multiLocationListings=demand.MultiLocationListings,
+                bigFishCandidates=demand.BigFishCandidates,bigFishCrossMarketListed=demand.BigFishCrossMarketListed,bigFishTruncated=demand.BigFishTruncated},
+            supply=supply is null?null:new{verifiedCreatorsWithAvailableInventory=supply.Creators,availableSlots=supply.AvailableSlots,
+                localLanguageCreators=CreatorMarketMap.LocalLanguageCreators(supply),
+                byDeclaredLanguage=supply.ByLanguage.Select(l=>new{language=l.Language,creators=l.Creators,availableSlots=l.AvailableSlots,marketLanguage=l.MarketLanguage}),
+                languagesTruncated=supply.LanguagesTruncated},
+            creatorSupply=supply is null?"UNAVAILABLE":"READ",
+            unattributedGeographyCreators=unattributed,
+            geographyBasis=CreatorMarketMap.GeographyBasis,geographyVerified=false,
+            languageBasis=CreatorMarketMap.LanguageBasis,languageVerified=false,marketLanguageRule="HEURISTIC_PRIMARY_SUBTAG",
+            coverage=CreatorMarketMap.Coverage(demand,supply),
+            consent="NONE",outreachAuthorized=false,commercialMatch=false});
     }
 
     // Evidence-backed creator industry classification: reviewed, attributed, append-only, one-time revocation.
