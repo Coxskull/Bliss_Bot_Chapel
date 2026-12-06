@@ -314,8 +314,8 @@
         say("Factory market intelligence: "+d.factory.status+(d.factory.reason?" ("+d.factory.reason+")":"")+". Evidence "+(d.factory.evidenceSha256||"not available")+".");
         if(d.demand){const m=d.demand;
           say("Demand (held listing fields, heuristic, not verified"+(m.complete?"":"; incomplete observation — lower bounds")+"): "+m.listings+" listings in "+m.cityMarkets+" city market(s), "+
-            m.verifiedResearchListings+" verified research, "+m.unreviewedListings+" unreviewed. Local phone "+m.phoneNative+", foreign "+m.phoneForeign+", unknown "+m.phoneUnknown+
-            ". Own website "+m.ownWebsites+", local-domain "+m.websiteNative+". Multi-location "+m.multiLocationListings+". Big Fish groups "+n(m.bigFishCandidates)+
+            m.verifiedResearchListings+" verified research, "+m.unreviewedListings+" unreviewed. Phone calling code in market "+m.phoneNative+", other "+m.phoneForeign+", unknown "+m.phoneUnknown+
+            ". Own website "+m.ownWebsites+", market ccTLD "+m.websiteNative+" (calling codes and ccTLDs are not city or language proof). Multi-location "+m.multiLocationListings+". Big Fish groups "+n(m.bigFishCandidates)+
             (m.bigFishTruncated?" (list capped)":"")+", cross-market listed "+m.bigFishCrossMarketListed+".");
         }else say("Demand unknown for this read. Nothing is shown as zero.");
         if(d.supply){const s=d.supply;
