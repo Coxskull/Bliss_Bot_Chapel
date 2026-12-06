@@ -207,6 +207,20 @@ public sealed class LatentReconsiderationAutoPostgresTests
                     (status.GetProperty("process").GetProperty("scope").GetString(), status.GetProperty("process").GetProperty("lastPassStatus").GetString(),
                      status.GetProperty("workerRegistered").GetString()));
             }
+            // Factory revision reasons: a KNOWN market has no reason; an unobserved one says NOT_OBSERVED; only a missing
+            // tracker reads TRACKER_NOT_AVAILABLE (Task 7 acceptance note).
+            var tracker = new ResearchLeadsRevisionTracker();
+            tracker.Observe(new ResearchLeadsRevision.Reading("PH", "KNOWN", null, "alpha.research-leads/v2", 4, new string('a', 64), DateTimeOffset.UtcNow, new string('e', 64)));
+            foreach (var (withTracker, market, status, reason) in new[] { (true, "PH", "KNOWN", (string?)null), (true, "RO", "UNKNOWN", "NOT_OBSERVED"),
+                         (false, "PH", "UNKNOWN", "TRACKER_NOT_AVAILABLE") })
+            {
+                await using var db = new BlissDbContext(options);
+                var status2 = Body(await Staff(new StaffLatentDemandController(db, Auth, on, new MatchFormationService(db, new MatchRuleEvaluationService(db)), new MatchReviewService(db)))
+                    .AutoStatus(new LatentReconsiderationSignal(), default, withTracker ? tracker : null));
+                var row = status2.GetProperty("factoryResearchRevision").GetProperty("markets").EnumerateArray().Single(x => x.GetProperty("market").GetString() == market);
+                Assert.Equal((status, reason), (row.GetProperty("status").GetString(),
+                    row.GetProperty("reason").ValueKind == JsonValueKind.Null ? null : row.GetProperty("reason").GetString()));
+            }
             // Fail-closed pass (no active rule): SKIPPED with unknown (null) counts, never an empty successful pass.
             await using (var db = new BlissDbContext(options))
             {
