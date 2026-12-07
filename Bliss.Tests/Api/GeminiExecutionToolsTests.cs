@@ -71,23 +71,23 @@ public sealed class GeminiExecutionToolsTests
         w.Heads["codex/alpha-504-productivity"] = NewSha;
         var tools = new GeminiExecutionTools(w, "owner-sub");
         var result = await tools.CallAsync(GeminiExecutionTools.RepositoryHead,
-            J($"""{"repo":"{{Repo}}","branch":"main"}"""), default);
+            new JsonObject { ["repo"] = Repo, ["branch"] = "main" }, default);
         Assert.Equal(("OK", Base), (result.Status, result.Data!["head_sha"]!.GetValue<string>()));
         Assert.Equal("FORBIDDEN", (await tools.CallAsync(GeminiExecutionTools.RepositoryHead,
-            J($"""{"repo":"{{Repo}}","branch":"codex/alpha-504-productivity"}"""), default)).Status);
+            new JsonObject { ["repo"] = Repo, ["branch"] = "codex/alpha-504-productivity" }, default)).Status);
         const string factory = "Alpha-Galaxy/alpha-shipping-yard-test";
         var factoryResult = await tools.CallAsync(GeminiExecutionTools.RepositoryHead,
-            J($"""{"repo":"{{factory}}","branch":"codex/alpha-504-productivity"}"""), default);
+            new JsonObject { ["repo"] = factory, ["branch"] = "codex/alpha-504-productivity" }, default);
         Assert.Equal(("OK", NewSha), (factoryResult.Status, factoryResult.Data!["head_sha"]!.GetValue<string>()));
         Assert.Equal("BRANCH_NOT_FOUND", (await tools.CallAsync(GeminiExecutionTools.RepositoryHead,
-            J($"""{"repo":"{{Repo}}","branch":"gemini/missing-branch"}"""), default)).Reason);
+            new JsonObject { ["repo"] = Repo, ["branch"] = "gemini/missing-branch" }, default)).Reason);
         Assert.Equal("ARGUMENTS_NOT_ALLOWED", (await tools.CallAsync(GeminiExecutionTools.RepositoryHead,
             J("""{"repo":"other/repo","branch":"main"}"""), default)).Reason);
         Assert.Equal("ARGUMENTS_NOT_ALLOWED", (await tools.CallAsync(GeminiExecutionTools.RepositoryHead,
-            J($"""{"repo":"{{Repo}}","branch":"main","extra":"x"}"""), default)).Reason);
+            new JsonObject { ["repo"] = Repo, ["branch"] = "main", ["extra"] = "x" }, default)).Reason);
         w.Heads["main"] = "invalid";
         Assert.Equal("BRANCH_HEAD_INVALID", (await tools.CallAsync(GeminiExecutionTools.RepositoryHead,
-            J($"""{"repo":"{{Repo}}","branch":"main"}"""), default)).Reason);
+            new JsonObject { ["repo"] = Repo, ["branch"] = "main" }, default)).Reason);
         Assert.Empty(w.Calls);
     }
 
