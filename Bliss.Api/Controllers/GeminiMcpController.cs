@@ -193,7 +193,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             + "<h1>Approve Gemini access</h1><p>Gemini (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting:</p><ul>"
             + (inspect ? "<li><strong>Read-only inspection</strong> of ALPHA engineering: GitHub pull requests, Supabase, Railway, Vercel, Stripe merchant connectivity, Factory receipts and Mission Control status.</li>" : "")
             + (execute ? "<li><strong>Bounded repository changes</strong> in the two ALPHA repositories: read files, create gemini/* branches, commit text files with exact version checks, and open pull requests for human review. It cannot merge, push to main or a target branch, change CI workflows or secret files, deploy, run SQL or shell commands.</li>" : "")
-            + "</ul><p>It cannot make payments, contact customers or read secrets. Access lasts one hour; reconnect when it expires. Changing the owner or token version revokes access.</p>"
+            + "</ul><p>It cannot make payments, contact customers or read secrets. Access tokens last one hour. Gemini can refresh them automatically for up to 30 days without signing in again. Reconnect if the refresh grant expires or access is revoked. In a new Gemini conversation, select the Alpha Engineering connected app using @ if needed. Changing the owner or token version revokes access.</p>"
             + "<p>Only approve if you started this from your own Gemini app just now.</p>"
             + "<form method=\"post\" action=\"/oauth/authorize/approve\"><input type=\"hidden\" name=\"ticket\" value=\"" + HtmlEncoder.Default.Encode(ticket) + "\">"
             + "<input type=\"hidden\" name=\"" + HtmlEncoder.Default.Encode(csrf.FormFieldName) + "\" value=\"" + HtmlEncoder.Default.Encode(csrf.RequestToken!) + "\">"
@@ -280,6 +280,9 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["scope"] = tokens.GrantedScope
         };
         if (tokens.RefreshToken is not null) response["refresh_token"] = tokens.RefreshToken;
+        services.GetRequiredService<ILogger<GeminiMcpController>>().LogInformation(
+            "Gemini OAuth grant succeeded: {GrantType}, refresh issued={RefreshIssued}",
+            grantType == "refresh_token" ? "refresh_token" : "authorization_code", tokens.RefreshToken is not null);
         return Ok(response);
     }
 
@@ -311,8 +314,39 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var execution = grant.CanExecute && ExecutionAvailable(config)
             ? new GeminiExecutionTools(new FactoryRepositoryWriter(config, grant.Subject), grant.Subject) : null;
         var response = await GeminiMcpServer.HandleAsync(message, tools, ct, execution, grant.CanInspect);
+        var audit = ExecutionEvidence(message, response);
+        services.GetRequiredService<ILogger<GeminiMcpController>>().LogInformation(
+            "Gemini authenticated MCP: method={Method} tool={Tool} outcome={Outcome} evidence_sha256={EvidenceSha256}",
+            audit.Method, audit.Tool, audit.Outcome, audit.EvidenceSha256);
         if (response is null) return StatusCode(202);
         return Content(response.ToJsonString(), "application/json");
+    }
+
+    // Only fixed protocol names, registry-allowlisted tool names, bounded outcomes and validated digests.
+    // Never log arguments, response data, OAuth artifacts, owner identity or client-provided request IDs.
+    public static (string Method, string Tool, string Outcome, string EvidenceSha256) ExecutionEvidence(JsonNode? message, JsonObject? response)
+    {
+        static string? ReadString(JsonNode? node, string key) => node is JsonObject obj &&
+            obj[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        var method = ReadString(message, "method") switch
+        {
+            "initialize" => "initialize", "ping" => "ping", "tools/list" => "tools/list",
+            "tools/call" => "tools/call", "notifications/initialized" => "notifications/initialized", _ => "OTHER"
+        };
+        var request = message as JsonObject;
+        var name = ReadString(request?["params"], "name");
+        var tool = method == "tools/call" && name is not null &&
+            (GeminiInspectionTools.Names.Contains(name) || GeminiExecutionTools.Names.Contains(name)) ? name : "NONE";
+        var result = response?["result"] as JsonObject;
+        var structured = result?["structuredContent"] as JsonObject;
+        var observation = structured?["untrusted_observation"] as JsonObject;
+        var status = ReadString(observation ?? structured, "status");
+        var digest = ReadString(observation, "evidence_sha256") ?? ReadString(structured, "receipt_sha256");
+        var outcome = response is null ? "NOTIFICATION" : response.ContainsKey("error") ? "RPC_ERROR" : method != "tools/call" ? "RESULT" : status switch
+        {
+            "OK" => "OK", "UNAVAILABLE" => "UNAVAILABLE", "FORBIDDEN" => "FORBIDDEN", "ERROR" => "ERROR", _ => "OTHER"
+        };
+        return (method, tool, outcome, digest is { Length: 64 } && digest.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f') ? digest : "NONE");
     }
 
     [HttpGet("mcp")]
