@@ -244,25 +244,9 @@ public sealed class StaffCreativePreparationController(
             ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
         PaidStarterCorrectionPlan.Tally tally;
         try{
-            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
-            var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==PaidStarterArtworkReview.Action)
-                .OrderBy(x=>x.Id).Take(MaxQualityReviews+1).ToListAsync(ct);
-            if(rows.Count>MaxQualityReviews){await tx.RollbackAsync(ct);return Conflict(new{error="Quality tally bound exceeded; nothing counted.",bound=MaxQualityReviews});}
-            var runIds=rows.Select(r=>{try{return System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}
-                catch(System.Text.Json.JsonException){return null;}}).OfType<Guid>().Distinct().ToArray();
-            // Metadata only: never the stored image bytes.
-            var runs=await db.ControlledAiRuns.AsNoTracking().Where(x=>runIds.Contains(x.Id)).Select(x=>new ControlledAiRun{Id=x.Id,WorkspaceId=x.WorkspaceId,
-                BriefId=x.BriefId,Kind=x.Kind,Provider=x.Provider,Model=x.Model,IdempotencyKey=x.IdempotencyKey,InputSnapshotJson=x.InputSnapshotJson,
-                InputSha256=x.InputSha256,RequestSha256=x.RequestSha256,ReservedUsd=x.ReservedUsd,ActorLabel=x.ActorLabel,Status=x.Status,
-                OutputSha256=x.OutputSha256}).ToDictionaryAsync(x=>x.Id,ct);
-            var workspaceIds=rows.Select(r=>r.WorkspaceId).OfType<Guid>().Distinct().ToArray();
-            var advertisers=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>workspaceIds.Contains(w.Id))
-                .ToDictionaryAsync(w=>w.Id,w=>w.AdvertiserId,ct);
-            await tx.CommitAsync(ct);
-            tally=PaidStarterCorrectionPlan.Count(rows.Select(r=>{
-                Guid? id=null;try{id=System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}catch(System.Text.Json.JsonException){}
-                return (r,id is Guid g&&runs.TryGetValue(g,out var run)?run:null,
-                    r.WorkspaceId is Guid w&&advertisers.TryGetValue(w,out var adv)?adv:(Guid?)null);}));
+            var read=await PaidStarterCorrectionPlan.ReadTallyAsync(db,MaxQualityReviews,ct);
+            if(read is null)return Conflict(new{error="Quality tally bound exceeded; nothing counted.",bound=MaxQualityReviews});
+            tally=read;
         }catch(Exception e) when(e is System.Data.Common.DbException or InvalidOperationException or DbUpdateException)
         {return StatusCode(503,new{error="Quality tally unavailable; nothing is reported as zero."});}
         var regression=blueprint.ReadRegressionSuite();

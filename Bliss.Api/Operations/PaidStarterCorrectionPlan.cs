@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Bliss.Domain.CreativeAcademy;
 using Bliss.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
 
 namespace Bliss.Api.Operations;
 
@@ -104,6 +105,31 @@ public static class PaidStarterCorrectionPlan
             && b.OutputId == e.OutputId && CreatorCompensationProposal.ValidDocumentHash(e.ArtworkSha256)
             && run.OutputSha256 == e.ArtworkSha256 && run.Status == "SUCCEEDED_PENDING_REVIEW"
             && PaidStarterArtworkReview.Valid(e.Review) && qa.Outcome == e.Review.Decision ? e : null;
+    }
+
+    // Shared recorded staff QA tally (staff quality-rejections view and T12 operations inspection).
+    // Metadata only, never image bytes. null = bound exceeded (nothing counted).
+    public static async Task<Tally?> ReadTallyAsync(Bliss.Infrastructure.Persistence.BlissDbContext db,int max,CancellationToken ct)
+    {
+            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+        var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==PaidStarterArtworkReview.Action)
+            .OrderBy(x=>x.Id).Take(max+1).ToListAsync(ct);
+        if(rows.Count>max){await tx.RollbackAsync(ct);return null;}
+        var runIds=rows.Select(r=>{try{return System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}
+            catch(System.Text.Json.JsonException){return null;}}).OfType<Guid>().Distinct().ToArray();
+        // Metadata only: never the stored image bytes.
+        var runs=await db.ControlledAiRuns.AsNoTracking().Where(x=>runIds.Contains(x.Id)).Select(x=>new ControlledAiRun{Id=x.Id,WorkspaceId=x.WorkspaceId,
+            BriefId=x.BriefId,Kind=x.Kind,Provider=x.Provider,Model=x.Model,IdempotencyKey=x.IdempotencyKey,InputSnapshotJson=x.InputSnapshotJson,
+            InputSha256=x.InputSha256,RequestSha256=x.RequestSha256,ReservedUsd=x.ReservedUsd,ActorLabel=x.ActorLabel,Status=x.Status,
+            OutputSha256=x.OutputSha256}).ToDictionaryAsync(x=>x.Id,ct);
+        var workspaceIds=rows.Select(r=>r.WorkspaceId).OfType<Guid>().Distinct().ToArray();
+        var advertisers=await db.WeddingPlannerWorkspaces.AsNoTracking().Where(w=>workspaceIds.Contains(w.Id))
+            .ToDictionaryAsync(w=>w.Id,w=>w.AdvertiserId,ct);
+        await tx.CommitAsync(ct);
+        return Count(rows.Select(r=>{
+            Guid? id=null;try{id=System.Text.Json.JsonSerializer.Deserialize<PaidStarterArtworkReview.Evidence>(r.Detail??"")?.RunId;}catch(System.Text.Json.JsonException){}
+            return (r,id is Guid g&&runs.TryGetValue(g,out var run)?run:null,
+            r.WorkspaceId is Guid w&&advertisers.TryGetValue(w,out var adv)?adv:(Guid?)null);}));
     }
 
     public static Tally Count(IEnumerable<(WeddingPlannerAuditEvent Qa, ControlledAiRun? Run, Guid? WorkspaceAdvertiser)> rows)
