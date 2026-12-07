@@ -22,8 +22,10 @@ public static class StarterCustomerLifecycle
         object[] HeldProposals);
 
     private static bool Settled(StarterLivePaymentReadback.CurrentState? s)=>s is not null&&StarterLivePaymentReadback.DeliveryAllowed(s);
-    private static bool Known(StarterLivePaymentReadback.CurrentState? s)=>s is not null&&s.Status is StarterLivePaymentReadback.Settled
-        or StarterLivePaymentReadback.PartiallyRefunded or StarterLivePaymentReadback.FullyRefunded;
+    // Refunded amount is known for every consistent read, including a disputed charge (T09
+    // semantics); realized net is separately unknown while any dispute is open.
+    private static bool Known(StarterLivePaymentReadback.CurrentState? s)=>s is not null&&s.RefundedCents is not null&&s.Status is StarterLivePaymentReadback.Settled
+        or StarterLivePaymentReadback.PartiallyRefunded or StarterLivePaymentReadback.FullyRefunded or StarterLivePaymentReadback.Disputed;
 
     public static AdvertiserView Evaluate(Guid advertiserId,IReadOnlyList<OrderFact> orders)
     {
@@ -38,7 +40,8 @@ public static class StarterCustomerLifecycle
         var gross=StarterPriceCents*paidOrders.Length;
         var allKnown=!malformed&&!duplicatePayment&&paidOrders.All(x=>Known(x.Stripe));
         long? refunded=allKnown?paidOrders.Sum(x=>x.Stripe!.RefundedCents!.Value):null;
-        long? net=refunded is long r?gross-r:null;
+        var anyDisputed=paidOrders.Any(x=>x.Stripe?.Status==StarterLivePaymentReadback.Disputed);
+        long? net=refunded is long r&&!anyDisputed?gross-r:null;
         var reasons=new List<string>();
         if(malformed)reasons.Add("UNVALIDATED_OFFER_RECORD");
         if(duplicatePayment)reasons.Add("PAYMENT_LINK_REVIEW_REQUIRED");
