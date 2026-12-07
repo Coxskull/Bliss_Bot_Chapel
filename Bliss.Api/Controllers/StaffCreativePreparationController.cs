@@ -296,6 +296,7 @@ public sealed class StaffCreativePreparationController(
                 &&x.OccurredAt>=first&&x.OccurredAt<last).OrderBy(x=>x.OccurredAt).ThenBy(x=>x.Id).Take(101).ToArrayAsync(ct);
             if(rows.Length>100)return BadRequest(new{error="More than 100 closure records; select a shorter period."});
             var snapshots=new List<StarterOrderCompletion.Snapshot>();
+            var evidence=new List<(StarterOrderCompletion.Snapshot Snapshot,StarterStripeReceipt? Receipt,StarterVideoRenderAuthorization.Authorization? Render,bool RenderValid)>();
             foreach(var row in rows){
                 var offerId=StarterOrderCompletion.CandidateOfferId(row);
                 if(offerId is null)continue;
@@ -316,14 +317,117 @@ public sealed class StaffCreativePreparationController(
                 var approval=receipt is null?null:await StarterOrderCompletion.RecordedApproval(db,accepted,current,receipt,ct);
                 if(approval is null)continue;
                 var snapshot=StarterOrderCompletion.ReadSnapshot(accepted,rid,approval,row);
-                if(snapshot is not null)snapshots.Add(snapshot);
+                if(snapshot is null)continue;
+                snapshots.Add(snapshot);
+                var (render,renderValid)=await RecordedRenderAuthorization(accepted,snapshot.OfferId,rid,ct);
+                evidence.Add((snapshot,await SignedReceiptFor(accepted,terms.CampaignId,rid,ct),render,renderValid));
             }
             await tx.CommitAsync(ct);
+            await tx.DisposeAsync();
+            // Historical operator snapshot totals stay as reported. The separate current section
+            // applies live Stripe reversals and Factory cost evidence; unknown stays null.
+            Dictionary<string,object?>? currentSection=null;
+            if(evidence.Count<=MaxPaymentStatusOrders){
+                var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
+                var items=new List<StarterProfitability.ClosureEvidence>();
+                foreach(var item in evidence){
+                    var stripe=item.Receipt is null?new StarterLivePaymentReadback.CurrentState(StarterLivePaymentReadback.Mismatch,null,null,null)
+                        :await reader.ReadCurrent(item.Receipt,ct);
+                    var factory=!item.RenderValid?new StarterProfitability.FactoryCost(StarterProfitability.CostMismatch,null,null,null,null)
+                        :item.Render is null?StarterProfitability.NotRendered:await StarterFactoryVideoTransfer.Default.ReadCost(item.Render,ct);
+                    items.Add(new(item.Snapshot,item.Receipt?.PaymentIntentId,stripe,factory));
+                }
+                // Every candidate closure row counts: rows that failed validation are skipped candidates.
+                currentSection=StarterProfitability.ProjectCurrentClosure(rows.Length,items,DateTimeOffset.UtcNow);
+            }
             return Ok(new{from,through,currency="USD",moneyUnit="cents",source="VALIDATED_OPERATOR_REPORTED_CLOSURE_SNAPSHOTS",
                 inspected=rows.Length,validated=snapshots.Count,reviewRequired=rows.Length-snapshots.Count,
-                countries=StarterOrderCompletion.Aggregate(snapshots),ledgerPosted=false,currentStripeStatusVerified=false,
+                countries=StarterOrderCompletion.Aggregate(snapshots),countriesBasis="HISTORICAL_OPERATOR_REPORTED_AT_CLOSURE_NOT_CURRENT",
+                ledgerPosted=false,currentStripeStatusVerified=currentSection?["currentStripeStatusVerified"] is true,
+                current=currentSection,currentUnavailableReason=currentSection is null?"MORE_THAN_25_SNAPSHOTS_SELECT_SHORTER_PERIOD":null,
                 funnelMetricsAvailable=false});
         }catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
+    // AGM-019-T09: current Stripe reversal state of every reconciled Starter order.
+    // Aggregate only (no order, payer or Stripe identifiers), read-only GETs with the
+    // existing restricted key, no payment, refund or ledger mutation. Every eligible
+    // reconciled order must resolve to one distinct signed receipt or the report is
+    // INCOMPLETE with null exact totals; it is never conflated with an empty set.
+    public const int MaxPaymentStatusOrders=25;
+    public const string StarterPaymentReviewRequired="REVIEW_REQUIRED";
+    [HttpGet("starter-payment-status")]
+    public async Task<IActionResult> StarterPaymentStatus(CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
+            ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        StarterProfitability.LinkSet links;
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+            var (linked,malformed)=await ReconciledReceiptLinks(ct);
+            if(linked is null)return StatusCode(503,new{error="Offer volume exceeds the bounded read; engineering review required."});
+            await tx.CommitAsync(ct);
+            links=StarterProfitability.Collect(linked,malformed);
+        }catch(System.Data.Common.DbException){return StatusCode(503);}
+        if(links.EligibleReconciledOrders>MaxPaymentStatusOrders)
+            return StatusCode(503,new{error="More reconciled orders than the bounded live read; engineering review required."});
+        var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
+        var states=new List<StarterLivePaymentReadback.CurrentState>();
+        foreach(var receipt in links.Receipts)states.Add(await reader.ReadCurrent(receipt,ct));
+        return Ok(StarterProfitability.ProjectPaymentStatus(links,states,DateTimeOffset.UtcNow));
+    }
+
+    // One entry per eligible reconciled order: its signed receipt, or null when the
+    // reconciliation link cannot be resolved. Malformed offer rows are counted separately.
+    private async Task<(List<StarterStripeReceipt?>? Links,int Malformed)> ReconciledReceiptLinks(CancellationToken ct)
+    {
+        var offers=await db.WeddingPlannerAuditEvents.AsNoTracking()
+            .Where(x=>x.Action==StarterServiceOffer.OfferAction&&x.Outcome=="OFFERED"&&x.ActorType=="OPERATOR")
+            .OrderBy(x=>x.Id).Select(x=>new{x.Id,x.Detail}).Take(501).ToArrayAsync(ct);
+        if(offers.Length>500)return (null,0);
+        var links=new List<StarterStripeReceipt?>();var malformed=0;
+        foreach(var offer in offers){
+            var terms=StarterServiceOffer.Parse(offer.Detail);
+            if(terms is null||offer.Id!=StarterServiceOffer.OfferId(terms.CampaignId,terms.CampaignDigest)
+                ||terms.AmountCents!=14900||terms.Currency!="usd"){malformed++;continue;}
+            var accepted=await StarterServiceOffer.CurrentAccepted(db,terms.CampaignId,offer.Id,ct);
+            if(accepted is null)continue;
+            var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,terms.CampaignId,ct);
+            // Conflicting or malformed reconciliation rows may hide a real payment: count them as
+            // unresolved so the report is INCOMPLETE rather than silently omitting the order.
+            if(progress.Milestone==StarterPaymentReviewRequired){links.Add(null);continue;}
+            if(progress.Milestone!="RECONCILIATION_RECORDED")continue;
+            links.Add(await SignedReceiptFor(accepted,terms.CampaignId,progress.ReconciliationId,ct));
+        }
+        return (links,malformed);
+    }
+
+    // The order's recorded one-render authorization, if any. Valid=false when a stored
+    // authorization in this workspace cannot be verified, so cost stays unknown.
+    private async Task<(StarterVideoRenderAuthorization.Authorization? Render,bool Valid)> RecordedRenderAuthorization(
+        StarterServiceOffer.Accepted accepted,Guid offerId,Guid reconciliationId,CancellationToken ct)
+    {
+        var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==StarterVideoRenderAuthorization.Action
+            &&x.AdvertiserId==accepted.AdvertiserId&&x.WorkspaceId==accepted.WorkspaceId).Take(21).ToArrayAsync(ct);
+        if(rows.Length>20)return (null,false);
+        StarterVideoRenderAuthorization.Authorization? found=null;
+        foreach(var row in rows){
+            var a=StarterVideoRenderAuthorization.ParseStored(row.Detail);
+            if(a is null||!StarterVideoRenderAuthorization.Matches(row,accepted.AdvertiserId,accepted.WorkspaceId,a))return (null,false);
+            if(a.OfferId!=offerId)continue;
+            if(found is not null||a.ReconciliationId!=reconciliationId)return (null,false);
+            found=a;
+        }
+        return (found,true);
+    }
+
+    private async Task<StarterStripeReceipt?> SignedReceiptFor(StarterServiceOffer.Accepted accepted,Guid campaignId,Guid? reconciliationId,CancellationToken ct)
+    {
+        if(reconciliationId is not Guid rid)return null;
+        var reconciliation=await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,campaignId,rid,ct);
+        return reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId)?null
+            :await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
     }
 
     [HttpPost("starter-order-closure")]
