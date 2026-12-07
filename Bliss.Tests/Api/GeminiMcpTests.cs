@@ -19,6 +19,67 @@ public sealed class GeminiMcpTests
     private static GeminiMcpAuthority Authority(string version = "1") => new(Keys, Origin, version, "owner-sub");
 
     [Fact]
+    public void Authenticated_execution_evidence_distinguishes_actual_observation_from_protocol_success()
+    {
+        var request = JsonNode.Parse("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"mission_control_status","arguments":{"private":"do not log"}}}""");
+        var digest = new string('a', 64);
+        var response = new JsonObject
+        {
+            ["result"] = new JsonObject
+            {
+                ["structuredContent"] = new JsonObject
+                {
+                    ["untrusted_observation"] = new JsonObject
+                    {
+                        ["status"] = "OK", ["evidence_sha256"] = digest,
+                        ["data"] = new JsonObject { ["private"] = "do not log" }
+                    }
+                }
+            }
+        };
+        Assert.Equal(("tools/call", "mission_control_status", "OK", digest),
+            GeminiMcpController.ExecutionEvidence(request, response));
+        response["result"]!["structuredContent"]!["untrusted_observation"]!["status"] = "UNAVAILABLE";
+        Assert.Equal(("tools/call", "mission_control_status", "UNAVAILABLE", digest),
+            GeminiMcpController.ExecutionEvidence(request, response));
+        Assert.Equal(("tools/call", "mission_control_status", "RPC_ERROR", "NONE"),
+            GeminiMcpController.ExecutionEvidence(request, new JsonObject { ["error"] = new JsonObject() }));
+        Assert.Equal(("tools/list", "NONE", "RESULT", "NONE"), GeminiMcpController.ExecutionEvidence(
+            JsonNode.Parse("""{"method":"tools/list"}"""), new JsonObject { ["result"] = new JsonObject() }));
+        Assert.Equal(("OTHER", "NONE", "NOTIFICATION", "NONE"),
+            GeminiMcpController.ExecutionEvidence(JsonNode.Parse("""{"method":"private input"}"""), null));
+        request!["params"]!["name"] = "secret-not-an-allowed-tool";
+        response["result"]!["structuredContent"]!["untrusted_observation"]!["status"] = "secret-not-a-status";
+        response["result"]!["structuredContent"]!["untrusted_observation"]!["evidence_sha256"] = new string('z', 64);
+        Assert.Equal(("tools/call", "NONE", "OTHER", "NONE"), GeminiMcpController.ExecutionEvidence(request, response));
+    }
+
+    [Fact]
+    public async Task Refresh_and_access_survive_independent_providers_using_existing_key_directory()
+    {
+        var directory = Directory.CreateTempSubdirectory("bliss-mcp-persistence-");
+        try
+        {
+            IDataProtectionProvider Provider() => DataProtectionProvider.Create(directory, options => options.SetApplicationName("BlissBotChapel"));
+            var initial = new GeminiMcpAuthority(Provider(), Origin, "1", "owner-sub");
+            var clientId = initial.Register(new[] { Relay })!;
+            const string verifier = "fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
+            var request = initial.Validate("code", clientId, Relay, GeminiMcpAuthority.ChallengeOf(verifier),
+                "S256", "s", null, Origin + "/mcp")!;
+            var grant = (await initial.RedeemAsync(initial.IssueCode(request, "owner-sub"), clientId, Relay, verifier,
+                (_, _) => Task.FromResult(true), default))!;
+            var reopened = new GeminiMcpAuthority(Provider(), Origin, "1", "owner-sub");
+            Assert.Equal("owner-sub", reopened.Authenticate("Bearer " + grant.AccessToken));
+            var refreshed = reopened.Refresh(grant.RefreshToken, clientId, null)!;
+            Assert.Equal(grant.RefreshToken, refreshed.RefreshToken);
+            Assert.Equal("owner-sub", reopened.Authenticate("Bearer " + refreshed.AccessToken));
+            Assert.Equal(GeminiMcpAuthority.Scope, refreshed.GrantedScope);
+            Assert.Null(new GeminiMcpAuthority(Provider(), Origin, "2", "owner-sub").Refresh(grant.RefreshToken, clientId, null));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void Configured_verified_owner_can_inspect_without_registration_review_membership()
     {
         const string owner = "11111111-1111-4111-8111-111111111111";
@@ -50,6 +111,11 @@ public sealed class GeminiMcpTests
         }
         Assert.True(GeminiMcpController.IsEnabled(config, auth));
         Assert.True(GeminiMcpController.IsApprovedOwner(Principal(), config, auth));
+        Assert.Equal("APPROVED", GeminiMcpController.OwnerAuthorizationOutcome(Principal(), config, auth));
+        Assert.Equal("OWNER_SUBJECT_MISMATCH", GeminiMcpController.OwnerAuthorizationOutcome(Principal(other), config, auth));
+        Assert.Equal("EMAIL_NOT_VERIFIED", GeminiMcpController.OwnerAuthorizationOutcome(Principal(verified: "false"), config, auth));
+        Assert.Equal("OWNER_ROLE_INVALID", GeminiMcpController.OwnerAuthorizationOutcome(Principal(role: "bliss.viewer"), config, auth));
+        Assert.Equal("INCOMPATIBLE_ACCOUNT_CONTEXT", GeminiMcpController.OwnerAuthorizationOutcome(Principal(tenantClaim: true), config, auth));
         Assert.False(GeminiMcpController.IsApprovedOwner(Principal(other), config, auth));
         Assert.False(GeminiMcpController.IsApprovedOwner(Principal(verified: "false"), config, auth));
         Assert.False(GeminiMcpController.IsApprovedOwner(Principal(role: "bliss.viewer"), config, auth));

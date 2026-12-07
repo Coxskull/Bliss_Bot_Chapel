@@ -53,33 +53,47 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
 
     // MCP grants inspection only. Registration-review membership is unrelated
     // and must not be granted merely to enable owner inspection.
-    public static bool IsApprovedOwner(ClaimsPrincipal user, IConfiguration config, BlissAuthenticationOptions auth)
+    public static bool IsApprovedOwner(ClaimsPrincipal user, IConfiguration config, BlissAuthenticationOptions auth) =>
+        OwnerAuthorizationOutcome(user, config, auth) == "APPROVED";
+
+    // Bounded diagnostic values only. Never log the owner subject, claims, email, cookie or credential.
+    public static string OwnerAuthorizationOutcome(ClaimsPrincipal user, IConfiguration config, BlissAuthenticationOptions auth)
     {
-        if (!IsEnabled(config, auth) || user.Identity?.IsAuthenticated != true ||
-            string.IsNullOrWhiteSpace(auth.Authority) || string.IsNullOrWhiteSpace(auth.RoleClaimType))
-            return false;
+        if (!IsEnabled(config, auth)) return "CONNECTOR_NOT_ENABLED";
+        if (user.Identity?.IsAuthenticated != true) return "SESSION_NOT_AUTHENTICATED";
+        if (string.IsNullOrWhiteSpace(auth.Authority) || string.IsNullOrWhiteSpace(auth.RoleClaimType))
+            return "AUTH_CONFIGURATION_INVALID";
         var subject = user.Claims.Where(c => string.Equals(c.Type, "sub", StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (subject.Length != 1 || subject[0].Type != "sub" ||
-            !string.Equals(subject[0].Value, config["Runtime:GeminiMcp:OwnerSubject"], StringComparison.Ordinal))
-            return false;
+        if (subject.Length != 1 || subject[0].Type != "sub") return "SUBJECT_CLAIM_INVALID";
+        if (!string.Equals(subject[0].Value, config["Runtime:GeminiMcp:OwnerSubject"], StringComparison.Ordinal))
+            return "OWNER_SUBJECT_MISMATCH";
         var forbidden = new[] { BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType,
             BlissAuthenticationOptions.AdvertiserSelfServiceMarkerClaimType,
             BlissAuthenticationOptions.CreatorRegistrationPendingMarkerClaimType,
             auth.AdvertiserIdClaimType, auth.CreatorIdClaimType, auth.ReviewerWorkspaceClaimType };
-        if (user.Claims.Any(c => forbidden.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return false;
+        if (user.Claims.Any(c => forbidden.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return "INCOMPATIBLE_ACCOUNT_CONTEXT";
         var emailVerified = user.FindAll("email_verified").ToArray();
         if (emailVerified.Length != 1 || !string.Equals(emailVerified[0].Value, "true", StringComparison.OrdinalIgnoreCase))
-            return false;
+            return "EMAIL_NOT_VERIFIED";
         var roles = user.Claims.Where(c => string.Equals(c.Type, auth.RoleClaimType, StringComparison.OrdinalIgnoreCase)
             || string.Equals(c.Type, ClaimTypes.Role, StringComparison.OrdinalIgnoreCase)
             || string.Equals(c.Type, "role", StringComparison.OrdinalIgnoreCase)
             || string.Equals(c.Type, "roles", StringComparison.OrdinalIgnoreCase)).ToArray();
-        return roles.Length == 1 && roles[0].Type == auth.RoleClaimType &&
-            roles[0].Issuer == auth.Authority && roles[0].OriginalIssuer == auth.Authority &&
-            (roles[0].Value == auth.OperatorRole || roles[0].Value == auth.AdminRole);
+        if (roles.Length != 1 || roles[0].Type != auth.RoleClaimType ||
+            roles[0].Issuer != auth.Authority || roles[0].OriginalIssuer != auth.Authority ||
+            (roles[0].Value != auth.OperatorRole && roles[0].Value != auth.AdminRole))
+            return "OWNER_ROLE_INVALID";
+        return "APPROVED";
     }
 
-    private bool IsOwner() => IsApprovedOwner(User, configuration, authentication);
+    private bool IsOwner()
+    {
+        var outcome = OwnerAuthorizationOutcome(User, configuration, authentication);
+        if (outcome == "APPROVED") return true;
+        services.GetRequiredService<ILogger<GeminiMcpController>>().LogInformation(
+            "Gemini owner authorization refused: {Outcome}", outcome);
+        return false;
+    }
 
     public const string FormActionItem = "Bliss.GeminiMcp.FormAction";
 
@@ -177,7 +191,15 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (request is null) return BadRequest(new { error = "invalid_request" });
         if (User.Identity?.IsAuthenticated != true)
             return Redirect("/api/auth/login?returnUrl=" + Uri.EscapeDataString(Request.Path + Request.QueryString));
-        if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
+        if (!IsOwner()) return new ContentResult
+        {
+            StatusCode = StatusCodes.Status403Forbidden,
+            ContentType = "text/html; charset=utf-8",
+            Content = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Gemini access not approved</title></head>"
+                + "<body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\"><h1>This session cannot approve Gemini access</h1>"
+                + "<p>Use the existing approved ALPHA owner account. If you are signed in to a different ALPHA account, sign out of that account first and return to Gemini to retry. No new account is needed.</p>"
+                + "<p>If this is already the approved owner account, report this page to ALPHA engineering. Nothing was shared with Gemini.</p></body></html>"
+        };
         var ticket = a.Ticket(request, User.FindFirstValue("sub")!);
         var host = new Uri(request.RedirectUri).Host;
         // Browsers apply CSP form-action to the redirect that follows the consent POST:
@@ -193,7 +215,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             + "<h1>Approve Gemini access</h1><p>Gemini (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting:</p><ul>"
             + (inspect ? "<li><strong>Read-only inspection</strong> of ALPHA engineering: GitHub pull requests, Supabase, Railway, Vercel, Stripe merchant connectivity, Factory receipts and Mission Control status.</li>" : "")
             + (execute ? "<li><strong>Bounded repository changes</strong> in the two ALPHA repositories: read files, create gemini/* branches, commit text files with exact version checks, and open pull requests for human review. It cannot merge, push to main or a target branch, change CI workflows or secret files, deploy, run SQL or shell commands.</li>" : "")
-            + "</ul><p>It cannot make payments, contact customers or read secrets. Access lasts one hour; reconnect when it expires. Changing the owner or token version revokes access.</p>"
+            + "</ul><p>It cannot make payments, contact customers or read secrets. Access tokens last one hour. Gemini can refresh them automatically for up to 30 days without signing in again. Reconnect if the refresh grant expires or access is revoked. In a new Gemini conversation, select the Alpha Engineering connected app using @ if needed. Changing the owner or token version revokes access.</p>"
             + "<p>Only approve if you started this from your own Gemini app just now.</p>"
             + "<form method=\"post\" action=\"/oauth/authorize/approve\"><input type=\"hidden\" name=\"ticket\" value=\"" + HtmlEncoder.Default.Encode(ticket) + "\">"
             + "<input type=\"hidden\" name=\"" + HtmlEncoder.Default.Encode(csrf.FormFieldName) + "\" value=\"" + HtmlEncoder.Default.Encode(csrf.RequestToken!) + "\">"
@@ -280,6 +302,9 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["scope"] = tokens.GrantedScope
         };
         if (tokens.RefreshToken is not null) response["refresh_token"] = tokens.RefreshToken;
+        services.GetRequiredService<ILogger<GeminiMcpController>>().LogInformation(
+            "Gemini OAuth grant succeeded: {GrantType}, refresh issued={RefreshIssued}",
+            grantType == "refresh_token" ? "refresh_token" : "authorization_code", tokens.RefreshToken is not null);
         return Ok(response);
     }
 
@@ -311,8 +336,39 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var execution = grant.CanExecute && ExecutionAvailable(config)
             ? new GeminiExecutionTools(new FactoryRepositoryWriter(config, grant.Subject), grant.Subject) : null;
         var response = await GeminiMcpServer.HandleAsync(message, tools, ct, execution, grant.CanInspect);
+        var audit = ExecutionEvidence(message, response);
+        services.GetRequiredService<ILogger<GeminiMcpController>>().LogInformation(
+            "Gemini authenticated MCP: method={Method} tool={Tool} outcome={Outcome} evidence_sha256={EvidenceSha256}",
+            audit.Method, audit.Tool, audit.Outcome, audit.EvidenceSha256);
         if (response is null) return StatusCode(202);
         return Content(response.ToJsonString(), "application/json");
+    }
+
+    // Only fixed protocol names, registry-allowlisted tool names, bounded outcomes and validated digests.
+    // Never log arguments, response data, OAuth artifacts, owner identity or client-provided request IDs.
+    public static (string Method, string Tool, string Outcome, string EvidenceSha256) ExecutionEvidence(JsonNode? message, JsonObject? response)
+    {
+        static string? ReadString(JsonNode? node, string key) => node is JsonObject obj &&
+            obj[key] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        var method = ReadString(message, "method") switch
+        {
+            "initialize" => "initialize", "ping" => "ping", "tools/list" => "tools/list",
+            "tools/call" => "tools/call", "notifications/initialized" => "notifications/initialized", _ => "OTHER"
+        };
+        var request = message as JsonObject;
+        var name = ReadString(request?["params"], "name");
+        var tool = method == "tools/call" && name is not null &&
+            (GeminiInspectionTools.Names.Contains(name) || GeminiExecutionTools.Names.Contains(name)) ? name : "NONE";
+        var result = response?["result"] as JsonObject;
+        var structured = result?["structuredContent"] as JsonObject;
+        var observation = structured?["untrusted_observation"] as JsonObject;
+        var status = ReadString(observation ?? structured, "status");
+        var digest = ReadString(observation, "evidence_sha256") ?? ReadString(structured, "receipt_sha256");
+        var outcome = response is null ? "NOTIFICATION" : response.ContainsKey("error") ? "RPC_ERROR" : method != "tools/call" ? "RESULT" : status switch
+        {
+            "OK" => "OK", "UNAVAILABLE" => "UNAVAILABLE", "FORBIDDEN" => "FORBIDDEN", "ERROR" => "ERROR", _ => "OTHER"
+        };
+        return (method, tool, outcome, digest is { Length: 64 } && digest.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f') ? digest : "NONE");
     }
 
     [HttpGet("mcp")]
