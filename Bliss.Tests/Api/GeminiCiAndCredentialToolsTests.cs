@@ -10,66 +10,87 @@ public sealed class GeminiCiAndCredentialToolsTests
     private const string Repo = "Coxskull/Bliss_Bot_Chapel";
     private const string Head = "0123456789abcdef0123456789abcdef01234567";
 
-    private static JsonObject Checks(string overall, int? total = null, params (string Name, string Status, string? Conclusion)[] runs) => new()
+    // Factory #517 github_pull_request_status data shape.
+    private static JsonObject Pr(int? total = null, int? counted = null, JsonObject? by = null, string state = "open", bool merged = false,
+        params (string Name, string Status, string? Conclusion)[] runs)
     {
-        ["contract"] = GeminiPullRequestChecks.Contract, ["repo"] = Repo, ["pull_number"] = 831, ["head_sha"] = Head,
-        ["pr_state"] = "open", ["total"] = total ?? runs.Length,
-        ["runs"] = new JsonArray(runs.Select(r => (JsonNode)new JsonObject
-            { ["name"] = r.Name, ["status"] = r.Status, ["conclusion"] = r.Conclusion, ["app"] = "github-actions" }).ToArray()),
-        ["overall"] = overall
-    };
+        var tally = by;
+        if (tally is null)
+        {
+            tally = new JsonObject();
+            foreach (var g in runs.GroupBy(r => r.Status == "completed" ? r.Conclusion ?? "unknown" : "pending"))
+                tally[g.Key] = g.Count();
+        }
+        return new JsonObject
+        {
+            ["number"] = 831, ["state"] = state, ["merged"] = merged, ["draft"] = false, ["baseRef"] = "main", ["headSha"] = Head,
+            ["mergeCommitSha"] = null, ["updatedAt"] = "2026-12-07T19:00:00.000Z",
+            ["checks"] = new JsonObject
+            {
+                ["total"] = total ?? runs.Length, ["counted"] = counted ?? runs.Length, ["byConclusion"] = tally,
+                ["runs"] = new JsonArray(runs.Select(r => (JsonNode)new JsonObject
+                    { ["name"] = r.Name, ["status"] = r.Status, ["conclusion"] = r.Conclusion }).ToArray())
+            }
+        };
+    }
 
     private static string? Overall(JsonObject data) =>
-        GeminiPullRequestChecks.Overall(JsonDocument.Parse(data.ToJsonString()).RootElement, Repo, "831");
+        GeminiPullRequestChecks.Summarize(JsonDocument.Parse(data.ToJsonString()).RootElement, 831)?["overall"]?.GetValue<string>();
 
     [Fact]
-    public void Overall_is_recomputed_so_a_summary_cannot_claim_green_on_red_or_pending()
+    public void Overall_is_recomputed_so_a_summary_cannot_read_green_on_red_pending_or_unknown()
     {
-        Assert.Equal("SUCCESS", Overall(Checks("SUCCESS", null, ("build", "completed", "success"), ("lint", "completed", "skipped"))));
-        Assert.Equal("FAILURE", Overall(Checks("FAILURE", null, ("build", "completed", "failure"), ("e2e", "in_progress", null))));
-        Assert.Equal("PENDING", Overall(Checks("PENDING", null, ("build", "completed", "success"), ("e2e", "queued", null))));
-        Assert.Equal("PENDING", Overall(Checks("PENDING", 3, ("build", "completed", "success")))); // runs not all listed
-        Assert.Equal("NONE", Overall(Checks("NONE")));
+        Assert.Equal("SUCCESS", Overall(Pr(null, null, null, "open", false, ("build", "completed", "success"), ("lint", "completed", "skipped"))));
+        Assert.Equal("FAILURE", Overall(Pr(null, null, null, "open", false, ("build", "completed", "failure"), ("e2e", "in_progress", null))));
+        Assert.Equal("PENDING", Overall(Pr(null, null, null, "open", false, ("build", "completed", "success"), ("e2e", "queued", null))));
+        Assert.Equal("PENDING", Overall(Pr(3, null, null, "open", false, ("build", "completed", "success")))); // GitHub total > counted
+        Assert.Equal("INDETERMINATE", Overall(Pr(null, null, null, "open", false, ("build", "completed", null)))); // unreadable conclusion
+        Assert.Equal("NONE", Overall(Pr()));
         foreach (var conclusion in new[] { "timed_out", "cancelled", "action_required", "startup_failure", "stale" })
-            Assert.Equal("FAILURE", Overall(Checks("FAILURE", null, ("build", "completed", conclusion))));
+            Assert.Equal("FAILURE", Overall(Pr(null, null, null, "open", false, ("build", "completed", conclusion))));
 
-        // Lies and malformed shapes are rejected outright.
-        Assert.Null(Overall(Checks("SUCCESS", null, ("build", "completed", "failure"))));
-        Assert.Null(Overall(Checks("SUCCESS", null, ("e2e", "in_progress", null))));
-        Assert.Null(Overall(Checks("SUCCESS", 2, ("build", "completed", "success"))));
-        Assert.Null(Overall(Checks("PENDING", null, ("e2e", "queued", "success")))); // conclusion before completion
-        Assert.Null(Overall(Checks("SUCCESS", null, ("build", "completed", null))));
-        Assert.Null(Overall(Checks("SUCCESS", null, ("build", "completed", "mystery"))));
-        Assert.Null(Overall(Checks("SUCCESS", null, ("build", "teleported", "success"))));
-        Assert.Null(Overall(Checks("SUCCESS", 0, ("build", "completed", "success")))); // total < runs
-        var extra = Checks("NONE"); extra["note"] = "x"; Assert.Null(Overall(extra));
-        var otherRepo = Checks("NONE"); otherRepo["repo"] = "Alpha-Galaxy/alpha-shipping-yard-test"; Assert.Null(Overall(otherRepo));
-        var otherPull = Checks("NONE"); otherPull["pull_number"] = 832; Assert.Null(Overall(otherPull));
-        var shortSha = Checks("NONE"); shortSha["head_sha"] = "abc"; Assert.Null(Overall(shortSha));
-        var tooMany = Checks("SUCCESS", null, Enumerable.Range(0, GeminiPullRequestChecks.MaxRuns + 1)
-            .Select(i => ("c" + i, "completed", (string?)"success")).ToArray());
-        Assert.Null(Overall(tooMany));
+        // A tally that disagrees with the listed runs is rejected (cannot hide a failure behind a green count).
+        Assert.Null(Overall(Pr(null, null, new JsonObject { ["success"] = 1 }, "open", false, ("build", "completed", "failure"))));
+        Assert.Null(Overall(Pr(null, 2, new JsonObject { ["success"] = 2 }, "open", false, ("build", "completed", "success")))); // runs != counted
+        Assert.Null(Overall(Pr(1, 2, new JsonObject { ["success"] = 2 }, "open", false, ("a", "completed", "success"), ("b", "completed", "success"))));
+        var wrongPull = Pr(); wrongPull["number"] = 832; Assert.Null(Overall(wrongPull));
+        var badSha = Pr(); badSha["headSha"] = "abc"; Assert.Null(Overall(badSha));
+        var noChecks = Pr(); noChecks.Remove("checks"); Assert.Null(Overall(noChecks));
+
+        // More than 40 counted runs: the tally decides (runs list is truncated by the Factory).
+        var many = Enumerable.Range(0, GeminiPullRequestChecks.MaxListedRuns).Select(i => ("c" + i, "completed", (string?)"success")).ToArray();
+        Assert.Equal("FAILURE", Overall(Pr(41, 41, new JsonObject { ["success"] = 40, ["failure"] = 1 }, "open", false, many)));
+        Assert.Equal("SUCCESS", Overall(Pr(41, 41, new JsonObject { ["success"] = 41 }, "open", false, many)));
+        Assert.Equal("merged", GeminiPullRequestChecks.Summarize(JsonDocument.Parse(Pr(null, null, null, "closed", true).ToJsonString()).RootElement, 831)!["pr_state"]!.GetValue<string>());
     }
 
     private static GeminiFactoryInspectionReads.Observation Upstream(string status, JsonObject? data, string? reason = null) =>
-        new("github", "github_pull_request_checks/" + Repo + "/831", DateTimeOffset.UtcNow, status, reason,
+        new("github", "github_pull_request_status/" + Repo + "/831", DateTimeOffset.UtcNow, status, reason,
             data is null ? null : JsonDocument.Parse(data.ToJsonString()).RootElement.Clone(),
-            "factory://inspection/fixture", new string('a', 64));
+            "https://github.com/" + Repo + "/pull/831", new string('a', 64));
 
     [Fact]
-    public void Verify_keeps_verified_upstream_evidence_and_turns_contract_violations_into_errors()
+    public void Verify_links_the_upstream_evidence_and_maps_gaps_honestly()
     {
-        var ok = GeminiPullRequestChecks.Verify(Upstream("OK", Checks("SUCCESS", null, ("build", "completed", "success")), "CHECKS_READ"));
-        Assert.Equal(("OK", new string('a', 64)), (ok.Status, ok.EvidenceSha256));
-        Assert.Equal("SUCCESS", ok.Data!["overall"]!.GetValue<string>());
+        var ok = GeminiPullRequestChecks.Verify(Upstream("OK", Pr(null, null, null, "open", false,
+            ("build", "completed", "success"), ("e2e", "completed", "failure"))), Repo, 831);
+        Assert.Equal(("OK", "CHECKS_FOR_CURRENT_HEAD"), (ok.Status, ok.Reason));
+        Assert.Equal("FAILURE", ok.Data!["overall"]!.GetValue<string>());
+        Assert.Equal(new string('a', 64), ok.Data["source_evidence_sha256"]!.GetValue<string>());
+        Assert.Equal("e2e", Assert.Single(ok.Data["attention_runs"]!.AsArray())!["name"]!.GetValue<string>());
 
-        var lie = GeminiPullRequestChecks.Verify(Upstream("OK", Checks("SUCCESS", null, ("build", "completed", "failure"))));
+        var unreadable = Pr(); unreadable["checks"] = null;
+        var gap = GeminiPullRequestChecks.Verify(Upstream("OK", unreadable, "CHECK_RUNS_NOT_READABLE"), Repo, 831);
+        Assert.Equal(("UNAVAILABLE", "CHECK_RUNS_NOT_READABLE"), (gap.Status, gap.Reason));
+
+        var lie = GeminiPullRequestChecks.Verify(Upstream("OK", Pr(null, null, new JsonObject { ["success"] = 1 }, "open", false,
+            ("build", "completed", "failure"))), Repo, 831);
         Assert.Equal(("ERROR", "CHECKS_CONTRACT_INVALID"), (lie.Status, lie.Reason));
         Assert.Null(lie.Data);
 
-        var gap = GeminiPullRequestChecks.Verify(new("github", "github_pull_request_checks/" + Repo + "/831", DateTimeOffset.UtcNow,
-            "FORBIDDEN", "FACTORY_CHANNEL_ACCESS_DENIED", null, null, null));
-        Assert.Equal(("FORBIDDEN", "FACTORY_CHANNEL_ACCESS_DENIED"), (gap.Status, gap.Reason));
+        var denied = GeminiPullRequestChecks.Verify(new("github", "x", DateTimeOffset.UtcNow, "FORBIDDEN", "GITHUB_HTTP_404_NO_TOKEN",
+            null, null, null), Repo, 831);
+        Assert.Equal(("FORBIDDEN", "GITHUB_HTTP_404_NO_TOKEN"), (denied.Status, denied.Reason));
     }
 
     [Fact]
@@ -77,19 +98,19 @@ public sealed class GeminiCiAndCredentialToolsTests
     {
         Assert.Contains(GeminiInspectionTools.PullRequestChecks, GeminiInspectionTools.Names);
         var seen = new List<(string, int)>();
-        var realistic = Checks("SUCCESS", null, Enumerable.Range(0, 14)
-            .Select(i => ("Full ASP.NET HTTP and EF privacy intake / PostgreSQL 18 #" + i, "completed", (string?)"success")).ToArray());
+        var realistic = Pr(14, 14, null, "open", false, Enumerable.Range(0, 14)
+            .Select(i => ("Full ASP.NET HTTP and EF privacy intake / PostgreSQL 18 #" + i, "completed", (string?)(i < 12 ? "failure" : "success"))).ToArray());
         var tools = new GeminiInspectionTools
         {
             PullRequestCheckResults = (repo, pull, ct) =>
             {
                 seen.Add((repo, pull));
-                return Task.FromResult(GeminiPullRequestChecks.Verify(Upstream("OK", realistic)));
+                return Task.FromResult(GeminiPullRequestChecks.Verify(Upstream("OK", realistic), repo, pull));
             }
         };
         var result = await tools.CallAsync(GeminiInspectionTools.PullRequestChecks,
             new JsonObject { ["repo"] = Repo, ["pull_number"] = 831.0 }, default);
-        Assert.Equal("OK", result.Status);
+        Assert.Equal("OK", result.Status); // worst case: 12 attention runs still under the 4 KiB bound
         Assert.Equal((Repo, 831), Assert.Single(seen));
 
         foreach (var bad in new[]
@@ -109,7 +130,6 @@ public sealed class GeminiCiAndCredentialToolsTests
             new JsonObject { ["repo"] = Repo, ["pull_number"] = 7 }, default);
         Assert.Equal(("UNAVAILABLE", "ADAPTER_NOT_BOUND"), (unbound.Status, unbound.Reason));
 
-        // Without the Factory channel credential, the bound reader answers with the existing actionable gap.
         var noChannel = await GeminiInspectionTools.WithExistingReaders(new ConfigurationBuilder().Build())
             .CallAsync(GeminiInspectionTools.PullRequestChecks, new JsonObject { ["repo"] = Repo, ["pull_number"] = 7 }, default);
         Assert.Equal(("UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), (noChannel.Status, noChannel.Reason));

@@ -70,7 +70,7 @@ public sealed class GeminiInspectionTools
             VercelStatus = async (project, ct) => FromDeployment(await reads.VercelAsync(project, ct)),
             StripeStatus = stripe is null ? null : async (_, ct) => FromMerchant(await stripe.ReadMerchantAsync(ct)),
             PullRequest = async (repo, pull, ct) => FromFactory(await factory.GitHubAsync(repo, pull, ct)),
-            PullRequestCheckResults = async (repo, pull, ct) => GeminiPullRequestChecks.Verify(await factory.GitHubChecksAsync(repo, pull, ct)),
+            PullRequestCheckResults = async (repo, pull, ct) => GeminiPullRequestChecks.Verify(await factory.GitHubAsync(repo, pull, ct), repo, pull),
             RuntimeCredentialStatus = ct => Task.FromResult(GeminiRuntimeReadCredentials.Observe(config)),
             SupabaseStatus = async (alias, ct) => FromFactory(await factory.SupabaseAsync(alias, ct)),
             FactoryMissionReceipt = async (id, ct) => FromFactory(await factory.ReceiptAsync(id, ct)),
