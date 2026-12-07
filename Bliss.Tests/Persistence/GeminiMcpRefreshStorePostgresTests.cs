@@ -67,9 +67,11 @@ public sealed class GeminiMcpRefreshStorePostgresTests
 
             // Constraints reject malformed rows (no raw token can be stored in the digest column).
             await Assert.ThrowsAsync<PostgresException>(() => Scalar("""
-                INSERT INTO "GeminiMcpRefreshGrants" VALUES ('not-a-digest', 's', repeat('c', 64), 'https://x/mcp', 'x', '1', now(), now(), now(), now() + interval '1 day', NULL)"""));
+                INSERT INTO "GeminiMcpRefreshGrants" VALUES ('not-a-digest', 's', repeat('c', 64), 'https://x/mcp', 'x', '1', now(), now(), now(), now() + interval '1 day', NULL)
+                """));
             await Assert.ThrowsAsync<PostgresException>(() => Scalar("""
-                INSERT INTO "GeminiMcpRefreshGrants" VALUES (repeat('f', 64), 's', repeat('c', 64), 'https://x/mcp', 'x', '1', now(), now(), now() + interval '2 days', now() + interval '1 day', NULL)"""));
+                INSERT INTO "GeminiMcpRefreshGrants" VALUES (repeat('f', 64), 's', repeat('c', 64), 'https://x/mcp', 'x', '1', now(), now(), now() + interval '2 days', now() + interval '1 day', NULL)
+                """));
         }
         finally
         {
