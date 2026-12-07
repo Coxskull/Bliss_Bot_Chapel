@@ -37,6 +37,9 @@ public sealed class PublicAdvertiserRegistrationGateTests
     [InlineData("POST", "/api/auth/logout")]
     [InlineData("GET", "/")]
     [InlineData("GET", "/health/live")]
+    [InlineData("GET", "/invitation-entry.js")]
+    [InlineData("GET", "/account-setup.html")]
+    [InlineData("GET", "/account-setup.bundle.js")]
     public void Only_registration_consent_and_OIDC_routes_are_public(string method, string path) =>
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path)));
 
@@ -69,6 +72,11 @@ public sealed class PublicAdvertiserRegistrationGateTests
     [InlineData("POST", "/join-advertiser.html")]
     [InlineData("GET", "/api/advertisers/register/foo")]
     [InlineData("POST", "/signin-oidc/bypass")]
+    [InlineData("POST", "/account-setup.html")]
+    [InlineData("GET", "/account-setup.js")]
+    [InlineData("GET", "/account-setup.html/other")]
+    [InlineData("GET", "/login.html")]
+    [InlineData("POST", "/invitation-entry.js")]
     public void Other_business_and_wrong_method_routes_remain_denied(string method, string path) =>
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path)));
 

@@ -9,6 +9,6 @@
 <input id="password" name="password" type="password" autocomplete="new-password" minlength="12" required>
 <label for="confirmation">Confirm password</label><input id="confirmation" name="confirmation" type="password" autocomplete="new-password" minlength="12" required>
 <button type="submit">Save password</button></form>
-<a id="continue" href="/login.html" hidden>Continue to sign in</a>
-<p class="foot">Your assigned application role controls workspace access. Keep your password private.</p>
+<a id="continue" href="/api/auth/login?returnUrl=%2F" hidden>Continue to sign in</a>
+<p class="foot">Connecting an app such as Gemini? After saving, go back to that app and connect again; it will ask you to sign in. Your assigned application role controls workspace access. Keep your password private.</p>
 </main><script src="/account-setup.bundle.js" defer></script></body></html>

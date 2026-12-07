@@ -45,3 +45,14 @@ test('existing invitation links move only to same-origin setup with fragment int
   for(const hash of [validHash,'#type=recovery&access_token=x&refresh_token=y','#error_code=otp_expired']) {const redirects=[];vm.runInNewContext(source,{URLSearchParams,location:{hash,replace:u=>redirects.push(u)}});assert.deepEqual(redirects,['/account-setup.html'+hash]);}
   const redirects=[];vm.runInNewContext(source,{URLSearchParams,location:{hash:'#home',replace:u=>redirects.push(u)}});assert.deepEqual(redirects,[]);
 });
+
+test('setup assets used by invitation and recovery links are reachable and continue to the public sign-in', () => {
+  const fs = require('fs');
+  const gate = fs.readFileSync('Bliss.Api/Runtime/PublicAdvertiserRegistrationGate.cs', 'utf8');
+  for (const path of ['/invitation-entry.js', '/account-setup.html', '/account-setup.bundle.js']) assert.ok(gate.includes(`"${path}"`), path);
+  const html = fs.readFileSync('frontend/public/account-setup.html', 'utf8');
+  assert.match(html, /id="continue" href="\/api\/auth\/login\?returnUrl=%2F"/);
+  assert.doesNotMatch(html, /href="\/login\.html"/);
+  const entry = fs.readFileSync('frontend/public/invitation-entry.js', 'utf8');
+  assert.match(entry, /location\.replace\('\/account-setup\.html' \+ location\.hash\)/);
+});
