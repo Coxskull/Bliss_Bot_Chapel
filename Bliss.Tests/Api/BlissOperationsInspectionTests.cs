@@ -1,8 +1,14 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Bliss.Api.Operations;
+using Bliss.Api.Security;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
@@ -13,81 +19,97 @@ public sealed class BlissOperationsInspectionTests
     private static readonly Guid A=Guid.Parse("11111111-1111-4111-8111-111111111111"),B=Guid.Parse("22222222-2222-4222-8222-222222222222");
     private static readonly DateTimeOffset T=DateTimeOffset.Parse("2026-12-07T05:30:00Z");
     private static StarterLifecycleEvidence.Gathered Orders(int review=0,params StarterCustomerLifecycle.OrderFact[] facts)=>new(facts.ToList(),new(),review);
-    private static PaidStarterCorrectionPlan.Tally Qa(int same=0,int unreadable=0,int without=0)=>
-        new(3,1,1,1,unreadable,3-same,same,0,new Dictionary<string,int>{["FLAT_LIGHTING"]=1},new Dictionary<string,int>{["QUALITY_PARITY"]=1},without);
+    private static PaidStarterCorrectionPlan.Tally Qa(int same=0,int unreadable=0,int without=0,int unknown=0)=>
+        new(3,1,1,1,unreadable,3-same-unknown,same,unknown,new Dictionary<string,int>{["FLAT_LIGHTING"]=1},new Dictionary<string,int>{["QUALITY_PARITY"]=1},without);
+    private static BlissOperationsInspection.RenderExceptions NoRender=>new(0,0,0,0,0);
+    private static BlissOperationsInspection.Matching NoMatches=>new(0,0);
+    private static StarterCustomerLifecycle.OrderFact UnattestedOffer=>new(A,true,false,false,null,null);
     private static JsonNode Node(object v)=>JsonSerializer.SerializeToNode(v,new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
     private static JsonNode[] Findings(JsonNode n)=>n["findings"]!.AsArray().Select(x=>x!).ToArray();
+    private static Dictionary<string,JsonNode> SourcesOf(JsonNode n)=>n["sources"]!.AsArray().ToDictionary(s=>(string)s!["source"]!,s=>s!);
 
     [Fact]
     public void Production_shape_one_accepted_unpaid_unattested_offer_raises_one_owner_finding_and_nothing_else()
     {
-        var json=Node(BlissOperationsInspection.Project(Orders(0,new StarterCustomerLifecycle.OrderFact(A,true,false,false,null,null)),
-            new(0,0,0),Qa(),T,true));
+        var json=Node(BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true));
         Assert.Equal("COMPLETE",(string?)json["completeness"]);
         var f=Assert.Single(Findings(json));
         Assert.Equal("BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED",(string?)f["code"]);Assert.Equal("bliss:starter-offers",(string?)f["subject"]);
-        Assert.Equal(1,(int?)f["count"]);Assert.Equal("OWNER",(string?)f["accountable"]);Assert.Equal("MEDIUM",(string?)f["severity"]);
+        Assert.Equal(1,(int?)f["count"]);Assert.Equal("OWNER",(string?)f["accountable"]);Assert.Equal("CURRENT_STATE",(string?)f["scope"]);
         Assert.Contains("never to clear this finding",(string?)f["correction"]);
         Assert.All(json["sources"]!.AsArray(),s=>{Assert.Equal("INSPECTED",(string?)s!["status"]);Assert.True((bool)s["clearable"]!);});
+        Assert.Equal(1,(int?)SourcesOf(json)["STARTER_ORDERS"]["rows_read"]);
         Assert.All(json["authority"]!.AsObject(),kv=>Assert.False((bool)kv.Value!));
-        Assert.Equal("CLEARED_ONLY_BY_A_LATER_INDEPENDENT_INSPECTION_THAT_NO_LONGER_OBSERVES_IT",(string?)json["closure_rule"]);
         Assert.DoesNotContain(A.ToString(),json.ToJsonString());
     }
 
     [Fact]
-    public void Each_source_raises_its_own_findings_with_counts_and_accountable_party()
+    public void Each_source_raises_its_own_findings_with_scope_and_accountable_party()
     {
         var orders=Orders(1,
-            new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true),
             new StarterCustomerLifecycle.OrderFact(A,true,true,true,"pi_shared",null),
             new StarterCustomerLifecycle.OrderFact(B,true,true,true,"pi_shared",null),
             new StarterCustomerLifecycle.OrderFact(B,true,true,false,null,null));
-        var json=Node(BlissOperationsInspection.Project(orders,new(2,1,1),Qa(same:1,unreadable:1,without:2),T,true));
+        var json=Node(BlissOperationsInspection.Project(orders,new(2,1,0,0,2),Qa(same:1,without:2,unknown:1),new(5,2),T,true));
         var byCode=Findings(json).ToDictionary(x=>(string)x["code"]!,x=>x);
-        Assert.Equal(1,(int?)byCode["BLISS_STARTER_OFFER_RECORD_INVALID"]["count"]);
         Assert.Equal(4,(int?)byCode["BLISS_STARTER_PAYMENT_LINK_REVIEW"]["count"]); // 2 shared + 1 unresolved + 1 REVIEW_REQUIRED
         Assert.Equal(2,(int?)byCode["BLISS_STARTER_RENDER_EXCEPTION_HELD"]["count"]);
-        Assert.Equal("BLISS_ENGINEERING",(string?)byCode["BLISS_STARTER_RENDER_EXCEPTION_UNREADABLE"]["accountable"]);
-        Assert.Equal(1,(int?)byCode["BLISS_ACADEMY_QA_SAME_PRINCIPAL"]["count"]);
+        Assert.Equal("ALL_RECORDED_HISTORY_IMMUTABLE",(string?)byCode["BLISS_ACADEMY_QA_SAME_PRINCIPAL"]["scope"]);
+        Assert.Equal(1,(int?)byCode["BLISS_ACADEMY_QA_IDENTITY_UNKNOWN"]["count"]);
         Assert.Equal("LOW",(string?)byCode["BLISS_ACADEMY_QA_WITHOUT_REASONS"]["severity"]);
+        Assert.Equal(2,(int?)byCode["BLISS_MATCH_REVIEW_REQUIRED"]["count"]);Assert.Equal("BLISS_STAFF",(string?)byCode["BLISS_MATCH_REVIEW_REQUIRED"]["accountable"]);
         Assert.Equal(byCode.Keys.OrderBy(k=>k,StringComparer.Ordinal),Findings(json).Select(x=>(string)x["code"]!));
         Assert.Equal(1,(int?)json["learning"]!["by_rejection_code"]!["FLAT_LIGHTING"]);
     }
 
     [Fact]
-    public void An_unavailable_source_is_partial_and_not_clearable_so_its_codes_cannot_be_closed()
+    public void Unvalidated_rows_make_a_source_partial_and_unavailable_sources_are_never_clearable()
     {
-        var json=Node(BlissOperationsInspection.Project(null,new(0,0,0),null,T,true));
-        Assert.Equal("PARTIAL_SOURCES_UNAVAILABLE",(string?)json["completeness"]);
-        var sources=json["sources"]!.AsArray().ToDictionary(s=>(string)s!["source"]!,s=>s!);
-        Assert.Equal("UNAVAILABLE",(string?)sources["STARTER_ORDERS"]["status"]);Assert.False((bool)sources["STARTER_ORDERS"]["clearable"]!);
-        Assert.Contains("BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED",sources["STARTER_ORDERS"]["codes"]!.AsArray().Select(x=>(string?)x));
-        Assert.Equal("INSPECTED",(string?)sources["STARTER_RENDER_EXCEPTIONS"]["status"]);
-        Assert.Null(json["learning"]);Assert.Empty(Findings(json));
+        var json=Node(BlissOperationsInspection.Project(Orders(0,new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true)),
+            new(0,0,1,2,3),null,NoMatches,T,true));
+        Assert.Equal("PARTIAL_OR_UNAVAILABLE_SOURCES",(string?)json["completeness"]);
+        var s=SourcesOf(json);
+        Assert.Equal("PARTIAL",(string?)s["STARTER_ORDERS"]["status"]);Assert.False((bool)s["STARTER_ORDERS"]["clearable"]!);
+        Assert.Equal("PARTIAL",(string?)s["STARTER_RENDER_EXCEPTIONS"]["status"]);Assert.Equal(3,(int?)s["STARTER_RENDER_EXCEPTIONS"]["unvalidated"]);
+        Assert.Equal("UNAVAILABLE",(string?)s["ACADEMY_QA"]["status"]);Assert.False((bool)s["ACADEMY_QA"]["clearable"]!);
+        Assert.Null(s["ACADEMY_QA"]["rows_read"]);Assert.Null(json["learning"]);
+        Assert.Contains("BLISS_ACADEMY_QA_SAME_PRINCIPAL",s["ACADEMY_QA"]["codes"]!.AsArray().Select(x=>(string?)x));
+        Assert.Equal("INSPECTED",(string?)s["COMMERCIAL_MATCHING"]["status"]);
+        Assert.Contains(Findings(json),f=>(string?)f["code"]=="BLISS_STARTER_RENDER_EXCEPTION_UNVERIFIABLE"&&(int?)f["count"]==3);
     }
 
     [Fact]
-    public void Report_hash_binds_findings_and_sources_not_the_read_time()
+    public void Digests_follow_the_documented_canonical_lines_and_bind_time_only_in_the_envelope()
     {
-        var orders=Orders(0,new StarterCustomerLifecycle.OrderFact(A,true,false,false,null,null));
-        var first=Node(BlissOperationsInspection.Project(orders,new(0,0,0),Qa(),T,true));
-        var later=Node(BlissOperationsInspection.Project(orders,new(0,0,0),Qa(),T.AddHours(1),true));
-        var changed=Node(BlissOperationsInspection.Project(orders,new(1,0,0),Qa(),T,true));
-        Assert.Equal((string?)first["report_sha256"],(string?)later["report_sha256"]);
-        Assert.NotEqual((string?)first["report_sha256"],(string?)changed["report_sha256"]);
-        Assert.Matches("^[0-9a-f]{64}$",(string?)first["report_sha256"]);
+        var p=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true);
+        var expected=string.Join('\n',
+            "alpha.bliss-operations-inspection/v1","lines-v1","generated_utc=2026-12-07T05:30:00Z","environment=live",
+            "S|STARTER_ORDERS|INSPECTED|1|1|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|3|0",
+            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE");
+        string Sha(string t)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t))).ToLowerInvariant();
+        Assert.Equal(Sha(expected),(string?)p["envelope_sha256"]);
+        var observation=string.Join('\n',expected.Split('\n').Where(l=>!l.StartsWith("generated_utc=")&&!l.StartsWith("environment=")));
+        Assert.Equal(Sha(observation),(string?)p["observation_sha256"]);
+        var later=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T.AddMinutes(5),true);
+        Assert.Equal(p["observation_sha256"],later["observation_sha256"]);Assert.NotEqual(p["envelope_sha256"],later["envelope_sha256"]);
+        var test=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,false);
+        Assert.NotEqual(p["envelope_sha256"],test["envelope_sha256"]);
+        var gone=BlissOperationsInspection.Project(null,NoRender,Qa(),NoMatches,T,true);
+        Assert.NotEqual(p["observation_sha256"],gone["observation_sha256"]); // an unavailable source never looks like a resolved finding
+        Assert.Equal(300,(int?)Node(p)["freshness"]!["max_age_seconds"]);
     }
 
     [Fact]
-    public async Task Production_serializer_keeps_null_learning_and_finding_keys()
+    public async Task Production_serializer_keeps_null_coverage_and_learning_keys()
     {
         await using var factory=new WebApplicationFactory<Program>().WithWebHostBuilder(b=>b.UseEnvironment("Development"));
         var options=factory.Services.GetRequiredService<IOptions<Microsoft.AspNetCore.Mvc.JsonOptions>>().Value.JsonSerializerOptions;
-        var wire=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(null,null,null,T,true),options))!.AsObject();
-        Assert.True(wire.ContainsKey("learning"));Assert.Null(wire["learning"]);
-        var withFinding=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(
-            Orders(0,new StarterCustomerLifecycle.OrderFact(A,true,false,false,null,null)),new(0,0,0),Qa(),T,true),options))!;
-        Assert.Equal(new[]{"accountable","basis","code","correction","count","severity","subject"},
+        var wire=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(null,null,null,null,T,true),options))!;
+        Assert.True(wire.AsObject().ContainsKey("learning"));Assert.Null(wire["learning"]);
+        var orders=wire["sources"]![0]!.AsObject();
+        Assert.True(orders.ContainsKey("rows_read")&&orders["rows_read"] is null);Assert.True(orders.ContainsKey("unvalidated")&&orders["unvalidated"] is null);
+        var withFinding=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true),options))!;
+        Assert.Equal(new[]{"accountable","basis","code","correction","count","scope","severity","subject"},
             withFinding["findings"]![0]!.AsObject().Select(kv=>kv.Key).OrderBy(k=>k));
     }
 
@@ -95,13 +117,42 @@ public sealed class BlissOperationsInspectionTests
     public void Feed_route_is_exact_get_behind_the_workload_gate_only()
     {
         const string path="/api/internal/operations/inspection";
-        Assert.False(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("GET",new Microsoft.AspNetCore.Http.PathString(path),staffCreativePreparationEnabled:true));
-        Assert.True(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("GET",new Microsoft.AspNetCore.Http.PathString(path),staffCreativeReadinessEnabled:true,staffCreativePreparationEnabled:true));
-        Assert.False(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("POST",new Microsoft.AspNetCore.Http.PathString(path),staffCreativeReadinessEnabled:true,staffCreativePreparationEnabled:true));
-        var ctx=new Microsoft.AspNetCore.Http.DefaultHttpContext();ctx.Request.Method="GET";ctx.Request.Path=path;
-        Assert.True(Bliss.Api.Security.GeminiEngineeringWorkload.IsOperationsInspectionRequest(ctx));
-        Assert.False(Bliss.Api.Security.GeminiEngineeringWorkload.IsCommercialOrdersRequest(ctx));
-        Assert.False(Bliss.Api.Security.GeminiEngineeringWorkload.IsOperationsInspectionVerified(ctx));
-        ctx.Request.Path=path+"/";Assert.False(Bliss.Api.Security.GeminiEngineeringWorkload.IsOperationsInspectionRequest(ctx));
+        Assert.False(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("GET",new PathString(path),staffCreativePreparationEnabled:true));
+        Assert.True(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("GET",new PathString(path),staffCreativeReadinessEnabled:true,staffCreativePreparationEnabled:true));
+        Assert.False(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("POST",new PathString(path),staffCreativeReadinessEnabled:true,staffCreativePreparationEnabled:true));
+        var ctx=new DefaultHttpContext();ctx.Request.Method="GET";ctx.Request.Path=path;
+        Assert.True(GeminiEngineeringWorkload.IsOperationsInspectionRequest(ctx));
+        Assert.False(GeminiEngineeringWorkload.IsCommercialOrdersRequest(ctx));Assert.False(GeminiEngineeringWorkload.IsEngineeringRequest(ctx));
+        ctx.Request.Path=path+"/";Assert.False(GeminiEngineeringWorkload.IsOperationsInspectionRequest(ctx));
+    }
+
+    [Theory]
+    [InlineData(null,"Alpha-Galaxy/alpha-shipping-yard-test/.github/workflows/factory-inspection.yml@refs/heads/main","Bearer x")]
+    [InlineData("YES","Alpha-Galaxy/alpha-shipping-yard-test/.github/workflows/factory-inspection.yml@refs/heads/feature","Bearer x")]
+    [InlineData("YES","Other-Org/repo/.github/workflows/x.yml@refs/heads/main","Bearer x")]
+    [InlineData("YES","Alpha-Galaxy/alpha-shipping-yard-test/.github/workflows/factory-inspection.yml@refs/heads/main","Basic x")]
+    public async Task Negative_auth_refuses_disabled_switch_unpinned_workflow_or_non_bearer_before_any_read(string? enabled,string workflow,string header)
+    {
+        var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+            ["BLISS_OPERATIONS_INSPECTION_FEED_ENABLED"]=enabled,["BLISS_OPERATIONS_INSPECTION_WORKFLOW_REF"]=workflow}).Build();
+        var ctx=new DefaultHttpContext();ctx.Request.Method="GET";ctx.Request.Path="/api/internal/operations/inspection";
+        ctx.Request.Headers.Authorization=header;
+        var nextCalled=false;
+        await GeminiEngineeringWorkload.AuthenticateAsync(ctx,()=>{nextCalled=true;return Task.CompletedTask;},config);
+        Assert.Equal(401,ctx.Response.StatusCode);Assert.False(nextCalled);Assert.False(GeminiEngineeringWorkload.IsOperationsInspectionVerified(ctx));
+    }
+
+    [Fact]
+    public async Task Controller_refuses_any_request_without_the_verified_workload_marker_and_cookie_sessions_cannot_reach_it()
+    {
+        var controller=new Bliss.Api.Controllers.OperationsInspectionReadbackController(null!,null!){ControllerContext=new ControllerContext{HttpContext=new DefaultHttpContext()}};
+        Assert.IsType<UnauthorizedResult>(await controller.Readback(CancellationToken.None));
+        var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{
+            ["BLISS_OPERATIONS_INSPECTION_FEED_ENABLED"]="YES",
+            ["BLISS_OPERATIONS_INSPECTION_WORKFLOW_REF"]="Alpha-Galaxy/alpha-shipping-yard-test/.github/workflows/factory-inspection.yml@refs/heads/main"}).Build();
+        var ctx=new DefaultHttpContext();ctx.Request.Method="GET";ctx.Request.Path="/api/internal/operations/inspection";
+        ctx.Request.Headers.Authorization="Bearer x";ctx.Request.Headers.Cookie="session=1";
+        await GeminiEngineeringWorkload.AuthenticateAsync(ctx,()=>Task.CompletedTask,config);
+        Assert.Equal(401,ctx.Response.StatusCode);
     }
 }
