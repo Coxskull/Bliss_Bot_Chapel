@@ -151,7 +151,9 @@ public static class StarterProfitability
         if(factory.Status is not (Verified or NoRender)||factory.ProviderCostMicroUsd!=0)return null;
         return snapshot.ContributionCents+snapshot.Costs.RefundCents-refunded;
     }
-    public sealed record CurrentTotal(string CountryCode,int ClosedOrderSnapshots,int CurrentKnown,int CurrentUnknown,long? CurrentContributionCents);
+    // Explicit null on the wire despite the production WhenWritingNull policy.
+    public sealed record CurrentTotal(string CountryCode,int ClosedOrderSnapshots,int CurrentKnown,int CurrentUnknown,
+        [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.Never)] long? CurrentContributionCents);
     public static CurrentTotal[] AggregateCurrent(IEnumerable<(StarterOrderCompletion.Snapshot Snapshot,long? Current)> rows)
     {
         var all=rows.ToArray();

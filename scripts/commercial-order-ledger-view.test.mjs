@@ -122,3 +122,17 @@ const emptyLifecycle=lifecycle();emptyLifecycle.advertisers=[];Object.assign(emp
   repeat_one_time_orders:0,historical_gross_usd_cents:0,repeat_one_time_gross_usd_cents:0,current_refunded_usd_cents:0,realized_net_of_refunds_usd_cents:0,eligible_for_human_review:0});
 assert.equal(context.lifecycleView(emptyLifecycle,now).rows.find(r=>r[0]==="Paying advertisers")[1],"0");
 console.log("CUSTOMER_LIFECYCLE_VIEW_PASS");
+
+// T11 P0: the exact wire produced by the production MVC serializer (asserted by
+// Bliss.Tests/Api/CustomerLifecycleWireTests.cs) must be accepted by the renderer unchanged.
+const wire=JSON.parse(readFileSync("scripts/fixtures/customer-lifecycle-wire.json","utf8"));
+assert.equal(context.lifecycleView(structuredClone(wire.complete),now).state,"LIVE");
+const wi=context.lifecycleView(structuredClone(wire.incomplete),now);
+assert.equal(wi.rows.find(r=>r[0]==="Paying advertisers")[1],"Unknown");
+assert.match(wi.rows.find(r=>r[0].startsWith("Advertiser 2222"))[1],/Paid Unknown, completed Unknown, open Unknown — suppressed: ledger incomplete/);
+assert.equal(context.lifecycleView(structuredClone(wire.empty),now).rows.find(r=>r[0]==="Paying advertisers")[1],"0");
+assert.equal(context.lifecycleView(structuredClone(wire.unavailable),now).state,"UNAVAILABLE");
+// A row whose null keys were dropped (the production defect) is still refused, not silently accepted.
+const dropped=structuredClone(wire.incomplete);delete dropped.advertisers[1].paidOrders;
+assert.throws(()=>context.lifecycleView(dropped,now),/Unexpected/);
+console.log("CUSTOMER_LIFECYCLE_WIRE_FIXTURE_PASS");

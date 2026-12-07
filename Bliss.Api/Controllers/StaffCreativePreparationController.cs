@@ -340,12 +340,15 @@ public sealed class StaffCreativePreparationController(
                 // Every candidate closure row counts: rows that failed validation are skipped candidates.
                 currentSection=StarterProfitability.ProjectCurrentClosure(rows.Length,items,DateTimeOffset.UtcNow);
             }
-            return Ok(new{from,through,currency="USD",moneyUnit="cents",source="VALIDATED_OPERATOR_REPORTED_CLOSURE_SNAPSHOTS",
-                inspected=rows.Length,validated=snapshots.Count,reviewRequired=rows.Length-snapshots.Count,
-                countries=StarterOrderCompletion.Aggregate(snapshots),countriesBasis="HISTORICAL_OPERATOR_REPORTED_AT_CLOSURE_NOT_CURRENT",
-                ledgerPosted=false,currentStripeStatusVerified=currentSection?["currentStripeStatusVerified"] is true,
-                current=currentSection,currentUnavailableReason=currentSection is null?"MORE_THAN_25_SNAPSHOTS_SELECT_SHORTER_PERIOD":null,
-                funnelMetricsAvailable=false});
+            // Dictionary so explicit nulls (current, currentUnavailableReason) survive the production
+            // WhenWritingNull policy; keys are spelled exactly as before.
+            return Ok(new Dictionary<string,object?>{["from"]=from,["through"]=through,["currency"]="USD",["moneyUnit"]="cents",
+                ["source"]="VALIDATED_OPERATOR_REPORTED_CLOSURE_SNAPSHOTS",
+                ["inspected"]=rows.Length,["validated"]=snapshots.Count,["reviewRequired"]=rows.Length-snapshots.Count,
+                ["countries"]=StarterOrderCompletion.Aggregate(snapshots),["countriesBasis"]="HISTORICAL_OPERATOR_REPORTED_AT_CLOSURE_NOT_CURRENT",
+                ["ledgerPosted"]=false,["currentStripeStatusVerified"]=currentSection?["currentStripeStatusVerified"] is true,
+                ["current"]=currentSection,["currentUnavailableReason"]=currentSection is null?"MORE_THAN_25_SNAPSHOTS_SELECT_SHORTER_PERIOD":null,
+                ["funnelMetricsAvailable"]=false});
         }catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
