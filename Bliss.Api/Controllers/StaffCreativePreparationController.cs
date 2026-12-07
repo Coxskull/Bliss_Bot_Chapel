@@ -360,6 +360,7 @@ public sealed class StaffCreativePreparationController(
     // reconciled order must resolve to one distinct signed receipt or the report is
     // INCOMPLETE with null exact totals; it is never conflated with an empty set.
     public const int MaxPaymentStatusOrders=25;
+    public const string StarterPaymentReviewRequired="REVIEW_REQUIRED";
     [HttpGet("starter-payment-status")]
     public async Task<IActionResult> StarterPaymentStatus(CancellationToken ct)
     {
@@ -398,6 +399,9 @@ public sealed class StaffCreativePreparationController(
             var accepted=await StarterServiceOffer.CurrentAccepted(db,terms.CampaignId,offer.Id,ct);
             if(accepted is null)continue;
             var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,terms.CampaignId,ct);
+            // Conflicting or malformed reconciliation rows may hide a real payment: count them as
+            // unresolved so the report is INCOMPLETE rather than silently omitting the order.
+            if(progress.Milestone==StarterPaymentReviewRequired){links.Add(null);continue;}
             if(progress.Milestone!="RECONCILIATION_RECORDED")continue;
             links.Add(await SignedReceiptFor(accepted,terms.CampaignId,progress.ReconciliationId,ct));
         }

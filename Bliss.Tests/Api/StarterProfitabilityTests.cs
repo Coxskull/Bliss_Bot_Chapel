@@ -11,6 +11,15 @@ public sealed class StarterProfitabilityTests
     private static StarterLivePaymentReadback.CurrentState Settled=>new(StarterLivePaymentReadback.Settled,0,false,DateTimeOffset.UnixEpoch);
     private static StarterLivePaymentReadback.CurrentState Refunded(long cents)=>new(cents==14900?StarterLivePaymentReadback.FullyRefunded
         :StarterLivePaymentReadback.PartiallyRefunded,cents,false,DateTimeOffset.UnixEpoch);
+    [Fact]
+    public void Payment_review_milestone_matches_the_recorded_progress_value_counted_as_unresolved()
+    {
+        var accepted=new StarterServiceOffer.Accepted(Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid());
+        var row=new Bliss.Domain.Entities.WeddingPlannerAuditEvent{Id=Guid.NewGuid(),AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId};
+        Assert.Equal(Bliss.Api.Controllers.StaffCreativePreparationController.StarterPaymentReviewRequired,
+            StarterServiceOffer.RecordedProgress(accepted,Guid.NewGuid(),null,new[]{row,row}));
+        Assert.False(StarterProfitability.Collect(new StarterStripeReceipt?[]{null},0).Complete);
+    }
     private static JsonNode Node(object value)=>JsonSerializer.SerializeToNode(value)!;
 
     [Fact]
