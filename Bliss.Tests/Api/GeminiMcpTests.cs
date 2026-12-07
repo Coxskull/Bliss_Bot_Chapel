@@ -111,6 +111,11 @@ public sealed class GeminiMcpTests
         }
         Assert.True(GeminiMcpController.IsEnabled(config, auth));
         Assert.True(GeminiMcpController.IsApprovedOwner(Principal(), config, auth));
+        Assert.Equal("APPROVED", GeminiMcpController.OwnerAuthorizationOutcome(Principal(), config, auth));
+        Assert.Equal("OWNER_SUBJECT_MISMATCH", GeminiMcpController.OwnerAuthorizationOutcome(Principal(other), config, auth));
+        Assert.Equal("EMAIL_NOT_VERIFIED", GeminiMcpController.OwnerAuthorizationOutcome(Principal(verified: "false"), config, auth));
+        Assert.Equal("OWNER_ROLE_INVALID", GeminiMcpController.OwnerAuthorizationOutcome(Principal(role: "bliss.viewer"), config, auth));
+        Assert.Equal("INCOMPATIBLE_ACCOUNT_CONTEXT", GeminiMcpController.OwnerAuthorizationOutcome(Principal(tenantClaim: true), config, auth));
         Assert.False(GeminiMcpController.IsApprovedOwner(Principal(other), config, auth));
         Assert.False(GeminiMcpController.IsApprovedOwner(Principal(verified: "false"), config, auth));
         Assert.False(GeminiMcpController.IsApprovedOwner(Principal(role: "bliss.viewer"), config, auth));
