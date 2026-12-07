@@ -188,6 +188,10 @@ public static class PublicAdvertiserRegistrationGate
         if (staffCreativeReadinessEnabled && staffCreativePreparationEnabled
             && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, "/api/internal/commercial-orders/readback", StringComparison.Ordinal)) return true;
+        // Operations inspection feed (T12): same workload-token-only pattern, own audience and switch.
+        if (staffCreativeReadinessEnabled && staffCreativePreparationEnabled
+            && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(value, "/api/internal/operations/inspection", StringComparison.Ordinal)) return true;
         // Static staff console contains no customer data; APIs still enforce issuer-bound staff.
         if (staffCreativePreparationEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))

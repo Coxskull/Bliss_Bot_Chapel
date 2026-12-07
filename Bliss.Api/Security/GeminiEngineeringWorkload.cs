@@ -95,8 +95,20 @@ public static class GeminiEngineeringWorkload
     public static bool IsCommercialOrdersRequest(HttpContext context) =>
         HttpMethods.IsGet(context.Request.Method) && string.Equals(context.Request.Path.Value, CommercialOrdersRoute, StringComparison.Ordinal);
 
+    // AGM-019-T12 operations inspection feed for the Factory Inspection Captain: same provider and
+    // repository pins, its own audience, switch, workflow pin and marker; read-only aggregate.
+    public const string OperationsInspectionAudience = "alpha-aiag://bliss/operations-inspection/v1";
+    public const string OperationsInspectionRoute = "/api/internal/operations/inspection";
+    private static readonly object OperationsInspectionMarker = new();
+    public static bool IsOperationsInspectionVerified(HttpContext context) => context.Items.ContainsKey(OperationsInspectionMarker);
+    public static bool IsOperationsInspectionRequest(HttpContext context) =>
+        HttpMethods.IsGet(context.Request.Method) && string.Equals(context.Request.Path.Value, OperationsInspectionRoute, StringComparison.Ordinal);
+
     public static Task AuthenticateAsync(HttpContext context, Func<Task> next, IConfiguration config) =>
-        IsCommercialOrdersRequest(context)
+        IsOperationsInspectionRequest(context)
+            ? AuthenticateCoreAsync(context, next, config["BLISS_OPERATIONS_INSPECTION_FEED_ENABLED"],
+                config["BLISS_OPERATIONS_INSPECTION_WORKFLOW_REF"], OperationsInspectionAudience, OperationsInspectionMarker)
+            : IsCommercialOrdersRequest(context)
             ? AuthenticateCoreAsync(context, next, config["BLISS_COMMERCIAL_ORDERS_FEED_ENABLED"],
                 config["BLISS_COMMERCIAL_ORDERS_WORKFLOW_REF"], CommercialOrdersAudience, CommercialOrdersMarker)
             : IsEngineeringRequest(context)

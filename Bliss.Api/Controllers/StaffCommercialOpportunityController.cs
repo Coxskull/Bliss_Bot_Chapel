@@ -151,6 +151,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
         if(view=="customer-value")return Ok(await CommercialOrdersReadbackController.ReadCustomerValueAsync(db,host,ct));
         if(view=="customer-lifecycle")return await CustomerLifecycle(host,ct);
+        if(view=="operations-inspection")return Ok(await BlissOperationsInspection.ReadAsync(db,host,ct));
         if(view is not null)return BadRequest();
         return Ok(await CommercialOrdersReadbackController.ReadAsync(db,host,ct));
     }
@@ -161,44 +162,9 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
     public const int MaxLifecyclePaidOrders=25;
     private async Task<IActionResult> CustomerLifecycle(IHostEnvironment host,CancellationToken ct)
     {
-        var facts=new List<StarterCustomerLifecycle.OrderFact>();
-        var receipts=new Dictionary<int,StarterStripeReceipt>();
-        try{
-            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
-            var rows=await db.WeddingPlannerAuditEvents.AsNoTracking()
-                .Where(x=>x.Action==StarterServiceOffer.OfferAction&&x.Outcome=="OFFERED"&&x.ActorType=="OPERATOR")
-                .OrderBy(x=>x.Id).Select(x=>new{x.Id,x.AdvertiserId,x.WorkspaceId,x.Detail}).Take(501).ToArrayAsync(ct);
-            if(rows.Length>500)return Ok(StarterCustomerLifecycle.Project(null,false,DateTimeOffset.UtcNow,host.IsProduction()));
-            var evaluator=new CommercialOrdersReadbackController(db,host);
-            foreach(var row in rows){
-                var terms=StarterServiceOffer.Parse(row.Detail);
-                if(terms is null||row.WorkspaceId is not Guid workspace||row.Id!=StarterServiceOffer.OfferId(terms.CampaignId,terms.CampaignDigest)
-                    ||terms.AmountCents!=StarterCustomerLifecycle.StarterPriceCents||terms.Currency!="usd"){
-                    facts.Add(new(row.AdvertiserId,false,false,false,null,null,MalformedOffer:true));continue;
-                }
-                var accepted=await StarterServiceOffer.CurrentAccepted(db,terms.CampaignId,row.Id,ct);
-                if(accepted is null){facts.Add(new(row.AdvertiserId,false,false,false,null,null));continue;}
-                // The accepted order must bind to the same advertiser and workspace as its offer row.
-                if(accepted.AdvertiserId!=row.AdvertiserId||accepted.WorkspaceId!=workspace||accepted.VersionId!=row.Id){
-                    facts.Add(new(row.AdvertiserId,false,false,false,null,null,MalformedOffer:true));continue;
-                }
-                var provenance=await StarterOfferProvenance.Recorded(db,new(row.Id,terms.CampaignId,row.AdvertiserId,workspace),ct);
-                var state=await evaluator.EvaluatePayment(row.Id,terms,ct);
-                StarterStripeReceipt? receipt=null;
-                if(state.Paid){
-                    var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,terms.CampaignId,ct);
-                    var reconciliation=progress.ReconciliationId is not Guid rid?null
-                        :await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,terms.CampaignId,rid,ct);
-                    receipt=reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId)?null
-                        :await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
-                    if(receipt is not null&&!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation!,row.Id,terms.CampaignId,receipt))receipt=null;
-                }
-                if(receipt is not null)receipts[facts.Count]=receipt;
-                facts.Add(new(row.AdvertiserId,true,state.Paid,state.Fulfilled,receipt?.PaymentIntentId,null,Provenance:provenance));
-            }
-            await tx.CommitAsync(ct);
-        }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException)
-        {return Ok(StarterCustomerLifecycle.Project(null,false,DateTimeOffset.UtcNow,host.IsProduction()));}
+        var gathered=await StarterLifecycleEvidence.GatherAsync(db,host,ct);
+        if(gathered is null)return Ok(StarterCustomerLifecycle.Project(null,false,DateTimeOffset.UtcNow,host.IsProduction()));
+        var (facts,receipts)=(gathered.Facts,gathered.Receipts);
         var unique=StarterCustomerLifecycle.UniqueIntents(facts);
         var reads=receipts.Where(x=>unique.Contains(x.Value.PaymentIntentId)).ToArray();
         if(reads.Length>MaxLifecyclePaidOrders)
