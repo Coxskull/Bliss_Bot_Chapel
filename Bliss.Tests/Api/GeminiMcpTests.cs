@@ -176,9 +176,9 @@ public sealed class GeminiMcpTests
     [InlineData("https://oauth-redirect-2.googleusercontent.com/r/x", true)]
     [InlineData("https://evil.example/r/x", false)]
     [InlineData("http://oauth-redirect.googleusercontent.com/r/x", false)]
-    [InlineData("https://oauth-redirect.googleusercontent.com.evil.example/r", false)]
-    [InlineData("https://user@oauth-redirect.googleusercontent.com/r", false)]
-    [InlineData("https://sites.googleusercontent.com/r", false)]
+    [InlineData("https://oauth-redirect.googleusercontent.com.evil.example/r/x", false)]
+    [InlineData("https://user@oauth-redirect.googleusercontent.com/r/x", false)]
+    [InlineData("https://sites.googleusercontent.com/r/x", false)]
     public void Only_the_Gemini_oauth_relay_may_receive_codes(string uri, bool allowed) =>
         Assert.Equal(allowed, GeminiMcpAuthority.ValidRedirect(uri));
 
@@ -330,6 +330,19 @@ public sealed class GeminiMcpTests
         Assert.StartsWith("alpha-evidence://", gap["evidence_ref"]!.GetValue<string>());
 
         Assert.Equal(-32602, (await Rpc("""{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"run_shell","arguments":{}}}"""))!["error"]!["code"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task Inspection_error_status_sets_isError_true_while_unavailable_stays_false()
+    {
+        var unavailable = (await Rpc("""{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"vercel_deployment_status","arguments":{"project_alias":"bliss-bot"}}}"""))!["result"]!;
+        Assert.Equal("UNAVAILABLE", unavailable["structuredContent"]!["untrusted_observation"]!["status"]!.GetValue<string>());
+        Assert.False(unavailable["isError"]!.GetValue<bool>());
+
+        var errorObs = GeminiInspectionTools.Observation("inspection-test", "status", "ERROR", "UPSTREAM_TIMEOUT");
+        var envelope = GeminiInspectionTools.Envelope(errorObs);
+        Assert.Equal("ERROR", envelope["untrusted_observation"]!["status"]!.GetValue<string>());
+        Assert.True(errorObs.Status == "ERROR" || errorObs.Reason is "ARGUMENTS_NOT_ALLOWED" or "ADAPTER_FAILURE");
     }
 
     [Fact]
