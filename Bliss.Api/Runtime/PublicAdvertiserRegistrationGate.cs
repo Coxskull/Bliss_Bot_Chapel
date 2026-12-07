@@ -33,7 +33,12 @@ public static class PublicAdvertiserRegistrationGate
         // These are only static sign-in assets, not additional business APIs.
         "/oauth-consent.html", "/oauth-consent.css", "/oauth-consent.bundle.js",
         "/api/auth/supabase-config", "/api/auth/session", "/api/auth/login",
-        "/signin-oidc", "/signout-callback-oidc"
+        "/signin-oidc", "/signout-callback-oidc",
+        // Supabase invitation and password-recovery emails return to the Site URL root. The root's
+        // invitation-entry.js moves the fragment (never sent to the server) to account-setup, which
+        // talks only to Supabase Auth and changes nothing in Bliss. Static assets only: no new API,
+        // no signup; role and owner checks still happen at OIDC sign-in.
+        "/invitation-entry.js", "/account-setup.html", "/account-setup.bundle.js"
     };
 
     private static readonly HashSet<string> PublicPostPaths = new(StringComparer.OrdinalIgnoreCase)
