@@ -186,7 +186,7 @@ public sealed class BlissOperationsInspectionTests
         Assert.True((bool)f["defectsComplete"]!);
         var token=(string)Assert.Single(f["defects"]!.AsArray())!;
         Assert.Equal(BlissOperationsInspection.DefectToken(Prov,X),token);
-        var after=Node(BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new(X,new string('e',64))),NoRender,Qa(),NoMatches,T.AddMinutes(10),true));
+        var after=Node(BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new StarterLifecycleEvidence.Attestation(X,new string('e',64))),NoRender,Qa(),NoMatches,T.AddMinutes(10),true));
         Assert.Empty(Findings(after));
         var r=Assert.Single(Res(after,Prov));
         Assert.Equal(token,(string?)r["defect"]);Assert.Equal("IMMUTABLE_PROVENANCE_ATTESTATION",(string?)r["evidence"]);
@@ -202,7 +202,7 @@ public sealed class BlissOperationsInspectionTests
         var observed=BlissOperationsInspection.DefectToken(Prov,X);
         var vanished=Node(BlissOperationsInspection.Project(With([]),NoRender,Qa(),NoMatches,T,true));
         Assert.Empty(Findings(vanished));Assert.Empty(Res(vanished,Prov)); // absence alone: no resolution for X
-        var other=Node(BlissOperationsInspection.Project(With([Offer(Y,StarterOfferProvenance.Live)],new(Y,new string('f',64))),NoRender,Qa(),NoMatches,T,true));
+        var other=Node(BlissOperationsInspection.Project(With([Offer(Y,StarterOfferProvenance.Live)],new StarterLifecycleEvidence.Attestation(Y,new string('f',64))),NoRender,Qa(),NoMatches,T,true));
         var r=Assert.Single(Res(other,Prov));
         Assert.NotEqual(observed,(string?)r["defect"]);
     }
@@ -234,10 +234,10 @@ public sealed class BlissOperationsInspectionTests
     public void Resolutions_are_published_only_from_inspected_sources_and_bound_into_the_digests()
     {
         var partial=Node(BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test),
-            new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true)],new(X,new string('e',64))),NoRender,Qa(),NoMatches,T,true));
+            new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true)],new StarterLifecycleEvidence.Attestation(X,new string('e',64))),NoRender,Qa(),NoMatches,T,true));
         Assert.Empty(partial["resolutions"]!.AsArray());
-        var one=BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new(X,new string('e',64))),NoRender,Qa(),NoMatches,T,true);
-        var two=BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new(X,new string('c',64))),NoRender,Qa(),NoMatches,T,true);
+        var one=BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new StarterLifecycleEvidence.Attestation(X,new string('e',64))),NoRender,Qa(),NoMatches,T,true);
+        var two=BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new StarterLifecycleEvidence.Attestation(X,new string('c',64))),NoRender,Qa(),NoMatches,T,true);
         Assert.NotEqual(one["observation_sha256"],two["observation_sha256"]);
     }
 }
