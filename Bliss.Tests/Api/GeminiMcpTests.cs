@@ -333,6 +333,30 @@ public sealed class GeminiMcpTests
     }
 
     [Fact]
+    public async Task Inspection_error_status_sets_isError_true_while_unavailable_stays_false()
+    {
+        var unavailable = (await Rpc("""{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"vercel_deployment_status","arguments":{"project_alias":"bliss-bot"}}}"""))!["result"]!;
+        Assert.Equal("UNAVAILABLE", unavailable["structuredContent"]!["untrusted_observation"]!["status"]!.GetValue<string>());
+        Assert.False(unavailable["isError"]!.GetValue<bool>());
+
+        var failingTools = new GeminiInspectionTools
+        {
+            MissionControlStatus = _ => Task.FromResult(
+                GeminiInspectionTools.Observation(
+                    "mission-control", "status", "ERROR", "READ_FAILED"))
+        };
+        var errorReply = await GeminiMcpServer.HandleAsync(
+            JsonNode.Parse("""{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"mission_control_status"}}"""),
+            failingTools,
+            CancellationToken.None);
+        var errorResult = errorReply!["result"]!;
+        Assert.True(errorResult["isError"]!.GetValue<bool>());
+        Assert.Equal(("ERROR", "READ_FAILED"), (
+            errorResult["structuredContent"]!["untrusted_observation"]!["status"]!.GetValue<string>(),
+            errorResult["structuredContent"]!["untrusted_observation"]!["reason"]!.GetValue<string>()));
+    }
+
+    [Fact]
     public void Production_gate_opens_mcp_routes_only_when_enabled()
     {
         foreach (var (method, path) in new[] { ("GET", "/.well-known/oauth-authorization-server"), ("GET", "/oauth/authorize"),
