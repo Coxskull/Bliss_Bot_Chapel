@@ -41,6 +41,20 @@ public sealed class BlissOperationsInspectionTests
         Assert.Equal(1,(int?)SourcesOf(json)["STARTER_ORDERS"]["rows_read"]);
         Assert.All(json["authority"]!.AsObject(),kv=>Assert.False((bool)kv.Value!));
         Assert.DoesNotContain(A.ToString(),json.ToJsonString());
+        Assert.Equal(BlissOperationsInspection.ClosureRule,(string?)json["closure_rule"]);
+        Assert.Contains("AGGREGATE_ABSENCE_NEVER_CLOSES",(string?)json["closure_rule"]);
+    }
+
+    [Fact]
+    public void Clearable_keeps_its_wire_meaning_of_complete_coverage_and_the_closure_rule_is_outside_the_digests()
+    {
+        // Factory receiver (#514) pins clearable === (status == "INSPECTED") and reads closure_rule as a string.
+        foreach(var p in new[]{BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true),
+            BlissOperationsInspection.Project(null,new(0,0,1,0,1),null,NoMatches,T,true)})
+            Assert.All(Node(p)["sources"]!.AsArray(),s=>Assert.Equal((string?)s!["status"]=="INSPECTED",(bool)s["clearable"]!));
+        var canonical=BlissOperationsInspection.Canonical(
+            new List<Dictionary<string,object?>>(),Array.Empty<BlissOperationsInspection.Finding>(),"2026-12-07T05:30:00Z","live");
+        Assert.DoesNotContain("closure",canonical,StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

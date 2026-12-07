@@ -8,14 +8,20 @@ namespace Bliss.Api.Operations;
 // AGM-019-T12: Bliss operations inspection feed for the independent Factory Inspection Captain
 // and its corrective register (Devin #514). Read-only observations from recorded Bliss evidence:
 // counts only, no customer, order, payment or person identifiers, no live provider calls.
-// Bliss never clears or closes anything. A finding may be cleared only by a later independent
-// observation whose source is INSPECTED (fully validated, not bounded or partial) and that no
-// longer contains it. Nothing here approves, spends, renders, dispatches or contacts anyone.
+// Bliss never clears or closes anything. These are aggregate counts: a finding that disappears
+// from a later envelope is NOT evidence of correction, because the underlying records may have
+// vanished, been reclassified or left the active scope (a match no longer active, a row that no
+// longer validates). Aggregate absence alone never closes any finding; closure needs positive,
+// attributable resolution evidence outside this feed. `clearable` only states coverage: the
+// source was fully read and validated (status INSPECTED), so its absence is at least observable;
+// it never proves a correction. Nothing here approves, spends, renders, dispatches or contacts anyone.
 public static class BlissOperationsInspection
 {
     public const string Schema="alpha.bliss-operations-inspection/v1";
     public const string CanonicalVersion="lines-v1";
     public const int MaxAgeSeconds=300;
+    // Value only (wire key and type unchanged): absence never closes; clearable means coverage, not correction.
+    public const string ClosureRule="AGGREGATE_ABSENCE_NEVER_CLOSES_A_FINDING_POSITIVE_RESOLUTION_EVIDENCE_REQUIRED_CLEARABLE_MEANS_COVERAGE_ONLY";
     public const string Owner="OWNER",Engineering="BLISS_ENGINEERING",Staff="BLISS_STAFF";
     public const string Current="CURRENT_STATE",History="ALL_RECORDED_HISTORY_IMMUTABLE";
     public const string Inspected="INSPECTED",Partial="PARTIAL",Unavailable="UNAVAILABLE";
@@ -144,7 +150,7 @@ public static class BlissOperationsInspection
             },
             ["not_inspected"]=new[]{"CURRENT_STRIPE_REVERSAL_STATE_NO_LIVE_CALLS","FACTORY_CUSTODY"},
             ["freshness"]=new Dictionary<string,object?>{["max_age_seconds"]=MaxAgeSeconds,["replay"]="REJECT_IF_NOT_NEWER_THAN_LAST_ACCEPTED_FOR_ENVIRONMENT"},
-            ["closure_rule"]="CLEAR_ONLY_WHEN_A_LATER_INDEPENDENT_OBSERVATION_HAS_THE_SOURCE_INSPECTED_AND_THE_FINDING_ABSENT",
+            ["closure_rule"]=ClosureRule,
             ["authority"]=new Dictionary<string,bool>{["approve"]=false,["spend"]=false,["render"]=false,["dispatch"]=false,["outreach"]=false,["close"]=false}
         };
     }
