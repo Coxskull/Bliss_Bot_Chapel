@@ -327,7 +327,7 @@ public static class GeminiMcpServer
                 {
                     ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = envelope.ToJsonString() }),
                     ["structuredContent"] = envelope,
-                    ["isError"] = observation.Reason is "ARGUMENTS_NOT_ALLOWED" or "ADAPTER_FAILURE"
+                    ["isError"] = observation.Status == "ERROR" || observation.Reason is "ARGUMENTS_NOT_ALLOWED" or "ADAPTER_FAILURE"
                 });
             }
             default:
