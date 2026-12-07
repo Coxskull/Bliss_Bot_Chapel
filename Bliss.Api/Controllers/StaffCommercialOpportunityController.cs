@@ -150,8 +150,54 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         Response.Headers.CacheControl="private, no-store";
         if(!auth.StaffCreativePreparationRequested||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
         if(view=="customer-value")return Ok(await CommercialOrdersReadbackController.ReadCustomerValueAsync(db,host,ct));
+        if(view=="customer-lifecycle")return await CustomerLifecycle(host,ct);
         if(view is not null)return BadRequest();
         return Ok(await CommercialOrdersReadbackController.ReadAsync(db,host,ct));
+    }
+
+    // AGM-019-T11: staff-only customer lifecycle readback. Read-only; creates no offer, message,
+    // subscription, price or payment. Paid orders get a bounded live reversal read (T09 semantics).
+    public const int MaxLifecyclePaidOrders=25;
+    private async Task<IActionResult> CustomerLifecycle(IHostEnvironment host,CancellationToken ct)
+    {
+        var facts=new List<StarterCustomerLifecycle.OrderFact>();
+        var paidReceipts=new List<(int Index,StarterStripeReceipt Receipt)>();
+        var ledgerComplete=true;
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
+            var rows=await db.WeddingPlannerAuditEvents.AsNoTracking()
+                .Where(x=>x.Action==StarterServiceOffer.OfferAction&&x.Outcome=="OFFERED"&&x.ActorType=="OPERATOR")
+                .OrderBy(x=>x.Id).Select(x=>new{x.Id,x.AdvertiserId,x.Detail}).Take(501).ToArrayAsync(ct);
+            if(rows.Length>500)return Ok(StarterCustomerLifecycle.Project(null,false,DateTimeOffset.UtcNow,host.IsProduction()));
+            var evaluator=new CommercialOrdersReadbackController(db,host);
+            foreach(var row in rows){
+                var terms=StarterServiceOffer.Parse(row.Detail);
+                if(terms is null||row.Id!=StarterServiceOffer.OfferId(terms.CampaignId,terms.CampaignDigest)
+                    ||terms.AmountCents!=StarterCustomerLifecycle.StarterPriceCents||terms.Currency!="usd"){
+                    facts.Add(new(row.AdvertiserId,false,false,false,null,null,MalformedOffer:true));continue;
+                }
+                var state=await evaluator.EvaluatePayment(row.Id,terms,ct);
+                if(!state.Accepted){facts.Add(new(row.AdvertiserId,false,false,false,null,null));continue;}
+                string? intent=null;
+                if(state.Paid){
+                    var accepted=await StarterServiceOffer.CurrentAccepted(db,terms.CampaignId,row.Id,ct);
+                    var progress=accepted is null?null:await StarterServiceOffer.OrderProgressReference(db,accepted,terms.CampaignId,ct);
+                    var reconciliation=accepted is null||progress?.ReconciliationId is not Guid rid?null
+                        :await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,terms.CampaignId,rid,ct);
+                    var receipt=reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId)?null
+                        :await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
+                    if(receipt is not null){intent=receipt.PaymentIntentId;paidReceipts.Add((facts.Count,receipt));}
+                }
+                facts.Add(new(row.AdvertiserId,true,state.Paid,state.Fulfilled,intent,null));
+            }
+            await tx.CommitAsync(ct);
+        }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException)
+        {return Ok(StarterCustomerLifecycle.Project(null,false,DateTimeOffset.UtcNow,host.IsProduction()));}
+        if(paidReceipts.Select(x=>x.Receipt.PaymentIntentId).Distinct().Count()>MaxLifecyclePaidOrders)
+            return StatusCode(503,new{error="More paid orders than the bounded live read; engineering review required."});
+        var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
+        foreach(var (index,receipt) in paidReceipts)facts[index]=facts[index] with{Stripe=await reader.ReadCurrent(receipt,ct)};
+        return Ok(StarterCustomerLifecycle.Project(facts,ledgerComplete,DateTimeOffset.UtcNow,host.IsProduction()));
     }
 
     // Factory research leads (#481) through the existing #768 channel, with a market-level shortlist of verified

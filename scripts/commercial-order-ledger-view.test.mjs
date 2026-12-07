@@ -57,3 +57,46 @@ const empty=customer();empty.paying_advertisers=0;empty.repeat_paying_advertiser
 assert.equal(context.customerView(empty,now).rows.find(r=>r[0]==="Paying advertisers")[1],"0");
 const sample=customer();sample.environment="test";assert.equal(context.customerView(sample,now).state,"TEST");
 console.log("CUSTOMER_VALUE_VIEW_PASS");
+
+// AGM-019-T11 customer lifecycle view.
+assert.ok(html.includes('id="commercial-customer-lifecycle-load"'));
+vm.runInContext("this.lifecycleView=customerLifecycleView;",context);
+const recurring={recurring_revenue_usd_cents:null,basis:"NO_SUBSCRIPTION_OR_CONTRACT_LEDGER_IN_BLISS",starter_package_billing:"ONE_TIME",
+  repeat_purchases_are_recurring_revenue:false,renewal:"NOT_APPLICABLE_ONE_TIME_PACKAGE"};
+const authority={offer:false,message:false,subscription:false,payment:false,outreach:false};
+const lifecycle=()=>structuredClone({schema:"alpha.bliss-customer-lifecycle/v1",generated_utc:"2026-12-04T23:41:54Z",environment:"live",ledger_status:"CONNECTED",
+  completeness:"COMPLETE",totals:{paying_advertisers:2,repeat_paying_advertisers:1,first_orders:2,repeat_one_time_orders:1,historical_gross_usd_cents:44700,
+    repeat_one_time_gross_usd_cents:14900,current_refunded_usd_cents:4900,realized_net_of_refunds_usd_cents:39800,eligible_for_human_review:1,processor_fees_included:false},
+  advertisers:[{advertiserId:"11111111-1111-4111-8111-111111111111",paidOrders:2,completedOrders:2,openOrders:0,repeatOrders:1,repeatEligibility:"ELIGIBLE_FOR_HUMAN_REVIEW",
+    reasons:[],heldProposals:[{type:"REPEAT_STARTER_PACKAGE",priceCents:14900,status:"HELD_FOR_HUMAN_REVIEW",offerCreated:false,messageSent:false,recurring:false}]},
+    {advertiserId:"22222222-2222-4222-8222-222222222222",paidOrders:1,completedOrders:1,openOrders:0,repeatOrders:0,repeatEligibility:"NOT_ELIGIBLE",reasons:["PAYMENT_REFUNDED"],heldProposals:[]}],
+  advertisers_truncated:false,recurring,additional_services:{status:"NO_APPROVED_ADDITIONAL_SERVICE_CATALOG",proposals:[]},
+  predicted_lifetime_value_usd_cents:null,authority});
+const lv=context.lifecycleView(lifecycle(),now);
+assert.equal(lv.state,"LIVE");
+assert.match(lv.rows.find(r=>r[0]==="Recurring revenue")[1],/Unknown — no subscription/);
+assert.equal(lv.rows.find(r=>r[0]==="Repeat one-time orders (not recurring)")[1],"1");
+assert.match(lv.rows.find(r=>r[0].startsWith("Advertiser 1111"))[1],/held for human review; no offer created/);
+assert.match(lv.rows.find(r=>r[0].startsWith("Advertiser 2222"))[1],/not eligible: PAYMENT_REFUNDED/);
+assert.match(lv.note,/no offer, message, subscription, price or payment is created/);
+const badLifecycle=(mut,msg)=>{const d=lifecycle();mut(d);assert.throws(()=>context.lifecycleView(d,now),msg);};
+badLifecycle(d=>{d.recurring.recurring_revenue_usd_cents=0;},/Unexpected/);
+badLifecycle(d=>{d.recurring.repeat_purchases_are_recurring_revenue=true;},/Unexpected/);
+badLifecycle(d=>{d.authority.offer=true;},/Unexpected/);
+badLifecycle(d=>{d.advertisers[0].heldProposals[0].offerCreated=true;},/Unexpected/);
+badLifecycle(d=>{d.advertisers[0].heldProposals[0].priceCents=9900;},/Unexpected/);
+badLifecycle(d=>{d.additional_services.proposals=[{type:"ADD_ON",priceCents:5000}];},/Unexpected/);
+badLifecycle(d=>{d.totals.historical_gross_usd_cents=1;},/inconsistent/);
+badLifecycle(d=>{d.completeness="INCOMPLETE_REVIEW_REQUIRED";},/inconsistent/);
+badLifecycle(d=>{d.generated_utc="2026-12-04T23:30:00Z";},/not current/);
+const incomplete=lifecycle();incomplete.completeness="INCOMPLETE_REVIEW_REQUIRED";
+for(const k of ["paying_advertisers","repeat_paying_advertisers","first_orders","repeat_one_time_orders","historical_gross_usd_cents","repeat_one_time_gross_usd_cents"])incomplete.totals[k]=null;
+incomplete.totals.current_refunded_usd_cents=null;incomplete.totals.realized_net_of_refunds_usd_cents=null;
+assert.equal(context.lifecycleView(incomplete,now).rows.find(r=>r[0]==="Paying advertisers")[1],"Unknown");
+const lifecycleGone={schema:"alpha.bliss-customer-lifecycle/v1",generated_utc:"2026-12-04T23:41:54Z",environment:"live",ledger_status:"UNAVAILABLE",
+  completeness:"UNAVAILABLE",advertisers:null,totals:null,recurring,authority};
+assert.equal(context.lifecycleView(lifecycleGone,now).state,"UNAVAILABLE");
+const emptyLifecycle=lifecycle();emptyLifecycle.advertisers=[];Object.assign(emptyLifecycle.totals,{paying_advertisers:0,repeat_paying_advertisers:0,first_orders:0,
+  repeat_one_time_orders:0,historical_gross_usd_cents:0,repeat_one_time_gross_usd_cents:0,current_refunded_usd_cents:0,realized_net_of_refunds_usd_cents:0,eligible_for_human_review:0});
+assert.equal(context.lifecycleView(emptyLifecycle,now).rows.find(r=>r[0]==="Paying advertisers")[1],"0");
+console.log("CUSTOMER_LIFECYCLE_VIEW_PASS");
