@@ -127,11 +127,11 @@ public sealed class GeminiCiAndCredentialToolsTests
         Assert.Single(seen);
 
         var unbound = await new GeminiInspectionTools().CallAsync(GeminiInspectionTools.PullRequestChecks,
-            new JsonObject { ["repo"] = Repo, ["pull_number"] = 7 }, default);
+            new JsonObject { ["repo"] = Repo, ["pull_number"] = 7.0 }, default);
         Assert.Equal(("UNAVAILABLE", "ADAPTER_NOT_BOUND"), (unbound.Status, unbound.Reason));
 
         var noChannel = await GeminiInspectionTools.WithExistingReaders(new ConfigurationBuilder().Build())
-            .CallAsync(GeminiInspectionTools.PullRequestChecks, new JsonObject { ["repo"] = Repo, ["pull_number"] = 7 }, default);
+            .CallAsync(GeminiInspectionTools.PullRequestChecks, new JsonObject { ["repo"] = Repo, ["pull_number"] = 7.0 }, default);
         Assert.Equal(("UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), (noChannel.Status, noChannel.Reason));
     }
 
