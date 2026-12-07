@@ -203,15 +203,20 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     }
 
     [HttpPost("oauth/authorize/approve")]
-    [ValidateAntiForgeryToken]
     [Consumes("application/x-www-form-urlencoded")]
     [RequestSizeLimit(16 * 1024)]
     [EnableRateLimiting(BlissRateLimitPolicies.Authentication)]
-    public IActionResult Approve([FromForm] string? ticket)
+    public async Task<IActionResult> Approve([FromForm] string? ticket)
     {
         Response.Headers.CacheControl = "no-store";
         var a = Authority();
         if (a is null) return NotFound();
+        // Explicit CSRF validation with the configured IAntiforgery (same cookie/field the consent page issued).
+        // [ValidateAntiForgeryToken] needs MVC view-feature filters that AddControllers() does not register,
+        // which made every consent POST a 500. Fail closed: any missing or invalid token is rejected before
+        // the owner check, ticket read or code issuance.
+        if (!await services.GetRequiredService<IAntiforgery>().IsRequestValidAsync(HttpContext))
+            return BadRequest(new { error = "invalid_request" });
         if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
         var read = a.ReadTicket(ticket, User.FindFirstValue("sub")!);
         if (read is null) return BadRequest(new { error = "invalid_request" });
