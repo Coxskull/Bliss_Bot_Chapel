@@ -162,4 +162,58 @@ public static class StarterProfitability
             return new CurrentTotal(code,selected.Length,selected.Length-unknown,unknown,unknown==0?selected.Sum(x=>x.Current!.Value):null);
         }).ToArray();
     }
+
+    // ---- Current closure section (country closure report) ------------------------------
+    // One entry per validated closure snapshot. Stripe evidence completeness is tracked
+    // separately from contribution availability. Duplicate closure identities or payment
+    // intents, skipped candidate rows, unresolved receipts or any unknown contribution make
+    // the exact totals null; a clearly labelled known subset over distinct closures remains.
+    public sealed record ClosureEvidence(StarterOrderCompletion.Snapshot Snapshot,string? PaymentIntentId,
+        StarterLivePaymentReadback.CurrentState Stripe,FactoryCost Factory);
+    private static bool StripeVerified(StarterLivePaymentReadback.CurrentState s)=>s.Status is StarterLivePaymentReadback.Settled
+        or StarterLivePaymentReadback.PartiallyRefunded or StarterLivePaymentReadback.FullyRefunded or StarterLivePaymentReadback.Disputed;
+    public static Dictionary<string,object?> ProjectCurrentClosure(int candidateRows,IReadOnlyList<ClosureEvidence> items,DateTimeOffset observedUtc)
+    {
+        var offers=new HashSet<Guid>();var intents=new HashSet<string>(StringComparer.Ordinal);
+        var distinct=new List<ClosureEvidence>();int duplicateClosures=0,duplicateIntents=0;
+        foreach(var item in items)
+        {
+            if(!offers.Add(item.Snapshot.OfferId)){duplicateClosures++;continue;}
+            if(item.PaymentIntentId is not null&&!intents.Add(item.PaymentIntentId)){duplicateIntents++;continue;}
+            distinct.Add(item);
+        }
+        var skipped=candidateRows-items.Count;
+        var unresolved=distinct.Count(x=>x.PaymentIntentId is null);
+        var verified=distinct.Count(x=>x.PaymentIntentId is not null&&StripeVerified(x.Stripe));
+        var stripeComplete=skipped==0&&duplicateClosures==0&&duplicateIntents==0&&unresolved==0&&verified==distinct.Count;
+        var evaluated=distinct.Select(x=>(x.Snapshot,Current:x.PaymentIntentId is null?null:CurrentContribution(x.Snapshot,x.Stripe,x.Factory))).ToArray();
+        var unknown=evaluated.Count(x=>x.Current is null);
+        var exact=stripeComplete&&unknown==0;
+        long? KnownSum()=>evaluated.Where(x=>x.Current is not null).Sum(x=>x.Current!.Value);
+        return new()
+        {
+            ["basis"]=ContributionBasis,["observedUtc"]=observedUtc,
+            ["completeness"]=exact?"COMPLETE":"INCOMPLETE_REVIEW_REQUIRED",
+            ["candidateClosureRows"]=candidateRows,["skippedCandidateRows"]=skipped,["distinctClosures"]=distinct.Count,
+            ["duplicateClosures"]=duplicateClosures,["duplicatePaymentIntents"]=duplicateIntents,["unresolvedReceipts"]=unresolved,
+            ["stripe"]=new Dictionary<string,int>
+            {
+                ["verified"]=verified,["disputed"]=distinct.Count(x=>x.PaymentIntentId is not null&&x.Stripe.Status==StarterLivePaymentReadback.Disputed),
+                ["unavailable"]=distinct.Count(x=>x.PaymentIntentId is not null&&x.Stripe.Status==StarterLivePaymentReadback.Unavailable),
+                ["mismatch"]=distinct.Count(x=>x.PaymentIntentId is not null&&x.Stripe.Status==StarterLivePaymentReadback.Mismatch)
+            },
+            ["currentStripeStatusVerified"]=stripeComplete,
+            ["contributionKnown"]=evaluated.Length-unknown,["contributionUnknown"]=unknown,
+            ["currentContributionCents"]=exact?KnownSum():null,
+            ["countries"]=exact?AggregateCurrent(evaluated):null,
+            ["knownSubset"]=exact?null:new Dictionary<string,object?>
+            {
+                ["basis"]="DISTINCT_CLOSURES_WITH_KNOWN_CURRENT_CONTRIBUTION_ONLY_NOT_A_TOTAL",
+                ["closures"]=evaluated.Length-unknown,["currentContributionCents"]=KnownSum(),
+                ["countries"]=AggregateCurrent(evaluated.Where(x=>x.Current is not null))
+            },
+            ["operatorRefundCostReplacedByStripeRefund"]=true,["computeCostKnown"]=false,
+            ["processorFeeSource"]="OPERATOR_REPORTED",["netProfit"]=null
+        };
+    }
 }

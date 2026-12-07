@@ -326,29 +326,24 @@ public sealed class StaffCreativePreparationController(
             await tx.DisposeAsync();
             // Historical operator snapshot totals stay as reported. The separate current section
             // applies live Stripe reversals and Factory cost evidence; unknown stays null.
-            object? currentSection=null;
+            Dictionary<string,object?>? currentSection=null;
             if(evidence.Count<=MaxPaymentStatusOrders){
                 var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
-                var evaluated=new List<(StarterOrderCompletion.Snapshot Snapshot,long? Current)>();
+                var items=new List<StarterProfitability.ClosureEvidence>();
                 foreach(var item in evidence){
                     var stripe=item.Receipt is null?new StarterLivePaymentReadback.CurrentState(StarterLivePaymentReadback.Mismatch,null,null,null)
                         :await reader.ReadCurrent(item.Receipt,ct);
                     var factory=!item.RenderValid?new StarterProfitability.FactoryCost(StarterProfitability.CostMismatch,null,null,null,null)
                         :item.Render is null?StarterProfitability.NotRendered:await StarterFactoryVideoTransfer.Default.ReadCost(item.Render,ct);
-                    evaluated.Add((item.Snapshot,StarterProfitability.CurrentContribution(item.Snapshot,stripe,factory)));
+                    items.Add(new(item.Snapshot,item.Receipt?.PaymentIntentId,stripe,factory));
                 }
-                var totals=StarterProfitability.AggregateCurrent(evaluated);
-                var unknown=evaluated.Count(x=>x.Current is null);
-                currentSection=new{basis=StarterProfitability.ContributionBasis,observedUtc=DateTimeOffset.UtcNow,
-                    known=evaluated.Count-unknown,unknown,
-                    currentContributionCents=unknown==0?evaluated.Sum(x=>x.Current!.Value):(long?)null,
-                    countries=totals,operatorRefundCostReplacedByStripeRefund=true,computeCostKnown=false,
-                    processorFeeSource="OPERATOR_REPORTED",netProfit=(long?)null};
+                // Every candidate closure row counts: rows that failed validation are skipped candidates.
+                currentSection=StarterProfitability.ProjectCurrentClosure(rows.Length,items,DateTimeOffset.UtcNow);
             }
             return Ok(new{from,through,currency="USD",moneyUnit="cents",source="VALIDATED_OPERATOR_REPORTED_CLOSURE_SNAPSHOTS",
                 inspected=rows.Length,validated=snapshots.Count,reviewRequired=rows.Length-snapshots.Count,
                 countries=StarterOrderCompletion.Aggregate(snapshots),countriesBasis="HISTORICAL_OPERATOR_REPORTED_AT_CLOSURE_NOT_CURRENT",
-                ledgerPosted=false,currentStripeStatusVerified=currentSection is not null,
+                ledgerPosted=false,currentStripeStatusVerified=currentSection?["currentStripeStatusVerified"] is true,
                 current=currentSection,currentUnavailableReason=currentSection is null?"MORE_THAN_25_SNAPSHOTS_SELECT_SHORTER_PERIOD":null,
                 funnelMetricsAvailable=false});
         }catch(System.Data.Common.DbException){return StatusCode(503);}

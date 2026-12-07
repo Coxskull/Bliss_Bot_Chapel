@@ -183,6 +183,57 @@ public sealed class StarterProfitabilityTests
         Assert.Equal(0,totals.Single(x=>x.CountryCode=="RO").CurrentContributionCents);
     }
 
+    private static StarterProfitability.ClosureEvidence Closure(StarterOrderCompletion.Snapshot snapshot,string? intent,
+        StarterLivePaymentReadback.CurrentState? stripe=null)=>new(snapshot,intent,stripe??Settled,StarterProfitability.NotRendered);
+
+    [Fact]
+    public void Current_closure_section_is_exact_only_for_a_complete_verified_distinct_set()
+    {
+        var complete=Node(StarterProfitability.ProjectCurrentClosure(2,new[]{Closure(Snapshot(),"pi_a"),Closure(Snapshot(country:"PT"),"pi_b",Refunded(4900))},DateTimeOffset.UnixEpoch));
+        Assert.Equal("COMPLETE",(string?)complete["completeness"]);Assert.True((bool?)complete["currentStripeStatusVerified"]);
+        Assert.Equal(7938+3038,(long?)complete["currentContributionCents"]);Assert.Null(complete["knownSubset"]);Assert.Null(complete["netProfit"]);
+        var empty=Node(StarterProfitability.ProjectCurrentClosure(0,Array.Empty<StarterProfitability.ClosureEvidence>(),DateTimeOffset.UnixEpoch));
+        Assert.Equal("COMPLETE",(string?)empty["completeness"]);Assert.Equal(0,(int?)empty["distinctClosures"]);
+        Assert.Equal(0,(long?)empty["currentContributionCents"]);
+    }
+
+    [Theory]
+    [InlineData("all_unavailable")]
+    [InlineData("skipped_candidate")]
+    [InlineData("duplicate_closure")]
+    [InlineData("duplicate_intent")]
+    [InlineData("unresolved_receipt")]
+    [InlineData("disputed")]
+    public void Incomplete_or_unverified_closure_evidence_nulls_exact_totals_and_labels_the_known_subset(string fault)
+    {
+        var a=Snapshot();var b=Snapshot(country:"PT");
+        var unavailable=new StarterLivePaymentReadback.CurrentState(StarterLivePaymentReadback.Unavailable,null,null,null);
+        var disputed=new StarterLivePaymentReadback.CurrentState(StarterLivePaymentReadback.Disputed,0,true,DateTimeOffset.UnixEpoch);
+        var (rows,items)=fault switch
+        {
+            "all_unavailable"=>(2,new[]{Closure(a,"pi_a",unavailable),Closure(b,"pi_b",unavailable)}),
+            "skipped_candidate"=>(3,new[]{Closure(a,"pi_a"),Closure(b,"pi_b")}),
+            "duplicate_closure"=>(2,new[]{Closure(a,"pi_a"),Closure(a,"pi_b")}),
+            "duplicate_intent"=>(2,new[]{Closure(a,"pi_a"),Closure(b,"pi_a")}),
+            "unresolved_receipt"=>(2,new[]{Closure(a,"pi_a"),Closure(b,null,new(StarterLivePaymentReadback.Mismatch,null,null,null))}),
+            _=>(2,new[]{Closure(a,"pi_a"),Closure(b,"pi_b",disputed)})
+        };
+        var json=Node(StarterProfitability.ProjectCurrentClosure(rows,items,DateTimeOffset.UnixEpoch));
+        Assert.Equal("INCOMPLETE_REVIEW_REQUIRED",(string?)json["completeness"]);
+        Assert.Null(json["currentContributionCents"]);Assert.Null(json["countries"]);Assert.Null(json["netProfit"]);
+        Assert.Equal(fault is not "disputed",(bool?)json["currentStripeStatusVerified"]==false);
+        var subset=json["knownSubset"]!;
+        Assert.Equal("DISTINCT_CLOSURES_WITH_KNOWN_CURRENT_CONTRIBUTION_ONLY_NOT_A_TOTAL",(string?)subset["basis"]);
+        var expectedKnown=fault switch{"all_unavailable"=>0L,"duplicate_closure" or "duplicate_intent" or "unresolved_receipt" or "disputed"=>7938L,_=>7938L+7938L};
+        Assert.Equal(expectedKnown,(long?)subset["currentContributionCents"]);
+        if(fault=="all_unavailable")Assert.Equal(2,(int?)json["stripe"]!["unavailable"]);
+        if(fault=="skipped_candidate")Assert.Equal(1,(int?)json["skippedCandidateRows"]);
+        if(fault=="duplicate_closure")Assert.Equal(1,(int?)json["duplicateClosures"]);
+        if(fault=="duplicate_intent")Assert.Equal(1,(int?)json["duplicatePaymentIntents"]);
+        if(fault=="unresolved_receipt")Assert.Equal(1,(int?)json["unresolvedReceipts"]);
+        Assert.DoesNotContain("pi_",json.ToJsonString());
+    }
+
     [Fact]
     public async Task Factory_cost_read_without_keys_is_unknown_without_network()
     {
