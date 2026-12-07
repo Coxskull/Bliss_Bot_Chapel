@@ -34,6 +34,10 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan TicketLifetime = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan AccessLifetime = TimeSpan.FromHours(1);
+    // Google's Gemini connector guide: refresh tokens are recommended and must NOT be rotated (return the
+    // same token). Stateless sealing cannot extend an expiry, so the lifetime is a fixed 30 days, after
+    // which the owner reconnects once. Rotating TokenVersion or changing the owner subject revokes it.
+    public static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(30);
     private const int MaxRedirects = 8;
 
     public string Origin => origin;
@@ -140,7 +144,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
     public static string ChallengeOf(string verifier) =>
         Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    public sealed record Tokens(string AccessToken, int ExpiresIn, string GrantedScope = Scope);
+    public sealed record Tokens(string AccessToken, int ExpiresIn, string GrantedScope = Scope, string? RefreshToken = null);
 
     // The caller must atomically persist consumption before any token is returned.
     public async Task<Tokens?> RedeemAsync(string? code, string? clientId, string? redirectUri, string? verifier,
@@ -160,11 +164,30 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         return Issue(subject, clientId, granted);
     }
 
-    private Tokens Issue(string subject, string clientId, string grantedScope)
+    private Tokens Issue(string subject, string clientId, string grantedScope, string? refresh = null)
     {
         var access = Seal("Access", new JsonObject
             { ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = grantedScope, ["ver"] = tokenVersion }, AccessLifetime);
-        return new(access, (int)AccessLifetime.TotalSeconds, grantedScope);
+        refresh ??= Seal("Refresh", new JsonObject
+        {
+            ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = grantedScope, ["ver"] = tokenVersion,
+            ["jti"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
+        }, RefreshLifetime);
+        return new(access, (int)AccessLifetime.TotalSeconds, grantedScope, refresh);
+    }
+
+    // refresh_token grant: same owner subject, same registered client, same resource and the exact same
+    // scope (no change, no escalation; a scope the server no longer offers fails and forces reconnect).
+    // Returns a new access token and the SAME refresh token (no rotation, per Gemini's connector guide).
+    public Tokens? Refresh(string? refreshToken, string? clientId, string? requestedScope)
+    {
+        var r = Open("Refresh", refreshToken);
+        if (r is null || clientId is null || RedirectsOf(clientId) is null || Str(r, "cid") != Hash(clientId) ||
+            Str(r, "ver") != tokenVersion || Str(r, "aud") != Resource || Str(r, "sub") != ownerSubject) return null;
+        var granted = Str(r, "scope");
+        if (granted is null || ResolveScope(granted) != granted) return null;
+        if (requestedScope is not null && ResolveScope(requestedScope) != granted) return null;
+        return Issue(ownerSubject, clientId, granted, refreshToken);
     }
 
     // The controller must enforce the grant for each operation. Existing callers

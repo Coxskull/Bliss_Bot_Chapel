@@ -108,6 +108,10 @@ public static class PublicAdvertiserRegistrationGate
         var value = path.Value ?? "";
         if (geminiMcpEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) ? GeminiMcpGetPaths.Contains(value)
             : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) && GeminiMcpPostPaths.Contains(value))) return true;
+        // Streamable HTTP clients may probe GET (SSE stream) or DELETE (session end) on /mcp. The controller answers
+        // these exactly (405, not offered; 404 when MCP is off); a gate 503 looks like an outage to the client.
+        if (geminiMcpEnabled && string.Equals(value, "/mcp", StringComparison.Ordinal)
+            && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) || string.Equals(method, "DELETE", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact POST only, and only while the receiver itself is enabled.
         if (starterStripeWebhookEnabled && string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
             && string.Equals(value, StarterStripeWebhookPath, StringComparison.Ordinal)) return true;

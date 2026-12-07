@@ -166,6 +166,55 @@ public sealed class GeminiMcpTests
         Assert.Null(await rotated.RedeemAsync(code, clientId, Relay, verifier, Consume, default));
     }
 
+    [Fact]
+    public async Task Refresh_grant_returns_the_same_refresh_token_and_stays_owner_client_resource_and_scope_bound()
+    {
+        var a = Authority();
+        var consumed = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        Task<bool> Consume(string digest, CancellationToken ct) => Task.FromResult(consumed.TryAdd(digest, 0));
+        var clientId = a.Register(new[] { Relay })!;
+        const string verifier = "fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
+        var request = a.Validate("code", clientId, Relay, GeminiMcpAuthority.ChallengeOf(verifier), "S256", "s", null, Origin + "/mcp")!;
+        var tokens = (await a.RedeemAsync(a.IssueCode(request, "owner-sub"), clientId, Relay, verifier, Consume, default))!;
+        Assert.NotNull(tokens.RefreshToken);
+        Assert.Null(a.Authenticate("Bearer " + tokens.RefreshToken)); // a refresh token is never an access token
+
+        var refreshed = a.Refresh(tokens.RefreshToken, clientId, null)!;
+        Assert.Equal(tokens.RefreshToken, refreshed.RefreshToken);       // no rotation (Gemini persistent linking)
+        Assert.NotEqual(tokens.AccessToken, refreshed.AccessToken);
+        Assert.Equal("owner-sub", a.Authenticate("Bearer " + refreshed.AccessToken));
+        Assert.Equal(GeminiMcpAuthority.Scope, refreshed.GrantedScope);
+        Assert.NotNull(a.Refresh(tokens.RefreshToken, clientId, GeminiMcpAuthority.Scope));
+
+        Assert.Null(a.Refresh(tokens.AccessToken, clientId, null));                         // access token is not a refresh token
+        Assert.Null(a.Refresh(tokens.RefreshToken, a.Register(new[] { Relay })!, null));   // other client
+        Assert.Null(a.Refresh(tokens.RefreshToken, null, null));
+        Assert.Null(a.Refresh(tokens.RefreshToken, clientId, GeminiMcpAuthority.CombinedScope)); // no escalation
+        Assert.Null(a.Refresh(tokens.RefreshToken, clientId, "admin"));
+        Assert.Null(a.Refresh(tokens.RefreshToken + "x", clientId, null));
+        Assert.Null(Authority("2").Refresh(tokens.RefreshToken, clientId, null));           // version rotation revokes
+        Assert.Null(new GeminiMcpAuthority(Keys, Origin, "1", "different-owner").Refresh(tokens.RefreshToken, clientId, null));
+        Assert.Null(new GeminiMcpAuthority(Keys, "https://other.example", "1", "owner-sub").Refresh(tokens.RefreshToken, clientId, null));
+        Assert.Equal(TimeSpan.FromDays(30), GeminiMcpAuthority.RefreshLifetime);
+    }
+
+    [Fact]
+    public async Task An_execution_grant_cannot_be_refreshed_once_execution_is_switched_off()
+    {
+        var on = new GeminiMcpAuthority(Keys, Origin, "1", "owner-sub", executionEnabled: true);
+        var consumed = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        Task<bool> Consume(string digest, CancellationToken ct) => Task.FromResult(consumed.TryAdd(digest, 0));
+        var clientId = on.Register(new[] { Relay })!;
+        const string verifier = "fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
+        var request = on.Validate("code", clientId, Relay, GeminiMcpAuthority.ChallengeOf(verifier), "S256", "s",
+            GeminiMcpAuthority.CombinedScope, Origin + "/mcp")!;
+        var tokens = (await on.RedeemAsync(on.IssueCode(request, "owner-sub"), clientId, Relay, verifier, Consume, default))!;
+        Assert.Equal(GeminiMcpAuthority.CombinedScope, on.Refresh(tokens.RefreshToken, clientId, null)!.GrantedScope);
+        Assert.Null(on.Refresh(tokens.RefreshToken, clientId, GeminiMcpAuthority.Scope)); // no silent scope change either way
+        var off = new GeminiMcpAuthority(Keys, Origin, "1", "owner-sub", executionEnabled: false);
+        Assert.Null(off.Refresh(tokens.RefreshToken, clientId, null));
+    }
+
     private static GeminiInspectionTools Tools() => GeminiInspectionTools.WithExistingReaders(new ConfigurationBuilder().Build());
 
     private static Task<JsonObject?> Rpc(string json) => GeminiMcpServer.HandleAsync(JsonNode.Parse(json), Tools(), CancellationToken.None);
@@ -226,7 +275,14 @@ public sealed class GeminiMcpTests
             Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path)));
             Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path), geminiMcpEnabled: true));
         }
-        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("DELETE", new PathString("/mcp"), geminiMcpEnabled: true));
+        // GET/DELETE /mcp reach the controller (405 not offered / 404 off) instead of a gate 503 outage page.
+        foreach (var method in new[] { "GET", "DELETE" })
+        {
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString("/mcp")));
+            Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString("/mcp"), geminiMcpEnabled: true));
+        }
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("PUT", new PathString("/mcp"), geminiMcpEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/mcp/other"), geminiMcpEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/oauth/other"), geminiMcpEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/oauth/authorize/approve"), geminiMcpEnabled: true));
     }
