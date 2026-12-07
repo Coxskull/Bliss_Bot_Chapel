@@ -280,8 +280,15 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             }
             // AGM-019-T10 customer tracking: one derived stage from the evidence above; authorizes nothing.
             var currentPackageSettled=revision is null||revisedPackage is not null;
+            // A render exception row for this order, or any exception row that cannot be read, holds production review.
+            var productionExceptionHeld=false;
+            if(accepted is not null){
+                var exceptionRows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==StarterRenderException.Action
+                    &&x.AdvertiserId==accepted.AdvertiserId&&x.WorkspaceId==accepted.WorkspaceId).Take(20).ToArrayAsync(ct);
+                productionExceptionHeld=exceptionRows.Any(x=>StarterRenderException.Read(x,accepted.AdvertiserId,accepted.WorkspaceId) is not {} r||r.OfferId==offerId);
+            }
             var fulfillment=StarterFulfillmentStage.Derive(new(accepted is not null,orderProgress,originalPackage is not null,revision is not null,
-                revisedPackage is not null,packageReceipt is not null&&currentPackageSettled,packageApproval is not null&&currentPackageSettled));
+                revisedPackage is not null,packageReceipt is not null&&currentPackageSettled,packageApproval is not null&&currentPackageSettled,productionExceptionHeld));
             var creativeProgress = "NOT_AVAILABLE";
             if (auth.AdvertiserCreativeProviderConsentRequested && auth.AdvertiserCreativeArtworkRequested)
             {

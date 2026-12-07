@@ -29,6 +29,17 @@ public sealed class StarterFulfillmentStageTests
     }
 
     [Fact]
+    public void Held_render_exception_shows_customer_safe_production_review_until_a_package_exists()
+    {
+        var held=StarterFulfillmentStage.Derive(E(true,"RECONCILIATION_RECORDED")with{ProductionExceptionHeld=true});
+        Assert.Equal("PRODUCTION_REVIEW",held.Code);Assert.Equal("ALPHA",held.NextActor);
+        foreach(var word in new[]{"INTERRUPT","STOP","QA","FAILED","retry","recovery"})
+            Assert.DoesNotContain(word,held.NextStep,StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("PACKAGE_READY_FOR_REVIEW",Code(E(true,"RECONCILIATION_RECORDED",true)with{ProductionExceptionHeld=true}));
+        Assert.Equal("REVIEW_REQUIRED",Code(E(true,"PAYMENT_INSTRUCTIONS_RECORDED")with{ProductionExceptionHeld=true}));
+    }
+
+    [Fact]
     public void Included_revision_branch_returns_to_review_once_and_then_approval()
     {
         Assert.Equal("REVISION_IN_PROGRESS",Code(E(true,"RECONCILIATION_RECORDED",true,revision:true)));
@@ -72,12 +83,12 @@ public sealed class StarterFulfillmentStageTests
     public void Every_evidence_combination_maps_to_a_known_stage_and_adding_path_evidence_never_moves_backward()
     {
         string[] milestones=["AWAITING_ACCEPTANCE","AWAITING_PAYMENT_INSTRUCTIONS","PAYMENT_INSTRUCTIONS_RECORDED","RECONCILIATION_RECORDED","REVIEW_REQUIRED"];
-        var order=StarterFulfillmentStage.Codes.Take(8).ToList(); // excludes REVIEW_REQUIRED
+        var order=StarterFulfillmentStage.Codes.Take(9).ToList(); // excludes REVIEW_REQUIRED
         var seen=new HashSet<string>();
-        foreach(var m in milestones)for(var bits=0;bits<64;bits++)
+        foreach(var m in milestones)for(var bits=0;bits<128;bits++)
         {
             bool B(int i)=>(bits&(1<<i))!=0;
-            var e=new StarterFulfillmentStage.Evidence(B(0),m,B(1),B(2),B(3),B(4),B(5));
+            var e=new StarterFulfillmentStage.Evidence(B(0),m,B(1),B(2),B(3),B(4),B(5),B(6));
             var code=Code(e);seen.Add(code);
             Assert.Contains(code,StarterFulfillmentStage.Codes);
             if(code=="REVIEW_REQUIRED"||code=="COMPLETED")continue;
