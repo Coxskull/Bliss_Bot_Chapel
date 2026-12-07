@@ -23,7 +23,7 @@ public static class StarterFulfillmentStage
 
     public const string Customer="CUSTOMER",Alpha="ALPHA",None="NONE";
     public static readonly string[] Codes=["AWAITING_ACCEPTANCE","AWAITING_PAYMENT_INSTRUCTIONS","AWAITING_PAYMENT","IN_PRODUCTION",
-        "PACKAGE_READY_FOR_REVIEW","REVISION_IN_PROGRESS","AWAITING_FINAL_APPROVAL","COMPLETED","REVIEW_REQUIRED"];
+        "PRODUCTION_REVIEW","PACKAGE_READY_FOR_REVIEW","REVISION_IN_PROGRESS","AWAITING_FINAL_APPROVAL","COMPLETED","REVIEW_REQUIRED"];
     private static Stage Review=>new("REVIEW_REQUIRED","Order needs manual review. Contact ALPHA support before taking any action.",Alpha);
 
     public static Stage Derive(Evidence e)
