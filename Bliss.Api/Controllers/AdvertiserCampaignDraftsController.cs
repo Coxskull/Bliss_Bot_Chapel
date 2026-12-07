@@ -210,15 +210,27 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                 var deliveryReceipt=deliveryReconciliation is null||string.IsNullOrWhiteSpace(deliveryReconciliation.RequestId)?null
                     :await StarterArtworkDelivery.FindSignedReceipt(db,deliveryReconciliation.RequestId,ct);
                 if(deliveryReceipt is null)return Conflict(new{error=StarterLivePaymentReadback.DeliveryHeldMessage});
+                var beforeStripeRead=StarterDeliveryRevalidation.Of(packageEvidence,revision is not null&&revisedPackage is null,output.Id,deliveryReceipt);
+                if(!StarterDeliveryRevalidation.Deliverable(beforeStripeRead))return Conflict(new{error="Current package and matching reconciliation required."});
                 await tx.CommitAsync(ct);await tx.DisposeAsync();
                 var paymentNow=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().ReadCurrent(deliveryReceipt,ct);
                 if(!StarterLivePaymentReadback.DeliveryAllowed(paymentNow))return Conflict(new{error=StarterLivePaymentReadback.DeliveryHeldMessage,release="HELD"});
                 await using var deliveryTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                // Re-read everything that decides what is delivered; any concurrent supersession refuses.
                 var stillAccepted=await StarterServiceOffer.CurrentAccepted(db,draft.CampaignId,offerId,ct);
                 var stillProgress=stillAccepted is null?null:await StarterServiceOffer.OrderProgressReference(db,stillAccepted,draft.CampaignId,ct);
-                if(stillAccepted!=accepted||stillProgress?.ReconciliationId!=deliveryRec
-                    ||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,draft.CampaignId,deliveryRec,ct) is null)
+                var stillReconciliation=stillAccepted is null||stillProgress?.ReconciliationId!=deliveryRec?null
+                    :await StarterArtworkDelivery.Reconciliation(db,stillAccepted.AdvertiserId,stillAccepted.WorkspaceId,draft.CampaignId,deliveryRec,ct);
+                if(stillAccepted!=accepted||stillReconciliation is null||string.IsNullOrWhiteSpace(stillReconciliation.RequestId))
                     return Conflict(new{error="Current package and matching reconciliation required."});
+                var stillReceipt=await StarterArtworkDelivery.FindSignedReceipt(db,stillReconciliation.RequestId,ct);
+                var stillOriginal=await StarterPackageEvidence.Recorded(db,terms,stillAccepted,deliveryRec,ct);
+                var stillRevision=stillOriginal is null?null:await StarterPackageEvidence.RecordedRevision(db,stillAccepted,stillOriginal,ct);
+                var stillRevised=stillRevision is null||stillOriginal is null?null
+                    :await StarterPackageEvidence.RecordedRevised(db,terms,stillAccepted,deliveryRec,stillOriginal,ct);
+                var afterStripeRead=StarterDeliveryRevalidation.Of(stillRevised??stillOriginal,stillRevision is not null&&stillRevised is null,output.Id,stillReceipt);
+                if(!StarterDeliveryRevalidation.StillCurrent(beforeStripeRead,afterStripeRead))
+                    return Conflict(new{error="The package changed while payment was being checked. Refresh and try again."});
                 var bytes=await StarterPackageFileCustody.Read(offerId,packageEvidence.EvidenceId,output.Id,output.Sha256,ct);
                 if(bytes is null)return NotFound(new{error="Private copy unavailable. Contact ALPHA support."});
                 const string downloadAction="STARTER_PACKAGE_OUTPUT_DOWNLOAD_REQUESTED";

@@ -237,10 +237,12 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             var status=await StarterFactoryVideoTransfer.Default.ReadStatus(manifest,ct);
             if(status is null)return StatusCode(503,new{error="Factory status unavailable; nothing recorded."});
             if(status.State!="RENDER_FAILED")return Conflict(new{error="Factory does not report a terminal render failure.",state=status.State});
-            var (lookup,failure)=await StarterFactoryVideoTransfer.Default.ReadFailure(authorization,ct);
-            if(lookup!=StarterFactoryVideoTransfer.FailureFound||failure is null)
-                return StatusCode(503,new{error="Factory failure classification unavailable; nothing recorded.",lookup});
-            var record=StarterRenderException.Build(authorization,failure,subject,DateTimeOffset.UtcNow);
+            var lookup=await StarterFactoryVideoTransfer.Default.ReadFailure(authorization,ct);
+            if(lookup is null)return StatusCode(503,new{error="Factory failure classification unavailable or not bound to this order; nothing recorded."});
+            // The failure receipt must agree with the status just read.
+            if(lookup.State!=status.State||lookup.Failure is null)
+                return Conflict(new{error="Factory failure lookup does not agree with its status; nothing recorded.",state=lookup.State});
+            var record=StarterRenderException.Build(authorization,lookup.Failure,subject,DateTimeOffset.UtcNow);
             var detail=StarterRenderException.Canonical(record);
             if(detail is null)return Conflict(new{error="Exception record invalid; nothing recorded."});
             await using var write=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
@@ -249,11 +251,12 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 return Conflict(new{error="Order or render authorization changed; nothing recorded."});
             var id=StarterRenderException.Id(authorization.AuthorizationId);
             var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
-            if(prior is not null){
-                var existing=StarterRenderException.Read(prior,reverified.Value.Accepted.AdvertiserId,request.WorkspaceId);
-                if(existing is null||!StarterRenderException.SameFailure(existing,record))
-                    return Conflict(new{error="A different render exception is already recorded for this authorization."});
-                record=existing;
+            var existing=prior is null?null:StarterRenderException.Read(prior,reverified.Value.Accepted.AdvertiserId,request.WorkspaceId);
+            var decision=StarterRenderException.Decide(prior is not null,existing,record);
+            if(decision==StarterRenderException.ReplayDecision.Conflict)
+                return Conflict(new{error="A different render exception is already recorded for this authorization."});
+            if(decision==StarterRenderException.ReplayDecision.Replay){
+                record=existing!;
             }else{
                 db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=reverified.Value.Accepted.AdvertiserId,
                     WorkspaceId=request.WorkspaceId,Action=StarterRenderException.Action,ActorType="OWNER_ADMIN",ActorLabel=subject,
@@ -263,9 +266,9 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
             await write.CommitAsync(ct);
             return Ok(new{exception=record,status=StarterRenderException.Outcome,recoveryAuthorized=false,automaticRetry=false,
                 renderRequestSent=false,release="HELD",delivery="NOT_SENT",
-                nextAction=record.RecoveryEligible
-                    ?"Owner decision required before any separately authorized recovery; nothing was retried."
-                    :"Staff review required; no recovery is eligible for this failure class."});
+                nextAction=record.HeldReviewEligible
+                    ?"Held review open. Any recovery needs a separate owner decision; nothing was retried."
+                    :"Staff review required; this failure class is not eligible for a recovery proposal."});
         }catch(DbUpdateException){return Conflict();}catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 

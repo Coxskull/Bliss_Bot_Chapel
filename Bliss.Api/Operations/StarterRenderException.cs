@@ -13,72 +13,96 @@ public static class StarterRenderException
     public const string Outcome="HELD_FOR_REVIEW";
     public const string Schema="alpha-starter-video-render-exception/v1";
     public const string FailureSchema="alpha.henry-ford.starter-video-failure/v1";
-    public const string Infrastructure="INFRASTRUCTURE_INTERRUPTION",Qa="QA_FAILURE",Unconfirmed="UNCONFIRMED_CAUSE";
-    public static readonly string[] Reasons=["RENDER_INTERRUPTED","STOP_UNVERIFIED","RENDER_PROCESS_FAILED","VIDEO_QA_FAILED","RENDER_FAILED"];
-    private static readonly string[] FailureKeys=["schema","manifestSha256","order","state","authorizationId","authorizationSha256","renderId",
-        "reason","failedAt","release","delivery"];
+    // Canonical Factory contract (Devin 7471229846, amended by #513): reason → class → eligibility.
+    // Only RENDER_INTERRUPTED + INFRASTRUCTURE_INTERRUPTION + ELIGIBLE_FOR_HELD_REVIEW may open a
+    // held-review proposal; a start marker is admission evidence, not proof the renderer ran.
+    public const string Eligible="ELIGIBLE_FOR_HELD_REVIEW",NotEligible="NOT_ELIGIBLE",NotApplicable="NOT_APPLICABLE";
+    public static readonly (string Reason,string Class,string Eligibility)[] Table=
+    [
+        ("RENDER_INTERRUPTED","INFRASTRUCTURE_INTERRUPTION",Eligible),
+        ("RENDER_INTERRUPTED","INTERRUPTION_NOT_CONFIRMED",NotEligible),
+        ("STOP_UNVERIFIED","SAFETY_STOP_NOT_VERIFIED",NotEligible),
+        ("VIDEO_QA_FAILED","OUTPUT_QA_FAILED",NotEligible),
+        ("RENDER_PROCESS_FAILED","RENDERER_PROCESS_FAILED",NotEligible),
+        ("RENDER_FAILED","UNCLASSIFIED",NotEligible),
+        ("UNRECOGNIZED","UNCLASSIFIED",NotEligible)
+    ];
+    public static bool ValidTriple(string? reason,string? cls,string? eligibility)=>Table.Contains((reason!,cls!,eligibility!));
+    public static readonly string[] States=["SOURCE_HELD","RENDER_QUEUED","RENDER_FAILED","RENDERED"];
+    private static readonly string[] FailureKeys=["schema","manifestSha256","order","revisionRound","state","authorizationId",
+        "authorizationSha256","renderId","failure","recovery","release","delivery"];
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
 
-    public sealed record Failure(string Reason,Guid RenderId,DateTimeOffset? FailedAt);
-    // Only a confirmed infrastructure interruption may be proposed for a separately
-    // authorized recovery. A QA failure never is; an unconfirmed cause needs staff review.
-    public static (string Class,bool RecoveryEligible) Classify(string reason)=>reason switch
-    {
-        "RENDER_INTERRUPTED" or "STOP_UNVERIFIED"=>(Infrastructure,true),
-        "VIDEO_QA_FAILED"=>(Qa,false),
-        _=>(Unconfirmed,false)
-    };
+    public sealed record Failure(string Reason,string Class,string Eligibility,Guid RenderId,DateTimeOffset? FailedAt);
+    public sealed record Readback(string State,Failure? Failure);
 
     private static string? Str(JsonElement o,string k)=>o.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.String?v.GetString():null;
+    private static bool Null(JsonElement o,string k)=>o.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Null;
     private static bool SameGuid(string? value,Guid expected)=>Guid.TryParseExact(value,"D",out var g)&&g==expected;
     private static bool ExactKeys(JsonElement o,IReadOnlyCollection<string> keys)=>o.ValueKind==JsonValueKind.Object
         &&o.EnumerateObject().Count()==keys.Count&&keys.All(k=>o.TryGetProperty(k,out _));
 
-    // Bound to Bliss's own recorded authorization: manifest, every order id,
-    // authorization id and digest. Anything else is not a failure receipt.
-    public static Failure? ValidateFailure(StarterVideoRenderAuthorization.Authorization a,JsonElement r)
+    // Bound to Bliss's own recorded authorization: manifest, revision round, every order id,
+    // authorization id and digest, exact nested constants. Anything else is reason unknown (null).
+    public static Readback? ValidateFailure(StarterVideoRenderAuthorization.Authorization a,JsonElement r)
     {
         try
         {
             if(!ExactKeys(r,FailureKeys)||Str(r,"schema")!=FailureSchema||Str(r,"manifestSha256")!=a.ManifestSha256
-                ||Str(r,"state")!="RENDER_FAILED"||Str(r,"release")!="HELD"||Str(r,"delivery")!="NOT_SENT")return null;
+                ||Str(r,"release")!="HELD"||Str(r,"delivery")!="NOT_SENT")return null;
+            var round=r.GetProperty("revisionRound");
+            if(round.ValueKind!=JsonValueKind.Number||!round.TryGetInt32(out var n)||n!=a.RevisionRound)return null;
             var order=r.GetProperty("order");
             if(!ExactKeys(order,["offerId","campaignId","workspaceId","reconciliationId"])||!SameGuid(Str(order,"offerId"),a.OfferId)
                 ||!SameGuid(Str(order,"campaignId"),a.CampaignId)||!SameGuid(Str(order,"workspaceId"),a.WorkspaceId)
                 ||!SameGuid(Str(order,"reconciliationId"),a.ReconciliationId))return null;
-            if(!SameGuid(Str(r,"authorizationId"),a.AuthorizationId)||Str(r,"authorizationSha256")!=StarterVideoRenderAuthorization.Digest(a)
-                ||!Guid.TryParseExact(Str(r,"renderId"),"D",out var renderId)||renderId==Guid.Empty)return null;
-            var reason=Str(r,"reason");
-            if(reason is null||!Reasons.Contains(reason))return null;
-            DateTimeOffset? failedAt=null;
-            var failed=r.GetProperty("failedAt");
-            if(failed.ValueKind==JsonValueKind.String)
+            var state=Str(r,"state");
+            if(state is null||!States.Contains(state))return null;
+            Guid renderId=Guid.Empty;
+            if(state=="SOURCE_HELD")
             {
-                if(!DateTimeOffset.TryParse(failed.GetString(),System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.AssumeUniversal,out var at))return null;
-                failedAt=at.ToUniversalTime();
+                if(!Null(r,"authorizationId")||!Null(r,"authorizationSha256")||!Null(r,"renderId"))return null;
             }
-            else if(failed.ValueKind!=JsonValueKind.Null)return null;
-            return new(reason,renderId,failedAt);
+            else if(!SameGuid(Str(r,"authorizationId"),a.AuthorizationId)||Str(r,"authorizationSha256")!=StarterVideoRenderAuthorization.Digest(a)
+                ||!Guid.TryParseExact(Str(r,"renderId"),"D",out renderId)||renderId==Guid.Empty)return null;
+            var recovery=r.GetProperty("recovery");
+            if(!ExactKeys(recovery,["eligibility","sameManifestRender","automaticRetry","recoveryRender"])
+                ||Str(recovery,"sameManifestRender")!="NEVER"||recovery.GetProperty("automaticRetry").ValueKind!=JsonValueKind.False
+                ||Str(recovery,"recoveryRender")!="NOT_AVAILABLE_OWNER_DECISION_REQUIRED")return null;
+            var eligibility=Str(recovery,"eligibility");
+            if(state!="RENDER_FAILED")
+                return Null(r,"failure")&&eligibility==NotApplicable?new(state,null):null;
+            var failure=r.GetProperty("failure");
+            if(!ExactKeys(failure,["reason","class","failedAt"]))return null;
+            var reason=Str(failure,"reason");var cls=Str(failure,"class");
+            if(!ValidTriple(reason,cls,eligibility))return null;
+            DateTimeOffset? failedAt=null;
+            var at=failure.GetProperty("failedAt");
+            if(at.ValueKind==JsonValueKind.String)
+            {
+                if(!DateTimeOffset.TryParse(at.GetString(),System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal,out var parsed))return null;
+                failedAt=parsed.ToUniversalTime();
+            }
+            else if(at.ValueKind!=JsonValueKind.Null)return null;
+            return new(state,new(reason!,cls!,eligibility!,renderId,failedAt));
         }
         catch(Exception e) when(e is InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException){return null;}
     }
 
+    // HeldReviewEligible is a proposal flag for an owner decision; RecoveryAuthorized is always false.
     public sealed record Record(string Schema,Guid AuthorizationId,Guid OfferId,Guid ReconciliationId,string ManifestSha256,
-        Guid RenderId,string Reason,string Class,bool RecoveryEligible,bool RecoveryAuthorized,bool AutomaticRetry,
+        Guid RenderId,string Reason,string Class,string Eligibility,bool HeldReviewEligible,bool RecoveryAuthorized,bool AutomaticRetry,
         string Release,string Delivery,string RecordedBy,DateTimeOffset RecordedAt);
     public static Guid Id(Guid authorizationId)=>StarterArtworkDelivery.StableId(Action,authorizationId.ToString("N"));
     public static Record Build(StarterVideoRenderAuthorization.Authorization a,Failure f,string recordedBy,DateTimeOffset now)
-    {
-        var (cls,eligible)=Classify(f.Reason);
-        return new(Schema,a.AuthorizationId,a.OfferId,a.ReconciliationId,a.ManifestSha256,f.RenderId,f.Reason,cls,eligible,
-            false,false,"HELD","NOT_SENT",recordedBy,now);
-    }
+        =>new(Schema,a.AuthorizationId,a.OfferId,a.ReconciliationId,a.ManifestSha256,f.RenderId,f.Reason,f.Class,f.Eligibility,
+            f.Eligibility==Eligible,false,false,"HELD","NOT_SENT",recordedBy,now);
     public static string? Canonical(Record? r)
     {
         if(r is null||r.Schema!=Schema||r.AuthorizationId==Guid.Empty||r.OfferId==Guid.Empty||r.ReconciliationId==Guid.Empty
             ||r.RenderId==Guid.Empty||r.ManifestSha256 is not {Length:64}||!r.ManifestSha256.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f')
-            ||!Reasons.Contains(r.Reason)||Classify(r.Reason)!=(r.Class,r.RecoveryEligible)||r.RecoveryAuthorized||r.AutomaticRetry
+            ||!ValidTriple(r.Reason,r.Class,r.Eligibility)||r.HeldReviewEligible!=(r.Eligibility==Eligible)||r.RecoveryAuthorized||r.AutomaticRetry
             ||r.Release!="HELD"||r.Delivery!="NOT_SENT"||string.IsNullOrWhiteSpace(r.RecordedBy)||r.RecordedBy.Length>128
             ||r.RecordedAt==default)return null;
         var detail=JsonSerializer.Serialize(r,Json);
@@ -99,5 +123,11 @@ public static class StarterRenderException
     }
     // Same failure observed again is the same held review; a different one is a conflict.
     public static bool SameFailure(Record a,Record b)=>a.AuthorizationId==b.AuthorizationId&&a.OfferId==b.OfferId
-        &&a.ReconciliationId==b.ReconciliationId&&a.ManifestSha256==b.ManifestSha256&&a.RenderId==b.RenderId&&a.Reason==b.Reason;
+        &&a.ReconciliationId==b.ReconciliationId&&a.ManifestSha256==b.ManifestSha256&&a.RenderId==b.RenderId&&a.Reason==b.Reason
+        &&a.Class==b.Class&&a.Eligibility==b.Eligibility;
+    // Controller decision for a durable record: no prior row inserts; an unreadable prior row or
+    // a different failure conflicts; the same failure replays the stored record unchanged.
+    public enum ReplayDecision{Insert,Replay,Conflict}
+    public static ReplayDecision Decide(bool priorRowExists,Record? prior,Record candidate)=>
+        !priorRowExists?ReplayDecision.Insert:prior is not null&&SameFailure(prior,candidate)?ReplayDecision.Replay:ReplayDecision.Conflict;
 }
