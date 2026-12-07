@@ -130,6 +130,10 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
             or FormatException or OperationCanceledException)
         {return new(Unavailable,null,null,null);}
     }
+    // AGM-019-T10: customer delivery is released only while the payment is settled with no
+    // refund or dispute. Partial refunds, disputes, unavailable or inconsistent reads hold.
+    public const string DeliveryHeldMessage="Delivery is on hold while payment status is reviewed. Contact ALPHA support.";
+    public static bool DeliveryAllowed(CurrentState state)=>state.Status==Settled&&state.RefundedCents==0&&state.Disputed==false;
     public sealed record Reversals(int Orders,int Settled,int PartiallyRefunded,int FullyRefunded,int Disputed,int Unavailable,int Mismatch,
         long? GrossCents,long? RefundedCents,long? NetCents);
     // Refunded total is exact only when every reconciled order was read consistently.

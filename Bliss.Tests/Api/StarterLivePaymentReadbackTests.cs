@@ -149,6 +149,19 @@ public sealed class StarterLivePaymentReadbackTests
         Assert.False(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("POST",new Microsoft.AspNetCore.Http.PathString(path),staffCreativePreparationEnabled:true));
         Assert.False(Bliss.Api.Runtime.PublicAdvertiserRegistrationGate.IsAllowed("GET",new Microsoft.AspNetCore.Http.PathString(path+"/x"),staffCreativePreparationEnabled:true));
     }
+    [Theory]
+    [InlineData("SETTLED_NO_REVERSAL",0L,false,true)]
+    [InlineData("PARTIALLY_REFUNDED",100L,false,false)]
+    [InlineData("FULLY_REFUNDED",14900L,false,false)]
+    [InlineData("DISPUTED",0L,true,false)]
+    [InlineData("UNAVAILABLE",null,null,false)]
+    [InlineData("MISMATCH",null,null,false)]
+    [InlineData("SETTLED_NO_REVERSAL",null,null,false)]
+    public void Delivery_is_released_only_while_payment_is_settled_without_refund_or_dispute(string status,long? refunded,bool? disputed,bool allowed)
+    {
+        Assert.Equal(allowed,StarterLivePaymentReadback.DeliveryAllowed(new(status,refunded,disputed,refunded is null?null:DateTimeOffset.UnixEpoch)));
+        Assert.DoesNotContain("refund",StarterLivePaymentReadback.DeliveryHeldMessage,StringComparison.OrdinalIgnoreCase);
+    }
     private sealed class NoNetworkHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)
