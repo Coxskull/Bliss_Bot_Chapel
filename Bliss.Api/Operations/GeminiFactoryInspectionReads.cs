@@ -33,6 +33,12 @@ public sealed class GeminiFactoryInspectionReads(IConfiguration config)
         (repo is "Alpha-Galaxy/alpha-shipping-yard-test" or "Coxskull/Bliss_Bot_Chapel") && pull is >=1 and <=1000000
             ? ReadAsync("github_pull_request_status","github",new Dictionary<string,string>{{"repo",repo},{"pull_number",pull.ToString(System.Globalization.CultureInfo.InvariantCulture)}},ct)
             : Task.FromResult(Gap("github","unrecognized","FORBIDDEN","RESOURCE_NOT_ALLOWED"));
+    // #832 CI result retrieval: check runs for the PR's current head, served by the Factory channel with its
+    // repository-scoped GitHub App read authorization (checks:read). Bliss verifies the payload contract.
+    public Task<Observation> GitHubChecksAsync(string repo,int pull,CancellationToken ct) =>
+        (repo is "Alpha-Galaxy/alpha-shipping-yard-test" or "Coxskull/Bliss_Bot_Chapel") && pull is >=1 and <=1000000
+            ? ReadAsync("github_pull_request_checks","github",new Dictionary<string,string>{{"repo",repo},{"pull_number",pull.ToString(System.Globalization.CultureInfo.InvariantCulture)}},ct)
+            : Task.FromResult(Gap("github","unrecognized","FORBIDDEN","RESOURCE_NOT_ALLOWED"));
     // #481: research-only verified advertiser leads (no names/contacts), one ISO market per read.
     public Task<Observation> ResearchLeadsAsync(string market,CancellationToken ct) =>
         ResearchLeadMatching.Markets.Contains(market)
