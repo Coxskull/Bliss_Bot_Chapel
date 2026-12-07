@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Bliss.Api.Operations;
 
 // AGM-019-T11: historical customer value, repeat-order eligibility and held lifecycle
@@ -19,8 +21,13 @@ public static class StarterCustomerLifecycle
     public sealed record OrderFact(Guid AdvertiserId,bool Accepted,bool Paid,bool Fulfilled,string? PaymentIntentId,
         StarterLivePaymentReadback.CurrentState? Stripe,bool MalformedOffer=false,string? Provenance=null);
 
-    public sealed record AdvertiserView(Guid AdvertiserId,int? PaidOrders,int? CompletedOrders,int? OpenOrders,int? RepeatOrders,
-        long? HistoricalGrossCents,long? CurrentRefundedCents,long? RealizedNetOfRefundsCents,string RepeatEligibility,string[] Reasons,
+    // Production MVC JSON omits null properties (WhenWritingNull). Unknown must stay an explicit
+    // null on the wire, so every nullable field of this DTO is pinned to always serialize.
+    public sealed record AdvertiserView(Guid AdvertiserId,[property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] int? PaidOrders,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] int? CompletedOrders,[property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] int? OpenOrders,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] int? RepeatOrders,[property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] long? HistoricalGrossCents,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] long? CurrentRefundedCents,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] long? RealizedNetOfRefundsCents,string RepeatEligibility,string[] Reasons,
         object[] HeldCandidates);
 
     // A signed payment intent may back exactly one order across all advertisers. Paid orders whose
