@@ -339,12 +339,14 @@ public sealed class GeminiMcpTests
         Assert.Equal("UNAVAILABLE", unavailable["structuredContent"]!["untrusted_observation"]!["status"]!.GetValue<string>());
         Assert.False(unavailable["isError"]!.GetValue<bool>());
 
-        var failingTools = GeminiInspectionTools.WithExistingReaders(
-            new ConfigurationBuilder().Build(),
-            readCommercialOrdersAsync: (_, _) => Task.FromResult(
-                GeminiInspectionTools.Observation("commercial-orders", "orders", "ERROR", "READ_FAILED")));
+        var failingTools = new GeminiInspectionTools
+        {
+            MissionControlStatus = _ => Task.FromResult(
+                GeminiInspectionTools.Observation(
+                    "mission-control", "status", "ERROR", "READ_FAILED"))
+        };
         var errorReply = await GeminiMcpServer.HandleAsync(
-            JsonNode.Parse("""{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"commercial_orders_summary"}}"""),
+            JsonNode.Parse("""{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"mission_control_status"}}"""),
             failingTools,
             CancellationToken.None);
         var errorResult = errorReply!["result"]!;
