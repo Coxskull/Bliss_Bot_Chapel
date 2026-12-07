@@ -40,6 +40,7 @@ public sealed class PublicAdvertiserRegistrationGateTests
     [InlineData("GET", "/invitation-entry.js")]
     [InlineData("GET", "/account-setup.html")]
     [InlineData("GET", "/account-setup.bundle.js")]
+    [InlineData("GET", "/assets/alpha-global-media-logo.svg")]
     public void Only_registration_consent_and_OIDC_routes_are_public(string method, string path) =>
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path)));
 

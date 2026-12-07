@@ -38,7 +38,9 @@ public static class PublicAdvertiserRegistrationGate
         // invitation-entry.js moves the fragment (never sent to the server) to account-setup, which
         // talks only to Supabase Auth and changes nothing in Bliss. Static assets only: no new API,
         // no signup; role and owner checks still happen at OIDC sign-in.
-        "/invitation-entry.js", "/account-setup.html", "/account-setup.bundle.js"
+        "/invitation-entry.js", "/account-setup.html", "/account-setup.bundle.js",
+        // Brand mark shown by account-setup and the consent screen; static image only.
+        "/assets/alpha-global-media-logo.svg"
     };
 
     private static readonly HashSet<string> PublicPostPaths = new(StringComparer.OrdinalIgnoreCase)

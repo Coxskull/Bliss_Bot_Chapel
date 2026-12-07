@@ -177,7 +177,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (request is null) return BadRequest(new { error = "invalid_request" });
         if (User.Identity?.IsAuthenticated != true)
             return Redirect("/api/auth/login?returnUrl=" + Uri.EscapeDataString(Request.Path + Request.QueryString));
-        if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
+        if (!IsOwner()) return NotApprovedOwnerPage();
         var ticket = a.Ticket(request, User.FindFirstValue("sub")!);
         var host = new Uri(request.RedirectUri).Host;
         // Browsers apply CSP form-action to the redirect that follows the consent POST:
@@ -200,6 +200,20 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             + "<button type=\"submit\">Approve " + kind + " access</button></form>"
             + "</body></html>";
         return Content(html, "text/html; charset=utf-8");
+    }
+
+    // A browser user who signed in with an account that is not the approved owner sees an actionable page
+    // instead of raw JSON. It names no configured subject, role or allowlist, so it reveals nothing about
+    // which account is approved, and it never redirects back to the client.
+    private ContentResult NotApprovedOwnerPage()
+    {
+        const string html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            + "<title>Gemini access not approved</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
+            + "<h1>This account can't approve Gemini access</h1>"
+            + "<p>You are signed in, but this account is not the approved owner for the ALPHA Gemini connector, or its owner setup is not finished.</p>"
+            + "<p>Ask your ALPHA administrator to finish owner setup, then return to Gemini and connect again. Nothing was shared with Gemini.</p>"
+            + "</body></html>";
+        return new ContentResult { StatusCode = StatusCodes.Status403Forbidden, ContentType = "text/html; charset=utf-8", Content = html };
     }
 
     [HttpPost("oauth/authorize/approve")]
