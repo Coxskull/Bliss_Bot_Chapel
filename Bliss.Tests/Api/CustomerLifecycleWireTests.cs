@@ -57,4 +57,21 @@ public sealed class CustomerLifecycleWireTests
         var wire=JsonNode.Parse(JsonSerializer.Serialize(total,options))!.AsObject();
         Assert.True(wire.ContainsKey("currentContributionCents"));Assert.Null(wire["currentContributionCents"]);
     }
+
+    [Fact]
+    public async Task Customer_value_v1_keeps_every_key_including_nulls_under_production_serializer()
+    {
+        var options=await MvcOptions();
+        string[] keys=["schema","generated_utc","environment","ledger_status","paying_advertisers","repeat_paying_advertisers","historical_paid_orders",
+            "historical_gross_usd_cents","mean_historical_gross_per_paying_advertiser_usd_cents","predicted_lifetime_value_usd_cents",
+            "recurring_revenue_usd_cents","net_revenue_usd_cents","authority"];
+        foreach(var orders in new IReadOnlyCollection<Bliss.Api.Controllers.CommercialOrdersReadbackController.CustomerOrder>?[]
+            {null,Array.Empty<Bliss.Api.Controllers.CommercialOrdersReadbackController.CustomerOrder>()})
+        {
+            var wire=JsonNode.Parse(JsonSerializer.Serialize(Bliss.Api.Controllers.CommercialOrdersReadbackController.ProjectCustomerValue(orders,Generated,true),options))!.AsObject();
+            Assert.Equal(keys.OrderBy(k=>k),wire.Select(kv=>kv.Key).OrderBy(k=>k));
+            Assert.Null(wire["recurring_revenue_usd_cents"]);Assert.Null(wire["predicted_lifetime_value_usd_cents"]);Assert.Null(wire["net_revenue_usd_cents"]);
+            Assert.Equal(new[]{"fulfillment","outreach","payment"},wire["authority"]!.AsObject().Select(kv=>kv.Key).OrderBy(k=>k));
+        }
+    }
 }

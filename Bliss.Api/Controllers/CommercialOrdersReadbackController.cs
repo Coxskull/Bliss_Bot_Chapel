@@ -115,21 +115,23 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
     {
         var paid = orders?.Where(x => x.State.Accepted && x.State.Paid).GroupBy(x => x.AdvertiserId)
             .Select(g => g.Count()).ToArray();
-        return new
+        // Dictionary so the always-null fields survive the production WhenWritingNull policy
+        // (the staff renderer requires every key); key names are unchanged.
+        return new Dictionary<string, object?>
         {
-            schema = "alpha.bliss-customer-value/v1",
-            generated_utc = generatedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'"),
-            environment = live ? "live" : "test",
-            ledger_status = paid is null ? "UNAVAILABLE" : "CONNECTED",
-            paying_advertisers = paid?.Length,
-            repeat_paying_advertisers = paid?.Count(n => n > 1),
-            historical_paid_orders = paid?.Sum(),
-            historical_gross_usd_cents = paid is null ? (long?)null : 14900L * paid.Sum(),
-            mean_historical_gross_per_paying_advertiser_usd_cents = paid is { Length: > 0 } ? (decimal?)(14900m * paid.Sum() / paid.Length) : null,
-            predicted_lifetime_value_usd_cents = (long?)null,
-            recurring_revenue_usd_cents = (long?)null,
-            net_revenue_usd_cents = (long?)null,
-            authority = new { payment = false, outreach = false, fulfillment = false }
+            ["schema"] = "alpha.bliss-customer-value/v1",
+            ["generated_utc"] = generatedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'"),
+            ["environment"] = live ? "live" : "test",
+            ["ledger_status"] = paid is null ? "UNAVAILABLE" : "CONNECTED",
+            ["paying_advertisers"] = paid?.Length,
+            ["repeat_paying_advertisers"] = paid?.Count(n => n > 1),
+            ["historical_paid_orders"] = paid?.Sum(),
+            ["historical_gross_usd_cents"] = paid is null ? (long?)null : 14900L * paid.Sum(),
+            ["mean_historical_gross_per_paying_advertiser_usd_cents"] = paid is { Length: > 0 } ? (decimal?)(14900m * paid.Sum() / paid.Length) : null,
+            ["predicted_lifetime_value_usd_cents"] = null,
+            ["recurring_revenue_usd_cents"] = null,
+            ["net_revenue_usd_cents"] = null,
+            ["authority"] = new Dictionary<string, bool> { ["payment"] = false, ["outreach"] = false, ["fulfillment"] = false }
         };
     }
 
