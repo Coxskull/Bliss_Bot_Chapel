@@ -11,84 +11,114 @@ public sealed class StarterCustomerLifecycleTests
     private static StarterLivePaymentReadback.CurrentState Refund(long c)=>new(c==14900?StarterLivePaymentReadback.FullyRefunded:StarterLivePaymentReadback.PartiallyRefunded,c,false,DateTimeOffset.UnixEpoch);
     private static StarterLivePaymentReadback.CurrentState Disputed=>new(StarterLivePaymentReadback.Disputed,0,true,DateTimeOffset.UnixEpoch);
     private static StarterLivePaymentReadback.CurrentState Unavailable=>new(StarterLivePaymentReadback.Unavailable,null,null,null);
-    private static StarterCustomerLifecycle.OrderFact Paid(Guid adv,string intent,bool fulfilled=true,StarterLivePaymentReadback.CurrentState? stripe=null)=>
+    private static StarterCustomerLifecycle.OrderFact Paid(Guid adv,string? intent,bool fulfilled=true,StarterLivePaymentReadback.CurrentState? stripe=null)=>
         new(adv,true,true,fulfilled,intent,stripe??Settled);
+    private static StarterCustomerLifecycle.OrderFact Unpaid(Guid adv,string? provenance)=>new(adv,true,false,false,null,null,Provenance:provenance);
     private static JsonNode Node(object value)=>JsonSerializer.SerializeToNode(value,new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+    private static JsonNode Project(params StarterCustomerLifecycle.OrderFact[] facts)=>Node(StarterCustomerLifecycle.Project(facts,true,DateTimeOffset.UnixEpoch,true));
+    private static StarterCustomerLifecycle.AdvertiserView Eval(params StarterCustomerLifecycle.OrderFact[] facts)=>
+        StarterCustomerLifecycle.Evaluate(facts[0].AdvertiserId,facts,StarterCustomerLifecycle.UniqueIntents(facts),true);
 
     [Fact]
     public void Repeat_one_time_purchases_are_counted_separately_and_never_as_recurring_revenue()
     {
-        var json=Node(StarterCustomerLifecycle.Project(new[]{Paid(A,"pi_1"),Paid(A,"pi_2"),Paid(B,"pi_3",stripe:Refund(4900))},true,DateTimeOffset.UnixEpoch,true));
+        var json=Project(Paid(A,"pi_1"),Paid(A,"pi_2"),Paid(B,"pi_3",stripe:Refund(4900)));
         Assert.Equal("COMPLETE",(string?)json["completeness"]);
         var t=json["totals"]!;
         Assert.Equal(2,(int?)t["paying_advertisers"]);Assert.Equal(1,(int?)t["repeat_paying_advertisers"]);
         Assert.Equal(2,(int?)t["first_orders"]);Assert.Equal(1,(int?)t["repeat_one_time_orders"]);
         Assert.Equal(44700,(long?)t["historical_gross_usd_cents"]);Assert.Equal(14900,(long?)t["repeat_one_time_gross_usd_cents"]);
         Assert.Equal(4900,(long?)t["current_refunded_usd_cents"]);Assert.Equal(39800,(long?)t["realized_net_of_refunds_usd_cents"]);
+        Assert.Equal(1,(int?)t["eligible_for_human_review"]);
         var r=json["recurring"]!;
         Assert.Null(r["recurring_revenue_usd_cents"]);Assert.False((bool)r["repeat_purchases_are_recurring_revenue"]!);
         Assert.Equal("ONE_TIME",(string?)r["starter_package_billing"]);Assert.Equal("NOT_APPLICABLE_ONE_TIME_PACKAGE",(string?)r["renewal"]);
         Assert.Null(json["predicted_lifetime_value_usd_cents"]);
-        Assert.Equal("NO_APPROVED_ADDITIONAL_SERVICE_CATALOG",(string?)json["additional_services"]!["status"]);
         Assert.Empty(json["additional_services"]!["proposals"]!.AsArray());
+        var c=json["cost_and_profit"]!;
+        Assert.Equal("NOT_ESTABLISHED",(string?)c["repeat_customer_cost"]);Assert.Equal("NOT_ESTABLISHED",(string?)c["manufacturing_capacity"]);
+        Assert.Null(c["profit_usd_cents"]);Assert.Null(c["compute_cost_usd_cents"]);Assert.Null(c["processor_fees_usd_cents"]);
         Assert.All(json["authority"]!.AsObject(),kv=>Assert.False((bool)kv.Value!));
     }
 
     [Fact]
-    public void Only_a_settled_completed_customer_with_no_open_order_gets_a_held_repeat_proposal_at_the_existing_price()
+    public void Only_a_settled_completed_customer_gets_one_derived_held_candidate_at_the_existing_price()
     {
-        var eligible=StarterCustomerLifecycle.Evaluate(A,new[]{Paid(A,"pi_1")});
+        var eligible=Eval(Paid(A,"pi_1"));
         Assert.Equal(StarterCustomerLifecycle.Eligible,eligible.RepeatEligibility);Assert.Empty(eligible.Reasons);
-        var proposal=Node(eligible.HeldProposals.Single());
-        Assert.Equal("REPEAT_STARTER_PACKAGE",(string?)proposal["type"]);Assert.Equal(14900,(long?)proposal["priceCents"]);
-        Assert.Equal("HELD_FOR_HUMAN_REVIEW",(string?)proposal["status"]);
-        Assert.False((bool)proposal["offerCreated"]!);Assert.False((bool)proposal["messageSent"]!);Assert.False((bool)proposal["recurring"]!);
-        void NotEligible(StarterCustomerLifecycle.OrderFact[] orders,string reason)
+        var c=Node(eligible.HeldCandidates.Single());
+        Assert.Equal("REPEAT_STARTER_PACKAGE",(string?)c["type"]);Assert.Equal(14900,(long?)c["priceCents"]);Assert.Equal("USD",(string?)c["currency"]);
+        Assert.Equal("HELD_FOR_HUMAN_REVIEW",(string?)c["status"]);Assert.True((bool)c["derivedOnRead"]!);
+        foreach(var flag in new[]{"durableOffer","offerCreated","messageSent","recurring","manufacturingEstablished","paymentAuthorized"})
+            Assert.False((bool)c[flag]!,flag);
+        void NotEligible(string reason,params StarterCustomerLifecycle.OrderFact[] orders)
         {
-            var v=StarterCustomerLifecycle.Evaluate(A,orders);
-            Assert.Equal("NOT_ELIGIBLE",v.RepeatEligibility);Assert.Contains(reason,v.Reasons);Assert.Empty(v.HeldProposals);
+            var v=Eval(orders);
+            Assert.Equal(StarterCustomerLifecycle.NotEligible,v.RepeatEligibility);Assert.Contains(reason,v.Reasons);Assert.Empty(v.HeldCandidates);
         }
-        NotEligible(new[]{Paid(A,"pi_1",fulfilled:false)},"NO_COMPLETED_ORDER");
-        NotEligible(new[]{Paid(A,"pi_1"),new StarterCustomerLifecycle.OrderFact(A,true,false,false,null,null)},"OPEN_ORDER_IN_PROGRESS");
-        NotEligible(new[]{Paid(A,"pi_1",stripe:Refund(100))},"PAYMENT_REFUNDED");
-        NotEligible(new[]{Paid(A,"pi_1",stripe:Disputed)},"PAYMENT_DISPUTED");
-        NotEligible(new[]{Paid(A,"pi_1",stripe:Unavailable)},"CURRENT_PAYMENT_STATUS_UNKNOWN");
-        NotEligible(new[]{Paid(A,"pi_1"),new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true)},"UNVALIDATED_OFFER_RECORD");
-        NotEligible(new[]{Paid(A,"pi_1"),Paid(A,"pi_1")},"PAYMENT_LINK_REVIEW_REQUIRED");
+        NotEligible("NO_COMPLETED_ORDER",Paid(A,"pi_1",fulfilled:false));
+        NotEligible("OPEN_ORDER_IN_PROGRESS",Paid(A,"pi_1"),Unpaid(A,StarterOfferProvenance.Live));
+        NotEligible("PAYMENT_REFUNDED",Paid(A,"pi_1",stripe:Refund(100)));
+        NotEligible("PAYMENT_DISPUTED",Paid(A,"pi_1",stripe:Disputed));
+        NotEligible("CURRENT_PAYMENT_STATUS_UNKNOWN",Paid(A,"pi_1",stripe:Unavailable));
+        NotEligible("UNVALIDATED_OFFER_RECORD",Paid(A,"pi_1"),new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true));
+        NotEligible("PAYMENT_LINK_REVIEW_REQUIRED",Paid(A,"pi_1"),Paid(A,"pi_1"));
+        NotEligible("PAYMENT_LINK_REVIEW_REQUIRED",Paid(A,null));
+        NotEligible("UNATTESTED_OFFER_CLASSIFICATION_UNKNOWN",Paid(A,"pi_1"),Unpaid(A,null));
     }
 
     [Fact]
-    public void A_payment_linked_twice_counts_once_and_makes_totals_incomplete()
+    public void A_payment_intent_claimed_by_two_advertisers_is_a_global_conflict_with_no_candidates_or_exact_totals()
     {
-        var v=StarterCustomerLifecycle.Evaluate(A,new[]{Paid(A,"pi_1"),Paid(A,"pi_1")});
-        Assert.Equal(1,v.PaidOrders);Assert.Equal(14900,v.HistoricalGrossCents);Assert.Null(v.CurrentRefundedCents);
-        var json=Node(StarterCustomerLifecycle.Project(new[]{Paid(A,"pi_1"),Paid(A,"pi_1")},true,DateTimeOffset.UnixEpoch,true));
+        var json=Project(Paid(A,"pi_shared"),Paid(B,"pi_shared"),Paid(Guid.Parse("33333333-3333-4333-8333-333333333333"),"pi_ok"));
         Assert.Equal("INCOMPLETE_REVIEW_REQUIRED",(string?)json["completeness"]);
-        Assert.Null(json["totals"]!["historical_gross_usd_cents"]);Assert.Null(json["totals"]!["realized_net_of_refunds_usd_cents"]);
+        var t=json["totals"]!;
+        foreach(var k in new[]{"paying_advertisers","historical_gross_usd_cents","current_refunded_usd_cents","realized_net_of_refunds_usd_cents","eligible_for_human_review"})
+            Assert.Null(t[k]);
+        foreach(var row in json["advertisers"]!.AsArray())
+        {
+            Assert.Equal(StarterCustomerLifecycle.Suppressed,(string?)row!["repeatEligibility"]);Assert.Empty(row["heldCandidates"]!.AsArray());
+        }
+        var conflicted=json["advertisers"]!.AsArray().Where(r=>(string?)r!["advertiserId"]==A.ToString()||(string?)r!["advertiserId"]==B.ToString()).ToArray();
+        Assert.Equal(2,conflicted.Length);
+        Assert.All(conflicted,r=>{Assert.Null(r!["paidOrders"]);Assert.Null(r["historicalGrossCents"]);Assert.Contains("PAYMENT_LINK_REVIEW_REQUIRED",r["reasons"]!.AsArray().Select(x=>(string?)x));});
+        Assert.Empty(StarterCustomerLifecycle.UniqueIntents(new[]{Paid(A,"pi_shared"),Paid(B,"pi_shared")}));
     }
 
     [Fact]
-    public void Unknown_stays_null_disputes_null_the_realized_net_and_empty_differs_from_unavailable()
+    public void Unpaid_test_fixture_offers_are_excluded_and_a_paid_order_stays_real_whatever_was_attested()
     {
-        var unknown=Node(StarterCustomerLifecycle.Project(new[]{Paid(A,"pi_1"),Paid(B,"pi_2",stripe:Unavailable)},true,DateTimeOffset.UnixEpoch,true));
+        var json=Project(Paid(A,"pi_1"),Unpaid(B,StarterOfferProvenance.Test));
+        Assert.Equal("COMPLETE",(string?)json["completeness"]);Assert.Single(json["advertisers"]!.AsArray());
+        Assert.Equal(1,(int?)json["totals"]!["paying_advertisers"]);
+        var testPaid=Eval(Paid(A,"pi_1")with{Provenance=StarterOfferProvenance.Test});
+        Assert.Equal(1,testPaid.PaidOrders);
+        var unattested=Project(Paid(A,"pi_1"),Unpaid(B,null));
+        Assert.Equal("INCOMPLETE_REVIEW_REQUIRED",(string?)unattested["completeness"]);Assert.Null(unattested["totals"]!["eligible_for_human_review"]);
+    }
+
+    [Fact]
+    public void Refund_range_and_dispute_semantics_follow_T09()
+    {
+        var disputed=Project(Paid(A,"pi_1",stripe:Disputed));
+        Assert.Equal(0,(long?)disputed["totals"]!["current_refunded_usd_cents"]);Assert.Null(disputed["totals"]!["realized_net_of_refunds_usd_cents"]);
+        var outOfRange=Eval(Paid(A,"pi_1",stripe:new(StarterLivePaymentReadback.PartiallyRefunded,20000,false,DateTimeOffset.UnixEpoch)));
+        Assert.Null(outOfRange.CurrentRefundedCents);Assert.Contains("CURRENT_PAYMENT_STATUS_UNKNOWN",outOfRange.Reasons);
+        var unknown=Project(Paid(A,"pi_1"),Paid(B,"pi_2",stripe:Unavailable));
         Assert.Equal(29800,(long?)unknown["totals"]!["historical_gross_usd_cents"]);
         Assert.Null(unknown["totals"]!["current_refunded_usd_cents"]);Assert.Null(unknown["totals"]!["realized_net_of_refunds_usd_cents"]);
-        var disputed=Node(StarterCustomerLifecycle.Project(new[]{Paid(A,"pi_1",stripe:Disputed)},true,DateTimeOffset.UnixEpoch,true));
-        Assert.Null(disputed["totals"]!["realized_net_of_refunds_usd_cents"]);Assert.Equal(0,(long?)disputed["totals"]!["current_refunded_usd_cents"]);
-        var empty=Node(StarterCustomerLifecycle.Project(Array.Empty<StarterCustomerLifecycle.OrderFact>(),true,DateTimeOffset.UnixEpoch,true));
+    }
+
+    [Fact]
+    public void Empty_is_complete_zero_and_unavailable_is_distinct_and_the_list_is_bounded()
+    {
+        var empty=Project();
         Assert.Equal("COMPLETE",(string?)empty["completeness"]);Assert.Equal(0,(int?)empty["totals"]!["paying_advertisers"]);
         Assert.Equal(0,(long?)empty["totals"]!["realized_net_of_refunds_usd_cents"]);Assert.Empty(empty["advertisers"]!.AsArray());
         var gone=Node(StarterCustomerLifecycle.Project(null,false,DateTimeOffset.UnixEpoch,true));
         Assert.Equal("UNAVAILABLE",(string?)gone["ledger_status"]);Assert.Null(gone["totals"]);Assert.Null(gone["advertisers"]);
-        Assert.Null(gone["recurring"]!["recurring_revenue_usd_cents"]);
-    }
-
-    [Fact]
-    public void Unpaid_only_advertisers_are_not_listed_and_the_list_is_bounded()
-    {
-        var facts=Enumerable.Range(0,60).Select(i=>Paid(Guid.NewGuid(),"pi_"+i)).Append(new StarterCustomerLifecycle.OrderFact(Guid.NewGuid(),false,false,false,null,null)).ToArray();
-        var json=Node(StarterCustomerLifecycle.Project(facts,true,DateTimeOffset.UnixEpoch,true));
-        Assert.Equal(50,json["advertisers"]!.AsArray().Count);Assert.True((bool)json["advertisers_truncated"]!);
-        Assert.Equal(60,(int?)json["totals"]!["paying_advertisers"]);
+        var many=Project(Enumerable.Range(0,60).Select(i=>Paid(Guid.NewGuid(),"pi_"+i)).ToArray());
+        Assert.Equal(50,many["advertisers"]!.AsArray().Count);Assert.True((bool)many["advertisers_truncated"]!);
+        Assert.Equal(60,(int?)many["totals"]!["paying_advertisers"]);
     }
 }

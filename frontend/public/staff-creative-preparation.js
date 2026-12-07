@@ -213,53 +213,82 @@
       ["Predicted lifetime value",usd(predicted)],["Recurring revenue",usd(recurring)],["Net revenue",usd(net)]],
       note:state==="UNAVAILABLE"?"Customer value ledger unavailable. Nothing is shown as zero.":state==="TEST"?"Test environment figures. Never report these as production revenue.":"Historical reconciled Starter payments only; not a forecast, subscription or profit measure."};
   }
-  // AGM-019-T11 staff customer lifecycle: read-only, held proposals only, unknown never zero.
+  // AGM-019-T11 staff customer lifecycle: read-only, derived held candidates only, unknown never zero.
   function customerLifecycleView(d,nowMs){
+    const bad=()=>{throw Error("Unexpected customer lifecycle response.");};
     const keys=o=>o&&typeof o==="object"&&!Array.isArray(o)?Object.keys(o).sort().join(","):"";
+    const cents=v=>v===null||(Number.isSafeInteger(v)&&v>=0);
+    const count=v=>v===null||(Number.isSafeInteger(v)&&v>=0);
     const recurringOk=r=>keys(r)==="basis,recurring_revenue_usd_cents,renewal,repeat_purchases_are_recurring_revenue,starter_package_billing"
       &&r.recurring_revenue_usd_cents===null&&r.basis==="NO_SUBSCRIPTION_OR_CONTRACT_LEDGER_IN_BLISS"&&r.starter_package_billing==="ONE_TIME"
       &&r.repeat_purchases_are_recurring_revenue===false&&r.renewal==="NOT_APPLICABLE_ONE_TIME_PACKAGE";
+    const costOk=c=>keys(c)==="compute_cost_usd_cents,manufacturing_capacity,processor_fees_usd_cents,profit_usd_cents,repeat_customer_cost"
+      &&c.repeat_customer_cost==="NOT_ESTABLISHED"&&c.manufacturing_capacity==="NOT_ESTABLISHED"
+      &&c.compute_cost_usd_cents===null&&c.processor_fees_usd_cents===null&&c.profit_usd_cents===null;
     const authorityOk=a=>keys(a)==="message,offer,outreach,payment,subscription"&&Object.values(a).every(v=>v===false);
     if(!d||d.schema!=="alpha.bliss-customer-lifecycle/v1"||!["live","test"].includes(d.environment)||!["CONNECTED","UNAVAILABLE"].includes(d.ledger_status)
-      ||!recurringOk(d.recurring)||!authorityOk(d.authority))throw Error("Unexpected customer lifecycle response.");
+      ||!recurringOk(d.recurring)||!costOk(d.cost_and_profit)||!authorityOk(d.authority))bad();
     if(typeof d.generated_utc!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(d.generated_utc))throw Error("Customer lifecycle timestamp invalid.");
     const generated=Date.parse(d.generated_utc);
     if(!Number.isFinite(generated)||generated>nowMs+60000||nowMs-generated>ORDER_LEDGER_MAX_AGE_MS)throw Error("Customer lifecycle snapshot is not current. Read again.");
     const usd=v=>v===null?"Unknown":"USD "+(v/100).toFixed(2),shown=v=>v===null?"Unknown":String(v);
-    const label={live:"Live production ledger",test:"TEST DATA — not production revenue"}[d.environment];
     if(d.ledger_status==="UNAVAILABLE"){
-      if(d.completeness!=="UNAVAILABLE"||d.totals!==null||d.advertisers!==null)throw Error("Unexpected customer lifecycle response.");
+      if(d.completeness!=="UNAVAILABLE"||d.totals!==null||d.advertisers!==null)bad();
       return {state:"UNAVAILABLE",staleAt:generated+ORDER_LEDGER_MAX_AGE_MS,rows:[["Ledger","Unavailable — no figures are known"]],
         note:"Customer lifecycle ledger unavailable. Nothing is shown as zero."};
     }
     const t=d.totals;
-    if(!["COMPLETE","INCOMPLETE_REVIEW_REQUIRED"].includes(d.completeness)||!t||typeof t!=="object"||t.processor_fees_included!==false
-      ||!Array.isArray(d.advertisers)||d.advertisers.length>50||d.predicted_lifetime_value_usd_cents!==null
-      ||d.additional_services?.status!=="NO_APPROVED_ADDITIONAL_SERVICE_CATALOG"||!Array.isArray(d.additional_services.proposals)||d.additional_services.proposals.length)
-      throw Error("Unexpected customer lifecycle response.");
+    const totalKeys="current_refunded_usd_cents,eligible_for_human_review,first_orders,historical_gross_usd_cents,paying_advertisers,processor_fees_included,realized_net_of_refunds_usd_cents,repeat_one_time_gross_usd_cents,repeat_one_time_orders,repeat_paying_advertisers";
+    if(!["COMPLETE","INCOMPLETE_REVIEW_REQUIRED"].includes(d.completeness)||keys(t)!==totalKeys||t.processor_fees_included!==false
+      ||!Array.isArray(d.advertisers)||d.advertisers.length>50||typeof d.advertisers_truncated!=="boolean"||d.predicted_lifetime_value_usd_cents!==null
+      ||d.additional_services?.status!=="NO_APPROVED_ADDITIONAL_SERVICE_CATALOG"||!Array.isArray(d.additional_services.proposals)||d.additional_services.proposals.length)bad();
     const complete=d.completeness==="COMPLETE";
-    const counts=["paying_advertisers","repeat_paying_advertisers","first_orders","repeat_one_time_orders","historical_gross_usd_cents","repeat_one_time_gross_usd_cents"];
-    if(complete?!counts.every(k=>Number.isSafeInteger(t[k])&&t[k]>=0):!counts.every(k=>t[k]===null))throw Error("Customer lifecycle figures are inconsistent.");
-    if(complete&&(t.historical_gross_usd_cents!==(t.first_orders+t.repeat_one_time_orders)*14900||t.repeat_one_time_gross_usd_cents!==t.repeat_one_time_orders*14900
-      ||t.repeat_paying_advertisers>t.paying_advertisers))throw Error("Customer lifecycle figures are inconsistent.");
-    const rows=[["Ledger",label],["Generated (UTC)",d.generated_utc],["Completeness",complete?"Complete":"Incomplete — review required; totals unknown"],
+    const exact=["paying_advertisers","repeat_paying_advertisers","first_orders","repeat_one_time_orders","historical_gross_usd_cents","repeat_one_time_gross_usd_cents","eligible_for_human_review"];
+    if(complete?!exact.every(k=>Number.isSafeInteger(t[k])&&t[k]>=0):!exact.every(k=>t[k]===null))throw Error("Customer lifecycle figures are inconsistent.");
+    if(!cents(t.current_refunded_usd_cents)||!cents(t.realized_net_of_refunds_usd_cents))throw Error("Customer lifecycle figures are inconsistent.");
+    if(complete&&(t.first_orders!==t.paying_advertisers||t.repeat_paying_advertisers>t.paying_advertisers
+      ||t.historical_gross_usd_cents!==(t.first_orders+t.repeat_one_time_orders)*14900||t.repeat_one_time_gross_usd_cents!==t.repeat_one_time_orders*14900
+      ||(t.current_refunded_usd_cents!==null&&t.current_refunded_usd_cents>t.historical_gross_usd_cents)
+      ||(t.realized_net_of_refunds_usd_cents!==null&&(t.current_refunded_usd_cents===null
+        ||t.realized_net_of_refunds_usd_cents!==t.historical_gross_usd_cents-t.current_refunded_usd_cents))))
+      throw Error("Customer lifecycle figures are inconsistent.");
+    if(!complete&&(t.current_refunded_usd_cents!==null||t.realized_net_of_refunds_usd_cents!==null))throw Error("Customer lifecycle figures are inconsistent.");
+    const seen=new Set();let eligibleRows=0;
+    const rowKeys="advertiserId,completedOrders,currentRefundedCents,heldCandidates,historicalGrossCents,openOrders,paidOrders,realizedNetOfRefundsCents,reasons,repeatEligibility,repeatOrders";
+    const candidateKeys="basis,currency,derivedOnRead,durableOffer,manufacturingEstablished,messageSent,offerCreated,paymentAuthorized,priceCents,recurring,status,type";
+    const rows=[["Ledger",{live:"Live production ledger",test:"TEST DATA — not production revenue"}[d.environment]],["Generated (UTC)",d.generated_utc],
+      ["Completeness",complete?"Complete":"Incomplete — review required; totals unknown and candidates suppressed"],
       ["Paying advertisers",shown(t.paying_advertisers)],["Repeat paying advertisers",shown(t.repeat_paying_advertisers)],
       ["Repeat one-time orders (not recurring)",shown(t.repeat_one_time_orders)],["Historical gross (not net cash)",usd(t.historical_gross_usd_cents)],
       ["Repeat one-time gross",usd(t.repeat_one_time_gross_usd_cents)],["Current refunded",usd(t.current_refunded_usd_cents)],
       ["Realized net of refunds (before fees)",usd(t.realized_net_of_refunds_usd_cents)],
       ["Recurring revenue","Unknown — no subscription or contract ledger; Starter is a one-time package"],
-      ["Eligible for human review",shown(t.eligible_for_human_review)]];
+      ["Repeat-customer cost and profit","Not established"],["Manufacturing capacity","Not established"],
+      ["Held candidates for human review",shown(t.eligible_for_human_review)]];
     for(const a of d.advertisers){
-      if(!a||!/^[0-9a-f-]{36}$/.test(a.advertiserId)||!Array.isArray(a.reasons)||!Array.isArray(a.heldProposals)
-        ||!["ELIGIBLE_FOR_HUMAN_REVIEW","NOT_ELIGIBLE"].includes(a.repeatEligibility))throw Error("Unexpected customer lifecycle response.");
-      if(a.heldProposals.some(p=>p.status!=="HELD_FOR_HUMAN_REVIEW"||p.offerCreated!==false||p.messageSent!==false||p.recurring!==false||p.priceCents!==14900))
-        throw Error("Unexpected customer lifecycle response.");
-      rows.push(["Advertiser "+a.advertiserId,"Paid "+a.paidOrders+", completed "+a.completedOrders+", open "+a.openOrders+" — "
-        +(a.repeatEligibility==="ELIGIBLE_FOR_HUMAN_REVIEW"?"repeat Starter (USD 149) proposal held for human review; no offer created":"not eligible: "+(a.reasons.join(", ")||"—"))]);
+      if(keys(a)!==rowKeys||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(a.advertiserId)||seen.has(a.advertiserId)
+        ||![a.paidOrders,a.completedOrders,a.openOrders,a.repeatOrders].every(count)||![a.historicalGrossCents,a.currentRefundedCents,a.realizedNetOfRefundsCents].every(cents)
+        ||!Array.isArray(a.reasons)||!a.reasons.every(r=>typeof r==="string"&&/^[A-Z_]+$/.test(r))||!Array.isArray(a.heldCandidates)
+        ||!["ELIGIBLE_FOR_HUMAN_REVIEW","NOT_ELIGIBLE","SUPPRESSED_INCOMPLETE_LEDGER"].includes(a.repeatEligibility))bad();
+      seen.add(a.advertiserId);
+      if((a.repeatEligibility==="SUPPRESSED_INCOMPLETE_LEDGER")===complete)bad();
+      const eligible=a.repeatEligibility==="ELIGIBLE_FOR_HUMAN_REVIEW";
+      if(eligible){eligibleRows++;
+        if(a.heldCandidates.length!==1||a.reasons.length)bad();
+        const c=a.heldCandidates[0];
+        if(keys(c)!==candidateKeys||c.type!=="REPEAT_STARTER_PACKAGE"||c.priceCents!==14900||c.currency!=="USD"||c.basis!=="EXISTING_APPROVED_STARTER_PRICE"
+          ||c.status!=="HELD_FOR_HUMAN_REVIEW"||c.derivedOnRead!==true||c.durableOffer!==false||c.offerCreated!==false||c.messageSent!==false
+          ||c.recurring!==false||c.manufacturingEstablished!==false||c.paymentAuthorized!==false)bad();
+      }else if(a.heldCandidates.length)bad();
+      const status=eligible?"repeat Starter (USD 149) candidate derived for human review — not an offer, not authorized for manufacturing or payment"
+        :a.repeatEligibility==="SUPPRESSED_INCOMPLETE_LEDGER"?"suppressed: ledger incomplete":"not eligible: "+(a.reasons.join(", ")||"—");
+      rows.push(["Advertiser "+a.advertiserId,"Paid "+shown(a.paidOrders)+", completed "+shown(a.completedOrders)+", open "+shown(a.openOrders)+" — "+status]);
     }
-    if(d.advertisers_truncated===true)rows.push(["Advertisers","More than 50; list truncated"]);
+    if(complete&&(d.advertisers_truncated?eligibleRows>t.eligible_for_human_review:eligibleRows!==t.eligible_for_human_review))
+      throw Error("Customer lifecycle figures are inconsistent.");
+    if(d.advertisers_truncated)rows.push(["Advertisers","More than 50; list truncated"]);
     return {state:d.environment==="test"?"TEST":"LIVE",staleAt:generated+ORDER_LEDGER_MAX_AGE_MS,rows,
-      note:"Read-only. Proposals are held for human review: no offer, message, subscription, price or payment is created."};
+      note:"Read-only. Candidates are derived on each read for human review; they are not offers. No offer, message, subscription, price or payment is created."};
   }
   const ordersButton=el("commercial-orders-load"),ordersStatus=el("commercial-orders-status"),ordersContent=el("commercial-orders-content");
   const customerValueButton=el("commercial-customer-value-load");
