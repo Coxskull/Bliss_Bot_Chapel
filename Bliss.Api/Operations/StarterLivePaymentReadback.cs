@@ -87,6 +87,63 @@ public sealed class StarterLivePaymentReadback(HttpClient client, IConfiguration
             using var doc=JsonDocument.Parse(buffer.ToArray(),new JsonDocumentOptions{MaxDepth=32});
             return doc.RootElement.Clone();
     }
+    // AGM-019-T09: post-reconciliation reversal state. Read-only GETs with the existing
+    // restricted key; a refund or dispute after release must not leave a paid order
+    // looking settled. Unknown stays unknown: any failed or inconsistent read is
+    // UNAVAILABLE or MISMATCH with null amounts, never zero.
+    public const string Settled="SETTLED_NO_REVERSAL",PartiallyRefunded="PARTIALLY_REFUNDED",
+        FullyRefunded="FULLY_REFUNDED",Disputed="DISPUTED",Unavailable="UNAVAILABLE",Mismatch="MISMATCH";
+    public sealed record CurrentState(string Status,long? RefundedCents,bool? Disputed,DateTimeOffset? ObservedAt);
+    public async Task<CurrentState> ReadCurrent(StarterStripeReceipt receipt,CancellationToken ct)
+    {
+        if(!RestrictedReadConfigured(config))return new(Unavailable,null,null,null);
+        var key=config["ALPHA_STRIPE_RESTRICTED_READ_KEY"]!;
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        return await Current(receipt,(path,token)=>ReadJson(path,key,token),timeout.Token);
+    }
+    public static async Task<CurrentState> Current(StarterStripeReceipt receipt,Func<string,CancellationToken,Task<JsonElement>> read,CancellationToken ct)
+    {
+        CurrentState mismatch=new(Mismatch,null,null,null);
+        if(!Id(receipt.PaymentIntentId,"pi_")||receipt.AmountCents!=14900||receipt.Currency!="usd")return mismatch;
+        try
+        {
+            if(!IsExpectedMerchant(await read("/v1/account",ct)))return mismatch;
+            var intent=await read("/v1/payment_intents/"+receipt.PaymentIntentId,ct);var chargeId=S(intent,"latest_charge");
+            if(S(intent,"id")!=receipt.PaymentIntentId||!B(intent,"livemode",true)||S(intent,"status")!="succeeded"
+                ||S(intent,"currency")!="usd"||!N(intent,"amount_received",14900)||!Id(chargeId,"ch_"))return mismatch;
+            var charge=await read("/v1/charges/"+chargeId,ct);
+            if(S(charge,"id")!=chargeId||!B(charge,"livemode",true)||S(charge,"payment_intent")!=receipt.PaymentIntentId
+                ||S(charge,"currency")!="usd"||!N(charge,"amount",14900)||!N(charge,"amount_captured",14900)
+                ||!B(charge,"paid",true)||!B(charge,"captured",true)
+                ||!charge.TryGetProperty("amount_refunded",out var refundedValue)||refundedValue.ValueKind!=JsonValueKind.Number
+                ||!refundedValue.TryGetInt64(out var refunded)||refunded<0||refunded>14900
+                ||!charge.TryGetProperty("refunded",out var fullValue)||fullValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                ||!charge.TryGetProperty("disputed",out var disputedValue)||disputedValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return mismatch;
+            var full=fullValue.ValueKind==JsonValueKind.True;var disputed=disputedValue.ValueKind==JsonValueKind.True;
+            if(full!=(refunded==14900))return mismatch; // Stripe sets refunded only when fully refunded.
+            var status=disputed?Disputed:refunded==14900?FullyRefunded:refunded>0?PartiallyRefunded:Settled;
+            return new(status,refunded,disputed,DateTimeOffset.UtcNow);
+        }
+        catch(Exception ex) when(ex is HttpRequestException or IOException or JsonException or InvalidOperationException or InvalidDataException
+            or FormatException or OperationCanceledException)
+        {return new(Unavailable,null,null,null);}
+    }
+    public sealed record Reversals(int Orders,int Settled,int PartiallyRefunded,int FullyRefunded,int Disputed,int Unavailable,int Mismatch,
+        long? GrossCents,long? RefundedCents,long? NetCents);
+    // Refunded total is exact only when every reconciled order was read consistently.
+    // Net is additionally unknown while any order is disputed: the dispute amount and
+    // outcome are not settled facts. Gross is the historical reconciled amount only.
+    public static Reversals Summarize(IReadOnlyCollection<CurrentState> states)
+    {
+        int Count(string s)=>states.Count(x=>x.Status==s);
+        var complete=states.All(x=>x.Status is not (Unavailable or Mismatch));
+        long? refunded=complete?states.Sum(x=>x.RefundedCents!.Value):null;
+        long? net=refunded is long r&&Count(Disputed)==0?14900L*states.Count-r:null;
+        return new(states.Count,Count(Settled),Count(PartiallyRefunded),Count(FullyRefunded),Count(Disputed),Count(Unavailable),Count(Mismatch),
+            14900L*states.Count,refunded,net);
+    }
     public static async Task<Evidence> Verify(StarterStripeReceipt receipt,Func<string,CancellationToken,Task<JsonElement>> read,CancellationToken ct,string? verifiedEmail=null)
     {
         if(!Id(receipt.SessionId,"cs_live_")||!Id(receipt.PaymentIntentId,"pi_")||receipt.AmountCents!=14900||receipt.Currency!="usd"

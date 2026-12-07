@@ -326,6 +326,58 @@ public sealed class StaffCreativePreparationController(
         }catch(System.Data.Common.DbException){return StatusCode(503);}
     }
 
+    // AGM-019-T09: current Stripe reversal state of every reconciled Starter order.
+    // Aggregate only (no order, payer or Stripe identifiers), read-only GETs with the
+    // existing restricted key, no payment, refund or ledger mutation. Operator-reported
+    // closure refund costs are a separate source and are not added to these totals.
+    public const int MaxPaymentStatusOrders=25;
+    [HttpGet("starter-payment-status")]
+    public async Task<IActionResult> StarterPaymentStatus(CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StaffCreativePreparationRequested
+            ||!StaffCreativeReadinessController.IsStaff(User,auth))return StatusCode(403);
+        var receipts=new List<StarterStripeReceipt>();var reviewRequired=0;
+        try{
+            await using var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct);
+            var offers=await db.WeddingPlannerAuditEvents.AsNoTracking()
+                .Where(x=>x.Action==StarterServiceOffer.OfferAction&&x.Outcome=="OFFERED"&&x.ActorType=="OPERATOR")
+                .OrderBy(x=>x.Id).Select(x=>new{x.Id,x.Detail}).Take(501).ToArrayAsync(ct);
+            if(offers.Length>500)return StatusCode(503,new{error="Offer volume exceeds the bounded read; engineering review required."});
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var offer in offers){
+                var terms=StarterServiceOffer.Parse(offer.Detail);
+                if(terms is null||offer.Id!=StarterServiceOffer.OfferId(terms.CampaignId,terms.CampaignDigest)
+                    ||terms.AmountCents!=14900||terms.Currency!="usd")continue;
+                var accepted=await StarterServiceOffer.CurrentAccepted(db,terms.CampaignId,offer.Id,ct);
+                if(accepted is null)continue;
+                var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,terms.CampaignId,ct);
+                if(progress.Milestone!="RECONCILIATION_RECORDED"||progress.ReconciliationId is not Guid rid)continue;
+                var reconciliation=await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,terms.CampaignId,rid,ct);
+                var receipt=reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId)?null
+                    :await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
+                // One signed payment counts once, even if it were ever linked twice.
+                if(receipt is null||!seen.Add(receipt.PaymentIntentId)){reviewRequired++;continue;}
+                receipts.Add(receipt);
+            }
+            await tx.CommitAsync(ct);
+        }catch(System.Data.Common.DbException){return StatusCode(503);}
+        if(receipts.Count>MaxPaymentStatusOrders)
+            return StatusCode(503,new{error="More reconciled orders than the bounded live read; engineering review required."});
+        var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
+        var states=new List<StarterLivePaymentReadback.CurrentState>();
+        foreach(var receipt in receipts)states.Add(await reader.ReadCurrent(receipt,ct));
+        var summary=StarterLivePaymentReadback.Summarize(states);
+        return Ok(new{schema="alpha.bliss-starter-payment-status/v1",currency="USD",moneyUnit="cents",
+            source="SIGNED_RECEIPTS_RECONCILED_AND_CURRENT_STRIPE_READ",observedUtc=DateTimeOffset.UtcNow,
+            reconciledOrders=summary.Orders,linkReviewRequired=reviewRequired,
+            status=new{settled=summary.Settled,partiallyRefunded=summary.PartiallyRefunded,fullyRefunded=summary.FullyRefunded,
+                disputed=summary.Disputed,unavailable=summary.Unavailable,mismatch=summary.Mismatch},
+            historicalGrossCents=summary.GrossCents,currentRefundedCents=summary.RefundedCents,currentNetOfRefundsCents=summary.NetCents,
+            processorFeesIncluded=false,closureReportedRefundCostsIncluded=false,ledgerPosted=false,
+            authority=new{payment=false,refund=false,outreach=false,fulfillment=false}});
+    }
+
     [HttpPost("starter-order-closure")]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [RequestSizeLimit(4096)]
