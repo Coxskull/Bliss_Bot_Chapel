@@ -19,7 +19,7 @@ public static class StarterCustomerLifecycle
     // (null when unresolved); Provenance = recorded attestation (LIVE_CUSTOMER, TEST_OR_FIXTURE or
     // null). MalformedOffer = the row could not be validated or its accepted binding disagrees.
     public sealed record OrderFact(Guid AdvertiserId,bool Accepted,bool Paid,bool Fulfilled,string? PaymentIntentId,
-        StarterLivePaymentReadback.CurrentState? Stripe,bool MalformedOffer=false,string? Provenance=null);
+        StarterLivePaymentReadback.CurrentState? Stripe,bool MalformedOffer=false,string? Provenance=null,Guid? OfferId=null);
 
     // Production MVC JSON omits null properties (WhenWritingNull). Unknown must stay an explicit
     // null on the wire, so every nullable field of this DTO is pinned to always serialize.

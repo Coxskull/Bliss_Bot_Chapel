@@ -100,9 +100,7 @@ public sealed class BlissOperationsInspectionTests
         var expected=string.Join('\n',
             "alpha.bliss-operations-inspection/v1","lines-v2","generated_utc=2026-12-07T05:30:00Z","environment=live",
             "S|STARTER_ORDERS|INSPECTED|1|1|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|3|0",
-            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE",
-            "R|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|IMMUTABLE_PROVENANCE_ATTESTATION|OPERATOR|0|"+EmptySha,
-            "R|BLISS_STARTER_RENDER_EXCEPTION_HELD|bliss:starter-render|VALIDATED_PACKAGE_FOR_BOUND_ORDER|OWNER_ADMIN|0|"+EmptySha);
+            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE|0");
         string Sha(string t)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t))).ToLowerInvariant();
         Assert.Equal(Sha(expected),(string?)p["envelope_sha256"]);
         var observation=string.Join('\n',expected.Split('\n').Where(l=>!l.StartsWith("generated_utc=")&&!l.StartsWith("environment=")));
@@ -126,7 +124,7 @@ public sealed class BlissOperationsInspectionTests
         var orders=wire["sources"]![0]!.AsObject();
         Assert.True(orders.ContainsKey("rows_read")&&orders["rows_read"] is null);Assert.True(orders.ContainsKey("unvalidated")&&orders["unvalidated"] is null);
         var withFinding=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true),options))!;
-        Assert.Equal(new[]{"accountable","basis","code","correction","count","scope","severity","subject"},
+        Assert.Equal(new[]{"accountable","basis","code","correction","count","defects","defectsComplete","scope","severity","subject"},
             withFinding["findings"]![0]!.AsObject().Select(kv=>kv.Key).OrderBy(k=>k));
     }
 
@@ -173,36 +171,73 @@ public sealed class BlissOperationsInspectionTests
         Assert.Equal(401,ctx.Response.StatusCode);
     }
 
+    private static readonly Guid X=Guid.Parse("aaaaaaaa-0000-4000-8000-000000000001"),Y=Guid.Parse("bbbbbbbb-0000-4000-8000-000000000002");
+    private const string Prov="BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED";
+    private static StarterCustomerLifecycle.OrderFact Offer(Guid id,string? provenance=null)=>new(A,true,false,false,null,null,Provenance:provenance,OfferId:id);
+    private static StarterLifecycleEvidence.Gathered With(StarterCustomerLifecycle.OrderFact[] facts,params StarterLifecycleEvidence.Attestation[] att)=>
+        new(facts.ToList(),new(),0,att);
+    private static JsonNode[] Res(JsonNode n,string code)=>n["resolutions"]!.AsArray().Where(r=>(string?)r!["code"]==code).Select(r=>r!).ToArray();
+
     [Fact]
-    public void A_genuine_attestation_is_positive_resolution_evidence_bound_into_both_digests()
+    public void A_genuine_attestation_resolves_exactly_the_defect_token_that_was_observed()
     {
-        var before=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true);
-        var attested=new StarterLifecycleEvidence.Gathered(new(){UnattestedOffer with{Provenance=StarterOfferProvenance.Test}},new(),0,
-            new[]{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|"+new string('b',64)});
-        var after=BlissOperationsInspection.Project(attested,NoRender,Qa(),NoMatches,T.AddMinutes(10),true);
-        var b=Node(before);var a=Node(after);
-        Assert.Single(Findings(b));Assert.Empty(Findings(a));
-        JsonNode Res(JsonNode n,string code)=>n["resolutions"]!.AsArray().Single(r=>(string?)r!["code"]==code)!;
-        Assert.Equal(0,(int?)Res(b,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["count"]);
-        Assert.Equal(1,(int?)Res(a,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["count"]);
-        Assert.NotEqual((string?)Res(b,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["evidenceSha256"],(string?)Res(a,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["evidenceSha256"]);
-        Assert.Equal("OPERATOR",(string?)Res(a,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["attributedTo"]);
-        Assert.DoesNotContain("aaaaaaaa",a.ToJsonString()); // only the digest leaves Bliss
-        // Changing only the evidence changes the observation digest: evidence is bound, not decorative.
-        var otherEvidence=new StarterLifecycleEvidence.Gathered(attested.Facts,new(),0,new[]{"cccccccccccccccccccccccccccccccc|"+new string('d',64)});
-        Assert.NotEqual(after["observation_sha256"],BlissOperationsInspection.Project(otherEvidence,NoRender,Qa(),NoMatches,T.AddMinutes(10),true)["observation_sha256"]);
+        var before=Node(BlissOperationsInspection.Project(With([Offer(X)]),NoRender,Qa(),NoMatches,T,true));
+        var f=Assert.Single(Findings(before));
+        Assert.True((bool)f["defectsComplete"]!);
+        var token=(string)Assert.Single(f["defects"]!.AsArray())!;
+        Assert.Equal(BlissOperationsInspection.DefectToken(Prov,X),token);
+        var after=Node(BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new(X,new string('e',64))),NoRender,Qa(),NoMatches,T.AddMinutes(10),true));
+        Assert.Empty(Findings(after));
+        var r=Assert.Single(Res(after,Prov));
+        Assert.Equal(token,(string?)r["defect"]);Assert.Equal("IMMUTABLE_PROVENANCE_ATTESTATION",(string?)r["evidence"]);
+        Assert.Equal(new string('e',64),(string?)r["evidenceSha256"]);Assert.Equal("OPERATOR",(string?)r["attributedTo"]);
+        Assert.DoesNotContain(X.ToString("N"),after.ToJsonString());Assert.DoesNotContain(X.ToString(),after.ToJsonString());
+        Assert.Contains("D|"+Prov+"|bliss:starter-offers|"+token,BlissOperationsInspection.Canonical(
+            new List<Dictionary<string,object?>>(),new[]{new BlissOperationsInspection.Finding(Prov,"MEDIUM","bliss:starter-offers",1,"OWNER","c","b","CURRENT_STATE",new[]{token},true)},null,null));
     }
 
     [Fact]
-    public void Resolution_evidence_is_published_only_from_fully_inspected_sources()
+    public void A_defect_that_disappears_or_a_different_defect_resolved_never_resolves_the_observed_one()
     {
-        var partial=Node(BlissOperationsInspection.Project(Orders(0,new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true)),
-            new(0,0,1,0,1),Qa(),NoMatches,T,true));
+        var observed=BlissOperationsInspection.DefectToken(Prov,X);
+        var vanished=Node(BlissOperationsInspection.Project(With([]),NoRender,Qa(),NoMatches,T,true));
+        Assert.Empty(Findings(vanished));Assert.Empty(Res(vanished,Prov)); // absence alone: no resolution for X
+        var other=Node(BlissOperationsInspection.Project(With([Offer(Y,StarterOfferProvenance.Live)],new(Y,new string('f',64))),NoRender,Qa(),NoMatches,T,true));
+        var r=Assert.Single(Res(other,Prov));
+        Assert.NotEqual(observed,(string?)r["defect"]);
+    }
+
+    [Fact]
+    public void Unknown_or_too_many_defect_instances_mark_the_finding_incomplete_so_it_cannot_close()
+    {
+        var unknown=Node(BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true));
+        var f=Assert.Single(Findings(unknown));Assert.False((bool)f["defectsComplete"]!);Assert.Null(f["defects"]);
+        var many=Enumerable.Range(0,51).Select(i=>Offer(Guid.NewGuid())).ToArray();
+        var g=Assert.Single(Findings(Node(BlissOperationsInspection.Project(With(many),NoRender,Qa(),NoMatches,T,true))));
+        Assert.False((bool)g["defectsComplete"]!);Assert.Equal(51,(int?)g["count"]);
+    }
+
+    [Fact]
+    public void Render_exceptions_carry_per_exception_tokens_and_resolutions_name_the_same_token()
+    {
+        Guid e1=Guid.NewGuid(),e2=Guid.NewGuid();
+        var held=Node(BlissOperationsInspection.Project(With([]),new(2,1,0,0,2,new[]{e1,e2}),Qa(),NoMatches,T,true));
+        var f=Findings(held).Single(x=>(string?)x["code"]=="BLISS_STARTER_RENDER_EXCEPTION_HELD");
+        Assert.True((bool)f["defectsComplete"]!);Assert.Equal(2,f["defects"]!.AsArray().Count);
+        var resolved=Node(BlissOperationsInspection.Project(With([]),new(1,0,0,0,2,new[]{e2},new[]{new BlissOperationsInspection.ResolvedException(e1,new string('9',64))}),Qa(),NoMatches,T,true));
+        var r=Assert.Single(Res(resolved,"BLISS_STARTER_RENDER_EXCEPTION_HELD"));
+        Assert.Equal(BlissOperationsInspection.DefectToken("BLISS_STARTER_RENDER_EXCEPTION_HELD",e1),(string?)r["defect"]);
+        Assert.Equal("VALIDATED_PACKAGE_FOR_BOUND_ORDER",(string?)r["evidence"]);
+    }
+
+    [Fact]
+    public void Resolutions_are_published_only_from_inspected_sources_and_bound_into_the_digests()
+    {
+        var partial=Node(BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test),
+            new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true)],new(X,new string('e',64))),NoRender,Qa(),NoMatches,T,true));
         Assert.Empty(partial["resolutions"]!.AsArray());
-        var resolvedRender=Node(BlissOperationsInspection.Project(Orders(0),new(0,0,0,0,1,new[]{"e1|p1"}),Qa(),NoMatches,T,true));
-        var r=resolvedRender["resolutions"]!.AsArray().Single(x=>(string?)x!["code"]=="BLISS_STARTER_RENDER_EXCEPTION_HELD")!;
-        Assert.Equal(1,(int?)r["count"]);Assert.Equal("VALIDATED_PACKAGE_FOR_BOUND_ORDER",(string?)r["evidence"]);
-        Assert.Equal(BlissOperationsInspection.ResolvableCodes.OrderBy(x=>x),
-            resolvedRender["resolutions"]!.AsArray().Select(x=>(string)x!["code"]!).OrderBy(x=>x));
+        var one=BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new(X,new string('e',64))),NoRender,Qa(),NoMatches,T,true);
+        var two=BlissOperationsInspection.Project(With([Offer(X,StarterOfferProvenance.Test)],new(X,new string('c',64))),NoRender,Qa(),NoMatches,T,true);
+        Assert.NotEqual(one["observation_sha256"],two["observation_sha256"]);
     }
 }
