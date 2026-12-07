@@ -78,7 +78,7 @@ public sealed class CommercialOrdersReadbackController(BlissDbContext db, IHostE
         return new(offer.AdvertiserId, state with { Provenance = provenance });
     }
 
-    private async Task<OfferState> EvaluatePayment(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
+    internal async Task<OfferState> EvaluatePayment(Guid offerId, StarterServiceOffer.Terms terms, CancellationToken ct)
     {
         var accepted = await StarterServiceOffer.CurrentAccepted(db, terms.CampaignId, offerId, ct);
         if (accepted is null) return new(false, false, false);
