@@ -24,6 +24,7 @@ public sealed class BlissOperationsInspectionTests
     private static BlissOperationsInspection.RenderExceptions NoRender=>new(0,0,0,0,0);
     private static BlissOperationsInspection.Matching NoMatches=>new(0,0);
     private static StarterCustomerLifecycle.OrderFact UnattestedOffer=>new(A,true,false,false,null,null);
+    private const string EmptySha="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     private static JsonNode Node(object v)=>JsonSerializer.SerializeToNode(v,new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
     private static JsonNode[] Findings(JsonNode n)=>n["findings"]!.AsArray().Select(x=>x!).ToArray();
     private static Dictionary<string,JsonNode> SourcesOf(JsonNode n)=>n["sources"]!.AsArray().ToDictionary(s=>(string)s!["source"]!,s=>s!);
@@ -97,9 +98,11 @@ public sealed class BlissOperationsInspectionTests
     {
         var p=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true);
         var expected=string.Join('\n',
-            "alpha.bliss-operations-inspection/v1","lines-v1","generated_utc=2026-12-07T05:30:00Z","environment=live",
+            "alpha.bliss-operations-inspection/v1","lines-v2","generated_utc=2026-12-07T05:30:00Z","environment=live",
             "S|STARTER_ORDERS|INSPECTED|1|1|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|3|0",
-            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE");
+            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE",
+            "R|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|IMMUTABLE_PROVENANCE_ATTESTATION|OPERATOR|0|"+EmptySha,
+            "R|BLISS_STARTER_RENDER_EXCEPTION_HELD|bliss:starter-render|VALIDATED_PACKAGE_FOR_BOUND_ORDER|OWNER_ADMIN|0|"+EmptySha);
         string Sha(string t)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t))).ToLowerInvariant();
         Assert.Equal(Sha(expected),(string?)p["envelope_sha256"]);
         var observation=string.Join('\n',expected.Split('\n').Where(l=>!l.StartsWith("generated_utc=")&&!l.StartsWith("environment=")));
@@ -168,5 +171,38 @@ public sealed class BlissOperationsInspectionTests
         ctx.Request.Headers.Authorization="Bearer x";ctx.Request.Headers.Cookie="session=1";
         await GeminiEngineeringWorkload.AuthenticateAsync(ctx,()=>Task.CompletedTask,config);
         Assert.Equal(401,ctx.Response.StatusCode);
+    }
+
+    [Fact]
+    public void A_genuine_attestation_is_positive_resolution_evidence_bound_into_both_digests()
+    {
+        var before=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true);
+        var attested=new StarterLifecycleEvidence.Gathered(new(){UnattestedOffer with{Provenance=StarterOfferProvenance.Test}},new(),0,
+            new[]{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|"+new string('b',64)});
+        var after=BlissOperationsInspection.Project(attested,NoRender,Qa(),NoMatches,T.AddMinutes(10),true);
+        var b=Node(before);var a=Node(after);
+        Assert.Single(Findings(b));Assert.Empty(Findings(a));
+        JsonNode Res(JsonNode n,string code)=>n["resolutions"]!.AsArray().Single(r=>(string?)r!["code"]==code)!;
+        Assert.Equal(0,(int?)Res(b,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["count"]);
+        Assert.Equal(1,(int?)Res(a,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["count"]);
+        Assert.NotEqual((string?)Res(b,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["evidenceSha256"],(string?)Res(a,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["evidenceSha256"]);
+        Assert.Equal("OPERATOR",(string?)Res(a,"BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED")["attributedTo"]);
+        Assert.DoesNotContain("aaaaaaaa",a.ToJsonString()); // only the digest leaves Bliss
+        // Changing only the evidence changes the observation digest: evidence is bound, not decorative.
+        var otherEvidence=new StarterLifecycleEvidence.Gathered(attested.Facts,new(),0,new[]{"cccccccccccccccccccccccccccccccc|"+new string('d',64)});
+        Assert.NotEqual(after["observation_sha256"],BlissOperationsInspection.Project(otherEvidence,NoRender,Qa(),NoMatches,T.AddMinutes(10),true)["observation_sha256"]);
+    }
+
+    [Fact]
+    public void Resolution_evidence_is_published_only_from_fully_inspected_sources()
+    {
+        var partial=Node(BlissOperationsInspection.Project(Orders(0,new StarterCustomerLifecycle.OrderFact(A,false,false,false,null,null,MalformedOffer:true)),
+            new(0,0,1,0,1),Qa(),NoMatches,T,true));
+        Assert.Empty(partial["resolutions"]!.AsArray());
+        var resolvedRender=Node(BlissOperationsInspection.Project(Orders(0),new(0,0,0,0,1,new[]{"e1|p1"}),Qa(),NoMatches,T,true));
+        var r=resolvedRender["resolutions"]!.AsArray().Single(x=>(string?)x!["code"]=="BLISS_STARTER_RENDER_EXCEPTION_HELD")!;
+        Assert.Equal(1,(int?)r["count"]);Assert.Equal("VALIDATED_PACKAGE_FOR_BOUND_ORDER",(string?)r["evidence"]);
+        Assert.Equal(BlissOperationsInspection.ResolvableCodes.OrderBy(x=>x),
+            resolvedRender["resolutions"]!.AsArray().Select(x=>(string)x!["code"]!).OrderBy(x=>x));
     }
 }

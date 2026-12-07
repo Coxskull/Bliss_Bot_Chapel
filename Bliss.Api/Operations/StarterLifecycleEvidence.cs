@@ -9,8 +9,10 @@ namespace Bliss.Api.Operations;
 // accepted binding, recorded provenance, payment progress and signed receipt. No live calls.
 public static class StarterLifecycleEvidence
 {
+    // ProvenanceAttestations: opaque binding of each immutable attestation for an accepted unpaid
+    // offer ("<row id>|sha256(detail)"), never exposed raw; used only as T12 resolution evidence.
     public sealed record Gathered(List<StarterCustomerLifecycle.OrderFact> Facts,Dictionary<int,StarterStripeReceipt> Receipts,
-        int PaymentReviewRequired);
+        int PaymentReviewRequired,IReadOnlyList<string>? ProvenanceAttestations=null);
 
     // null = unavailable (bound exceeded or database error); never presented as an empty ledger.
     public static async Task<Gathered?> GatherAsync(BlissDbContext db,IHostEnvironment host,CancellationToken ct)
@@ -18,6 +20,7 @@ public static class StarterLifecycleEvidence
         var facts=new List<StarterCustomerLifecycle.OrderFact>();
         var receipts=new Dictionary<int,StarterStripeReceipt>();
         var paymentReview=0;
+        var attestations=new List<string>();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
             var rows=await db.WeddingPlannerAuditEvents.AsNoTracking()
@@ -50,10 +53,14 @@ public static class StarterLifecycleEvidence
                     if(receipt is not null&&!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation!,row.Id,terms.CampaignId,receipt))receipt=null;
                 }
                 if(receipt is not null)receipts[facts.Count]=receipt;
+                if(provenance is not null&&!state.Paid){
+                    var attestation=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==StarterOfferProvenance.Id(row.Id),ct);
+                    attestations.Add(attestation.Id.ToString("N")+"|"+BlissOperationsInspection.Sha(attestation.Detail??""));
+                }
                 facts.Add(new(row.AdvertiserId,true,state.Paid,state.Fulfilled,receipt?.PaymentIntentId,null,Provenance:provenance));
             }
             await tx.CommitAsync(ct);
-            return new(facts,receipts,paymentReview);
+            return new(facts,receipts,paymentReview,attestations);
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){return null;}
     }
 }

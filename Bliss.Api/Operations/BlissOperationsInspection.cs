@@ -18,17 +18,30 @@ namespace Bliss.Api.Operations;
 public static class BlissOperationsInspection
 {
     public const string Schema="alpha.bliss-operations-inspection/v1";
-    public const string CanonicalVersion="lines-v1";
+    public const string CanonicalVersion="lines-v2";
     public const int MaxAgeSeconds=300;
     // Value only (wire key and type unchanged): absence never closes; clearable means coverage, not correction.
     public const string ClosureRule="AGGREGATE_ABSENCE_NEVER_CLOSES_A_FINDING_POSITIVE_RESOLUTION_EVIDENCE_REQUIRED_CLEARABLE_MEANS_COVERAGE_ONLY";
+    // Codes with a positive resolution mechanism today; every other code cannot close from this feed.
+    public static readonly string[] ResolvableCodes=["BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED","BLISS_STARTER_RENDER_EXCEPTION_HELD"];
     public const string Owner="OWNER",Engineering="BLISS_ENGINEERING",Staff="BLISS_STAFF";
     public const string Current="CURRENT_STATE",History="ALL_RECORDED_HISTORY_IMMUTABLE";
     public const string Inspected="INSPECTED",Partial="PARTIAL",Unavailable="UNAVAILABLE";
 
     public sealed record Finding(string Code,string Severity,string Subject,int Count,string Accountable,string Correction,string Basis,string Scope);
     public sealed record Coverage(int RowsRead,int Unvalidated);
-    public sealed record RenderExceptions(int Held,int HeldEligibleForReview,int Unreadable,int Unverifiable,int RowsRead);
+    public sealed record RenderExceptions(int Held,int HeldEligibleForReview,int Unreadable,int Unverifiable,int RowsRead,
+        IReadOnlyList<string>? Resolved=null);
+    // Positive, attributable resolution evidence (lines-v2). Absence of a finding never closes it; a
+    // later INSPECTED observation may close a record only when the finding is absent AND this evidence
+    // changed after the record opened (new immutable correction events). evidence_sha256 binds the
+    // exact immutable events (opaque row id + detail digest), so identifiers never leave Bliss.
+    public sealed record Resolution(string Code,string Subject,string Evidence,string AttributedTo,int Count,string EvidenceSha256);
+    public static Resolution Evidence(string code,string subject,string evidence,string attributedTo,IEnumerable<string> events)
+    {
+        var ordered=events.OrderBy(x=>x,StringComparer.Ordinal).ToArray();
+        return new(code,subject,evidence,attributedTo,ordered.Length,Sha(string.Join('\n',ordered)));
+    }
     public sealed record Matching(int VerifiedMatches,int ReviewRequired);
 
     // Fixed source order and the codes each can raise; when a source is not INSPECTED these codes
@@ -95,13 +108,16 @@ public static class BlissOperationsInspection
     //   S|source|status|clearable(0/1)|rows_read|unvalidated   (fixed source order; "-" when unavailable)
     //   F|code|subject|severity|count|accountable|scope         (ordinal by code, then subject)
     // observation_sha256 omits generated_utc and environment; envelope_sha256 includes both.
-    public static string Canonical(IReadOnlyList<Dictionary<string,object?>> sources,IReadOnlyList<Finding> findings,string? generatedUtc,string? environment)
+    //   R|code|subject|evidence|attributed_to|count|evidence_sha256   (lines-v2; fixed order, after F lines)
+    public static string Canonical(IReadOnlyList<Dictionary<string,object?>> sources,IReadOnlyList<Finding> findings,string? generatedUtc,string? environment,
+        IReadOnlyList<Resolution>? resolutions=null)
     {
         var lines=new List<string>{Schema,CanonicalVersion};
         if(generatedUtc is not null)lines.Add("generated_utc="+generatedUtc);
         if(environment is not null)lines.Add("environment="+environment);
         foreach(var s in sources)lines.Add(string.Join('|',"S",s["source"],s["status"],(bool)s["clearable"]!?"1":"0",s["rows_read"]??"-",s["unvalidated"]??"-"));
         foreach(var f in findings)lines.Add(string.Join('|',"F",f.Code,f.Subject,f.Severity,f.Count,f.Accountable,f.Scope));
+        foreach(var r in resolutions??[])lines.Add(string.Join('|',"R",r.Code,r.Subject,r.Evidence,r.AttributedTo,r.Count,r.EvidenceSha256));
         return string.Join('\n',lines);
     }
     public static string Sha(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
@@ -129,6 +145,14 @@ public static class BlissOperationsInspection
         Source(2,qa is null?null:new(qa.Reviews,qa.Unreadable),qa is null?Array.Empty<Finding>():QaFindings(qa).ToArray());
         Source(3,matching is null?null:new(matching.VerifiedMatches,0),matching is null?Array.Empty<Finding>():MatchingFindings(matching).ToArray());
         var ordered=findings.OrderBy(f=>f.Code,StringComparer.Ordinal).ThenBy(f=>f.Subject,StringComparer.Ordinal).ToArray();
+        // Evidence is published only from a fully INSPECTED source; otherwise it is absent (not verifiable).
+        var resolutions=new List<Resolution>();
+        if(orders is not null&&(string?)sources[0]["status"]==Inspected)
+            resolutions.Add(Evidence("BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED","bliss:starter-offers","IMMUTABLE_PROVENANCE_ATTESTATION",
+                "OPERATOR",orders.ProvenanceAttestations??[]));
+        if(render is not null&&(string?)sources[1]["status"]==Inspected)
+            resolutions.Add(Evidence("BLISS_STARTER_RENDER_EXCEPTION_HELD","bliss:starter-render","VALIDATED_PACKAGE_FOR_BOUND_ORDER",
+                "OWNER_ADMIN",render.Resolved??[]));
         var generated=generatedUtc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'");
         var environment=live?"live":"test";
         return new()
@@ -138,10 +162,11 @@ public static class BlissOperationsInspection
             ["generated_utc"]=generated,
             ["environment"]=environment,
             ["completeness"]=sources.All(x=>(string?)x["status"]==Inspected)?"COMPLETE":"PARTIAL_OR_UNAVAILABLE_SOURCES",
-            ["observation_sha256"]=Sha(Canonical(sources,ordered,null,null)),
-            ["envelope_sha256"]=Sha(Canonical(sources,ordered,generated,environment)),
+            ["observation_sha256"]=Sha(Canonical(sources,ordered,null,null,resolutions)),
+            ["envelope_sha256"]=Sha(Canonical(sources,ordered,generated,environment,resolutions)),
             ["findings"]=ordered,
             ["sources"]=sources,
+            ["resolutions"]=resolutions,
             // Learning signal (not findings): recorded human QA outcomes by reason; rejected work is never a positive reference.
             ["learning"]=qa is null?null:new Dictionary<string,object?>
             {
@@ -164,7 +189,7 @@ public static class BlissOperationsInspection
             await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
             var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==StarterRenderException.Action).Take(501).ToArrayAsync(ct);
             if(rows.Length>500)return null;
-            int held=0,eligible=0,unreadable=0,unverifiable=0;
+            int held=0,eligible=0,unreadable=0,unverifiable=0;var resolved=new List<string>();
             foreach(var row in rows)
             {
                 var record=row.WorkspaceId is Guid workspace?StarterRenderException.Read(row,row.AdvertiserId,workspace):null;
@@ -182,11 +207,14 @@ public static class BlissOperationsInspection
                 var revision=original is null?null:await StarterPackageEvidence.RecordedRevision(db,accepted,original,ct);
                 var revised=revision is null||original is null?null
                     :await StarterPackageEvidence.RecordedRevised(db,terms,accepted,record.ReconciliationId,original,ct);
-                if(original is not null&&(revision is null||revised is not null))continue; // validated package resolves it
+                if(original is not null&&(revision is null||revised is not null))
+                {   // validated package resolves it: bind the exception row and the package evidence it resolved with
+                    resolved.Add(row.Id.ToString("N")+"|"+(revised??original).EvidenceId.ToString("N"));continue;
+                }
                 held++;if(record.HeldReviewEligible)eligible++;
             }
             await tx.CommitAsync(ct);
-            return new(held,eligible,unreadable,unverifiable,rows.Length);
+            return new(held,eligible,unreadable,unverifiable,rows.Length,resolved);
         }catch(Exception e) when(e is InvalidOperationException or DbUpdateException or System.Data.Common.DbException){return null;}
     }
 
