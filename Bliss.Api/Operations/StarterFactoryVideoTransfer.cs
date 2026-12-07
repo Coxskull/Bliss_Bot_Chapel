@@ -108,6 +108,23 @@ public sealed class StarterFactoryVideoTransfer(HttpClient client)
         }catch(Exception e) when(e is HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidOperationException or FormatException){return null;}
     }
 
+    // AGM-019-T09 read-only production cost receipt (Factory contract #510). Observation
+    // only: same intake key and transport as status; any failure is cost UNKNOWN.
+    public async Task<StarterProfitability.FactoryCost> ReadCost(StarterVideoRenderAuthorization.Authorization a,CancellationToken ct)
+    {
+        var key=Key(false);if(key is null||StarterVideoRenderAuthorization.Canonical(a) is null)return StarterProfitability.Unknown;
+        using var req=Request("cost","alpha-bliss-starter-video-cost-v1",Lookup("alpha-starter-video-cost/v1",a.ManifestSha256),key,"application/json");
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try{
+            using var res=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
+            if(res.StatusCode!=HttpStatusCode.OK||res.Content.Headers.ContentType?.MediaType!="application/json")return StarterProfitability.Unknown;
+            var bytes=await Bounded(res.Content,8192,deadline.Token);if(bytes is null)return StarterProfitability.Unknown;
+            using var doc=JsonDocument.Parse(bytes,new JsonDocumentOptions{MaxDepth=8});
+            return StarterProfitability.ValidateCost(a,doc.RootElement);
+        }catch(Exception e) when(e is HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidOperationException or FormatException)
+        {return StarterProfitability.Unknown;}
+    }
+
     public sealed record RenderReceipt(string Schema,Guid AuthorizationId,string AuthorizationSha256,string ManifestSha256,
         string SpecSha256,string TreatmentSha256,Guid RenderId,string State,int RenderAttempt,string Release,
         string Delivery,bool RenderAuthorized,bool DispatchAuthorized,bool PaymentAuthorized,DateTimeOffset CreatedAt);
