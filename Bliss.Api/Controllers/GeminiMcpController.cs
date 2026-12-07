@@ -224,7 +224,26 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var code = a.IssueCode(request, subject);
         var target = request.RedirectUri + (request.RedirectUri.Contains('?') ? "&" : "?") + "code=" + Uri.EscapeDataString(code)
             + (request.State is null ? "" : "&state=" + Uri.EscapeDataString(request.State)) + "&iss=" + Uri.EscapeDataString(a.Origin);
-        return Redirect(target);
+        return Continue(target);
+    }
+
+    // Hand the code back to Gemini with a fresh top-level navigation (meta refresh plus a visible link)
+    // rather than an HTTP redirect from the consent POST. Browsers enforce the consent page's CSP form-action
+    // on every redirect hop that follows a form submission; the Google relay then redirects on to other Google
+    // origins, which form-action ('self' + relay) blocks, stranding the owner on the consent page (hosted
+    // 15:05-15:06Z: repeated approve 302s, no token exchange). A meta refresh is not a form submission.
+    // The page is no-store and no-referrer; the code is single-use, PKCE-bound and short-lived.
+    private ContentResult Continue(string target)
+    {
+        Response.Headers["Referrer-Policy"] = "no-referrer";
+        var href = HtmlEncoder.Default.Encode(target);
+        var html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">"
+            + "<meta http-equiv=\"refresh\" content=\"0;url=" + href + "\">"
+            + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Returning to Gemini</title></head>"
+            + "<body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
+            + "<h1>Access approved</h1><p>Returning to Gemini&hellip;</p>"
+            + "<p><a href=\"" + href + "\" rel=\"noreferrer\">Continue to Gemini</a> if nothing happens.</p></body></html>";
+        return new ContentResult { StatusCode = StatusCodes.Status200OK, ContentType = "text/html; charset=utf-8", Content = html };
     }
 
     [HttpPost("oauth/token")]

@@ -62,12 +62,19 @@ public sealed class GeminiMcpConsentPipelineTests : IClassFixture<GeminiMcpConse
         var (ticket, field, token) = await ConsentPage(client);
         using var approve = await client.PostAsync("/oauth/authorize/approve", new FormUrlEncodedContent(
             new Dictionary<string, string> { ["ticket"] = ticket, [field] = token }));
-        Assert.Equal(HttpStatusCode.Redirect, approve.StatusCode);
-        var location = approve.Headers.Location!.ToString();
+        // 200 page that navigates by meta refresh (not a 302 subject to the consent page's form-action).
+        Assert.Equal(HttpStatusCode.OK, approve.StatusCode);
+        Assert.Null(approve.Headers.Location);
+        Assert.Equal("no-store", approve.Headers.CacheControl?.ToString());
+        Assert.Equal("no-referrer", approve.Headers.GetValues("Referrer-Policy").Single());
+        var body = await approve.Content.ReadAsStringAsync();
+        var refresh = Regex.Match(body, "<meta http-equiv=\"refresh\" content=\"0;url=([^\"]+)\">");
+        Assert.True(refresh.Success);
+        var location = System.Net.WebUtility.HtmlDecode(refresh.Groups[1].Value);
         Assert.StartsWith(Relay + "?code=", location, StringComparison.Ordinal);
         Assert.Contains("&state=fixture-state", location, StringComparison.Ordinal);
         Assert.Contains("&iss=" + Uri.EscapeDataString(GeminiMcpConsentFactory.Origin), location, StringComparison.Ordinal);
-        Assert.Equal("no-store", approve.Headers.CacheControl?.ToString());
+        Assert.Contains("href=\"" + refresh.Groups[1].Value + "\"", body, StringComparison.Ordinal);
     }
 
     [Fact]
