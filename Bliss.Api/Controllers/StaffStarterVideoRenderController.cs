@@ -207,4 +207,77 @@ public sealed class StaffStarterVideoRenderController(BlissDbContext db,BlissAut
                 dispatchAuthorized=false,paymentAuthorized=false});
         }catch(System.Data.Common.DbException){return StatusCode(503);}
     }
+
+    // AGM-019-T10: record a terminal Factory render failure as a durable held review.
+    // Never retries, never issues a new manifest or authorization; recovery eligibility is a
+    // proposal for an owner decision only. Replays return the same record.
+    [HttpPost("render-exception")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(4096)]
+    public async Task<IActionResult> RecordException([FromBody] StarterVideoRequest request,CancellationToken ct)
+    {
+        Response.Headers.CacheControl="private, no-store";
+        if(!OwnerAdmin())return StatusCode(403);
+        if(!auth.StarterServiceOfferRequested||!auth.StarterPaymentReconciliationRequested||!auth.StarterArtworkDeliveryRequested)
+            return StatusCode(403);
+        if(!ValidRequest(request,true))return BadRequest();
+        var subject=User.FindFirst("sub")?.Value;
+        if(string.IsNullOrWhiteSpace(subject)||subject.Length>128)return StatusCode(403);
+        try{
+            StarterVideoRenderAuthorization.Authorization authorization;
+            StarterVideoManifest.Manifest manifest;
+            await using(var tx=await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead,ct)){
+                var current=await VerifyOrder(request,ct);
+                if(current is null)return Conflict(new{error="Exact accepted order and recorded payment evidence required."});
+                var parsed=await RecordedAuthorization(request,current.Value.Accepted.AdvertiserId,ct);
+                if(parsed is null)return Conflict(new{error="Current immutable owner render authorization required."});
+                authorization=parsed;manifest=current.Value.Manifest;
+                await tx.CommitAsync(ct);
+            }
+            var status=await StarterFactoryVideoTransfer.Default.ReadStatus(manifest,ct);
+            if(status is null)return StatusCode(503,new{error="Factory status unavailable; nothing recorded."});
+            if(status.State!="RENDER_FAILED")return Conflict(new{error="Factory does not report a terminal render failure.",state=status.State});
+            var lookup=await StarterFactoryVideoTransfer.Default.ReadFailure(authorization,ct);
+            if(lookup is null)return StatusCode(503,new{error="Factory failure classification unavailable or not bound to this order; nothing recorded."});
+            // The failure receipt must agree with the status just read.
+            if(lookup.State!=status.State||lookup.Failure is null)
+                return Conflict(new{error="Factory failure lookup does not agree with its status; nothing recorded.",state=lookup.State});
+            var record=StarterRenderException.Build(authorization,lookup.Failure,subject,DateTimeOffset.UtcNow);
+            var detail=StarterRenderException.Canonical(record);
+            if(detail is null)return Conflict(new{error="Exception record invalid; nothing recorded."});
+            await using var write=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+            var reverified=await VerifyOrder(request,ct);
+            if(reverified is null||await RecordedAuthorization(request,reverified.Value.Accepted.AdvertiserId,ct) is null)
+                return Conflict(new{error="Order or render authorization changed; nothing recorded."});
+            var id=StarterRenderException.Id(authorization.AuthorizationId);
+            var prior=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==id,ct);
+            var existing=prior is null?null:StarterRenderException.Read(prior,reverified.Value.Accepted.AdvertiserId,request.WorkspaceId);
+            var decision=StarterRenderException.Decide(prior is not null,existing,record);
+            if(decision==StarterRenderException.ReplayDecision.Conflict)
+                return Conflict(new{error="A different render exception is already recorded for this authorization."});
+            if(decision==StarterRenderException.ReplayDecision.Replay){
+                record=existing!;
+            }else{
+                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=reverified.Value.Accepted.AdvertiserId,
+                    WorkspaceId=request.WorkspaceId,Action=StarterRenderException.Action,ActorType="OWNER_ADMIN",ActorLabel=subject,
+                    Outcome=StarterRenderException.Outcome,Detail=detail,OccurredAt=DateTime.UtcNow});
+                await db.SaveChangesAsync(ct);
+            }
+            await write.CommitAsync(ct);
+            return Ok(new{exception=record,status=StarterRenderException.Outcome,recoveryAuthorized=false,automaticRetry=false,
+                renderRequestSent=false,release="HELD",delivery="NOT_SENT",
+                nextAction=record.HeldReviewEligible
+                    ?"Held review open. Any recovery needs a separate owner decision; nothing was retried."
+                    :"Staff review required; this failure class is not eligible for a recovery proposal."});
+        }catch(DbUpdateException){return Conflict();}catch(System.Data.Common.DbException){return StatusCode(503);}
+    }
+
+    private async Task<StarterVideoRenderAuthorization.Authorization?> RecordedAuthorization(StarterVideoRequest request,Guid advertiserId,CancellationToken ct)
+    {
+        var row=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==request.AuthorizationId,ct);
+        var parsed=row is null?null:StarterVideoRenderAuthorization.ParseStored(row.Detail);
+        return row is not null&&parsed is not null&&StarterVideoRenderAuthorization.Matches(row,advertiserId,request.WorkspaceId,parsed)
+            &&parsed.ManifestSha256==request.ManifestSha256&&StarterVideoRenderAuthorization.Digest(parsed)==request.AuthorizationSha256
+            &&parsed.SourceRunId==request.SourceRunId&&parsed.SourceArtworkSha256==request.SourceArtworkSha256?parsed:null;
+    }
 }

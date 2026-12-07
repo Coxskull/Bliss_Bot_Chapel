@@ -136,7 +136,8 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/offer/hold", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer/hold/release", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/starter-video/render-authorization", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(value, "/api/internal/starter-video/render-dispatch", StringComparison.OrdinalIgnoreCase))) return true;
+                || string.Equals(value, "/api/internal/starter-video/render-dispatch", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/starter-video/render-exception", StringComparison.OrdinalIgnoreCase))) return true;
         if (staffCreativePreparationEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             && (string.Equals(value, "/api/internal/creative-preparation/queue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/creative-preparation/starter-country-closure-report", StringComparison.OrdinalIgnoreCase)

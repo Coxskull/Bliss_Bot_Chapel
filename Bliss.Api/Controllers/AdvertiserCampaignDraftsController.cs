@@ -203,6 +203,34 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                     return Conflict(new{error="Current package and matching reconciliation required."});
                 var output=packageEvidence.Outputs.SingleOrDefault(x=>x.Id==request.PackageOutputId);
                 if(output is null)return NotFound();
+                // AGM-019-T10 release guard: delivery is the release point, so the reconciled payment
+                // must still be settled with no refund or dispute at this moment. The live read runs
+                // outside the database transaction; ownership and reconciliation are re-checked after it.
+                var deliveryReconciliation=await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,draft.CampaignId,deliveryRec,ct);
+                var deliveryReceipt=deliveryReconciliation is null||string.IsNullOrWhiteSpace(deliveryReconciliation.RequestId)?null
+                    :await StarterArtworkDelivery.FindSignedReceipt(db,deliveryReconciliation.RequestId,ct);
+                if(deliveryReceipt is null)return Conflict(new{error=StarterLivePaymentReadback.DeliveryHeldMessage});
+                var beforeStripeRead=StarterDeliveryRevalidation.Of(packageEvidence,revision is not null&&revisedPackage is null,output.Id,deliveryReceipt);
+                if(!StarterDeliveryRevalidation.Deliverable(beforeStripeRead))return Conflict(new{error="Current package and matching reconciliation required."});
+                await tx.CommitAsync(ct);await tx.DisposeAsync();
+                var paymentNow=await HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>().ReadCurrent(deliveryReceipt,ct);
+                if(!StarterLivePaymentReadback.DeliveryAllowed(paymentNow))return Conflict(new{error=StarterLivePaymentReadback.DeliveryHeldMessage,release="HELD"});
+                await using var deliveryTx=await db.Database.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+                // Re-read everything that decides what is delivered; any concurrent supersession refuses.
+                var stillAccepted=await StarterServiceOffer.CurrentAccepted(db,draft.CampaignId,offerId,ct);
+                var stillProgress=stillAccepted is null?null:await StarterServiceOffer.OrderProgressReference(db,stillAccepted,draft.CampaignId,ct);
+                var stillReconciliation=stillAccepted is null||stillProgress?.ReconciliationId!=deliveryRec?null
+                    :await StarterArtworkDelivery.Reconciliation(db,stillAccepted.AdvertiserId,stillAccepted.WorkspaceId,draft.CampaignId,deliveryRec,ct);
+                if(stillAccepted!=accepted||stillReconciliation is null||string.IsNullOrWhiteSpace(stillReconciliation.RequestId))
+                    return Conflict(new{error="Current package and matching reconciliation required."});
+                var stillReceipt=await StarterArtworkDelivery.FindSignedReceipt(db,stillReconciliation.RequestId,ct);
+                var stillOriginal=await StarterPackageEvidence.Recorded(db,terms,stillAccepted,deliveryRec,ct);
+                var stillRevision=stillOriginal is null?null:await StarterPackageEvidence.RecordedRevision(db,stillAccepted,stillOriginal,ct);
+                var stillRevised=stillRevision is null||stillOriginal is null?null
+                    :await StarterPackageEvidence.RecordedRevised(db,terms,stillAccepted,deliveryRec,stillOriginal,ct);
+                var afterStripeRead=StarterDeliveryRevalidation.Of(stillRevised??stillOriginal,stillRevision is not null&&stillRevised is null,output.Id,stillReceipt);
+                if(!StarterDeliveryRevalidation.StillCurrent(beforeStripeRead,afterStripeRead))
+                    return Conflict(new{error="The package changed while payment was being checked. Refresh and try again."});
                 var bytes=await StarterPackageFileCustody.Read(offerId,packageEvidence.EvidenceId,output.Id,output.Sha256,ct);
                 if(bytes is null)return NotFound(new{error="Private copy unavailable. Contact ALPHA support."});
                 const string downloadAction="STARTER_PACKAGE_OUTPUT_DOWNLOAD_REQUESTED";
@@ -216,7 +244,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                         Action=downloadAction,ActorType="ADVERTISER",ActorLabel=subject,Outcome="REQUESTED",Detail=detail,OccurredAt=DateTime.UtcNow});
                     await db.SaveChangesAsync(ct);
                 }
-                await tx.CommitAsync(ct);
+                await deliveryTx.CommitAsync(ct);
                 Response.Headers["X-Content-Type-Options"]="nosniff";
                 return File(bytes,StarterPackageFileCustody.MediaType(output.Id)!,"alpha-"+output.Id+StarterPackageFileCustody.Extension(output.Id));
             }
@@ -262,6 +290,17 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                 if(prior is null){db.WeddingPlannerAuditEvents.Add(approval);await db.SaveChangesAsync(ct);}
                 packageApproval=StarterOrderCompletion.ReadApproval(accepted,packageEvidence,packageReceipt,approval);
             }
+            // AGM-019-T10 customer tracking: one derived stage from the evidence above; authorizes nothing.
+            var currentPackageSettled=revision is null||revisedPackage is not null;
+            // A render exception row for this order, or any exception row that cannot be read, holds production review.
+            var productionExceptionHeld=false;
+            if(accepted is not null){
+                var exceptionRows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==StarterRenderException.Action
+                    &&x.AdvertiserId==accepted.AdvertiserId&&x.WorkspaceId==accepted.WorkspaceId).Take(20).ToArrayAsync(ct);
+                productionExceptionHeld=exceptionRows.Any(x=>StarterRenderException.Read(x,accepted.AdvertiserId,accepted.WorkspaceId) is not {} r||r.OfferId==offerId);
+            }
+            var fulfillment=StarterFulfillmentStage.Derive(new(accepted is not null,orderProgress,originalPackage is not null,revision is not null,
+                revisedPackage is not null,packageReceipt is not null&&currentPackageSettled,packageApproval is not null&&currentPackageSettled,productionExceptionHeld));
             var creativeProgress = "NOT_AVAILABLE";
             if (auth.AdvertiserCreativeProviderConsentRequested && auth.AdvertiserCreativeArtworkRequested)
             {
@@ -348,7 +387,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             return Ok(new{campaignId=draft.CampaignId,offerId,offerSha256=sha,scope=terms.Scope,terms=terms.TermsText,
                 amountCents=14900,currency="usd",status=accepted is null?"OFFERED":"ACCEPTED",
                 paymentUrl,paymentNotificationReceived,
-                orderProgress,creativeProgress,package=StarterServiceOffer.Package(terms),packageEvidence,packageReceipt,packageRevision=revision,packageRevisionDelivered=revisedPackage is not null,packageApproval,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,paymentAuthorized=false,release="HELD"});
+                orderProgress,creativeProgress,package=StarterServiceOffer.Package(terms),packageEvidence,packageReceipt,packageRevision=revision,packageRevisionDelivered=revisedPackage is not null,packageApproval,fulfillmentStage=fulfillment.Code,fulfillmentNextStep=fulfillment.NextStep,fulfillmentNextActor=fulfillment.NextActor,privateCopyAccessEnabled=StarterPackageFileCustody.Enabled&&auth.StarterArtworkDeliveryRequested&&auth.StarterPaymentReconciliationRequested,paymentAuthorized=false,release="HELD"});
         }catch(PostgresException pg) when(pg.SqlState==PostgresErrorCodes.SerializationFailure){return Conflict();}
         catch(DbUpdateException){return Conflict();}
     }

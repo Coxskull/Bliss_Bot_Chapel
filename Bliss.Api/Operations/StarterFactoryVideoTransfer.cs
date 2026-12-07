@@ -125,6 +125,24 @@ public sealed class StarterFactoryVideoTransfer(HttpClient client)
         {return StarterProfitability.Unknown;}
     }
 
+    // AGM-019-T10 read-only failure lookup (canonical Factory contract, Devin 7471229846 / #513).
+    // 200 in every state; only a receipt bound to Bliss's own authorization counts. Any
+    // other answer is reason unknown (null). Observation only: never resumes or re-runs.
+    public async Task<StarterRenderException.Readback?> ReadFailure(StarterVideoRenderAuthorization.Authorization a,CancellationToken ct)
+    {
+        var key=Key(false);if(key is null||StarterVideoRenderAuthorization.Canonical(a) is null)return null;
+        using var req=Request("failure","alpha-bliss-starter-video-failure-v1",Lookup("alpha-starter-video-failure/v1",a.ManifestSha256),key,"application/json");
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try{
+            using var res=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
+            if(res.StatusCode!=HttpStatusCode.OK||res.Content.Headers.ContentType?.MediaType!="application/json")return null;
+            var bytes=await Bounded(res.Content,4096,deadline.Token);if(bytes is null)return null;
+            using var doc=JsonDocument.Parse(bytes,new JsonDocumentOptions{MaxDepth=8});
+            return StarterRenderException.ValidateFailure(a,doc.RootElement);
+        }catch(Exception e) when(e is HttpRequestException or IOException or OperationCanceledException or JsonException or InvalidOperationException or FormatException)
+        {return null;}
+    }
+
     public sealed record RenderReceipt(string Schema,Guid AuthorizationId,string AuthorizationSha256,string ManifestSha256,
         string SpecSha256,string TreatmentSha256,Guid RenderId,string State,int RenderAttempt,string Release,
         string Delivery,bool RenderAuthorized,bool DispatchAuthorized,bool PaymentAuthorized,DateTimeOffset CreatedAt);

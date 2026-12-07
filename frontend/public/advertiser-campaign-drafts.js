@@ -383,6 +383,26 @@
             const progress=document.createElement("p");progress.setAttribute("role","status");
             progress.textContent=progressLabels[result.orderProgress] || "Order progress unavailable. Contact ALPHA before making any payment.";
             offerPanel.appendChild(progress);
+            // Customer-safe fulfillment tracking: fixed labels for an allowlisted stage only; no failure detail is shown.
+            const fulfillmentLabels={
+              AWAITING_ACCEPTANCE:"Fulfillment: waiting for your acceptance.",
+              AWAITING_PAYMENT_INSTRUCTIONS:"Fulfillment: waiting for ALPHA to record secure payment instructions.",
+              AWAITING_PAYMENT:"Fulfillment: waiting for your payment through this order's secure link.",
+              IN_PRODUCTION:"Fulfillment: ALPHA is preparing your package. Quality review happens before it is shared.",
+              PRODUCTION_REVIEW:"Fulfillment: ALPHA is reviewing production of your order. No action is needed from you.",
+              PACKAGE_READY_FOR_REVIEW:"Fulfillment: your private package is ready. Review it and confirm receipt.",
+              REVISION_IN_PROGRESS:"Fulfillment: ALPHA is preparing your included revision.",
+              AWAITING_FINAL_APPROVAL:"Fulfillment: waiting for your final approval.",
+              COMPLETED:"Fulfillment: order complete. Anything beyond this private package stays held unless separately approved.",
+              REVIEW_REQUIRED:"Fulfillment: this order needs manual review. Contact ALPHA support before taking any action."
+            };
+            if(result.fulfillmentStage!==undefined){
+              const tracking=document.createElement("p");tracking.setAttribute("role","status");tracking.dataset.fulfillmentStage="UNCHECKED";
+              if(typeof result.fulfillmentStage==="string"&&Object.hasOwn(fulfillmentLabels,result.fulfillmentStage)){
+                tracking.dataset.fulfillmentStage=result.fulfillmentStage;tracking.textContent=fulfillmentLabels[result.fulfillmentStage];
+              }else tracking.textContent="Fulfillment status unavailable. Contact ALPHA support.";
+              offerPanel.appendChild(tracking);
+            }
             if(result.orderProgress==="PAYMENT_INSTRUCTIONS_RECORDED"){
               const pay=document.createElement("p");
               if(result.paymentNotificationReceived===true){
