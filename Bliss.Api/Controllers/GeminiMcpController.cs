@@ -53,33 +53,47 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
 
     // MCP grants inspection only. Registration-review membership is unrelated
     // and must not be granted merely to enable owner inspection.
-    public static bool IsApprovedOwner(ClaimsPrincipal user, IConfiguration config, BlissAuthenticationOptions auth)
+    public static bool IsApprovedOwner(ClaimsPrincipal user, IConfiguration config, BlissAuthenticationOptions auth) =>
+        OwnerAuthorizationOutcome(user, config, auth) == "APPROVED";
+
+    // Bounded diagnostic values only. Never log the owner subject, claims, email, cookie or credential.
+    public static string OwnerAuthorizationOutcome(ClaimsPrincipal user, IConfiguration config, BlissAuthenticationOptions auth)
     {
-        if (!IsEnabled(config, auth) || user.Identity?.IsAuthenticated != true ||
-            string.IsNullOrWhiteSpace(auth.Authority) || string.IsNullOrWhiteSpace(auth.RoleClaimType))
-            return false;
+        if (!IsEnabled(config, auth)) return "CONNECTOR_NOT_ENABLED";
+        if (user.Identity?.IsAuthenticated != true) return "SESSION_NOT_AUTHENTICATED";
+        if (string.IsNullOrWhiteSpace(auth.Authority) || string.IsNullOrWhiteSpace(auth.RoleClaimType))
+            return "AUTH_CONFIGURATION_INVALID";
         var subject = user.Claims.Where(c => string.Equals(c.Type, "sub", StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (subject.Length != 1 || subject[0].Type != "sub" ||
-            !string.Equals(subject[0].Value, config["Runtime:GeminiMcp:OwnerSubject"], StringComparison.Ordinal))
-            return false;
+        if (subject.Length != 1 || subject[0].Type != "sub") return "SUBJECT_CLAIM_INVALID";
+        if (!string.Equals(subject[0].Value, config["Runtime:GeminiMcp:OwnerSubject"], StringComparison.Ordinal))
+            return "OWNER_SUBJECT_MISMATCH";
         var forbidden = new[] { BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType,
             BlissAuthenticationOptions.AdvertiserSelfServiceMarkerClaimType,
             BlissAuthenticationOptions.CreatorRegistrationPendingMarkerClaimType,
             auth.AdvertiserIdClaimType, auth.CreatorIdClaimType, auth.ReviewerWorkspaceClaimType };
-        if (user.Claims.Any(c => forbidden.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return false;
+        if (user.Claims.Any(c => forbidden.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return "INCOMPATIBLE_ACCOUNT_CONTEXT";
         var emailVerified = user.FindAll("email_verified").ToArray();
         if (emailVerified.Length != 1 || !string.Equals(emailVerified[0].Value, "true", StringComparison.OrdinalIgnoreCase))
-            return false;
+            return "EMAIL_NOT_VERIFIED";
         var roles = user.Claims.Where(c => string.Equals(c.Type, auth.RoleClaimType, StringComparison.OrdinalIgnoreCase)
             || string.Equals(c.Type, ClaimTypes.Role, StringComparison.OrdinalIgnoreCase)
             || string.Equals(c.Type, "role", StringComparison.OrdinalIgnoreCase)
             || string.Equals(c.Type, "roles", StringComparison.OrdinalIgnoreCase)).ToArray();
-        return roles.Length == 1 && roles[0].Type == auth.RoleClaimType &&
-            roles[0].Issuer == auth.Authority && roles[0].OriginalIssuer == auth.Authority &&
-            (roles[0].Value == auth.OperatorRole || roles[0].Value == auth.AdminRole);
+        if (roles.Length != 1 || roles[0].Type != auth.RoleClaimType ||
+            roles[0].Issuer != auth.Authority || roles[0].OriginalIssuer != auth.Authority ||
+            (roles[0].Value != auth.OperatorRole && roles[0].Value != auth.AdminRole))
+            return "OWNER_ROLE_INVALID";
+        return "APPROVED";
     }
 
-    private bool IsOwner() => IsApprovedOwner(User, configuration, authentication);
+    private bool IsOwner()
+    {
+        var outcome = OwnerAuthorizationOutcome(User, configuration, authentication);
+        if (outcome == "APPROVED") return true;
+        services.GetRequiredService<ILogger<GeminiMcpController>>().LogInformation(
+            "Gemini owner authorization refused: {Outcome}", outcome);
+        return false;
+    }
 
     public const string FormActionItem = "Bliss.GeminiMcp.FormAction";
 
@@ -177,7 +191,15 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (request is null) return BadRequest(new { error = "invalid_request" });
         if (User.Identity?.IsAuthenticated != true)
             return Redirect("/api/auth/login?returnUrl=" + Uri.EscapeDataString(Request.Path + Request.QueryString));
-        if (!IsOwner()) return StatusCode(403, new { error = "access_denied" });
+        if (!IsOwner()) return new ContentResult
+        {
+            StatusCode = StatusCodes.Status403Forbidden,
+            ContentType = "text/html; charset=utf-8",
+            Content = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Gemini access not approved</title></head>"
+                + "<body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\"><h1>This session cannot approve Gemini access</h1>"
+                + "<p>Use the existing approved ALPHA owner account. If you are signed in to a different ALPHA account, sign out of that account first and return to Gemini to retry. No new account is needed.</p>"
+                + "<p>If this is already the approved owner account, report this page to ALPHA engineering. Nothing was shared with Gemini.</p></body></html>"
+        };
         var ticket = a.Ticket(request, User.FindFirstValue("sub")!);
         var host = new Uri(request.RedirectUri).Host;
         // Browsers apply CSP form-action to the redirect that follows the consent POST:
