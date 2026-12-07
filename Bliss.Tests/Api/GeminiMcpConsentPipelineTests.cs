@@ -62,12 +62,19 @@ public sealed class GeminiMcpConsentPipelineTests : IClassFixture<GeminiMcpConse
         var (ticket, field, token) = await ConsentPage(client);
         using var approve = await client.PostAsync("/oauth/authorize/approve", new FormUrlEncodedContent(
             new Dictionary<string, string> { ["ticket"] = ticket, [field] = token }));
-        Assert.Equal(HttpStatusCode.Redirect, approve.StatusCode);
-        var location = approve.Headers.Location!.ToString();
+        // 200 page that navigates by meta refresh (not a 302 subject to the consent page's form-action).
+        Assert.Equal(HttpStatusCode.OK, approve.StatusCode);
+        Assert.Null(approve.Headers.Location);
+        Assert.Equal("no-store", approve.Headers.CacheControl?.ToString());
+        Assert.Equal("no-referrer", approve.Headers.GetValues("Referrer-Policy").Single());
+        var body = await approve.Content.ReadAsStringAsync();
+        var refresh = Regex.Match(body, "<meta http-equiv=\"refresh\" content=\"0;url=([^\"]+)\">");
+        Assert.True(refresh.Success);
+        var location = System.Net.WebUtility.HtmlDecode(refresh.Groups[1].Value);
         Assert.StartsWith(Relay + "?code=", location, StringComparison.Ordinal);
         Assert.Contains("&state=fixture-state", location, StringComparison.Ordinal);
         Assert.Contains("&iss=" + Uri.EscapeDataString(GeminiMcpConsentFactory.Origin), location, StringComparison.Ordinal);
-        Assert.Equal("no-store", approve.Headers.CacheControl?.ToString());
+        Assert.Contains("href=\"" + refresh.Groups[1].Value + "\"", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -97,18 +104,53 @@ public sealed class GeminiMcpConsentPipelineTests : IClassFixture<GeminiMcpConse
     }
 
     [Fact]
-    public async Task Another_signed_in_subject_cannot_approve_even_with_its_own_valid_csrf()
+    public async Task Another_signed_in_subject_with_its_own_valid_csrf_is_refused_as_not_owner()
     {
         using var owner = Client();
-        var (ticket, _, _) = await ConsentPage(owner);
+        var (ticket, field, _) = await ConsentPage(owner);
         using var intruder = Client(GeminiMcpConsentFactory.Other);
-        using var page = await intruder.GetAsync("/api/auth/session");
-        var csrf = (await page.Content.ReadFromJsonAsync<Dictionary<string, object?>>())!["csrfToken"]?.ToString();
-        var form = new Dictionary<string, string> { ["ticket"] = ticket };
-        if (csrf is not null) form["__RequestVerificationToken"] = csrf;
-        using var approve = await intruder.PostAsync("/oauth/authorize/approve", new FormUrlEncodedContent(form));
-        Assert.Contains(approve.StatusCode, new[] { HttpStatusCode.BadRequest, HttpStatusCode.Forbidden });
+        using var session = await intruder.GetAsync("/api/auth/session");
+        Assert.Equal(HttpStatusCode.OK, session.StatusCode);
+        var csrf = (await session.Content.ReadFromJsonAsync<Dictionary<string, object?>>())!["csrfToken"]?.ToString();
+        Assert.False(string.IsNullOrWhiteSpace(csrf)); // the intruder holds a genuinely valid CSRF pair for itself
+
+        // Configured form field.
+        using var viaForm = await intruder.PostAsync("/oauth/authorize/approve", new FormUrlEncodedContent(
+            new Dictionary<string, string> { ["ticket"] = ticket, [field] = csrf! }));
+        Assert.Equal(HttpStatusCode.Forbidden, viaForm.StatusCode); // CSRF passed; owner check refused
+        Assert.Null(viaForm.Headers.Location);
+        Assert.DoesNotContain("code=", await viaForm.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        // Configured header (X-CSRF-TOKEN).
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/oauth/authorize/approve")
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["ticket"] = ticket })
+        };
+        request.Headers.Add("X-CSRF-TOKEN", csrf);
+        using var viaHeader = await intruder.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Forbidden, viaHeader.StatusCode);
+        Assert.Null(viaHeader.Headers.Location);
+    }
+
+    [Fact]
+    public async Task Owner_csrf_cookie_and_token_replayed_under_a_switched_principal_is_rejected()
+    {
+        // Same browser (owner's CSRF cookie and form token), but the session now belongs to another subject:
+        // the antiforgery pair is bound to the owner's identity, so validation fails before any owner check.
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), HandleCookies = true, AllowAutoRedirect = false
+        });
+        client.DefaultRequestHeaders.Add(ConsentTestAuthenticationHandler.SubjectHeader, GeminiMcpConsentFactory.Owner);
+        var (ticket, field, token) = await ConsentPage(client);
+        client.DefaultRequestHeaders.Remove(ConsentTestAuthenticationHandler.SubjectHeader);
+        client.DefaultRequestHeaders.Add(ConsentTestAuthenticationHandler.SubjectHeader, GeminiMcpConsentFactory.Other);
+        using var approve = await client.PostAsync("/oauth/authorize/approve", new FormUrlEncodedContent(
+            new Dictionary<string, string> { ["ticket"] = ticket, [field] = token }));
+        Assert.Equal(HttpStatusCode.BadRequest, approve.StatusCode);
         Assert.Null(approve.Headers.Location);
+        Assert.DoesNotContain("code=", await approve.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        client.Dispose();
     }
 }
 
