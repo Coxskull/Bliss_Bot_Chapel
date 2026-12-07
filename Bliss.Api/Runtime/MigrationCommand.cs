@@ -15,6 +15,11 @@ public static class MigrationCommand
     public const string CreatorMigrationId = "20261107100000_SecureCreatorRegistration";
     public const string CreatorIndustryIncrementalArgument = "--creator-industry-incremental";
     public const string CreatorIndustryMigrationId = "20261205010000_CreatorIndustryEvidence";
+    public const string McpRefreshIncrementalArgument = "--gemini-mcp-refresh-incremental";
+    public const string McpRefreshMigrationId = "20261208010000_GeminiMcpRefreshGrants";
+    public static bool McpRefreshIncrementalRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(McpRefreshIncrementalArgument, StringComparer.Ordinal);
     public static bool CreatorIndustryIncrementalRequested(string[] args) =>
         args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
         && args.Contains(CreatorIndustryIncrementalArgument, StringComparer.Ordinal);

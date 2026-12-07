@@ -215,6 +215,67 @@ public sealed class GeminiMcpTests
         Assert.Null(off.Refresh(tokens.RefreshToken, clientId, null));
     }
 
+    [Fact]
+    public async Task Durable_refresh_returns_the_same_token_only_while_the_store_extends_the_exact_grant()
+    {
+        var a = Authority();
+        var consumed = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        Task<bool> Consume(string digest, CancellationToken ct) => Task.FromResult(consumed.TryAdd(digest, 0));
+        var clientId = a.Register(new[] { Relay })!;
+        const string verifier = "fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
+        var request = a.Validate("code", clientId, Relay, GeminiMcpAuthority.ChallengeOf(verifier), "S256", "s", null, Origin + "/mcp")!;
+        var tokens = (await a.RedeemAsync(a.IssueCode(request, "owner-sub"), clientId, Relay, verifier, Consume, default, durable: true))!;
+        var grant = Assert.IsType<GeminiMcpAuthority.RefreshGrant>(tokens.Durable);
+        Assert.Equal(GeminiMcpAuthority.Hash(tokens.RefreshToken!), grant.Digest);
+        Assert.Equal(("owner-sub", GeminiMcpAuthority.Hash(clientId), Origin + "/mcp", GeminiMcpAuthority.Scope, "1"),
+            (grant.Subject, grant.ClientDigest, grant.Resource, grant.Scope, grant.Version));
+        Assert.DoesNotContain(tokens.RefreshToken!, grant.ToString(), StringComparison.Ordinal);
+
+        // Fails closed without the store or when the store finds no matching active row.
+        Assert.Null(a.Refresh(tokens.RefreshToken, clientId, null));
+        Assert.Null(await a.RefreshAsync(tokens.RefreshToken, clientId, null, (_, _) => Task.FromResult(false), default));
+
+        GeminiMcpAuthority.RefreshGrant? seen = null;
+        var refreshed = (await a.RefreshAsync(tokens.RefreshToken, clientId, null, (g, _) => { seen = g; return Task.FromResult(true); }, default))!;
+        Assert.Equal(grant, seen);
+        Assert.Equal(tokens.RefreshToken, refreshed.RefreshToken); // never rotated
+        Assert.Equal("owner-sub", a.Authenticate("Bearer " + refreshed.AccessToken));
+
+        // Binding checks still run before the store is consulted.
+        var calls = 0;
+        Task<bool> Count(GeminiMcpAuthority.RefreshGrant g, CancellationToken ct) { calls++; return Task.FromResult(true); }
+        Assert.Null(await a.RefreshAsync(tokens.RefreshToken, a.Register(new[] { Relay })!, null, Count, default));
+        Assert.Null(await a.RefreshAsync(tokens.RefreshToken, clientId, GeminiMcpAuthority.CombinedScope, Count, default));
+        Assert.Null(await Authority("2").RefreshAsync(tokens.RefreshToken, clientId, null, Count, default));
+        Assert.Null(await new GeminiMcpAuthority(Keys, Origin, "1", "different-owner").RefreshAsync(tokens.RefreshToken, clientId, null, Count, default));
+        Assert.Equal(0, calls);
+
+        // Legacy stateless grants keep working without the store and are never sent to it.
+        var legacy = (await a.RedeemAsync(a.IssueCode(request, "owner-sub"), clientId, Relay, verifier, Consume, default))!;
+        Assert.Null(legacy.Durable);
+        Assert.NotNull(await a.RefreshAsync(legacy.RefreshToken, clientId, null, Count, default));
+        Assert.Equal(0, calls);
+        Assert.Equal(TimeSpan.FromDays(30), GeminiMcpAuthority.DurableRefreshInactivity);
+        Assert.Equal(TimeSpan.FromDays(365), GeminiMcpAuthority.DurableRefreshAbsoluteLifetime);
+    }
+
+    [Fact]
+    public void Refresh_migration_has_its_own_exact_guarded_command_and_history()
+    {
+        var flag = MigrationCommand.McpRefreshIncrementalArgument;
+        Assert.True(MigrationCommand.McpRefreshIncrementalRequested(["--migrate", flag]));
+        Assert.False(MigrationCommand.McpRefreshIncrementalRequested([flag]));
+        Assert.False(MigrationCommand.McpRefreshIncrementalRequested(["--migrate", flag, "--extra"]));
+        Assert.False(MigrationCommand.McpRefreshIncrementalRequested(["--migrate", MigrationCommand.CreatorIndustryIncrementalArgument]));
+        var id = MigrationCommand.McpRefreshMigrationId;
+        string[] known = ["prior1", "prior2", id];
+        Assert.True(GeminiMcpRefreshIncrementalMigration.IsExactHistory(known, ["prior1", "prior2"], false));
+        Assert.True(GeminiMcpRefreshIncrementalMigration.IsExactHistory(known, known, true));
+        Assert.False(GeminiMcpRefreshIncrementalMigration.IsExactHistory(known, ["prior1"], false));
+        Assert.False(GeminiMcpRefreshIncrementalMigration.IsExactHistory([..known, "future"], known, false));
+        Assert.DoesNotContain("refresh_token\"", Bliss.Infrastructure.Migrations.GeminiMcpRefreshGrants.UpSql, StringComparison.Ordinal);
+    }
+
     private static GeminiInspectionTools Tools() => GeminiInspectionTools.WithExistingReaders(new ConfigurationBuilder().Build());
 
     private static Task<JsonObject?> Rpc(string json) => GeminiMcpServer.HandleAsync(JsonNode.Parse(json), Tools(), CancellationToken.None);
