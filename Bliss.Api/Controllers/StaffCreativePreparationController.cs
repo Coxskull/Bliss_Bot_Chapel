@@ -326,7 +326,7 @@ public sealed class StaffCreativePreparationController(
             await tx.DisposeAsync();
             // Historical operator snapshot totals stay as reported. The separate current section
             // applies live Stripe reversals and Factory cost evidence; unknown stays null.
-            object? current=null;
+            object? currentSection=null;
             if(evidence.Count<=MaxPaymentStatusOrders){
                 var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
                 var evaluated=new List<(StarterOrderCompletion.Snapshot Snapshot,long? Current)>();
@@ -339,7 +339,7 @@ public sealed class StaffCreativePreparationController(
                 }
                 var totals=StarterProfitability.AggregateCurrent(evaluated);
                 var unknown=evaluated.Count(x=>x.Current is null);
-                current=new{basis=StarterProfitability.ContributionBasis,observedUtc=DateTimeOffset.UtcNow,
+                currentSection=new{basis=StarterProfitability.ContributionBasis,observedUtc=DateTimeOffset.UtcNow,
                     known=evaluated.Count-unknown,unknown,
                     currentContributionCents=unknown==0?evaluated.Sum(x=>x.Current!.Value):(long?)null,
                     countries=totals,operatorRefundCostReplacedByStripeRefund=true,computeCostKnown=false,
@@ -348,8 +348,8 @@ public sealed class StaffCreativePreparationController(
             return Ok(new{from,through,currency="USD",moneyUnit="cents",source="VALIDATED_OPERATOR_REPORTED_CLOSURE_SNAPSHOTS",
                 inspected=rows.Length,validated=snapshots.Count,reviewRequired=rows.Length-snapshots.Count,
                 countries=StarterOrderCompletion.Aggregate(snapshots),countriesBasis="HISTORICAL_OPERATOR_REPORTED_AT_CLOSURE_NOT_CURRENT",
-                ledgerPosted=false,currentStripeStatusVerified=current is not null,
-                current,currentUnavailableReason=current is null?"MORE_THAN_25_SNAPSHOTS_SELECT_SHORTER_PERIOD":null,
+                ledgerPosted=false,currentStripeStatusVerified=currentSection is not null,
+                current=currentSection,currentUnavailableReason=currentSection is null?"MORE_THAN_25_SNAPSHOTS_SELECT_SHORTER_PERIOD":null,
                 funnelMetricsAvailable=false});
         }catch(System.Data.Common.DbException){return StatusCode(503);}
     }
