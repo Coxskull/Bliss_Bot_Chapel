@@ -126,7 +126,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["registration_endpoint"] = a.Origin + "/oauth/register",
             ["scopes_supported"] = a.SupportedScopes.ToArray(),
             ["response_types_supported"] = new[] { "code" },
-            ["grant_types_supported"] = new[] { "authorization_code" },
+            ["grant_types_supported"] = new[] { "authorization_code", "refresh_token" },
             ["code_challenge_methods_supported"] = new[] { "S256" },
             ["token_endpoint_auth_methods_supported"] = new[] { "none" }
         });
@@ -154,7 +154,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["client_id_issued_at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ["redirect_uris"] = redirects,
             ["token_endpoint_auth_method"] = "none",
-            ["grant_types"] = new[] { "authorization_code" },
+            ["grant_types"] = new[] { "authorization_code", "refresh_token" },
             ["response_types"] = new[] { "code" },
             // Registration advertises available client scopes, not an access grant.
             // Authorize still defaults to inspection and requires explicit owner consent for execution.
@@ -229,27 +229,34 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     public async Task<IActionResult> Token([FromForm(Name = "grant_type")] string? grantType, [FromForm] string? code,
         [FromForm(Name = "redirect_uri")] string? redirectUri, [FromForm(Name = "client_id")] string? clientId,
         [FromForm(Name = "code_verifier")] string? codeVerifier,
-        [FromForm] string? resource, CancellationToken ct)
+        [FromForm] string? resource, [FromForm(Name = "refresh_token")] string? refreshToken, [FromForm] string? scope, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
         Response.Headers.Pragma = "no-cache";
         var a = Authority();
         if (a is null) return NotFound();
         if (resource is not null && resource != a.Resource) return OAuthError("invalid_target");
-        if (grantType != "authorization_code") return OAuthError("unsupported_grant_type");
-        var db = services.GetRequiredService<BlissDbContext>();
-        var tokens = await a.RedeemAsync(code, clientId, redirectUri, codeVerifier,
-            async (digest, token) => await db.Database.ExecuteSqlInterpolatedAsync(
-                $"""INSERT INTO "GeminiMcpConsumedCodes" ("Digest", "ConsumedAt") VALUES ({digest}, now()) ON CONFLICT ("Digest") DO NOTHING""",
-                token) == 1, ct);
+        GeminiMcpAuthority.Tokens? tokens;
+        if (grantType == "refresh_token") tokens = a.Refresh(refreshToken, clientId, scope);
+        else if (grantType == "authorization_code")
+        {
+            var db = services.GetRequiredService<BlissDbContext>();
+            tokens = await a.RedeemAsync(code, clientId, redirectUri, codeVerifier,
+                async (digest, token) => await db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""INSERT INTO "GeminiMcpConsumedCodes" ("Digest", "ConsumedAt") VALUES ({digest}, now()) ON CONFLICT ("Digest") DO NOTHING""",
+                    token) == 1, ct);
+        }
+        else return OAuthError("unsupported_grant_type");
         if (tokens is null) return OAuthError("invalid_grant");
-        return Ok(new Dictionary<string, object>
+        var response = new Dictionary<string, object>
         {
             ["access_token"] = tokens.AccessToken,
             ["token_type"] = "Bearer",
             ["expires_in"] = tokens.ExpiresIn,
             ["scope"] = tokens.GrantedScope
-        });
+        };
+        if (tokens.RefreshToken is not null) response["refresh_token"] = tokens.RefreshToken;
+        return Ok(response);
     }
 
     [HttpPost("mcp")]
