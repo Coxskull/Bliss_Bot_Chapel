@@ -69,7 +69,8 @@ public sealed class StarterProfitabilityTests
             ["authorizedAt"]=dispatched?"2026-12-03T10:00:00.000Z":null,["startedAt"]=dispatched?"2026-12-03T10:00:01.000Z":null,
             ["finishedAt"]=state=="RENDERED"?"2026-12-03T10:00:31.000Z":null,
             ["provider"]=new Dictionary<string,object?>{["calls"]=0,["costMicroUsd"]=0,["basis"]="LOCAL_FFMPEG_ONLY_NO_PAID_PROVIDER_CALLS"},
-            ["compute"]=new Dictionary<string,object?>{["wallMilliseconds"]=state=="RENDERED"?30000:null,["costMicroUsd"]=null,
+            ["compute"]=new Dictionary<string,object?>{["wallMilliseconds"]=state=="RENDERED"?30000:null,
+                ["wallBasis"]="START_MARKER_TO_FINISH_RECORD_END_TO_END_NOT_A_COST",["costMicroUsd"]=null,
                 ["basis"]="SHARED_SERVICE_NOT_METERED_PER_RENDER"},
             ["revenue"]="NOT_RECORDED_IN_FACTORY",["release"]="HELD",["delivery"]="NOT_SENT"
         };
@@ -107,6 +108,8 @@ public sealed class StarterProfitabilityTests
     [InlineData("wall_without_attempts")]
     [InlineData("held_with_authorization")]
     [InlineData("release")]
+    [InlineData("wall_basis")]
+    [InlineData("wall_with_zero_attempts")]
     public void Any_mismatch_in_the_factory_cost_receipt_is_not_a_cost(string fault)
     {
         var a=StarterVideoRenderAuthorizationTests.Sample();
@@ -129,6 +132,8 @@ public sealed class StarterProfitabilityTests
             case "wall_without_attempts":r["state"]="RENDER_FAILED";r["renderAttempts"]=null;break;
             case "held_with_authorization":r["authorizationId"]=a.AuthorizationId.ToString("D");break;
             case "release":r["release"]="RELEASED";break;
+            case "wall_basis":compute.Remove("wallBasis");break;
+            case "wall_with_zero_attempts":r["state"]="RENDER_QUEUED";r["renderAttempts"]=0;break;
         }
         var result=Validate(a,r);
         Assert.Equal(StarterProfitability.CostMismatch,result.Status);

@@ -124,12 +124,14 @@ public static class StarterProfitability
             if(!ExactKeys(provider,["calls","costMicroUsd","basis"])||!provider.GetProperty("calls").TryGetInt64(out var calls)||calls!=0
                 ||!provider.GetProperty("costMicroUsd").TryGetInt64(out var providerCost)||providerCost!=0
                 ||Str(provider,"basis")!=StarterVideoRenderAuthorization.CostBasis)return mismatch;
-            if(!ExactKeys(compute,["wallMilliseconds","costMicroUsd","basis"])||!Null(compute,"costMicroUsd")
+            if(!ExactKeys(compute,["wallMilliseconds","wallBasis","costMicroUsd","basis"])||!Null(compute,"costMicroUsd")
+                ||Str(compute,"wallBasis")!="START_MARKER_TO_FINISH_RECORD_END_TO_END_NOT_A_COST"
                 ||Str(compute,"basis")!="SHARED_SERVICE_NOT_METERED_PER_RENDER")return mismatch;
             int? wall=null;var wallValue=compute.GetProperty("wallMilliseconds");
             if(wallValue.ValueKind==JsonValueKind.Number&&wallValue.TryGetInt32(out var w)&&w>=0)wall=w;
             else if(wallValue.ValueKind!=JsonValueKind.Null)return mismatch;
-            if(attempts is null&&wall is not null)return mismatch;
+            // Wall time is end-to-end evidence only, present only with one proven renderer invocation.
+            if(attempts!=1&&wall is not null)return mismatch;
             return new(Verified,state,0,attempts,wall);
         }
         catch(Exception e) when(e is InvalidOperationException or KeyNotFoundException or FormatException or ArgumentException){return mismatch;}
