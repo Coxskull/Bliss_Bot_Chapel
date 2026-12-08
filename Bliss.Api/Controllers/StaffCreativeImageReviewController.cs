@@ -75,7 +75,8 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                     .Select(x => (int?)x.Version).MaxAsync(ct) ?? 0;
                 var saved = await production.SubmitAsync(workspace, request.BriefId,
                     new SubmitProductionCandidate(version, "AI advertising draft", "Controlled image run " + run.Id,
-                        "", key), "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct, run.OutputImage);
+                        "", key), "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct, run.OutputImage,
+                    VerifiedPrincipal.From(auth, User));
                 candidate = new { saved.Row.Id, saved.Row.Version, saved.Row.ExpectedVersion, saved.Row.ImageSha256 };
             }
             if (request.Action is "RELEASE" or "DELIVERY_STATUS")
@@ -147,7 +148,7 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                 if (candidate is null || candidate.Id != request.CandidateId)
                     return Conflict(new { error = "Attach and review this exact candidate." });
                 var saved = await production.ReviewAsync(workspace, request.BriefId, candidate.Id, request.Review!,
-                    "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct);
+                    "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct, VerifiedPrincipal.From(auth, User));
                 return Ok(new { runId = run.Id, candidateId = candidate.Id, imageSha256 = run.OutputSha256,
                     reviewId = saved.Row.Id, reviewVersion = saved.Row.Version, decision = saved.Row.Decision,
                     release = "HELD", delivery = "NOT_SENT", dispatchAuthorized = false });

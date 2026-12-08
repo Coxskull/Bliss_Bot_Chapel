@@ -210,10 +210,15 @@ public sealed class TestAuthenticationHandler(
             return Task.FromResult(AuthenticateResult.NoResult());
         }
 
+        // A verified subject is simulated only on explicit request: the claim's Issuer is what a validated token would set.
+        // Default subjects keep the "LOCAL AUTHORITY" issuer and are never a verified principal.
         var claims = new List<Claim>
         {
             new("name", names.ToString()),
-            new("sub", $"test-{names}")
+            Request.Headers.TryGetValue("X-Test-Verified-Subject", out var verified)
+                ? new Claim("sub", verified.ToString(), ClaimValueTypes.String,
+                    Request.Headers.TryGetValue("X-Test-Issuer", out var issuer) ? issuer.ToString() : "https://identity.example.test")
+                : new Claim("sub", $"test-{names}")
         };
         if (Request.Headers.TryGetValue("X-Test-Roles", out var roles))
         {

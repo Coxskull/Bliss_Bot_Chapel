@@ -4,6 +4,7 @@ using System.Text.Json;
 using Bliss.Domain.CreativeAcademy;
 using Bliss.Domain.Entities;
 using Bliss.Domain.WeddingPlanner;
+using Bliss.Api.Security;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -38,59 +39,110 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     public async Task<AcademyProductionCandidate> CandidateAsync(Guid brief, Guid id, CancellationToken ct) =>
         await db.AcademyProductionCandidates.AsNoTracking().SingleOrDefaultAsync(x => x.BriefId == brief && x.Id == id, ct)
         ?? throw new WeddingPlannerNotFoundException("Production candidate was not found.");
-    // T02 judgment independence, from the identity recorded on the candidate (producer) and on the review (reviewer).
-    // Independence is PROVEN only between two distinct issuer-verified subjects: the staff image-review route and the
-    // Academy production routes record the OIDC "sub" (a UUID) when authentication is enabled. Display names, emails,
-    // UNKNOWN and DEV_OPERATOR are not subject-bound (aliases of one principal are possible), so two different such labels
-    // are INDEPENDENCE_UNVERIFIED, never INDEPENDENT. Equal labels are always SELF_REVIEW.
+    // T02 judgment independence. Proof comes only from VerifiedPrincipal bindings (append-only audit events written in the
+    // same transaction as the exact candidate/review/AI-run row, from the server-validated issuer and subject). ActorLabel is
+    // never parsed as proof: names, emails, UNKNOWN, DEV_OPERATOR and UUID-shaped labels are not subject-bound.
+    //   INDEPENDENT              both sides verified, same issuer, different subjects
+    //   SELF_REVIEW              both verified with the same issuer and subject, or equal usable labels
+    //   INDEPENDENCE_UNVERIFIED  anything else (legacy rows, unauthenticated/dev identity, mixed issuers, one side unproven)
     public const string Independent = "INDEPENDENT", SelfReview = "SELF_REVIEW", Unverified = "INDEPENDENCE_UNVERIFIED";
     private static readonly string[] Unresolved = ["UNKNOWN", "DEV_OPERATOR"];
-    // The issuer subject (OIDC "sub", a UUID) when authentication is enabled; otherwise the display label, which Judgment
-    // never treats as proof of independence.
-    public static string Identity(bool authenticationEnabled, System.Security.Claims.ClaimsPrincipal user, string fallbackLabel) =>
-        authenticationEnabled && Guid.TryParseExact(user.FindFirst("sub")?.Value, "D", out var subject) && subject != Guid.Empty
-            ? subject.ToString("D") : fallbackLabel;
-    public static string Judgment(string? producerLabel, string? reviewerLabel)
+    public static string Judgment(VerifiedPrincipal? producer, string? producerLabel, VerifiedPrincipal? reviewer, string? reviewerLabel)
     {
-        static bool Unusable(string? x) => string.IsNullOrWhiteSpace(x) || Unresolved.Contains(x.Trim(), StringComparer.OrdinalIgnoreCase);
-        if (Unusable(producerLabel) || Unusable(reviewerLabel)) return Unverified;
-        if (string.Equals(producerLabel!.Trim(), reviewerLabel!.Trim(), StringComparison.OrdinalIgnoreCase)) return SelfReview;
-        return Guid.TryParseExact(producerLabel.Trim(), "D", out var p) && p != Guid.Empty
-            && Guid.TryParseExact(reviewerLabel.Trim(), "D", out var r) && r != Guid.Empty ? Independent : Unverified;
+        if (producer is not null && reviewer is not null)
+        {
+            if (!string.Equals(producer.Issuer, reviewer.Issuer, StringComparison.Ordinal)) return Unverified;
+            return string.Equals(producer.Subject, reviewer.Subject, StringComparison.OrdinalIgnoreCase) ? SelfReview : Independent;
+        }
+        static bool Usable(string? x) => !string.IsNullOrWhiteSpace(x) && !Unresolved.Contains(x.Trim(), StringComparer.OrdinalIgnoreCase);
+        // Same usable label is the same actor even without proof; it keeps self-review visible for legacy rows.
+        return Usable(producerLabel) && Usable(reviewerLabel)
+            && string.Equals(producerLabel!.Trim(), reviewerLabel!.Trim(), StringComparison.OrdinalIgnoreCase) ? SelfReview : Unverified;
     }
     // Quality of the latest candidate from its LATEST judgment. A PASS row must itself be consistent (all four gates PASS,
-    // no critical defect) and is INDEPENDENT_PASS only when its judgment is proven independent.
-    public static string Quality(AcademyProductionReview? latest, string? producerLabel)
+    // no critical defect) and is INDEPENDENT_PASS only when that review's judgment is proven INDEPENDENT.
+    public static string Quality(AcademyProductionReview? latest, string? latestJudgment)
     {
         if (latest is null) return "NOT_REVIEWED";
         if (latest.Decision != "PASS") return latest.Decision;
         var gates = new[] { latest.Customization, latest.QualityParity, latest.Originality, latest.GeographicAuthenticity };
         if (latest.CriticalDefect || gates.Any(g => g != "PASS")) return "PASS_RECORD_INCONSISTENT";
-        return Judgment(producerLabel, latest.ActorLabel) switch
+        return latestJudgment switch
         {
             Independent => "INDEPENDENT_PASS", SelfReview => "PASS_SELF_REVIEW_ONLY", _ => "PASS_INDEPENDENCE_UNVERIFIED"
         };
     }
+
+    // T02 no-provider Academy correction plan. Academy reviews record the four structured gates but no structured ACA-6
+    // rejection-code field, so the plan maps ONLY recorded gate failures to the existing fixed, code-owned gate lines
+    // (PaidStarterCorrectionPlan.GateLines); codes are reported NOT_RECORDED and never inferred from rationale/repair text.
+    // A REVISE/FAIL with no failed gate has no structured reason: UNAVAILABLE_NO_STRUCTURED_REASONS. Authorizes nothing.
+    public const string AcademyPlanSchema = "alpha.academy-correction-plan/v1";
+    public sealed record AcademyCorrectionPlan(string Schema, Guid BriefId, Guid CandidateId, string CandidateImageSha256, Guid ReviewId,
+        int ReviewVersion, string Decision, string RejectionCodes, string[] FailedGates, string[] CorrectionLines, bool CriticalDefect,
+        string Status, bool GenerationAuthorized, int ProviderCalls);
+    public static AcademyCorrectionPlan? CorrectionPlan(AcademyProductionReview? review, Guid briefId, string candidateImageSha256)
+    {
+        if (review is null || review.Decision is not ("REVISE" or "FAIL")) return null;
+        var gates = new[] { ("CUSTOMIZATION", review.Customization), ("QUALITY_PARITY", review.QualityParity),
+            ("ORIGINALITY", review.Originality), ("GEOGRAPHIC_AUTHENTICITY", review.GeographicAuthenticity) }
+            .Where(g => g.Item2 == "FAIL").Select(g => g.Item1).ToArray();
+        var lines = gates.Select(g => PaidStarterCorrectionPlan.GateLines[g]).Distinct(StringComparer.Ordinal).ToArray();
+        return new(AcademyPlanSchema, briefId, review.CandidateId, candidateImageSha256, review.Id, review.Version, review.Decision,
+            "NOT_RECORDED", gates, lines, review.CriticalDefect,
+            gates.Length == 0 ? "UNAVAILABLE_NO_STRUCTURED_REASONS" : "PLAN_ONLY_NO_GENERATION", false, 0);
+    }
+    public static string PlanSha256(AcademyCorrectionPlan plan) => Hash(Serialize(plan));
+
     public async Task<object> HistoryAsync(Guid workspace, Guid id, CancellationToken ct)
     {
         var brief = await BriefAsync(workspace, id, ct);
         var candidates = await db.AcademyProductionCandidates.AsNoTracking().Where(x => x.BriefId == id).OrderBy(x => x.Version)
-            .Select(x => new { x.Id, x.BriefId, x.Version, x.ExpectedVersion, x.Label, x.Notes, x.ImageSha256, x.ActorLabel, x.CreatedAt }).ToListAsync(ct);
+            .Select(x => new { x.Id, x.BriefId, x.Version, x.ExpectedVersion, x.Label, x.Notes, x.ImageSha256, x.ActorLabel, x.IdempotencyKey, x.CreatedAt }).ToListAsync(ct);
         var reviews = await db.AcademyProductionReviews.AsNoTracking().Where(x => db.AcademyProductionCandidates.Any(c => c.BriefId == id && c.Id == x.CandidateId))
             .OrderBy(x => x.CreatedAt).ToListAsync(ct);
-        // T02: per-review judgment independence and the latest candidate's quality (see Judgment/Quality). Self-reviews and
-        // unverified judgments stay recorded and usable by the existing workflow; they are never counted as independent.
-        var producers = candidates.ToDictionary(x => x.Id, x => x.ActorLabel);
+        // Verified-principal bindings for this workspace; a binding counts only for its exact kind and row id.
+        var bindings = (await db.WeddingPlannerAuditEvents.AsNoTracking()
+                .Where(x => x.WorkspaceId == workspace && x.Action == VerifiedPrincipal.AuditAction).Select(x => x.Detail).ToListAsync(ct))
+            .Select(VerifiedPrincipal.Parse).Where(x => x is not null).Select(x => x!.Value)
+            .GroupBy(x => (x.Kind, x.RowId)).Where(g => g.Select(p => p.Principal).Distinct().Count() == 1)
+            .ToDictionary(g => g.Key, g => g.First().Principal);
+        VerifiedPrincipal? Bound(string kind, Guid row) => bindings.GetValueOrDefault((kind, row));
+        // The producer of an AI-run candidate is the run REQUESTER (not whoever attached it): its key is "ai-run-{runId}" on both
+        // attach paths, and the run must belong to this workspace and brief. An unverified requester stays unverified.
+        var runIds = candidates.Select(x => x.IdempotencyKey.StartsWith("ai-run-", StringComparison.Ordinal)
+            && Guid.TryParseExact(x.IdempotencyKey[7..], "D", out var r) ? r : Guid.Empty).Where(x => x != Guid.Empty).ToList();
+        var runs = await db.ControlledAiRuns.AsNoTracking().Where(x => runIds.Contains(x.Id) && x.WorkspaceId == workspace && x.BriefId == id)
+            .Select(x => new { x.Id, x.ActorLabel }).ToDictionaryAsync(x => x.Id, ct);
+        (string Role, string? Label, VerifiedPrincipal? Principal) Producer(Guid candidateId, string key, string label)
+        {
+            if (!key.StartsWith("ai-run-", StringComparison.Ordinal)) return ("SUBMITTER", label, Bound(VerifiedPrincipal.AcademyCandidate, candidateId));
+            return Guid.TryParseExact(key[7..], "D", out var r) && runs.TryGetValue(r, out var run)
+                ? ("AI_RUN_REQUESTER", run.ActorLabel, Bound(VerifiedPrincipal.AiRunRequest, run.Id))
+                : ("AI_RUN_REQUESTER", null, null);
+        }
+        var producers = candidates.ToDictionary(x => x.Id, x => Producer(x.Id, x.IdempotencyKey, x.ActorLabel));
+        static string Evidence(VerifiedPrincipal? p) => p is null ? "UNVERIFIED" : "VERIFIED_SUBJECT";
+        var judgments = reviews.ToDictionary(x => x.Id, x =>
+        {
+            var producer = producers.GetValueOrDefault(x.CandidateId);
+            return Judgment(producer.Principal, producer.Label, Bound(VerifiedPrincipal.AcademyReview, x.Id), x.ActorLabel);
+        });
         var independence = reviews.Select(x => new
         {
-            reviewId = x.Id, candidateId = x.CandidateId, x.Decision,
-            judgment = Judgment(producers.GetValueOrDefault(x.CandidateId), x.ActorLabel)
+            reviewId = x.Id, candidateId = x.CandidateId, x.Decision, judgment = judgments[x.Id],
+            producerRole = producers.GetValueOrDefault(x.CandidateId).Role,
+            producerEvidence = Evidence(producers.GetValueOrDefault(x.CandidateId).Principal),
+            reviewerEvidence = Evidence(Bound(VerifiedPrincipal.AcademyReview, x.Id))
         }).ToList();
         var latestCandidate = candidates.LastOrDefault();
         var latest = latestCandidate is null ? null
             : reviews.Where(x => x.CandidateId == latestCandidate.Id).OrderBy(x => x.Version).LastOrDefault();
-        var quality = Quality(latest, latestCandidate?.ActorLabel);
-        return new { brief, candidates, reviews, independence, quality, campaignReady = false, delivery = "NOT_SENT" };
+        var quality = Quality(latest, latest is null ? null : judgments[latest.Id]);
+        var plan = latestCandidate is null ? null : CorrectionPlan(latest, id, latestCandidate.ImageSha256);
+        var candidateRows = candidates.Select(x => new { x.Id, x.BriefId, x.Version, x.ExpectedVersion, x.Label, x.Notes, x.ImageSha256, x.ActorLabel, x.CreatedAt });
+        return new { brief, candidates = candidateRows, reviews, independence, quality,
+            correctionPlan = plan, correctionPlanSha256 = plan is null ? null : PlanSha256(plan), campaignReady = false, delivery = "NOT_SENT" };
     }
     public async Task<(AcademyProductionBrief Row, bool Replay)> CreateAsync(WeddingPlannerWorkspaceResult workspace,
         CreateProductionBrief request, string actorType, string actorLabel, string? requestId, CancellationToken ct,
@@ -132,7 +184,7 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     }
     public async Task<(AcademyProductionCandidate Row, bool Replay)> SubmitAsync(WeddingPlannerWorkspaceResult workspace,
         Guid briefId, SubmitProductionCandidate request, string actorType, string actorLabel, string? requestId, CancellationToken ct,
-        byte[]? trustedGeneratedPng = null)
+        byte[]? trustedGeneratedPng = null, VerifiedPrincipal? principal = null)
     {
         await BriefAsync(workspace.WorkspaceId, briefId, ct);
         var key = Text(request.IdempotencyKey, 128); var label = Text(request.Label, 200); var notes = Text(request.Notes, 2000, false);
@@ -170,10 +222,12 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             Id = Guid.NewGuid(), BriefId = briefId, Version = version + 1, ExpectedVersion = version, Label = label, Notes = notes,
             ImageBytes = bytes, ImageSha256 = imageHash, RequestSha256 = fingerprint, IdempotencyKey = key, ActorLabel = actorLabel, CreatedAt = DateTime.UtcNow
         };
-        return await Commit(row, fingerprint, Replay, x => x.RequestSha256, workspace, "PRODUCTION_CANDIDATE_SAVED", actorType, actorLabel, requestId, ct);
+        return await Commit(row, fingerprint, Replay, x => x.RequestSha256, workspace, "PRODUCTION_CANDIDATE_SAVED", actorType, actorLabel, requestId, ct,
+            principal, VerifiedPrincipal.AcademyCandidate);
     }
     public async Task<(AcademyProductionReview Row, bool Replay)> ReviewAsync(WeddingPlannerWorkspaceResult workspace,
-        Guid briefId, Guid candidateId, RecordProductionReview request, string actorType, string actorLabel, string? requestId, CancellationToken ct)
+        Guid briefId, Guid candidateId, RecordProductionReview request, string actorType, string actorLabel, string? requestId, CancellationToken ct,
+        VerifiedPrincipal? principal = null)
     {
         await BriefAsync(workspace.WorkspaceId, briefId, ct);
         var candidate = await CandidateAsync(briefId, candidateId, ct);
@@ -205,14 +259,16 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             Customization = gates[0], QualityParity = gates[1], Originality = gates[2], GeographicAuthenticity = gates[3], CriticalDefect = request.CriticalDefect,
             Rationale = rationale, Preserve = preserve, Repair = repair, RequestSha256 = fingerprint, IdempotencyKey = key, ActorLabel = actorLabel, CreatedAt = DateTime.UtcNow
         };
-        return await Commit(row, fingerprint, Replay, x => x.RequestSha256, workspace, "PRODUCTION_REVIEW_RECORDED", actorType, actorLabel, requestId, ct);
+        return await Commit(row, fingerprint, Replay, x => x.RequestSha256, workspace, "PRODUCTION_REVIEW_RECORDED", actorType, actorLabel, requestId, ct,
+            principal, VerifiedPrincipal.AcademyReview);
     }
     private static void Same(string old, string current)
     {
         if (old != current) throw new WeddingPlannerConflictException("This key belongs to different production input. Use a new key.");
     }
     private async Task<(T Row, bool Replay)> Commit<T>(T row, string fingerprint, Func<Task<T?>> replay, Func<T, string> signature,
-        WeddingPlannerWorkspaceResult workspace, string action, string actorType, string actorLabel, string? requestId, CancellationToken ct) where T : class
+        WeddingPlannerWorkspaceResult workspace, string action, string actorType, string actorLabel, string? requestId, CancellationToken ct,
+        VerifiedPrincipal? principal = null, string? principalKind = null) where T : class
     {
         var audit = new WeddingPlannerAuditEvent
         {
@@ -220,11 +276,19 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             ActorType = actorType, ActorLabel = actorLabel, Outcome = "APPENDED", RequestId = requestId,
             Detail = $"{action}: {db.Entry(row).Property("Id").CurrentValue}", OccurredAt = DateTime.UtcNow
         };
-        db.Add(row); db.Add(audit);
+        // Explicit provenance: bound to this exact row id, in the same transaction, only for a server-verified principal.
+        var binding = principal is null || principalKind is null ? null : new WeddingPlannerAuditEvent
+        {
+            Id = Guid.NewGuid(), AdvertiserId = workspace.AdvertiserId, WorkspaceId = workspace.WorkspaceId, Action = VerifiedPrincipal.AuditAction,
+            ActorType = actorType, ActorLabel = actorLabel, Outcome = "APPENDED", RequestId = requestId,
+            Detail = principal.Detail(principalKind, (Guid)db.Entry(row).Property("Id").CurrentValue!), OccurredAt = audit.OccurredAt
+        };
+        db.Add(row); db.Add(audit); if (binding is not null) db.Add(binding);
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             db.Entry(row).State = EntityState.Detached; db.Entry(audit).State = EntityState.Detached;
+            if (binding is not null) db.Entry(binding).State = EntityState.Detached;
             var winner = await replay();
             if (winner is not null) { Same(signature(winner), fingerprint); return (winner, true); }
             throw new WeddingPlannerConflictException("Production history changed. Reload and retry.");

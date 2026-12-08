@@ -68,7 +68,7 @@ public sealed class StaffCreativeImageReservationController(BlissDbContext db, B
             var workspace = await planner.GetWorkspaceAsync(request.WorkspaceId, true, null, "OPERATOR", subject,
                 RequestCorrelation.Resolve(HttpContext), ct);
             var result = await ai.Submit(workspace, new SubmitAiRun("IMAGE", null, request.BriefId, null, "", key, true),
-                "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct, grant.ReceiptId);
+                "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct, grant.ReceiptId, VerifiedPrincipal.From(auth, User));
             return StatusCode(result.Replay ? 200 : 202, Receipt(result.Run.Id, result.Run.WorkspaceId, request.BriefId,
                 result.Run.InputSha256, result.Run.ReservedUsd, result.Run.Status, grant.ReceiptId));
         }
