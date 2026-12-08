@@ -5,7 +5,7 @@
 set -euo pipefail
 
 stage="${1:-}"
-if [[ "$stage" != phase2 && "$stage" != phase3 ]]; then
+if [[ "$stage" != phase2 && "$stage" != phase3 && "$stage" != phase8 ]]; then
   echo "Refusing restart outside the approved fictional browser stages." >&2
   exit 2
 fi

@@ -10,7 +10,7 @@
 <p>Internal Alpha workspace only. Not a customer: nothing here is billed, sent, released or dispatched.
 <a href="/api/auth/login?returnUrl=%2Finternal-academy-assessment.html">Sign in</a></p>
 <p id="status" role="status">Loading…</p>
-<p><label>Workspace <input id="workspace" size="40" value="a1fa0215-0002-4000-8000-00000000b001"></label> <span id="who"></span></p>
+<p><label>Workspace <input id="workspace" size="40" readonly value="a1fa0215-0002-4000-8000-00000000b001"></label> <span id="who"></span></p>
 
 <section id="brand-section" hidden><h2>1. Brand DNA (operator)</h2>
 <p id="brand-state"></p>
@@ -32,7 +32,9 @@
 </section>
 
 <section><h2>Briefs</h2>
-<label>Brief <select id="brief"></select></label> <button type="button" id="open">Open</button>
+<label>Brief <select id="brief"></select></label> <label id="brief-id-label" hidden>Brief ID <input id="brief-id" size="40"></label>
+<button type="button" id="open">Open</button>
+<p>Current brief ID (share with the reviewer): <output id="current-brief">none</output></p>
 <div id="history"></div><img id="image" alt="Latest candidate" style="max-width:100%;display:none">
 </section>
 
@@ -46,16 +48,17 @@
 
 <section id="review-section" hidden><h2>4. Independent assessment (reviewer)</h2>
 <form id="review-form"><fieldset id="review-fields">
-<label>Decision <select name="decision"><option>PASS</option><option>REVISE</option><option>FAIL</option></select></label><br>
-<label>Customization <select name="customization"><option>PASS</option><option>FAIL</option></select></label>
-<label>Quality parity <select name="qualityParity"><option>PASS</option><option>FAIL</option></select></label>
-<label>Originality <select name="originality"><option>PASS</option><option>FAIL</option></select></label>
-<label>Geographic authenticity <select name="geographicAuthenticity"><option>PASS</option><option>FAIL</option></select></label><br>
+<p id="review-ready">Open a brief and wait for the current candidate image to load before assessing.</p>
+<label>Decision <select name="decision" required><option value="">— choose —</option><option>PASS</option><option>REVISE</option><option>FAIL</option></select></label><br>
+<label>Customization <select name="customization" required><option value="">— choose —</option><option>PASS</option><option>FAIL</option></select></label>
+<label>Quality parity <select name="qualityParity" required><option value="">— choose —</option><option>PASS</option><option>FAIL</option></select></label>
+<label>Originality <select name="originality" required><option value="">— choose —</option><option>PASS</option><option>FAIL</option></select></label>
+<label>Geographic authenticity <select name="geographicAuthenticity" required><option value="">— choose —</option><option>PASS</option><option>FAIL</option></select></label><br>
 <label><input type="checkbox" name="criticalDefect"> Critical defect</label><br>
 <label>Rationale <input name="rationale" required size="70"></label><br>
 <label>Preserve <input name="preserve" size="70"></label><br>
 <label>Repair (required for REVISE) <input name="repair" size="70"></label><br>
-<button>Record assessment</button></fieldset></form></section>
+<button id="record" disabled>Record assessment</button></fieldset></form></section>
 </main>
 </body>
 </html>
