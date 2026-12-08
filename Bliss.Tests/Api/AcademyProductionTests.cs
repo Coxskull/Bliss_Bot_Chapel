@@ -272,7 +272,8 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
             var only = Assert.Single(body.RootElement.GetProperty("independence").EnumerateArray());
             Assert.Equal("SELF_REVIEW", only.GetProperty("judgment").GetString());
             Assert.Equal("UNVERIFIED", only.GetProperty("producerEvidence").GetString());
-            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("correctionPlan").ValueKind);
+            // No plan for a PASS (null may be omitted by the API serializer).
+            Assert.True(!body.RootElement.TryGetProperty("correctionPlan", out var none) || none.ValueKind == JsonValueKind.Null);
         }
         var other = await Client("bliss.admin");
         Assert.Equal(HttpStatusCode.Created, (await other.PostAsJsonAsync(reviewPath, Review(1, "PASS", "other-name"))).StatusCode);
