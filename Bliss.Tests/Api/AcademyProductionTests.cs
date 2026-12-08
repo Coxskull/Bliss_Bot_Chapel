@@ -249,28 +249,40 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
 
 
     [Fact]
-    public async Task The_identity_that_produced_a_candidate_cannot_judge_it_and_history_reports_independence()
+    public async Task A_self_review_is_recorded_but_never_counted_as_an_independent_pass()
     {
         var (owner, workspace, brand, _) = await Setup();
         var brief = await Brief(owner, workspace, brand);
         var path = $"{Path(workspace)}/briefs/{brief.Id}";
-        // A staff identity that can both produce and review: its own candidate is refused, someone else's is not.
+        // A staff identity that can both produce and review (the existing single-operator workflow).
         var producer = await Client("bliss.admin");
         var saved = await producer.PostAsJsonAsync(path + "/candidates",
             new SubmitProductionCandidate(0, "Staff draft", "Produced by staff", Pixel, "staff-candidate"));
         Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
         var candidate = (await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
         var reviewPath = $"{path}/candidates/{candidate.Id}/reviews";
-        var self = await producer.PostAsJsonAsync(reviewPath, Review(0, "PASS", "self-review"));
-        Assert.Equal(HttpStatusCode.Forbidden, self.StatusCode);
-        Assert.Contains("Independent review required", await self.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Created, (await producer.PostAsJsonAsync(reviewPath, Review(0, "PASS", "self-review"))).StatusCode);
+        using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
+        {
+            Assert.Equal("PASS_SELF_REVIEW_ONLY", body.RootElement.GetProperty("quality").GetString());
+            var record = Assert.Single(body.RootElement.GetProperty("independence").EnumerateArray());
+            Assert.False(record.GetProperty("independentOfProducer").GetBoolean());
+            Assert.Equal("SELF_REVIEW", record.GetProperty("judgment").GetString());
+        }
+        // A different identity's later judgment of the same candidate is the independent one.
         var independent = await Client("bliss.admin");
-        Assert.Equal(HttpStatusCode.Created, (await independent.PostAsJsonAsync(reviewPath, Review(0, "PASS", "independent"))).StatusCode);
-        using var body = JsonDocument.Parse(await owner.GetStringAsync(path));
-        var record = Assert.Single(body.RootElement.GetProperty("independence").EnumerateArray());
-        Assert.True(record.GetProperty("independentOfProducer").GetBoolean());
-        Assert.Equal("PASS", record.GetProperty("decision").GetString());
-        Assert.Equal(candidate.Id, record.GetProperty("candidateId").GetGuid());
+        Assert.Equal(HttpStatusCode.Created, (await independent.PostAsJsonAsync(reviewPath, Review(1, "PASS", "independent"))).StatusCode);
+        using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
+        {
+            Assert.Equal("INDEPENDENT_PASS", body.RootElement.GetProperty("quality").GetString());
+            var records = body.RootElement.GetProperty("independence").EnumerateArray().ToList();
+            Assert.Equal(new[] { "SELF_REVIEW", "INDEPENDENT" }, records.Select(x => x.GetProperty("judgment").GetString()));
+        }
+        // A later independent REVISE supersedes the PASS: status follows the latest judgment, never the best one.
+        var revise = await independent.PostAsJsonAsync(reviewPath, Review(2, "REVISE", "independent-revise"));
+        Assert.Equal(HttpStatusCode.Created, revise.StatusCode);
+        using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
+            Assert.Equal("REVISE", body.RootElement.GetProperty("quality").GetString());
     }
 
     [Theory]
