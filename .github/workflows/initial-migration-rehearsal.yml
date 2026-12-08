@@ -47,6 +47,12 @@ jobs:
           --filter FullyQualifiedName~InitialMigrationRehearsalTests
           --logger "trx;LogFileName=initial-migrations.trx"
           --results-directory MigrationTestResults
+      - name: Rehearse T02 internal assessment workspace provisioning, verification and rollback scripts
+        run: >-
+          dotnet test Bliss.Tests/Bliss.Tests.csproj --configuration Release
+          --filter FullyQualifiedName~InternalAssessmentProvisioningRehearsalTests
+          --logger "trx;LogFileName=t02-provisioning.trx"
+          --results-directory MigrationTestResults
       - name: Verify synthetic logical backup and restore using matching PostgreSQL client
         env:
           POSTGRES_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
