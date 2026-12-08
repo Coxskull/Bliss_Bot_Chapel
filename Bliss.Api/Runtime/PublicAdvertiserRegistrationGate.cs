@@ -1,3 +1,4 @@
+using Bliss.Api.Security;
 using Microsoft.AspNetCore.Http;
 
 namespace Bliss.Api.Runtime;
@@ -102,6 +103,73 @@ public static class PublicAdvertiserRegistrationGate
     };
     private static readonly HashSet<string> GeminiMcpPostPaths = new(StringComparer.Ordinal)
         { "/oauth/register", "/oauth/token", "/oauth/authorize/approve", "/mcp" };
+
+    // AGM-015 T02: internal Academy assessment in restricted production. Only while staff readiness and preparation are both
+    // enabled AND exactly one internal assessment workspace is configured; only that workspace's Academy production and Brand DNA
+    // routes, plus the custody-bound Factory import and its custody read. Every controller still enforces issuer-bound staff,
+    // review policy, workspace binding and (for imports) live custody. Workspace creation, handoff, AI, measurement and every
+    // advertiser or other workspace route stay closed.
+    public enum InternalAcademyRoute { None, Staff, Review }
+    public static bool InternalAcademyAssessmentAllowed(string? method, string value, Guid? internalWorkspace) =>
+        InternalAcademyRouteKind(method, value, internalWorkspace) != InternalAcademyRoute.None;
+    // Staff: issuer-bound staff only. Review: issuer-bound staff, or a verified reviewer assigned to the internal workspace.
+    public static InternalAcademyRoute InternalAcademyRouteKind(string? method, string value, Guid? internalWorkspace)
+    {
+        var path = value;
+        var allowed = InternalAcademyPath(method, path, internalWorkspace);
+        if (!allowed) return InternalAcademyRoute.None;
+        var s = path.Split('/');
+        var review = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) && s.Length == 11 && s[^1] == "reviews"
+            || s.Length > 6 && s[5] == "production" && s[6] == "review";
+        return review ? InternalAcademyRoute.Review : InternalAcademyRoute.Staff;
+    }
+
+    // Authorization for an opened internal route. Never an advertiser, creator or pending applicant; always a verified principal.
+    public static bool InternalAcademyPrincipalAllowed(System.Security.Claims.ClaimsPrincipal user, Bliss.Api.Security.BlissAuthenticationOptions auth,
+        InternalAcademyRoute route, Guid internalWorkspace)
+    {
+        if (route == InternalAcademyRoute.None || user.Identity?.IsAuthenticated != true
+            || Bliss.Api.Security.VerifiedPrincipal.From(auth, user) is null) return false;
+        if (Bliss.Api.Controllers.StaffCreativeReadinessController.IsStaff(user, auth)) return true;
+        if (route != InternalAcademyRoute.Review) return false;
+        var tenantClaims = new[] { BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType,
+            BlissAuthenticationOptions.AdvertiserSelfServiceMarkerClaimType, BlissAuthenticationOptions.CreatorRegistrationPendingMarkerClaimType,
+            auth.AdvertiserIdClaimType, auth.CreatorIdClaimType };
+        if (user.Claims.Any(c => tenantClaims.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return false;
+        return Bliss.Api.Security.BlissAuthorization.CanReview(user, auth)
+            && Bliss.Api.Security.BlissAuthorization.CanReviewWorkspace(user, auth, internalWorkspace);
+    }
+
+    private static bool InternalAcademyPath(string? method, string value, Guid? internalWorkspace)
+    {
+        if (internalWorkspace is not { } internalId || internalId == Guid.Empty) return false;
+        var get = string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase);
+        var post = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase);
+        if (!get && !post) return false;
+        var s = value.Split('/');
+        static bool Id(string x, out Guid id) => Guid.TryParseExact(x, "D", out id) && id != Guid.Empty;
+        // /api/internal/factory-artwork/{asset}/academy-candidate[/{brief}]
+        if (s.Length is 6 or 7 && s[0] == "" && s[1] == "api" && s[2] == "internal" && s[3] == "factory-artwork" && Id(s[4], out _)
+            && s[5] == "academy-candidate")
+            return s.Length == 6 ? post : get && Id(s[6], out _);
+        // /api/wedding-planner/workspaces/{internal}/{brand-dna|production}/...
+        if (s.Length < 6 || s[0] != "" || s[1] != "api" || s[2] != "wedding-planner" || s[3] != "workspaces"
+            || !Id(s[4], out var workspace) || workspace != internalId) return false;
+        var rest = s[5..];
+        static bool Is(string[] r, params string[] shape) => r.Length == shape.Length
+            && r.Zip(shape).All(p => p.Second == "{id}" ? Id(p.First, out _) : p.First == p.Second);
+        if (Is(rest, "brand-dna")) return get || post;
+        if (Is(rest, "brand-dna", "confirm")) return post;
+        if (Is(rest, "production", "references")) return get;
+        if (Is(rest, "production", "briefs")) return get || post;
+        if (Is(rest, "production", "briefs", "{id}")) return get;
+        if (Is(rest, "production", "briefs", "{id}", "candidates")) return post;
+        if (Is(rest, "production", "briefs", "{id}", "candidates", "{id}", "image")) return get;
+        if (Is(rest, "production", "briefs", "{id}", "candidates", "{id}", "reviews")) return post;
+        if (Is(rest, "production", "review", "briefs", "{id}")) return get;
+        if (Is(rest, "production", "review", "briefs", "{id}", "candidates", "{id}", "image")) return get;
+        return false;
+    }
 
     public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false)
     {
@@ -228,7 +296,7 @@ public static class PublicAdvertiserRegistrationGate
 
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
-        bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false)
+        bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -250,6 +318,25 @@ public static class PublicAdvertiserRegistrationGate
         if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled))
         {
             await next();
+            return;
+        }
+        // T02 internal Academy assessment: opened by method/path/config AND an authenticated, authorized principal, decided here
+        // (this gate runs before the authentication middleware, so it authenticates the request itself).
+        var internalRoute = staffCreativeReadinessEnabled && staffCreativePreparationEnabled && internalAssessmentWorkspace is { } internalId
+            ? InternalAcademyRouteKind(context.Request.Method, context.Request.Path.Value ?? "", internalId) : InternalAcademyRoute.None;
+        if (internalRoute != InternalAcademyRoute.None)
+        {
+            var auth = context.RequestServices.GetService(typeof(Bliss.Api.Security.BlissAuthenticationOptions)) as Bliss.Api.Security.BlissAuthenticationOptions;
+            var result = await Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(context);
+            var user = result.Succeeded ? result.Principal! : new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity());
+            if (auth is not null && InternalAcademyPrincipalAllowed(user, auth, internalRoute, internalAssessmentWorkspace!.Value))
+            {
+                context.User = user;
+                await next();
+                return;
+            }
+            context.Response.StatusCode = user.Identity?.IsAuthenticated == true ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsJsonAsync(new { error = "Internal Academy assessment requires an authorized staff or assigned reviewer identity." });
             return;
         }
 

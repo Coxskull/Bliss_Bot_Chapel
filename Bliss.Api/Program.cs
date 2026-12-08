@@ -593,7 +593,9 @@ if (runtime.RestrictedPreview)
             // Same switch as StarterStripeWebhookController; the controller still verifies the signing secret.
             app.Configuration.GetValue<bool>("Runtime:StarterStripeWebhook:Enabled"),
             // Same predicate as GeminiMcpController; disabled unless explicitly configured.
-            Bliss.Api.Controllers.GeminiMcpController.IsEnabled(app.Configuration, authentication)));
+            Bliss.Api.Controllers.GeminiMcpController.IsEnabled(app.Configuration, authentication),
+            // T02: the single owner-configured internal Academy assessment workspace (unset: nothing opens).
+            Bliss.Api.Operations.FactoryArtworkCustody.InternalWorkspace(app.Configuration)));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }
