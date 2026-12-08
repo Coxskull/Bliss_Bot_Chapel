@@ -114,6 +114,32 @@ $("#upload-form").addEventListener("submit", e => { e.preventDefault(); act(asyn
   await api(`${base()}/production/briefs/${history.brief.id}/candidates`, { ...payload, imageBase64, idempotencyKey });
   await openBrief(history.brief.id); tell("Candidate uploaded. It awaits an independent assessment.");
 }); });
+// No-cost offline draft: AlphaTemplateComposer.render (existing, deterministic, no network) from the confirmed Brand DNA and open brief.
+let composed = null;
+$("#compose").addEventListener("click", () => act(async () => {
+  if (!history) throw new Error("Open a brief first.");
+  const brand = (await api(`${base()}/brand-dna`)).filter(x => x.status === "CONFIRMED").at(-1);
+  if (!brand || brand.id !== history.brief.brandDnaId) throw new Error("The brief's Brand DNA must be the confirmed revision.");
+  if (!window.AlphaTemplateComposer) throw new Error("The offline composer is unavailable.");
+  const blob = await window.AlphaTemplateComposer.render({ format: $("#compose-format").value, brandName: brand.brandName,
+    headline: history.brief.headline, cta: history.brief.cta, colors: brand.colors, market: brand.market });
+  if (blob.size > 1048576) throw new Error("The composed PNG exceeds 1 MiB.");
+  composed = { blob, briefId: history.brief.id, brandDnaId: brand.id, format: $("#compose-format").value };
+  const preview = $("#compose-preview"); if (preview.src) URL.revokeObjectURL(preview.src);
+  preview.src = URL.createObjectURL(blob); preview.style.display = "block"; $("#compose-upload").disabled = false;
+  tell("Composed a draft preview. Inspect it before uploading.");
+}));
+$("#compose-form").addEventListener("submit", e => { e.preventDefault(); act(async () => {
+  if (!composed || !history || composed.briefId !== history.brief.id) throw new Error("Compose a preview for the open brief first.");
+  const bytes = await composed.blob.arrayBuffer(), digest = await sha256(bytes);
+  const imageBase64 = btoa(Array.from(new Uint8Array(bytes), b => String.fromCharCode(b)).join(""));
+  const payload = { expectedVersion: history.candidates.length ? history.candidates.at(-1).version : 0, label: `Offline template draft (${composed.format})`,
+    notes: `Composed by the signed-in operator with the Alpha offline template composer (AlphaTemplateComposer.render; deterministic; no AI, provider, reference image or external asset) from confirmed Brand DNA ${composed.brandDnaId} and this brief.` };
+  await api(`${base()}/production/briefs/${history.brief.id}/candidates`, { ...payload, imageBase64,
+    idempotencyKey: key("upload", { briefId: history.brief.id, imageSha256: digest, ...payload }) });
+  composed = null; $("#compose-upload").disabled = true; $("#compose-preview").style.display = "none";
+  await openBrief(history.brief.id); tell("Composed draft uploaded. It awaits an independent assessment.");
+}); });
 $("#import-form").addEventListener("submit", e => { e.preventDefault(); act(async () => {
   if (!history) throw new Error("Open a brief first.");
   const asset = $("#asset").value.trim(); if (!UUID.test(asset)) throw new Error("Enter a valid Factory asset ID.");

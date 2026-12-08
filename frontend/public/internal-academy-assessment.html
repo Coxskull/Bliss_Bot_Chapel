@@ -3,6 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Internal Academy assessment | ALPHA GLOBAL MEDIA</title>
 <link rel="stylesheet" href="/alpha-brand-system.css">
+<script src="/ad-composer.js" defer></script>
 <script src="/internal-academy-assessment.js" defer></script></head>
 <body>
 <main style="max-width:960px;margin:0 auto;padding:24px;font:15px/1.5 system-ui">
@@ -42,6 +43,12 @@
 <form id="upload-form"><p><strong>Genuine producer upload:</strong> only artwork you actually produced. You are recorded as its producer.</p>
 <label>PNG (≤ 1 MiB) <input type="file" id="png" accept="image/png" required></label>
 <label>Label <input id="upload-label" required></label> <label>Notes <input id="upload-notes" size="40"></label> <button>Upload</button></form>
+<form id="compose-form"><p><strong>No-cost offline draft:</strong> compose an original draft from the confirmed Brand DNA and the open brief with
+Alpha's deterministic template composer: no AI, provider, reference image or external asset. You are its producer; it is marked as a draft and
+is assessed honestly (REVISE or FAIL are valid results).</p>
+<label>Format <select id="compose-format"><option value="landscape">Landscape 1280×720</option><option value="square">Square 1080×1080</option></select></label>
+<button type="button" id="compose">Compose preview</button> <button id="compose-upload" disabled>Upload composed draft</button>
+<img id="compose-preview" alt="Composed draft preview" style="max-width:100%;display:none"></form>
 <form id="import-form"><p><strong>Held Factory artwork import:</strong> custody-bound, CLEARED_FOR_CLIENT parent only. Its producer stays UNVERIFIED, so it can never be an independent PASS.</p>
 <label>Factory asset ID <input id="asset" size="40" required></label> <label>Label <input id="import-label" required></label> <button>Import</button></form>
 </section>

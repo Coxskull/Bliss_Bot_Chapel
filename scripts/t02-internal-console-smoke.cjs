@@ -78,6 +78,16 @@ const other = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
     assert.equal(two.candidates.length, 2);
     assert.notEqual(two.candidates[0].imageSha256, two.candidates[1].imageSha256);
 
+    // No-cost offline draft from the confirmed Brand DNA and open brief (deterministic composer, no network).
+    await page.getByRole("button", { name: "Compose preview", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#compose-preview").style.display === "block");
+    await page.getByRole("button", { name: "Upload composed draft", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Composed draft uploaded"));
+    const three = await api(`/api/wedding-planner/workspaces/${ws}/production/briefs/${briefId}`);
+    assert.equal(three.candidates.length, 3);
+    assert.match(three.candidates[2].notes, /offline template composer/);
+    assert.match(three.candidates[2].label, /^Offline template draft/);
+
     // A failed image load clears stale state and keeps assessment disabled.
     await page.route("**/candidates/*/image", route => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ custody: "UNAVAILABLE" }) }));
     await page.getByRole("button", { name: "Open", exact: true }).click();
@@ -88,6 +98,6 @@ const other = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
     assert.equal(await page.locator("#record").isDisabled(), true);
 
     assert.deepEqual(errors, []);
-    console.log("T02 internal console journey PASS: explicit choices, image-gated, byte-bound uploads, single submission. No paid AI calls.");
+    console.log("T02 internal console journey PASS: explicit choices, image-gated, byte-bound uploads, single submission, offline no-cost draft. No paid AI calls.");
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exit(1); });
