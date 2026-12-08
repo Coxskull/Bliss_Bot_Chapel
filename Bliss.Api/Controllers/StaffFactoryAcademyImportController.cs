@@ -63,6 +63,8 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
             var subject = User.FindFirst("sub")!.Value;
             var workspace = await planner.GetWorkspaceAsync(request.WorkspaceId, true, null, "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct);
             var brief = await production.BriefAsync(workspace.WorkspaceId, request.BriefId, ct);
+            if (workspace.Status != Bliss.Domain.WeddingPlanner.WeddingPlannerStatuses.InternalAssessment)
+                return Conflict(new { error = "WORKSPACE_NOT_INTERNAL_ASSESSMENT", imported = false, providerCalls = 0 });
             var (artwork, notFound, quality) = await FactoryArtworkCustody.Read(token, assetId, ct);
             if (notFound) return NotFound();
             var refusal = Refusal(workspace.WorkspaceId, FactoryArtworkCustody.InternalWorkspace(configuration), artwork, quality, brief,

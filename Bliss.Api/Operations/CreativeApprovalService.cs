@@ -55,6 +55,9 @@ public sealed class CreativeApprovalService(BlissDbContext database)
         {
             throw new InvalidOperationException("An open workspace is required. A discovered business is not opened.");
         }
+        // T02: the internal Academy assessment workspace (not ACTIVE) never records commercial creative approvals.
+        if (workspace.Status != "ACTIVE")
+            throw new InvalidOperationException("Only an active commercial workspace can record creative approvals.");
 
         var stored = await database.CreativeApprovals.AsNoTracking()
             .Where(item => item.WorkspaceId == workspace.Id)
