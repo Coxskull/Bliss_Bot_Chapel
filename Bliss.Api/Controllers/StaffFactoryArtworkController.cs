@@ -26,13 +26,15 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
     private static bool InternalHeld(JsonElement e) => Field(e, "release") == "HELD" && Field(e, "delivery") == "NOT_SENT";
     private void NoStore() { Response.Headers.CacheControl = "private, no-store"; Response.Headers["X-Content-Type-Options"] = "nosniff"; }
-    private async Task<JsonDocument> Read(string path, int maximum, CancellationToken ct)
+    private Task<JsonDocument> Read(string path, int maximum, CancellationToken ct) => ReadChannel(Token!, path, maximum, ct);
+    // The existing dedicated Bliss read channel (FACTORY_CHANNEL_TOKEN_BLISS, read scope). Shared with the Academy import.
+    internal static async Task<JsonDocument> ReadChannel(string token, string path, int maximum, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
         ct = deadline.Token;
         using var req = new HttpRequestMessage(HttpMethod.Get, path);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var res = await Client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!res.IsSuccessStatusCode || res.Content.Headers.ContentLength > maximum) throw new HttpRequestException();
         await using var stream = await res.Content.ReadAsStreamAsync(ct);
@@ -382,6 +384,30 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         { return StatusCode(503, new { error = "Quality records unavailable; unknown, not NOT_REVIEWED." }); }
     }
 
+    // Exact bytes of a held, completed asset from the Factory files response, re-hashed against the recorded digest, with the
+    // asset's current rights and version from the same response. NotFound: not this job, not held, not completed or no files.
+    public sealed record VerifiedArtwork(byte[] Png, string Sha256, string? Rights, int? RightsVersion);
+    public static (VerifiedArtwork? Artwork, bool NotFound) ParseArtworkFile(JsonElement r, Guid assetId, string variant)
+    {
+        var id = assetId.ToString("D");
+        if (Field(r, "jobId") != id || !InternalHeld(r) || Field(r, "status") != "COMPLETED"
+            || !r.TryGetProperty("filesAvailable", out var available) || available.ValueKind != JsonValueKind.True) return (null, true);
+        var files = r.GetProperty("openaiFileResponse");
+        var expected = variant == "artwork" ? Field(r, "artworkSha256") :
+            r.TryGetProperty("branded", out var branded) ? Field(branded, "artworkSha256") : null;
+        if (expected is null || !Hex.IsMatch(expected) || files.ValueKind != JsonValueKind.Array || files.GetArrayLength() != 1) return (null, false);
+        var f = files[0];
+        if (Field(f, "name") != id + "-" + variant + ".png" || Field(f, "mime_type") != "image/png") return (null, false);
+        var encoded = Field(f, "content");
+        if (encoded is null || encoded.Length > (MaxPng + 2) / 3 * 4) return (null, false);
+        var png = Convert.FromBase64String(encoded);
+        if (png.Length < 33 || png.Length > MaxPng || !png.AsSpan(0, 8).SequenceEqual(new byte[] {137,80,78,71,13,10,26,10})
+            || Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant() != expected) return (null, false);
+        var asset = r.TryGetProperty("asset", out var a) && a.ValueKind == JsonValueKind.Object ? a : default;
+        int? version = asset.ValueKind == JsonValueKind.Object && asset.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
+        return (new VerifiedArtwork(png, expected, Field(asset, "rights"), version), false);
+    }
+
     [HttpGet("{assetId:guid}/{variant}")]
     public async Task<IActionResult> Image(Guid assetId, string variant, CancellationToken ct)
     {
@@ -391,22 +417,11 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
         if (assetId == Guid.Empty || variant is not ("artwork" or "branded")) return BadRequest();
         try
         {
-            string id = assetId.ToString("D");
-            using var doc = await Read("owner/ad-jobs/" + id + "/files?which=" + variant, 16 * 1024 * 1024, ct);
-            var r = doc.RootElement;
-            if (Field(r, "jobId") != id || !InternalHeld(r) || Field(r, "status") != "COMPLETED"
-                || !r.TryGetProperty("filesAvailable", out var available) || available.ValueKind != JsonValueKind.True) return NotFound();
-            var files = r.GetProperty("openaiFileResponse");
-            var expected = variant == "artwork" ? Field(r, "artworkSha256") :
-                r.TryGetProperty("branded", out var branded) ? Field(branded, "artworkSha256") : null;
-            if (expected is null || !Hex.IsMatch(expected) || files.ValueKind != JsonValueKind.Array || files.GetArrayLength() != 1) return StatusCode(503);
-            var f = files[0];
-            if (Field(f, "name") != id + "-" + variant + ".png" || Field(f, "mime_type") != "image/png") return StatusCode(503);
-            var encoded = Field(f, "content");
-            if (encoded is null || encoded.Length > (MaxPng + 2) / 3 * 4) return StatusCode(503);
-            var png = Convert.FromBase64String(encoded);
-            if (png.Length < 33 || png.Length > MaxPng || !png.AsSpan(0, 8).SequenceEqual(new byte[] {137,80,78,71,13,10,26,10})
-                || Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant() != expected) return StatusCode(503);
+            using var doc = await Read("owner/ad-jobs/" + assetId.ToString("D") + "/files?which=" + variant, 16 * 1024 * 1024, ct);
+            var (artwork, notFound) = ParseArtworkFile(doc.RootElement, assetId, variant);
+            if (notFound) return NotFound();
+            if (artwork is null) return StatusCode(503);
+            var (png, expected) = (artwork.Png, artwork.Sha256);
             Response.Headers["X-Alpha-Artwork-Sha256"] = expected;
             return File(png, "image/png");
         }

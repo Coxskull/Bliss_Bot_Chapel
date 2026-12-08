@@ -14,6 +14,8 @@ public sealed record VerifiedPrincipal(string Issuer, string Subject)
     // Append-only WeddingPlannerAuditEvent action that binds a principal to one exact row, written in the row's transaction.
     public const string AuditAction = "VERIFIED_PRINCIPAL_BOUND";
     public const string AcademyCandidate = "ACADEMY_CANDIDATE", AcademyReview = "ACADEMY_REVIEW", AiRunRequest = "AI_RUN_REQUEST";
+    // Who imported held Factory artwork into Academy. Never the producer of that artwork.
+    public const string AcademyImporter = "ACADEMY_IMPORTER";
 
     public static VerifiedPrincipal? From(BlissAuthenticationOptions auth, ClaimsPrincipal user)
     {

@@ -520,4 +520,112 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal(AcademyProductionService.PlanSha256(plan), AcademyProductionService.PlanSha256(AcademyProductionService.CorrectionPlan(failed, brief, "sha")!));
         Assert.Equal("UNAVAILABLE_NO_STRUCTURED_REASONS", AcademyProductionService.CorrectionPlan(Row("REVISE"), brief, "sha")!.Status);
     }
+
+    // ---- T02 custody-bound import of held Factory parent artwork ----
+    private static StaffFactoryArtworkController.QualityView Quality(string sha, string? reference) =>
+        new(reference, [new StaffFactoryArtworkController.QualitySubject(sha, "PARENT_ARTWORK", "NOT_REVIEWED", 0, null)], [], new string('a', 40));
+
+    [Fact]
+    public void Factory_import_refuses_anything_but_exact_cleared_parent_bytes_with_matching_active_reference_and_current_brand()
+    {
+        var png = Convert.FromBase64String(Pixel); var sha = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant();
+        var brand = new WeddingPlannerBrandDna { Id = Guid.NewGuid(), Status = "CONFIRMED", Version = 2 };
+        var brief = new AcademyProductionBrief { Id = Guid.NewGuid(), BrandDnaId = brand.Id, ReferenceId = "ACA-006-V1" };
+        var active = new[] { "ACA-006-V1" };
+        StaffFactoryArtworkController.VerifiedArtwork Art(string? rights = "CLEARED_FOR_CLIENT", int? version = 1) => new(png, sha, rights, version);
+        string? R(StaffFactoryArtworkController.VerifiedArtwork? a, StaffFactoryArtworkController.QualityView? q, WeddingPlannerBrandDna? b = null, string[]? refs = null) =>
+            StaffFactoryAcademyImportController.Refusal(a, q, brief, b ?? brand, refs ?? active);
+        Assert.Null(R(Art(), Quality(sha, "ACA-006-V1")));
+        Assert.Equal("ARTWORK_UNVERIFIED", R(null, Quality(sha, "ACA-006-V1")));
+        Assert.Equal("RIGHTS_NOT_CLEARED_FOR_CLIENT", R(Art("INTERNAL_ONLY"), Quality(sha, "ACA-006-V1")));
+        Assert.Equal("RIGHTS_NOT_CLEARED_FOR_CLIENT", R(Art("UNREVIEWED", 0), Quality(sha, "ACA-006-V1")));
+        Assert.Equal("RIGHTS_NOT_CLEARED_FOR_CLIENT", R(Art(null), Quality(sha, "ACA-006-V1")));
+        Assert.Equal("RIGHTS_VERSION_UNKNOWN", R(Art(version: null), Quality(sha, "ACA-006-V1")));
+        Assert.Equal("QUALITY_RECORD_INVALID", R(Art(), null));
+        Assert.Equal("PARENT_DIGEST_MISMATCH", R(Art(), Quality(new string('b', 64), "ACA-006-V1")));
+        Assert.Equal("ACADEMY_REFERENCE_MISSING", R(Art(), Quality(sha, null)));
+        Assert.Equal("ACADEMY_REFERENCE_MISMATCH", R(Art(), Quality(sha, "ACA-018-V1")));
+        Assert.Equal("ACADEMY_REFERENCE_INACTIVE", R(Art(), Quality(sha, "ACA-006-V1"), refs: []));
+        Assert.Equal("BRAND_DNA_NOT_CURRENT_CONFIRMED", R(Art(), Quality(sha, "ACA-006-V1"), new WeddingPlannerBrandDna { Id = brand.Id, Status = "DRAFT" }));
+        Assert.Equal("BRAND_DNA_NOT_CURRENT_CONFIRMED", R(Art(), Quality(sha, "ACA-006-V1"), new WeddingPlannerBrandDna { Id = Guid.NewGuid(), Status = "CONFIRMED" }));
+    }
+
+    [Fact]
+    public void Factory_files_response_yields_rehashed_bytes_with_the_same_responses_rights_and_version()
+    {
+        var job = Guid.NewGuid(); var png = Convert.FromBase64String(Pixel); var sha = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant();
+        string Body(string recorded, string release = "HELD") => JsonSerializer.Serialize(new
+        {
+            schema = "alpha.owner-ad-job/v1", jobId = job.ToString("D"), status = "COMPLETED", release, delivery = "NOT_SENT", filesAvailable = true,
+            artworkSha256 = recorded, asset = new { version = 3, rights = "CLEARED_FOR_CLIENT", campaign = "c", tags = Array.Empty<string>(), note = "" },
+            openaiFileResponse = new[] { new { name = job.ToString("D") + "-artwork.png", mime_type = "image/png", content = Pixel } }
+        });
+        var (ok, nf) = StaffFactoryArtworkController.ParseArtworkFile(JsonDocument.Parse(Body(sha)).RootElement, job, "artwork");
+        Assert.False(nf);
+        Assert.Equal((sha, "CLEARED_FOR_CLIENT", (int?)3), (ok!.Sha256, ok.Rights, ok.RightsVersion));
+        Assert.Equal(png, ok.Png);
+        var (bad, nf2) = StaffFactoryArtworkController.ParseArtworkFile(JsonDocument.Parse(Body(new string('c', 64))).RootElement, job, "artwork");
+        Assert.Null(bad); Assert.False(nf2); // recorded digest differs from the bytes
+        var (_, released) = StaffFactoryArtworkController.ParseArtworkFile(JsonDocument.Parse(Body(sha, "RELEASED")).RootElement, job, "artwork");
+        Assert.True(released);
+        var (_, other) = StaffFactoryArtworkController.ParseArtworkFile(JsonDocument.Parse(Body(sha)).RootElement, Guid.NewGuid(), "artwork");
+        Assert.True(other);
+    }
+
+    [Fact]
+    public async Task Imported_factory_artwork_is_bound_by_digest_and_its_producer_is_never_the_importer()
+    {
+        var (owner, workspace, brand, _) = await Setup();
+        var briefRow = await Brief(owner, workspace, brand);
+        var path = $"{Path(workspace)}/briefs/{briefRow.Id}";
+        var job = Guid.NewGuid(); var png = Convert.FromBase64String(Pixel); var sha = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant();
+        var key = AcademyProductionService.FactoryJobKeyPrefix + job.ToString("D");
+        var importer = new VerifiedPrincipal(Issuer, SubjectA);
+        AcademyProductionService.FactoryImport Import(string digest) => new(job, digest, "CLEARED_FOR_CLIENT", 2, briefRow.ReferenceId, StaffFactoryArtworkController.TaxonomyCodesSha256);
+        Guid candidateId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var production = scope.ServiceProvider.GetRequiredService<AcademyProductionService>();
+            var planner = scope.ServiceProvider.GetRequiredService<WeddingPlannerService>();
+            var ws = await planner.GetWorkspaceAsync(workspace, true, null, "OPERATOR", SubjectA, null);
+            SubmitProductionCandidate Request() => new(0, "Factory parent", "", "", key);
+            // The reserved key requires the trusted bytes, a verified importer and a matching digest.
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => production.SubmitAsync(ws, briefRow.Id, Request(), "OPERATOR", SubjectA, null, default, png, null, null, Import(sha)));
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => production.SubmitAsync(ws, briefRow.Id, Request(), "OPERATOR", SubjectA, null, default, png, importer, null, Import(new string('d', 64))));
+            await Assert.ThrowsAnyAsync<InvalidOperationException>(() => production.SubmitAsync(ws, briefRow.Id, Request(), "OPERATOR", SubjectA, null, default, png, importer));
+            var saved = await production.SubmitAsync(ws, briefRow.Id, Request(), "OPERATOR", SubjectA, null, default, png, importer, null, Import(sha));
+            Assert.False(saved.Replay); candidateId = saved.Row.Id;
+            Assert.True((await production.SubmitAsync(ws, briefRow.Id, Request(), "OPERATOR", SubjectA, null, default, png, importer, null, Import(sha))).Replay);
+            // The same key can never be rebound to different bytes.
+            var other = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGOobwAAAYEBANO3v1QAAAAASUVORK5CYII="); // a different valid PNG
+            await Assert.ThrowsAsync<Bliss.Domain.WeddingPlanner.WeddingPlannerConflictException>(() => production.SubmitAsync(ws, briefRow.Id, Request(), "OPERATOR", SubjectA, null, default, other, importer, null,
+                Import(Convert.ToHexString(SHA256.HashData(other)).ToLowerInvariant())));
+        }
+        // Public upload cannot use the reserved namespace.
+        var reviewer = await Client("bliss.admin", name: "Reviewer", verifiedSubject: SubjectB);
+        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(1, "Spoof", "", Pixel, key.ToUpperInvariant()))).StatusCode);
+        // A PASS by a verified reviewer different from the verified importer is still not independent: the producer is unknown.
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync($"{path}/candidates/{candidateId}/reviews", Review(0))).StatusCode);
+        var body = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", body.GetProperty("quality").GetString());
+        var judgment = body.GetProperty("independence")[0];
+        Assert.Equal("FACTORY_JOB_UNVERIFIED_REQUESTER", judgment.GetProperty("producerRole").GetString());
+        Assert.Equal("UNVERIFIED", judgment.GetProperty("producerEvidence").GetString());
+        var imported = Assert.Single(body.GetProperty("factoryImports").EnumerateArray());
+        Assert.Equal(sha, imported.GetProperty("artworkSha256").GetString());
+        Assert.Equal(AcademyProductionService.FactoryBrandBinding, imported.GetProperty("brandDnaBinding").GetString());
+        Assert.Equal("UNVERIFIED", imported.GetProperty("producer").GetString());
+        Assert.Equal(2, imported.GetProperty("rightsVersionAtImport").GetInt32());
+    }
+
+    [Fact]
+    public async Task Factory_import_routes_are_staff_only_and_fail_closed_without_network()
+    {
+        var (_, workspace, _, _) = await Setup();
+        var admin = await Client("bliss.admin", name: "Admin", verifiedSubject: SubjectA);
+        var asset = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.PostAsJsonAsync($"/api/internal/factory-artwork/{asset}/academy-candidate",
+            new StaffFactoryAcademyImportController.ImportRequest(workspace, Guid.NewGuid(), 0, "x"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync($"/api/internal/factory-artwork/{asset}/academy-candidate/{Guid.NewGuid()}?workspaceId={workspace}")).StatusCode);
+    }
 }
