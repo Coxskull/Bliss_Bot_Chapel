@@ -249,12 +249,12 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
 
 
     [Fact]
-    public async Task A_self_review_is_recorded_but_never_counted_as_an_independent_pass()
+    public async Task Self_review_and_display_name_judgments_are_recorded_but_never_an_independent_pass()
     {
         var (owner, workspace, brand, _) = await Setup();
         var brief = await Brief(owner, workspace, brand);
         var path = $"{Path(workspace)}/briefs/{brief.Id}";
-        // A staff identity that can both produce and review (the existing single-operator workflow).
+        // Test identities are display names (their "sub" is not an issuer UUID): never proven subject-bound.
         var producer = await Client("bliss.admin");
         var saved = await producer.PostAsJsonAsync(path + "/candidates",
             new SubmitProductionCandidate(0, "Staff draft", "Produced by staff", Pixel, "staff-candidate"));
@@ -265,32 +265,57 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
         {
             Assert.Equal("PASS_SELF_REVIEW_ONLY", body.RootElement.GetProperty("quality").GetString());
-            var record = Assert.Single(body.RootElement.GetProperty("independence").EnumerateArray());
-            Assert.False(record.GetProperty("independentOfProducer").GetBoolean());
-            Assert.Equal("SELF_REVIEW", record.GetProperty("judgment").GetString());
+            Assert.Equal("SELF_REVIEW", Assert.Single(body.RootElement.GetProperty("independence").EnumerateArray()).GetProperty("judgment").GetString());
         }
-        // A different identity's later judgment of the same candidate is the independent one.
-        var independent = await Client("bliss.admin");
-        Assert.Equal(HttpStatusCode.Created, (await independent.PostAsJsonAsync(reviewPath, Review(1, "PASS", "independent"))).StatusCode);
+        var other = await Client("bliss.admin");
+        Assert.Equal(HttpStatusCode.Created, (await other.PostAsJsonAsync(reviewPath, Review(1, "PASS", "other-name"))).StatusCode);
         using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
         {
-            Assert.Equal("INDEPENDENT_PASS", body.RootElement.GetProperty("quality").GetString());
-            var records = body.RootElement.GetProperty("independence").EnumerateArray().ToList();
-            Assert.Equal(new[] { "SELF_REVIEW", "INDEPENDENT" }, records.Select(x => x.GetProperty("judgment").GetString()));
+            Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", body.RootElement.GetProperty("quality").GetString());
+            Assert.Equal(new[] { "SELF_REVIEW", "INDEPENDENCE_UNVERIFIED" },
+                body.RootElement.GetProperty("independence").EnumerateArray().Select(x => x.GetProperty("judgment").GetString()));
         }
-        // A later independent REVISE supersedes the PASS: status follows the latest judgment, never the best one.
-        var revise = await independent.PostAsJsonAsync(reviewPath, Review(2, "REVISE", "independent-revise"));
-        Assert.Equal(HttpStatusCode.Created, revise.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await other.PostAsJsonAsync(reviewPath, Review(2, "REVISE", "other-revise"))).StatusCode);
         using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
-            Assert.Equal("REVISE", body.RootElement.GetProperty("quality").GetString());
+            Assert.Equal("REVISE", body.RootElement.GetProperty("quality").GetString()); // latest judgment, never the best one
     }
 
+    private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002";
+
     [Theory]
-    [InlineData("Alice", "Bob", true)]
-    [InlineData("Alice", " alice ", false)]
-    [InlineData("", "Bob", false)]
-    [InlineData("Alice", "", false)]
-    [InlineData(null, "Bob", false)]
-    public void Independence_compares_resolved_labels_and_never_trusts_an_empty_one(string? producer, string? reviewer, bool expected) =>
-        Assert.Equal(expected, AcademyProductionService.IndependentOf(producer, reviewer));
+    [InlineData(SubjectA, SubjectB, "INDEPENDENT")]
+    [InlineData(SubjectA, SubjectA, "SELF_REVIEW")]
+    [InlineData(SubjectA, " 3BEFF0A7-0000-4000-8000-000000000001 ", "SELF_REVIEW")]
+    [InlineData("Alice", "Bob", "INDEPENDENCE_UNVERIFIED")]          // display names: possible aliases
+    [InlineData(SubjectA, "Bob", "INDEPENDENCE_UNVERIFIED")]         // a name may be the same principal as the subject
+    [InlineData("Alice", " alice ", "SELF_REVIEW")]
+    [InlineData("UNKNOWN", SubjectB, "INDEPENDENCE_UNVERIFIED")]
+    [InlineData(SubjectA, "DEV_OPERATOR", "INDEPENDENCE_UNVERIFIED")]
+    [InlineData("UNKNOWN", "UNKNOWN", "INDEPENDENCE_UNVERIFIED")]
+    [InlineData("", SubjectB, "INDEPENDENCE_UNVERIFIED")]
+    [InlineData(null, SubjectB, "INDEPENDENCE_UNVERIFIED")]
+    [InlineData("00000000-0000-0000-0000-000000000000", SubjectB, "INDEPENDENCE_UNVERIFIED")]
+    public void Independence_is_proven_only_between_distinct_issuer_subjects(string? producer, string? reviewer, string expected) =>
+        Assert.Equal(expected, AcademyProductionService.Judgment(producer, reviewer));
+
+    private static AcademyProductionReview Row(string decision, string reviewer, bool critical = false, string gate = "PASS") => new()
+    {
+        Decision = decision, ActorLabel = reviewer, CriticalDefect = critical,
+        Customization = "PASS", QualityParity = gate, Originality = "PASS", GeographicAuthenticity = "PASS"
+    };
+
+    [Fact]
+    public void Quality_requires_a_consistent_latest_pass_from_a_proven_independent_subject()
+    {
+        Assert.Equal("NOT_REVIEWED", AcademyProductionService.Quality(null, SubjectA));
+        Assert.Equal("INDEPENDENT_PASS", AcademyProductionService.Quality(Row("PASS", SubjectB), SubjectA));
+        Assert.Equal("PASS_SELF_REVIEW_ONLY", AcademyProductionService.Quality(Row("PASS", SubjectA), SubjectA));
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", AcademyProductionService.Quality(Row("PASS", "Reviewer Name"), SubjectA));
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", AcademyProductionService.Quality(Row("PASS", SubjectB), "UNKNOWN"));
+        // A historical PASS row is re-verified: every gate PASS and no critical defect.
+        Assert.Equal("PASS_RECORD_INCONSISTENT", AcademyProductionService.Quality(Row("PASS", SubjectB, gate: "FAIL"), SubjectA));
+        Assert.Equal("PASS_RECORD_INCONSISTENT", AcademyProductionService.Quality(Row("PASS", SubjectB, critical: true), SubjectA));
+        Assert.Equal("REVISE", AcademyProductionService.Quality(Row("REVISE", SubjectB), SubjectA));
+        Assert.Equal("FAIL", AcademyProductionService.Quality(Row("FAIL", SubjectB), SubjectA));
+    }
 }

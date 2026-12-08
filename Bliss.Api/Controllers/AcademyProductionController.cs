@@ -45,7 +45,7 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     public Task<ActionResult> Submit(Guid workspaceId, Guid briefId, SubmitProductionCandidate request, CancellationToken ct) => Execute(async () =>
     {
         var workspace = await Workspace(workspaceId, true, ct); var actor = access.Resolve(User);
-        var result = await production.SubmitAsync(workspace, briefId, request, actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct);
+        var result = await production.SubmitAsync(workspace, briefId, request, actor.ActorType, ProductionIdentity(actor), RequestCorrelation.Resolve(HttpContext), ct);
         return StatusCode(result.Replay ? 200 : 201, new { candidate = result.Row, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });
     });
     [HttpGet("briefs/{briefId:guid}/candidates/{candidateId:guid}/image")]
@@ -82,9 +82,14 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     public Task<ActionResult> Review(Guid workspaceId, Guid briefId, Guid candidateId, RecordProductionReview request, CancellationToken ct) => Execute(async () =>
     {
         var workspace = await ReviewerWorkspace(workspaceId, ct); var actor = access.Resolve(User);
-        var result = await production.ReviewAsync(workspace, briefId, candidateId, request, actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct);
+        var result = await production.ReviewAsync(workspace, briefId, candidateId, request, actor.ActorType, ProductionIdentity(actor), RequestCorrelation.Resolve(HttpContext), ct);
         return StatusCode(result.Replay ? 200 : 201, new { review = result.Row, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });
     });
+    // T02: candidates and reviews record the issuer-verified subject (UUID "sub", as the staff image-review route already does),
+    // so producer/reviewer independence can be proven; without one, the resolved label is kept and independence stays unverified.
+    private string ProductionIdentity(Bliss.Api.Security.WeddingPlannerActor actor) =>
+        authentication.Enabled && Guid.TryParseExact(User.FindFirst("sub")?.Value, "D", out var subject) && subject != Guid.Empty
+            ? subject.ToString("D") : actor.ActorLabel;
     // Reviewer-role bypass is restricted to ReviewPolicy endpoints above.
     // Other tenant GET/POST routes continue to use ordinary workspace binding.
     private Task<WeddingPlannerWorkspaceResult> ReviewerWorkspace(Guid id, CancellationToken ct)

@@ -38,10 +38,34 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     public async Task<AcademyProductionCandidate> CandidateAsync(Guid brief, Guid id, CancellationToken ct) =>
         await db.AcademyProductionCandidates.AsNoTracking().SingleOrDefaultAsync(x => x.BriefId == brief && x.Id == id, ct)
         ?? throw new WeddingPlannerNotFoundException("Production candidate was not found.");
-    // Labels are the resolved operator identity labels; compared trimmed and case-insensitively. An empty label is never independent.
-    public static bool IndependentOf(string? producerLabel, string? reviewerLabel) =>
-        !string.IsNullOrWhiteSpace(producerLabel) && !string.IsNullOrWhiteSpace(reviewerLabel)
-        && !string.Equals(producerLabel.Trim(), reviewerLabel.Trim(), StringComparison.OrdinalIgnoreCase);
+    // T02 judgment independence, from the identity recorded on the candidate (producer) and on the review (reviewer).
+    // Independence is PROVEN only between two distinct issuer-verified subjects: the staff image-review route and the
+    // Academy production routes record the OIDC "sub" (a UUID) when authentication is enabled. Display names, emails,
+    // UNKNOWN and DEV_OPERATOR are not subject-bound (aliases of one principal are possible), so two different such labels
+    // are INDEPENDENCE_UNVERIFIED, never INDEPENDENT. Equal labels are always SELF_REVIEW.
+    public const string Independent = "INDEPENDENT", SelfReview = "SELF_REVIEW", Unverified = "INDEPENDENCE_UNVERIFIED";
+    private static readonly string[] Unresolved = ["UNKNOWN", "DEV_OPERATOR"];
+    public static string Judgment(string? producerLabel, string? reviewerLabel)
+    {
+        static bool Unusable(string? x) => string.IsNullOrWhiteSpace(x) || Unresolved.Contains(x.Trim(), StringComparer.OrdinalIgnoreCase);
+        if (Unusable(producerLabel) || Unusable(reviewerLabel)) return Unverified;
+        if (string.Equals(producerLabel!.Trim(), reviewerLabel!.Trim(), StringComparison.OrdinalIgnoreCase)) return SelfReview;
+        return Guid.TryParseExact(producerLabel.Trim(), "D", out var p) && p != Guid.Empty
+            && Guid.TryParseExact(reviewerLabel.Trim(), "D", out var r) && r != Guid.Empty ? Independent : Unverified;
+    }
+    // Quality of the latest candidate from its LATEST judgment. A PASS row must itself be consistent (all four gates PASS,
+    // no critical defect) and is INDEPENDENT_PASS only when its judgment is proven independent.
+    public static string Quality(AcademyProductionReview? latest, string? producerLabel)
+    {
+        if (latest is null) return "NOT_REVIEWED";
+        if (latest.Decision != "PASS") return latest.Decision;
+        var gates = new[] { latest.Customization, latest.QualityParity, latest.Originality, latest.GeographicAuthenticity };
+        if (latest.CriticalDefect || gates.Any(g => g != "PASS")) return "PASS_RECORD_INCONSISTENT";
+        return Judgment(producerLabel, latest.ActorLabel) switch
+        {
+            Independent => "INDEPENDENT_PASS", SelfReview => "PASS_SELF_REVIEW_ONLY", _ => "PASS_INDEPENDENCE_UNVERIFIED"
+        };
+    }
     public async Task<object> HistoryAsync(Guid workspace, Guid id, CancellationToken ct)
     {
         var brief = await BriefAsync(workspace, id, ct);
@@ -49,22 +73,18 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             .Select(x => new { x.Id, x.BriefId, x.Version, x.ExpectedVersion, x.Label, x.Notes, x.ImageSha256, x.ActorLabel, x.CreatedAt }).ToListAsync(ct);
         var reviews = await db.AcademyProductionReviews.AsNoTracking().Where(x => db.AcademyProductionCandidates.Any(c => c.BriefId == id && c.Id == x.CandidateId))
             .OrderBy(x => x.CreatedAt).ToListAsync(ct);
-        // T02: a judgment counts as an independent quality judgment only when its reviewer is not the identity that produced
-        // the candidate (uploader or AI-run requester). A self-review stays recorded and usable by the existing staff workflow,
-        // but is labelled SELF_REVIEW and never counted as independent evidence.
+        // T02: per-review judgment independence and the latest candidate's quality (see Judgment/Quality). Self-reviews and
+        // unverified judgments stay recorded and usable by the existing workflow; they are never counted as independent.
         var producers = candidates.ToDictionary(x => x.Id, x => x.ActorLabel);
         var independence = reviews.Select(x => new
         {
             reviewId = x.Id, candidateId = x.CandidateId, x.Decision,
-            independentOfProducer = producers.TryGetValue(x.CandidateId, out var producer) && IndependentOf(producer, x.ActorLabel),
-            judgment = producers.TryGetValue(x.CandidateId, out var p) && IndependentOf(p, x.ActorLabel) ? "INDEPENDENT" : "SELF_REVIEW"
+            judgment = Judgment(producers.GetValueOrDefault(x.CandidateId), x.ActorLabel)
         }).ToList();
-        var latest = reviews.Where(x => x.CandidateId == candidates.LastOrDefault()?.Id).OrderBy(x => x.Version).LastOrDefault();
-        var independentPass = latest is not null && latest.Decision == "PASS" && !latest.CriticalDefect
-            && IndependentOf(producers.GetValueOrDefault(latest.CandidateId), latest.ActorLabel);
-        // Quality status of the latest candidate: PASS counts only from an independent reviewer's latest judgment.
-        var quality = latest is null ? "NOT_REVIEWED" : independentPass ? "INDEPENDENT_PASS"
-            : latest.Decision == "PASS" ? "PASS_SELF_REVIEW_ONLY" : latest.Decision;
+        var latestCandidate = candidates.LastOrDefault();
+        var latest = latestCandidate is null ? null
+            : reviews.Where(x => x.CandidateId == latestCandidate.Id).OrderBy(x => x.Version).LastOrDefault();
+        var quality = Quality(latest, latestCandidate?.ActorLabel);
         return new { brief, candidates, reviews, independence, quality, campaignReady = false, delivery = "NOT_SENT" };
     }
     public async Task<(AcademyProductionBrief Row, bool Replay)> CreateAsync(WeddingPlannerWorkspaceResult workspace,
