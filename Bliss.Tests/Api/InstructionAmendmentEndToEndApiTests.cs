@@ -33,9 +33,11 @@ public sealed class InstructionAmendmentEndToEndApiTests
             Assert.False(string.IsNullOrWhiteSpace(reference.GetProperty("learn").GetString()));
             Assert.False(string.IsNullOrWhiteSpace(reference.GetProperty("doNotCopy").GetString()));
             Assert.Equal("UNCLASSIFIED", reference.GetProperty("qualityStatus").GetString());
-            Assert.Equal("owner-upload", reference.GetProperty("provenanceSource").GetString());
+            // ACA-051-V1 (owner-approved 2026-12-09) is an in-session original, not an owner upload.
+            var original = reference.GetProperty("referenceId").GetString() == "ACA-051-V1";
+            Assert.Equal(original ? "in-session-original-svg" : "owner-upload", reference.GetProperty("provenanceSource").GetString());
             Assert.Equal("owner", reference.GetProperty("ownership").GetString());
-            Assert.Equal("2026-10-07", reference.GetProperty("approvedOn").GetString());
+            Assert.Equal(original ? "2026-12-09" : "2026-10-07", reference.GetProperty("approvedOn").GetString());
             Assert.Equal("owner", reference.GetProperty("approvingAuthority").GetString());
             Assert.Equal("Academy quality reference", reference.GetProperty("permittedInternalUse").GetString());
         });

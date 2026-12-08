@@ -87,7 +87,7 @@ public sealed class CreativeAcademyApiTests
         Assert.Equal(9, first.GetProperty("lessons").GetArrayLength());
         Assert.Equal(51, first.GetProperty("nicheRoster").GetArrayLength());
         Assert.Equal(10, first.GetProperty("createdCount").GetInt32());
-        Assert.Equal(40, first.GetProperty("notCreatedCount").GetInt32());
+        Assert.Equal(41, first.GetProperty("notCreatedCount").GetInt32());
         Assert.Equal(11, first.GetProperty("nextNiche").GetProperty("number").GetInt32());
         Assert.Equal("auto-parts", first.GetProperty("nextNiche").GetProperty("key").GetString());
 

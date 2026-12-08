@@ -430,7 +430,7 @@ public sealed class CreativeAcademyTests
     {
         Assert.Equal(51, NicheCatalog.All.Count);
         Assert.Equal(10, NicheCatalog.All.Count(item => item.Status == NicheCatalog.Created));
-        Assert.Equal(40, NicheCatalog.All.Count(item => item.Status == NicheCatalog.NotCreated));
+        Assert.Equal(41, NicheCatalog.All.Count(item => item.Status == NicheCatalog.NotCreated));
         Assert.Equal(11, NicheCatalog.NextOpen.Number);
         Assert.Equal("auto-parts", NicheCatalog.NextOpen.Key);
         Assert.Equal("Auto-Parts Store", NicheCatalog.NextOpen.Name);
