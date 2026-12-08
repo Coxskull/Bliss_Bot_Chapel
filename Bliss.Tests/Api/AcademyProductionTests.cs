@@ -247,4 +247,38 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal("NOT_SENT", history.Delivery);
     }
 
+
+    [Fact]
+    public async Task The_identity_that_produced_a_candidate_cannot_judge_it_and_history_reports_independence()
+    {
+        var (owner, workspace, brand, _) = await Setup();
+        var brief = await Brief(owner, workspace, brand);
+        var path = $"{Path(workspace)}/briefs/{brief.Id}";
+        // A staff identity that can both produce and review: its own candidate is refused, someone else's is not.
+        var producer = await Client("bliss.admin");
+        var saved = await producer.PostAsJsonAsync(path + "/candidates",
+            new SubmitProductionCandidate(0, "Staff draft", "Produced by staff", Pixel, "staff-candidate"));
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+        var candidate = (await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
+        var reviewPath = $"{path}/candidates/{candidate.Id}/reviews";
+        var self = await producer.PostAsJsonAsync(reviewPath, Review(0, "PASS", "self-review"));
+        Assert.Equal(HttpStatusCode.Forbidden, self.StatusCode);
+        Assert.Contains("Independent review required", await self.Content.ReadAsStringAsync());
+        var independent = await Client("bliss.admin");
+        Assert.Equal(HttpStatusCode.Created, (await independent.PostAsJsonAsync(reviewPath, Review(0, "PASS", "independent"))).StatusCode);
+        using var body = JsonDocument.Parse(await owner.GetStringAsync(path));
+        var record = Assert.Single(body.RootElement.GetProperty("independence").EnumerateArray());
+        Assert.True(record.GetProperty("independentOfProducer").GetBoolean());
+        Assert.Equal("PASS", record.GetProperty("decision").GetString());
+        Assert.Equal(candidate.Id, record.GetProperty("candidateId").GetGuid());
+    }
+
+    [Theory]
+    [InlineData("Alice", "Bob", true)]
+    [InlineData("Alice", " alice ", false)]
+    [InlineData("", "Bob", false)]
+    [InlineData("Alice", "", false)]
+    [InlineData(null, "Bob", false)]
+    public void Independence_compares_resolved_labels_and_never_trusts_an_empty_one(string? producer, string? reviewer, bool expected) =>
+        Assert.Equal(expected, AcademyProductionService.IndependentOf(producer, reviewer));
 }

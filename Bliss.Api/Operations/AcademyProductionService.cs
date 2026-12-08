@@ -38,6 +38,10 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     public async Task<AcademyProductionCandidate> CandidateAsync(Guid brief, Guid id, CancellationToken ct) =>
         await db.AcademyProductionCandidates.AsNoTracking().SingleOrDefaultAsync(x => x.BriefId == brief && x.Id == id, ct)
         ?? throw new WeddingPlannerNotFoundException("Production candidate was not found.");
+    // Labels are the resolved operator identity labels; compared trimmed and case-insensitively. An empty label is never independent.
+    public static bool IndependentOf(string? producerLabel, string? reviewerLabel) =>
+        !string.IsNullOrWhiteSpace(producerLabel) && !string.IsNullOrWhiteSpace(reviewerLabel)
+        && !string.Equals(producerLabel.Trim(), reviewerLabel.Trim(), StringComparison.OrdinalIgnoreCase);
     public async Task<object> HistoryAsync(Guid workspace, Guid id, CancellationToken ct)
     {
         var brief = await BriefAsync(workspace, id, ct);
@@ -45,7 +49,15 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             .Select(x => new { x.Id, x.BriefId, x.Version, x.ExpectedVersion, x.Label, x.Notes, x.ImageSha256, x.ActorLabel, x.CreatedAt }).ToListAsync(ct);
         var reviews = await db.AcademyProductionReviews.AsNoTracking().Where(x => db.AcademyProductionCandidates.Any(c => c.BriefId == id && c.Id == x.CandidateId))
             .OrderBy(x => x.CreatedAt).ToListAsync(ct);
-        return new { brief, candidates, reviews, campaignReady = false, delivery = "NOT_SENT" };
+        // T02: a judgment counts as independent only when its reviewer is not the identity that produced the candidate.
+        // Rows recorded before enforcement are reported as they are, never re-labelled.
+        var producers = candidates.ToDictionary(x => x.Id, x => x.ActorLabel);
+        var independence = reviews.Select(x => new
+        {
+            reviewId = x.Id, candidateId = x.CandidateId, x.Decision,
+            independentOfProducer = producers.TryGetValue(x.CandidateId, out var producer) && IndependentOf(producer, x.ActorLabel)
+        }).ToList();
+        return new { brief, candidates, reviews, independence, campaignReady = false, delivery = "NOT_SENT" };
     }
     public async Task<(AcademyProductionBrief Row, bool Replay)> CreateAsync(WeddingPlannerWorkspaceResult workspace,
         CreateProductionBrief request, string actorType, string actorLabel, string? requestId, CancellationToken ct,
@@ -132,6 +144,9 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     {
         await BriefAsync(workspace.WorkspaceId, briefId, ct);
         var candidate = await CandidateAsync(briefId, candidateId, ct);
+        // T02 independent quality judgment: the producer of a candidate (uploader or AI-run requester) never judges it.
+        if (!IndependentOf(candidate.ActorLabel, actorLabel))
+            throw new WeddingPlannerForbiddenException("Independent review required: the identity that produced this candidate cannot judge it.");
         var key = Text(request.IdempotencyKey, 128);
         var decision = Text(request.Decision, 32).ToUpperInvariant();
         var gates = new[] { request.Customization, request.QualityParity, request.Originality, request.GeographicAuthenticity }
