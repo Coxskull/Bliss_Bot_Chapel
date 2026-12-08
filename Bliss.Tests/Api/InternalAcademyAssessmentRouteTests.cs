@@ -178,4 +178,37 @@ public sealed class InternalAcademyAssessmentRouteTests
             $"/api/wedding-planner/workspaces/{Internal}/production/review/briefs/{B}", ("X-Sub", StaffSub), ("X-Roles", "bliss.admin")));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(client, "POST", $"/api/internal/factory-artwork/{A}/academy-candidate", ("X-Sub", StaffSub), ("X-Roles", "bliss.admin")));
     }
+
+    [Fact]
+    public async Task The_internal_console_is_served_only_while_the_internal_workspace_is_configured()
+    {
+        var (app, client) = await Gate(Internal);
+        await using (app)
+        {
+            Assert.Equal(HttpStatusCode.OK, await Send(client, "GET", "/internal-academy-assessment.html"));
+            Assert.Equal(HttpStatusCode.OK, await Send(client, "GET", "/internal-academy-assessment.js"));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(client, "POST", "/internal-academy-assessment.html"));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(client, "GET", "/production.html"));
+        }
+        var (closed, closedClient) = await Gate(null);
+        await using (closed)
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(closedClient, "GET", "/internal-academy-assessment.html"));
+    }
+
+    [Fact]
+    public void The_console_calls_only_routes_the_gate_opens()
+    {
+        string? dir = AppContext.BaseDirectory;
+        while (dir is not null && !File.Exists(Path.Combine(dir, "frontend", "public", "internal-academy-assessment.js"))) dir = Path.GetDirectoryName(dir);
+        var js = File.ReadAllText(Path.Combine(dir!, "frontend", "public", "internal-academy-assessment.js"));
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(js, @"`(\$\{base\(\)\}[^`]*|/api/[^`]*)`"))
+        {
+            var path = m.Groups[1].Value.Replace("${base()}", $"/api/wedding-planner/workspaces/{Internal}")
+                .Replace("${id}", B).Replace("${history.brief.id}", B).Replace("${latest.id}", C).Replace("${candidate.id}", C).Replace("${asset}", A);
+            if (path.Contains("${")) continue;
+            Assert.True(PublicAdvertiserRegistrationGate.InternalAcademyRouteKind("GET", path, Internal) != PublicAdvertiserRegistrationGate.InternalAcademyRoute.None
+                || PublicAdvertiserRegistrationGate.InternalAcademyRouteKind("POST", path, Internal) != PublicAdvertiserRegistrationGate.InternalAcademyRoute.None
+                || path == "/api/auth/session", path);
+        }
+    }
 }

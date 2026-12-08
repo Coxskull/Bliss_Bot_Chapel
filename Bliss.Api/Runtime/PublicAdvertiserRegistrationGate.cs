@@ -110,6 +110,8 @@ public static class PublicAdvertiserRegistrationGate
     // review policy, workspace binding and (for imports) live custody. Workspace creation, handoff, AI, measurement and every
     // advertiser or other workspace route stay closed.
     public enum InternalAcademyRoute { None, Staff, Review }
+    public static readonly IReadOnlySet<string> InternalAcademyConsolePaths = new HashSet<string>(StringComparer.Ordinal)
+        { "/internal-academy-assessment.html", "/internal-academy-assessment.js" };
     public static bool InternalAcademyAssessmentAllowed(string? method, string value, Guid? internalWorkspace) =>
         InternalAcademyRouteKind(method, value, internalWorkspace) != InternalAcademyRoute.None;
     // Staff: issuer-bound staff only. Review: issuer-bound staff, or a verified reviewer assigned to the internal workspace.
@@ -316,6 +318,15 @@ public static class PublicAdvertiserRegistrationGate
         }
 
         if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled))
+        {
+            await next();
+            return;
+        }
+        // T02 internal Academy assessment console: static files with no data, served only while the internal workspace is configured
+        // (every API call it makes is authorized below and by the controllers).
+        if (staffCreativeReadinessEnabled && staffCreativePreparationEnabled && internalAssessmentWorkspace is not null
+            && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+            && InternalAcademyConsolePaths.Contains(context.Request.Path.Value ?? ""))
         {
             await next();
             return;

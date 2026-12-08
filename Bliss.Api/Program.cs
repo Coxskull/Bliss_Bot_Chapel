@@ -588,6 +588,7 @@ app.Use(async (context, next) =>
             + (context.Request.Path.Equals(new PathString("/staff-creative-preparation.html"), StringComparison.OrdinalIgnoreCase)
                 || context.Request.Path.Equals(new PathString("/advertiser-dashboard.html"), StringComparison.OrdinalIgnoreCase)
                 || context.Request.Path.Equals(new PathString("/production.html"), StringComparison.OrdinalIgnoreCase)
+                || context.Request.Path.Equals(new PathString("/internal-academy-assessment.html"), StringComparison.OrdinalIgnoreCase)
                 ? "img-src 'self' data: blob:; connect-src 'self' "
                 : "img-src 'self' data:; connect-src 'self' ")
             + (authentication.SupabaseEnabled ? new Uri(authentication.Authority).GetLeftPart(UriPartial.Authority) : "")

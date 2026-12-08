@@ -177,6 +177,17 @@ jobs:
           node scripts/phase8-consent-backend-denial-smoke.cjs 2>&1 | tee BrowserEvidence/phase8-consent-backend.txt
           grep -Fq 'no consent record' BrowserEvidence/phase8-consent-backend.txt
 
+      - name: Reset only the local fixture API rate-limit window before the T02 console
+        shell: bash
+        run: bash scripts/restart-browser-fixture-api.sh phase8
+
+      - name: Browser journey — T02 internal Academy assessment console
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/t02-internal-console-smoke.cjs 2>&1 | tee BrowserEvidence/t02-internal-console.txt
+          grep -Fq 'T02 internal console journey PASS' BrowserEvidence/t02-internal-console.txt
+
       - name: Verify no sent placement or activated fixture campaign
         shell: bash
         run: |
