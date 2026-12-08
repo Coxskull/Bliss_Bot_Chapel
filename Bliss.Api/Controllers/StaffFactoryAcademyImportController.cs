@@ -55,13 +55,14 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
         if (FactoryArtworkCustody.Token(configuration) is not { } token) return StatusCode(503, new { error = "Factory read channel not configured." });
         if (assetId == Guid.Empty || request is null || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty || request.ExpectedVersion < 0)
             return BadRequest();
+        // Wrong workspace is refused before any database or Factory read.
+        if (FactoryArtworkCustody.InternalWorkspace(configuration) != request.WorkspaceId)
+            return Conflict(new { error = "WORKSPACE_NOT_INTERNAL_ASSESSMENT", imported = false, providerCalls = 0 });
         try
         {
             var subject = User.FindFirst("sub")!.Value;
             var workspace = await planner.GetWorkspaceAsync(request.WorkspaceId, true, null, "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct);
             var brief = await production.BriefAsync(workspace.WorkspaceId, request.BriefId, ct);
-            if (FactoryArtworkCustody.InternalWorkspace(configuration) != workspace.WorkspaceId)
-                return Conflict(new { error = "WORKSPACE_NOT_INTERNAL_ASSESSMENT", imported = false, providerCalls = 0 });
             var (artwork, notFound, quality) = await FactoryArtworkCustody.Read(token, assetId, ct);
             if (notFound) return NotFound();
             var refusal = Refusal(workspace.WorkspaceId, FactoryArtworkCustody.InternalWorkspace(configuration), artwork, quality, brief,
@@ -99,6 +100,8 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
         NoStore();
         if (!Allowed()) return StatusCode(403);
         if (assetId == Guid.Empty || briefId == Guid.Empty || workspaceId == Guid.Empty) return BadRequest();
+        if (FactoryArtworkCustody.InternalWorkspace(configuration) != workspaceId)
+            return Conflict(new { error = "WORKSPACE_NOT_INTERNAL_ASSESSMENT", assessable = false, providerCalls = 0 });
         try
         {
             var subject = User.FindFirst("sub")!.Value;
