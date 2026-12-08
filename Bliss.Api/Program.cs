@@ -522,6 +522,28 @@ if (applyMigrations)
     return;
 }
 
+// AGM-015 T02: default-off one-shot internal assessment provisioning (INSPECT | APPLY) through this service's own database
+// connection. Prints one non-secret receipt line, never throws, never activates; normal startup always continues.
+if (!string.IsNullOrWhiteSpace(app.Configuration[InternalAssessmentProvisioning.ModeSetting]))
+{
+    InternalAssessmentProvisioning.Receipt receipt;
+    try
+    {
+        using var provisioningScope = app.Services.CreateScope();
+        var provisioningDb = provisioningScope.ServiceProvider.GetRequiredService<BlissDbContext>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        receipt = await InternalAssessmentProvisioning.RunAsync(provisioningDb, app.Configuration[InternalAssessmentProvisioning.ModeSetting],
+            app.Configuration, async ct => !(await provisioningDb.Database.GetPendingMigrationsAsync(ct)).Any(), timeout.Token);
+    }
+    catch (Exception)
+    {
+        receipt = new InternalAssessmentProvisioning.Receipt(InternalAssessmentProvisioning.Schema, "UNKNOWN", "REFUSED_STARTUP_ERROR",
+            InternalAssessmentProvisioning.WorkspaceId, InternalAssessmentProvisioning.AdvertiserId, false, "NOT_CHECKED", 0, 0, [], false, null, null, null,
+            DateTime.UtcNow.ToString("O"));
+    }
+    Console.WriteLine(InternalAssessmentProvisioning.Line(receipt));
+}
+
 var ingressObservations = 0;
 app.Use(async (context, next) =>
 {

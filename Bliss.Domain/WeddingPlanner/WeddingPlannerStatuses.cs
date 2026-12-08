@@ -3,6 +3,10 @@ namespace Bliss.Domain.WeddingPlanner;
 public static class WeddingPlannerStatuses
 {
     public const string Active = "ACTIVE";
+    // AGM-015 T02: the single internal Academy assessment workspace. Deliberately NOT "ACTIVE": every commercial path
+    // (offers, quotes, proposals, starter checkout, paid image consent, placement, operator review, allocation) requires an
+    // ACTIVE primary workspace, so this tenant can never enter outreach, billing, dispatch or fulfillment.
+    public const string InternalAssessment = "INTERNAL_ASSESSMENT";
     public const string Open = "OPEN";
     public const string RecommendationReady = "RECOMMENDATION_READY";
 }

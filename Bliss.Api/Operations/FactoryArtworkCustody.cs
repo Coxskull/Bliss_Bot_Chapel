@@ -25,6 +25,10 @@ public static class FactoryArtworkCustody
     public static Guid? InternalWorkspace(IConfiguration configuration) =>
         Guid.TryParseExact(configuration[WorkspaceSetting]?.Trim(), "D", out var id) && id != Guid.Empty ? id : null;
 
+    // Demonstrably internal: the workspace carries the internal assessment status (never ACTIVE, so never commercial).
+    public static Task<bool> IsInternalWorkspace(BlissDbContext db, Guid workspaceId, CancellationToken ct) =>
+        db.WeddingPlannerWorkspaces.AsNoTracking().AnyAsync(x => x.Id == workspaceId && x.Status == Bliss.Domain.WeddingPlanner.WeddingPlannerStatuses.InternalAssessment, ct);
+
     public static string? Token(IConfiguration configuration) =>
         configuration["FACTORY_CHANNEL_TOKEN_BLISS"] is { } token && Hex.IsMatch(token) ? token : null;
 
@@ -73,7 +77,7 @@ public static class FactoryArtworkCustody
     public static async Task<string> Verify(BlissDbContext db, IConfiguration configuration, IEnumerable<string> activeReferenceIds,
         Guid workspaceId, AcademyProductionCandidate candidate, CancellationToken ct)
     {
-        if (InternalWorkspace(configuration) != workspaceId) return "WORKSPACE_NOT_INTERNAL_ASSESSMENT";
+        if (InternalWorkspace(configuration) != workspaceId || !await IsInternalWorkspace(db, workspaceId, ct)) return "WORKSPACE_NOT_INTERNAL_ASSESSMENT";
         if (await Binding(db, workspaceId, candidate, ct) is not { } binding) return "IMPORT_BINDING_INVALID";
         if (Token(configuration) is not { } token) return "UNAVAILABLE";
         try
