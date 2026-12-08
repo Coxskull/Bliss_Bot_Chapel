@@ -79,14 +79,32 @@ const other = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
     assert.notEqual(two.candidates[0].imageSha256, two.candidates[1].imageSha256);
 
     // No-cost offline draft from the confirmed Brand DNA and open brief (deterministic composer, no network).
+    // The format is captured once at render: changing the selector afterwards does not change what is uploaded.
+    await page.locator("#compose-format").selectOption("square");
     await page.getByRole("button", { name: "Compose preview", exact: true }).click();
     await page.waitForFunction(() => document.querySelector("#compose-preview").style.display === "block");
+    await page.locator("#compose-format").selectOption("landscape");
+    // Switching to another brief discards the stale preview and disables its upload.
+    await page.locator("#headline").fill(`TEST T02 second brief ${Date.now()}`); await page.locator("#cta").fill("Call today");
+    await page.getByRole("button", { name: "Create brief", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#status").textContent === "Production brief saved.");
+    assert.equal(await page.locator("#compose-preview").isVisible(), false);
+    assert.equal(await page.locator("#compose-upload").isDisabled(), true);
+    assert.notEqual(await page.locator("#current-brief").textContent(), briefId);
+    await page.locator("#brief").selectOption(briefId);
+    await page.getByRole("button", { name: "Open", exact: true }).click();
+    await page.waitForFunction(id => document.querySelector("#current-brief").textContent === id, briefId);
+    assert.equal(await page.locator("#compose-upload").isDisabled(), true);
+    await page.locator("#compose-format").selectOption("square");
+    await page.getByRole("button", { name: "Compose preview", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#compose-preview").style.display === "block");
+    await page.locator("#compose-format").selectOption("landscape"); // after rendering: must not relabel the square bytes
     await page.getByRole("button", { name: "Upload composed draft", exact: true }).click();
     await page.waitForFunction(() => document.querySelector("#status").textContent.startsWith("Composed draft uploaded"));
     const three = await api(`/api/wedding-planner/workspaces/${ws}/production/briefs/${briefId}`);
     assert.equal(three.candidates.length, 3);
     assert.match(three.candidates[2].notes, /offline template composer/);
-    assert.match(three.candidates[2].label, /^Offline template draft/);
+    assert.equal(three.candidates[2].label, "Offline template draft (square)");
 
     // A failed image load clears stale state and keeps assessment disabled.
     await page.route("**/candidates/*/image", route => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ custody: "UNAVAILABLE" }) }));

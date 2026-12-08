@@ -4,6 +4,7 @@
 const $ = s => document.querySelector(s);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const GATES = ["decision", "customization", "qualityParity", "originality", "geographicAuthenticity"];
+let composed = null;
 let session = null, history = null, reviewer = false, busy = false, imageReady = false, imageUrl = null, loadSeq = 0;
 const keys = new Map();
 function tell(text, error = false) { $("#status").textContent = text; $("#status").dataset.error = String(error); $("#status").style.color = error ? "#b00020" : ""; }
@@ -43,7 +44,12 @@ function clearBrief() {
   history = null; imageReady = false;
   if (imageUrl) URL.revokeObjectURL(imageUrl);
   imageUrl = null; $("#image").removeAttribute("src"); $("#image").style.display = "none";
-  $("#history").replaceChildren(); $("#current-brief").textContent = "none"; $("#review-form").reset(); syncReview();
+  $("#history").replaceChildren(); $("#current-brief").textContent = "none"; $("#review-form").reset();
+  // A composed preview belongs to one brief: switching or reloading a brief discards it.
+  composed = null; $("#compose-upload").disabled = true;
+  const preview = $("#compose-preview"); if (preview.src) URL.revokeObjectURL(preview.src);
+  preview.removeAttribute("src"); preview.style.display = "none";
+  syncReview();
 }
 
 async function loadBrand() {
@@ -115,16 +121,18 @@ $("#upload-form").addEventListener("submit", e => { e.preventDefault(); act(asyn
   await openBrief(history.brief.id); tell("Candidate uploaded. It awaits an independent assessment.");
 }); });
 // No-cost offline draft: AlphaTemplateComposer.render (existing, deterministic, no network) from the confirmed Brand DNA and open brief.
-let composed = null;
 $("#compose").addEventListener("click", () => act(async () => {
   if (!history) throw new Error("Open a brief first.");
+  // Capture the brief and format once, before any await, so the rendered bytes, label and binding always agree.
+  const format = $("#compose-format").value === "square" ? "square" : "landscape", brief = history.brief;
   const brand = (await api(`${base()}/brand-dna`)).filter(x => x.status === "CONFIRMED").at(-1);
-  if (!brand || brand.id !== history.brief.brandDnaId) throw new Error("The brief's Brand DNA must be the confirmed revision.");
+  if (!brand || brand.id !== brief.brandDnaId) throw new Error("The brief's Brand DNA must be the confirmed revision.");
   if (!window.AlphaTemplateComposer) throw new Error("The offline composer is unavailable.");
-  const blob = await window.AlphaTemplateComposer.render({ format: $("#compose-format").value, brandName: brand.brandName,
-    headline: history.brief.headline, cta: history.brief.cta, colors: brand.colors, market: brand.market });
+  const blob = await window.AlphaTemplateComposer.render({ format, brandName: brand.brandName,
+    headline: brief.headline, cta: brief.cta, colors: brand.colors, market: brand.market });
   if (blob.size > 1048576) throw new Error("The composed PNG exceeds 1 MiB.");
-  composed = { blob, briefId: history.brief.id, brandDnaId: brand.id, format: $("#compose-format").value };
+  if (history?.brief.id !== brief.id) throw new Error("The brief changed while composing; compose again.");
+  composed = { blob, briefId: brief.id, brandDnaId: brand.id, format };
   const preview = $("#compose-preview"); if (preview.src) URL.revokeObjectURL(preview.src);
   preview.src = URL.createObjectURL(blob); preview.style.display = "block"; $("#compose-upload").disabled = false;
   tell("Composed a draft preview. Inspect it before uploading.");
