@@ -592,6 +592,84 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.StartsWith("Owner-supplied storefront", only.GetProperty("sources")[0].GetProperty("description").GetString());
     }
 
+    [Fact]
+    public async Task Starter_eligibility_counts_only_a_review_recorded_with_bound_evidence_for_its_own_brief()
+    {
+        var (owner, workspace, brand, _) = await Setup();
+        var brief = await Brief(owner, workspace, brand);
+        var other = await owner.PostAsJsonAsync(Path(workspace) + "/briefs", new CreateProductionBrief(brand, "pharmacy", "Another brief", "Visit", "other-brief"));
+        var otherBrief = (await other.Content.ReadFromJsonAsync<BriefWrite>())!.Brief;
+        var path = $"{Path(workspace)}/briefs/{brief.Id}";
+        var producer = await Client("bliss.admin", name: "Producer", verifiedSubject: SubjectA);
+        var reviewer = await Client("bliss.admin", name: "Reviewer", verifiedSubject: SubjectB);
+        var candidate = (await (await producer.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(0, "Draft", "", Pixel, "starter-geo")))
+            .Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
+        var reviewPath = $"{path}/candidates/{candidate.Id}/reviews";
+        async Task<Guid> Pass(int version, string key)
+        {
+            var response = await reviewer.PostAsJsonAsync(reviewPath, Review(version, key: key));
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("review").GetProperty("id").GetGuid();
+        }
+        async Task<bool> Eligible(Guid briefId, Guid reviewId)
+        {
+            using var scope = factory.Services.CreateScope();
+            return await AcademyProductionService.ReviewRecordedWithGeographyEvidenceAsync(
+                scope.ServiceProvider.GetRequiredService<BlissDbContext>(), workspace, briefId, reviewId, default);
+        }
+
+        var first = await Pass(0, "starter-first");
+        Assert.False(await Eligible(brief.Id, first));                       // PASS with no evidence
+        await Ground(path, "starter-evidence");
+        Assert.False(await Eligible(brief.Id, first));                       // later evidence, no fresh review: unchanged
+        var fresh = await Pass(1, "starter-fresh");
+        Assert.True(await Eligible(brief.Id, fresh));                        // fresh review recorded with bound evidence
+        Assert.False(await Eligible(brief.Id, first));                       // the earlier judgment is preserved as it was
+        Assert.False(await Eligible(otherBrief.Id, fresh));                  // a review never counts for another brief
+        Assert.False(await Eligible(brief.Id, Guid.NewGuid()));
+        using (var scope = factory.Services.CreateScope())
+            Assert.False(await AcademyProductionService.ReviewRecordedWithGeographyEvidenceAsync(
+                scope.ServiceProvider.GetRequiredService<BlissDbContext>(), Guid.NewGuid(), brief.Id, fresh, default)); // other workspace
+    }
+
+    [Fact]
+    public void Research_is_not_required_only_for_the_exact_casting_decisions_bound_to_the_brief_market()
+    {
+        AcademyProductionService.GeographyBasis B(string casting) => AcademyProductionService.Basis(new AcademyProductionBrief
+        {
+            Id = Guid.NewGuid(), BrandDnaId = Guid.NewGuid(), BrandSnapshotJson = "{\"version\":3}",
+            ProductionBriefJson = "{\"market\":\"Manila\",\"language\":\"English\"" + (casting.Length == 0 ? "" : ",\"casting\":" + casting) + "}"
+        });
+        Assert.False(B("{\"status\":\"ADVERTISER_ASSET\",\"market\":\"Manila\",\"researchRequired\":false}").ResearchRequired);
+        Assert.False(B("{\"status\":\"LOCALLY_PLAUSIBLE_DEFAULT\",\"market\":\"Manila\",\"researchRequired\":false}").ResearchRequired);
+        Assert.True(B("{\"status\":\"MARKET_RESEARCH_REQUIRED\",\"market\":\"Manila\",\"researchRequired\":false}").ResearchRequired);
+        Assert.True(B("{\"status\":\"ADVERTISER_ASSET\",\"market\":\"Jakarta\",\"researchRequired\":false}").ResearchRequired);
+        Assert.True(B("{\"status\":\"ADVERTISER_ASSET\",\"market\":\"Manila\",\"researchRequired\":true}").ResearchRequired);
+        Assert.True(B("{\"status\":\"ADVERTISER_ASSET\",\"market\":\"Manila\"}").ResearchRequired);
+        Assert.True(B("").ResearchRequired);
+        Assert.Equal(3, B("").BrandDnaVersion);
+    }
+
+    [Fact]
+    public void Starter_status_and_preview_share_one_rule_behind_a_default_off_flag_and_keep_every_existing_check()
+    {
+        Assert.False(new BlissAuthenticationOptions().StarterGeographyEvidenceRequested);
+        string Source(string name) => File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Bliss.Api", "Controllers", name));
+        var drafts = Source("AdvertiserCampaignDraftsController.cs");
+        // Status projection and preview/approve both use the shared review-bound rule for the same brief and review.
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(drafts,
+            @"ReviewRecordedWithGeographyEvidenceAsync\(db, prepared\.WorkspaceId, prepared\.Id, review\.Id, ct\)").Count);
+        Assert.Contains("creativeProgress = AcademyProductionService.GeographyEvidenceRequired;", drafts);
+        // The preview gate is added after, not instead of, the existing actor and PASS checks.
+        var preview = drafts.IndexOf("if (review.ActorLabel == subject) return StatusCode(403);", StringComparison.Ordinal);
+        Assert.True(preview > 0 && drafts.IndexOf("ReviewRecordedWithGeographyEvidenceAsync", preview, StringComparison.Ordinal) > preview);
+        Assert.Contains("run.CostStatus != \"PROVIDER_REPORTED\"", drafts);
+        Assert.Contains("ReviewRecordedWithGeographyEvidenceAsync(db, recipe.WorkspaceId, recipe.Id, review.Id, ct)", Source("StaffCreativePreparationController.cs"));
+        var staff = Source("StaffCreativeImageReviewController.cs");
+        Assert.Contains("RECORD_GEOGRAPHY_EVIDENCE_THEN_FRESH_REVIEW", staff);
+        Assert.Contains("VerifiedPrincipal.From(auth, User) is not { } principal) return StatusCode(403);", staff);
+    }
+
     private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002",
         SubjectC = "c3c3c3c3-0000-4000-8000-000000000003";
     private const string Issuer = "https://identity.example.test";

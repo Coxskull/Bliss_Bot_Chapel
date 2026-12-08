@@ -125,6 +125,10 @@ public sealed class StaffCreativePreparationController(
                 if (review is null) { progress[row.Id] = "STAFF_REVIEW_PENDING"; continue; }
                 if (review.Decision == "REVISE") { progress[row.Id] = "STAFF_REVISION_RECORDED"; continue; }
                 if (review.Decision != "PASS") { progress[row.Id] = "STAFF_REVIEW_RECORDED"; continue; }
+                // T03 (when enabled): the same shared rule the customer preview uses; actionable for staff.
+                if (auth.StarterGeographyEvidenceRequested
+                    && !await AcademyProductionService.ReviewRecordedWithGeographyEvidenceAsync(db, recipe.WorkspaceId, recipe.Id, review.Id, ct))
+                { progress[row.Id] = AcademyProductionService.GeographyEvidenceRequired; continue; }
                 var approval = await db.CandidateApprovalDecisions.AsNoTracking().Where(x => x.CandidateId == candidate.Id
                     && x.ScopeKey == "ADVERTISER").OrderByDescending(x => x.Version)
                     .Select(x => new { x.Id, x.ReviewId, x.Decision, x.ActorSubject }).FirstOrDefaultAsync(ct);

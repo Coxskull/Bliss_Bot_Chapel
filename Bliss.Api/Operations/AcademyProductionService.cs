@@ -167,8 +167,14 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
         var root = production.RootElement;
         static string Str(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
         var casting = root.TryGetProperty("casting", out var c) ? c : default;
-        return new(Str(root, "market"), Str(root, "language"), casting.ValueKind == JsonValueKind.Object ? Str(casting, "status") : "",
-            casting.ValueKind != JsonValueKind.Object || !casting.TryGetProperty("researchRequired", out var rr) || rr.ValueKind != JsonValueKind.False,
+        var market = Str(root, "market");
+        var status = casting.ValueKind == JsonValueKind.Object ? Str(casting, "status") : "";
+        // Research is not required ONLY for the exact casting decisions that say so (advertiser-approved people, or a known market
+        // with research recorded complete), with researchRequired literally false and the casting bound to the brief's own market.
+        var notRequired = casting.ValueKind == JsonValueKind.Object && status is "ADVERTISER_ASSET" or "LOCALLY_PLAUSIBLE_DEFAULT"
+            && casting.TryGetProperty("researchRequired", out var rr) && rr.ValueKind == JsonValueKind.False
+            && string.Equals(Str(casting, "market"), market, StringComparison.Ordinal);
+        return new(market, Str(root, "language"), status, !notRequired,
             brief.BrandDnaId, brand.RootElement.TryGetProperty("version", out var v) && v.TryGetInt32(out var n) ? n : 0);
     }
     public static bool LocaleStated(GeographyBasis basis) =>
@@ -197,18 +203,41 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     // All well-formed evidence events for the brief, oldest first. Plain appends have no unique key in the existing audit table, so
     // two concurrent requests with one key can both be stored; readback keeps only the FIRST record per key (later duplicates,
     // identical or not, are ignored). Sequential retries replay; concurrency safety is first-wins readback, not storage uniqueness.
-    public async Task<List<StoredGeographyEvidence>> GeographyEvidenceAsync(Guid workspace, Guid briefId, CancellationToken ct) =>
+    public Task<List<StoredGeographyEvidence>> GeographyEvidenceAsync(Guid workspace, Guid briefId, CancellationToken ct) =>
+        GeographyEvidenceAsync(db, workspace, briefId, ct);
+    public static async Task<List<StoredGeographyEvidence>> GeographyEvidenceAsync(BlissDbContext db, Guid workspace, Guid briefId, CancellationToken ct) =>
         (await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.WorkspaceId == workspace && x.Action == GeographyEvidenceAction)
             .OrderBy(x => x.OccurredAt).ThenBy(x => x.Id).Select(x => x.Detail).ToListAsync(ct))
         .Select(d => (Detail: d, Evidence: ParseGeography(d))).Where(x => x.Evidence is not null && x.Evidence.BriefId == briefId && x.Evidence.WorkspaceId == workspace)
         .GroupBy(x => x.Evidence!.IdempotencyKey, StringComparer.Ordinal).Select(g => g.First())
         .Select(x => new StoredGeographyEvidence(x.Evidence!, Hash(x.Detail!))).ToList();
-    private async Task<Dictionary<Guid, string[]>> ReviewGeographyAsync(Guid workspace, Guid briefId, CancellationToken ct) =>
+    private Task<Dictionary<Guid, string[]>> ReviewGeographyAsync(Guid workspace, Guid briefId, CancellationToken ct) =>
+        ReviewGeographyAsync(db, workspace, briefId, ct);
+    private static async Task<Dictionary<Guid, string[]>> ReviewGeographyAsync(BlissDbContext db, Guid workspace, Guid briefId, CancellationToken ct) =>
         (await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.WorkspaceId == workspace && x.Action == ReviewGeographyAction)
             .OrderBy(x => x.OccurredAt).Select(x => x.Detail).ToListAsync(ct))
         .Select(ParseDetail<ReviewGeography>)
         .Where(x => x is not null && x.Schema == ReviewGeographySchema && x.BriefId == briefId && x.EvidenceSha256 is not null)
         .GroupBy(x => x!.ReviewId).ToDictionary(g => g.Key, g => g.First()!.EvidenceSha256);
+
+    // One shared answer for every path that acts on a review (paid Starter status, preview/approve and staff status): was THIS review
+    // recorded with applicable staff market evidence already bound to it (or is research exactly not required)? Read-only; never
+    // looks at evidence added after the review, never changes stored judgments or customer records.
+    public const string GeographyEvidenceRequired = "STAFF_GEOGRAPHY_EVIDENCE_REQUIRED";
+    public static async Task<bool> ReviewRecordedWithGeographyEvidenceAsync(BlissDbContext db, Guid workspace, Guid briefId, Guid reviewId, CancellationToken ct)
+    {
+        var brief = await db.AcademyProductionBriefs.AsNoTracking().SingleOrDefaultAsync(x => x.Id == briefId && x.WorkspaceId == workspace, ct);
+        var belongs = brief is not null && await db.AcademyProductionReviews.AsNoTracking().AnyAsync(x => x.Id == reviewId
+            && db.AcademyProductionCandidates.Any(c => c.Id == x.CandidateId && c.BriefId == briefId), ct);
+        if (!belongs) return false;
+        var basis = Basis(brief!);
+        if (!LocaleStated(basis)) return false;
+        if (!basis.ResearchRequired) return true;
+        var bound = (await ReviewGeographyAsync(db, workspace, briefId, ct)).GetValueOrDefault(reviewId) ?? Array.Empty<string>();
+        if (bound.Length == 0) return false;
+        var applicable = (await GeographyEvidenceAsync(db, workspace, briefId, ct)).ToDictionary(x => x.Sha256, x => Applies(x.Evidence, workspace, briefId, basis), StringComparer.Ordinal);
+        return ReviewHadEvidence(basis, bound, applicable);
+    }
 
     private static GeographySource[] ValidSources(IReadOnlyList<GeographySource?>? sources)
     {

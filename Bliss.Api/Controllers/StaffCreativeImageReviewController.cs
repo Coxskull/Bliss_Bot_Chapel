@@ -31,7 +31,8 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
         if (request.CampaignId == Guid.Empty || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty
             || request.RunId == Guid.Empty || request.BriefSha256 is not { Length: 64 }
-            || request.Action is not ("PREVIEW" or "STATUS" or "ATTACH" or "REVIEW" or "RELEASE" or "DELIVERY_STATUS")
+            || request.Action is not ("PREVIEW" or "STATUS" or "ATTACH" or "REVIEW" or "RELEASE" or "DELIVERY_STATUS" or "GEOGRAPHY_EVIDENCE")
+            || (request.Action == "GEOGRAPHY_EVIDENCE") != (request.GeographyEvidence is not null)
             || (request.Action == "REVIEW" && (request.Review is null || request.CandidateId is null))
             || (request.Action != "REVIEW" && request.Review is not null)
             || (request.Action is not ("REVIEW" or "RELEASE" or "DELIVERY_STATUS") && request.CandidateId is not null)
@@ -143,6 +144,17 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                 return Ok(new {runId=run.Id,candidateId=candidate.Id,imageSha256=candidate.ImageSha256,releaseId,
                     reviewVersion=review.Version,release="ARTWORK_DOWNLOAD_AVAILABLE",delivery="DOWNLOAD_NOT_CONFIRMED",dispatchAuthorized=false});
             }
+            if (request.Action == "GEOGRAPHY_EVIDENCE")
+            {
+                // T03: staff market evidence for this exact consented brief. Verified principal required; it never upgrades an earlier
+                // review: a fresh REVIEW recorded afterwards is what binds it. Writes one append-only audit record only.
+                if (VerifiedPrincipal.From(auth, User) is not { } principal) return StatusCode(403);
+                var recorded = await production.RecordGeographyAsync(workspace, request.BriefId, request.GeographyEvidence!, principal,
+                    "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct);
+                return StatusCode(recorded.Replay ? 200 : 201, new { evidenceSha256 = recorded.Stored.Sha256, evidenceStatus = AcademyProductionService.EvidenceRecorded,
+                    validation = AcademyProductionService.NotIndependentlyValidated, freshReviewRequired = true, isReplay = recorded.Replay,
+                    release = "HELD", delivery = "NOT_SENT", dispatchAuthorized = false });
+            }
             if (request.Action == "REVIEW")
             {
                 if (candidate is null || candidate.Id != request.CandidateId)
@@ -186,7 +198,14 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                     }
                 }
             }
+            // T03: actionable geography status for the latest review (read-only; same shared rule as the customer preview).
+            var geographyEligible = latestReview is not null
+                && await AcademyProductionService.ReviewRecordedWithGeographyEvidenceAsync(db, request.WorkspaceId, request.BriefId, latestReview.Id, ct);
+            var geographyStatus = latestReview is null || latestReview.Decision != "PASS" || geographyEligible ? (string?)null
+                : auth.StarterGeographyEvidenceRequested ? AcademyProductionService.GeographyEvidenceRequired : "GEOGRAPHY_EVIDENCE_NOT_BOUND";
             return Ok(new { runId = run.Id, candidateId = candidate?.Id, imageSha256 = run.OutputSha256,
+                geography = new { eligible = geographyEligible, status = geographyStatus, enforced = auth.StarterGeographyEvidenceRequested,
+                    action = geographyStatus is null ? null : "RECORD_GEOGRAPHY_EVIDENCE_THEN_FRESH_REVIEW" },
                 advertiserRevisionRequest = revisionRequested && latestApproval is not null
                     ? new { decisionId = latestApproval.Id, reviewId = latestApproval.ReviewId,
                         version = latestApproval.Version, rationale = latestApproval.Rationale,
@@ -206,4 +225,5 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
 
 public sealed record StaffImageReviewRequest(Guid CampaignId, string BriefSha256, Guid WorkspaceId, Guid BriefId,
     Guid RunId, string Action, Guid? CandidateId, RecordProductionReview? Review,
-    Guid? ReconciliationId = null, bool CurrentPaymentVerified = false, bool ScopeVerified = false);
+    Guid? ReconciliationId = null, bool CurrentPaymentVerified = false, bool ScopeVerified = false,
+    AcademyProductionService.RecordGeographyEvidence? GeographyEvidence = null);
