@@ -51,6 +51,10 @@ const other = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
     await page.waitForFunction(() => document.querySelector("#image").style.display === "block");
     const history = await api(`/api/wedding-planner/workspaces/${ws}/production/briefs/${briefId}`);
     assert.equal(history.candidates.length, 1);
+    // T03: the brief's market/language and grounding are read back and shown before any gate is chosen.
+    assert.ok(history.geography && history.geography.market && history.geography.language);
+    assert.match(history.geography.grounding, /^GEOGRAPHY_(GROUNDED|UNGROUNDED|UNSTATED)$/);
+    assert.match(await page.locator("#geography").textContent(), new RegExp(`Geography: market .* · ${history.geography.grounding}$`));
 
     // Assessment stays disabled until every choice is explicit.
     assert.equal(await page.locator("#record").isDisabled(), true);

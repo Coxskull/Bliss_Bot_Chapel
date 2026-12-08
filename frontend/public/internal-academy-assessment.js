@@ -73,10 +73,18 @@ async function openBrief(id) {
   $("#current-brief").textContent = history.brief.id;
   const box = $("#history");
   line(box, `Brief ${history.brief.id} · reference ${history.brief.referenceId} · quality: ${history.quality}`);
+  // T03: the market and language the brief was prepared for, and whether they are grounded in recorded evidence,
+  // shown before any gate is chosen so geographic authenticity is judged against the brief, not an assumption.
+  const g = history.geography;
+  if (g) {
+    line(box, `Geography: market ${g.market} · language ${g.language} · casting ${g.castingStatus} · ${g.grounding}`).id = "geography";
+    for (const e of g.evidence || []) line(box, `Market evidence (${e.recordedBy}, ${e.recordedAt}): ${e.sources.map(s => s.url ? `${s.description} <${s.url}>` : s.description).join(" | ")}`);
+  }
   for (const c of history.candidates) line(box, `Candidate v${c.version} ${c.id} · ${c.label} · sha256 ${c.imageSha256}`);
   for (const j of history.independence || []) line(box, `Review ${j.reviewId} ${j.decision}: ${j.judgment} (producer ${j.producerRole}: ${j.producerEvidence}; reviewer: ${j.reviewerEvidence})`);
   for (const f of history.factoryImports || []) line(box, `Factory import job ${f.jobId}: rights ${f.rightsAtImport} v${f.rightsVersionAtImport}, producer ${f.producer}, Brand DNA ${f.brandDnaBinding}`);
-  if (history.correctionPlan) line(box, `Correction plan: ${history.correctionPlan.status} · ${history.correctionPlan.correctionLines.join(" | ")}`);
+  if (history.correctionPlan) line(box, `Correction plan: ${history.correctionPlan.status} · ${history.correctionPlan.correctionLines.join(" | ")}`
+    + (history.correctionPlan.targetMarket ? ` · target ${history.correctionPlan.targetMarket} / ${history.correctionPlan.targetLanguage}` : ""));
   const latest = history.candidates.at(-1);
   if (latest) {
     const response = await fetch(reviewer ? `${base()}/production/review/briefs/${id}/candidates/${latest.id}/image` : `${base()}/production/briefs/${id}/candidates/${latest.id}/image`, { credentials: "same-origin" });
@@ -155,6 +163,18 @@ $("#import-form").addEventListener("submit", e => { e.preventDefault(); act(asyn
     expectedVersion: history.candidates.length ? history.candidates.at(-1).version : 0, label: $("#import-label").value.trim() });
   await openBrief(history.brief.id); tell(`Imported held artwork ${result.imageSha256} (producer ${result.producer}).`);
 }); });
+// T03: genuine market evidence only (sources the operator or reviewer actually consulted). Recorded against the open brief's
+// own market and language under the signed-in verified principal; it never generates, publishes or contacts anyone.
+$("#geo-form").addEventListener("submit", e => { e.preventDefault(); act(async () => {
+  if (!history) throw new Error("Open a brief first.");
+  const description = $("#geo-description").value.trim(), url = $("#geo-url").value.trim();
+  if (description.length < 20) throw new Error("Describe the market source in at least 20 characters.");
+  if (url && !/^https:\/\//i.test(url)) throw new Error("A source URL must start with https://.");
+  const sources = [{ description, url: url || null }];
+  const result = await api(`${base()}/production/briefs/${history.brief.id}/geography-evidence`,
+    { sources, idempotencyKey: key(`geo-${history.brief.id}`, sources) });
+  await openBrief(history.brief.id); tell(`Market evidence recorded: ${result.grounding}.`);
+}); });
 $("#review-form").addEventListener("submit", e => { e.preventDefault(); act(async () => {
   if (!imageReady || !history?.candidates.length) throw new Error("The current candidate image must be loaded before assessment.");
   const candidate = history.candidates.at(-1), f = new FormData($("#review-form"));
@@ -177,6 +197,7 @@ act(async () => {
   $("#who").textContent = `${session.displayName || "Signed in"} · ${reviewer ? "reviewer" : "operator"}`;
   for (const id of ["#brand-section", "#brief-section", "#candidate-section"]) $(id).hidden = reviewer;
   $("#review-section").hidden = !session.canReview;
+  $("#geo-section").hidden = !session.canReview;
   $("#brief").hidden = reviewer; $("#brief-id-label").hidden = !reviewer;
   if (!reviewer) {
     await loadBrand();

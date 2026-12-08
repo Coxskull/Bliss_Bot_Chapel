@@ -70,6 +70,15 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<BriefWrite>())!.Brief;
     }
+    // T03: genuine market evidence recorded by a verified staff principal (geography evidence route).
+    private static AcademyProductionService.RecordGeographyEvidence Evidence(string key = "geo") => new(
+        [new("Owner-supplied storefront photographs and signage from the Taipei branch, reviewed for local context.", "https://example.test/taipei-branch")], key);
+    private async Task Ground(string briefPath, string key = "geo")
+    {
+        var staff = await Client("bliss.admin", name: "Geography", verifiedSubject: SubjectC);
+        var response = await staff.PostAsJsonAsync(briefPath + "/geography-evidence", Evidence(key));
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+    }
     private static RecordProductionReview Review(int version, string decision = "PASS", string key = "review") =>
         new(version, decision, "PASS", "PASS", "PASS", "PASS", false, "Human checked brand, reference parity, originality and local context.", "Keep the lighting", decision == "REVISE" ? "Repair the headline" : "", key);
 
@@ -258,6 +267,7 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         var (owner, workspace, brand, _) = await Setup();
         var brief = await Brief(owner, workspace, brand);
         var path = $"{Path(workspace)}/briefs/{brief.Id}";
+        await Ground(path);
         // Default test identities carry no verified principal: legacy-equivalent rows.
         var producer = await Client("bliss.admin");
         var saved = await producer.PostAsJsonAsync(path + "/candidates",
@@ -306,6 +316,7 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
             var brief = await owner.PostAsJsonAsync(Path(workspace) + "/briefs", new CreateProductionBrief(brand, "pharmacy", "Your neighborhood wellness partner", "Visit our store", key));
             Assert.Equal(HttpStatusCode.Created, brief.StatusCode);
             var path = $"{Path(workspace)}/briefs/{(await brief.Content.ReadFromJsonAsync<BriefWrite>())!.Brief.Id}";
+            await Ground(path, "geo-" + key);
             var saved = await producer.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(0, "Draft", "", Pixel, key));
             Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
             return (path, $"{path}/candidates/{(await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate.Id}/reviews");
@@ -368,6 +379,7 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         var created = await owner.PostAsJsonAsync(Path(workspace) + "/briefs", new CreateProductionBrief(brand, "pharmacy", "Your neighborhood wellness partner", "Visit our store", "ai"));
         var briefId = (await created.Content.ReadFromJsonAsync<BriefWrite>())!.Brief.Id;
         var path = $"{Path(workspace)}/briefs/{briefId}";
+        await Ground(path);
         var png = Convert.FromBase64String(Pixel); var pngSha = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant();
         var other = new byte[] { 1, 2, 3 }; var otherSha = Convert.ToHexString(SHA256.HashData(other)).ToLowerInvariant();
         Guid verifiedRun = Guid.NewGuid(), unverifiedRun = Guid.NewGuid(), bytesRun = Guid.NewGuid(), unboundRun = Guid.NewGuid();
@@ -445,7 +457,85 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal("AI_DRAFT_PROVENANCE_UNVERIFIED", j4.GetProperty("independence")[3].GetProperty("producerRole").GetString());
     }
 
-    private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002";
+    [Fact]
+    public void Geography_grounding_requires_a_stated_locale_and_evidence_for_that_exact_market_and_language()
+    {
+        AcademyProductionService.GeographyBasis B(string market, string language, bool research = true) =>
+            new(market, language, research ? "MARKET_RESEARCH_REQUIRED" : "ADVERTISER_ASSET", research, Guid.NewGuid(), 1);
+        AcademyProductionService.GeographyEvidence E(string market, string language) =>
+            new(AcademyProductionService.GeographyEvidenceSchema, Guid.NewGuid(), market, language, [new("A genuine local market source description.", null)], Issuer, SubjectA, "k", DateTime.UtcNow);
+        Assert.Equal("GEOGRAPHY_UNSTATED", AcademyProductionService.Grounding(B(AcademyProductionService.UnspecifiedMarket, "English"), [E("Unspecified market", "English")]));
+        Assert.Equal("GEOGRAPHY_UNSTATED", AcademyProductionService.Grounding(B("Taipei, Taiwan", AcademyProductionService.UnconfirmedLanguage), []));
+        Assert.Equal("GEOGRAPHY_UNGROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), []));
+        Assert.Equal("GEOGRAPHY_UNGROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), [E("Manila", "English")]));
+        Assert.Equal("GEOGRAPHY_UNGROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), [E("Taipei, Taiwan", "Traditional Chinese")]));
+        Assert.Equal("GEOGRAPHY_GROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), [E("Taipei, Taiwan", "English")]));
+        Assert.Equal("GEOGRAPHY_GROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English", research: false), []));
+    }
+
+    [Fact]
+    public async Task Geography_is_read_back_and_a_pass_is_ungrounded_until_a_verified_principal_records_genuine_evidence()
+    {
+        var (owner, workspace, brand, _) = await Setup();
+        var brief = await Brief(owner, workspace, brand);
+        var path = $"{Path(workspace)}/briefs/{brief.Id}";
+        var producer = await Client("bliss.admin", name: "Producer", verifiedSubject: SubjectA);
+        var reviewer = await Client("bliss.admin", name: "Reviewer", verifiedSubject: SubjectB);
+        var saved = await producer.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(0, "Draft", "", Pixel, "geo-candidate"));
+        var candidate = (await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync($"{path}/candidates/{candidate.Id}/reviews", Review(0))).StatusCode);
+
+        var before = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
+        Assert.Equal("PASS_GEOGRAPHY_UNGROUNDED", before.GetProperty("quality").GetString()); // independent, but not grounded
+        var geo = before.GetProperty("geography");
+        Assert.Equal("Taipei, Taiwan", geo.GetProperty("market").GetString());
+        Assert.Equal("English", geo.GetProperty("language").GetString());
+        Assert.Equal("MARKET_RESEARCH_REQUIRED", geo.GetProperty("castingStatus").GetString());
+        Assert.True(geo.GetProperty("researchRequired").GetBoolean());
+        Assert.Equal("GEOGRAPHY_UNGROUNDED", geo.GetProperty("grounding").GetString());
+        Assert.Empty(geo.GetProperty("evidence").EnumerateArray());
+
+        var evidencePath = path + "/geography-evidence";
+        // No verified principal, an advertiser, or thin/unsafe sources: nothing is recorded.
+        Assert.Equal(HttpStatusCode.Forbidden, (await (await Client("bliss.admin")).PostAsJsonAsync(evidencePath, Evidence())).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await owner.PostAsJsonAsync(evidencePath, Evidence())).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(evidencePath,
+            new AcademyProductionService.RecordGeographyEvidence([new("Too short", null)], "thin"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(evidencePath,
+            new AcademyProductionService.RecordGeographyEvidence([new("A long enough description of a genuine source.", "http://insecure.example.test")], "http"))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(evidencePath,
+            new AcademyProductionService.RecordGeographyEvidence([], "none"))).StatusCode);
+        Assert.Equal("GEOGRAPHY_UNGROUNDED", JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement.GetProperty("geography").GetProperty("grounding").GetString());
+
+        var recorded = await reviewer.PostAsJsonAsync(evidencePath, Evidence());
+        Assert.Equal(HttpStatusCode.Created, recorded.StatusCode);
+        var receipt = JsonDocument.Parse(await recorded.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("GEOGRAPHY_GROUNDED", receipt.GetProperty("grounding").GetString());
+        Assert.Equal("Taipei, Taiwan", receipt.GetProperty("evidence").GetProperty("market").GetString()); // bound to the brief, not the request
+        Assert.Equal("VERIFIED_SUBJECT", receipt.GetProperty("evidence").GetProperty("recordedBy").GetString());
+        Assert.DoesNotContain(SubjectB, receipt.ToString());
+        Assert.Equal(HttpStatusCode.OK, (await reviewer.PostAsJsonAsync(evidencePath, Evidence())).StatusCode); // exact replay
+        Assert.Equal(HttpStatusCode.Conflict, (await reviewer.PostAsJsonAsync(evidencePath,
+            new AcademyProductionService.RecordGeographyEvidence([new("A different description of another genuine source.", null)], "geo"))).StatusCode);
+
+        var after = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
+        Assert.Equal("INDEPENDENT_PASS", after.GetProperty("quality").GetString());
+        Assert.Equal("GEOGRAPHY_GROUNDED", after.GetProperty("geography").GetProperty("grounding").GetString());
+        Assert.Single(after.GetProperty("geography").GetProperty("evidence").EnumerateArray());
+        Assert.False(after.GetProperty("campaignReady").GetBoolean());
+        Assert.Equal("NOT_SENT", after.GetProperty("delivery").GetString());
+
+        // A geographic REVISE names the brief's own market and language in the plan; no generation is authorized.
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync($"{path}/candidates/{candidate.Id}/reviews",
+            new RecordProductionReview(1, "REVISE", "PASS", "PASS", "PASS", "FAIL", false, "Setting reads as another city.", "", "Localize setting", "geo-revise"))).StatusCode);
+        var plan = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement.GetProperty("correctionPlan");
+        Assert.Equal("Taipei, Taiwan", plan.GetProperty("targetMarket").GetString());
+        Assert.Equal("English", plan.GetProperty("targetLanguage").GetString());
+        Assert.False(plan.GetProperty("generationAuthorized").GetBoolean());
+    }
+
+    private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002",
+        SubjectC = "c3c3c3c3-0000-4000-8000-000000000003";
     private const string Issuer = "https://identity.example.test";
     private static VerifiedPrincipal P(string subject, string issuer = Issuer) => new(issuer, subject);
 
@@ -505,6 +595,10 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal("PASS_RECORD_INCONSISTENT", AcademyProductionService.Quality(Row("PASS", critical: true), "INDEPENDENT"));
         Assert.Equal("REVISE", AcademyProductionService.Quality(Row("REVISE"), "INDEPENDENT"));
         Assert.Equal("FAIL", AcademyProductionService.Quality(Row("FAIL"), "INDEPENDENT"));
+        // T03: an all-gates PASS on an ungrounded brief never becomes any PASS class; non-PASS decisions are unaffected.
+        Assert.Equal("PASS_GEOGRAPHY_UNGROUNDED", AcademyProductionService.Quality(Row("PASS"), "INDEPENDENT", geographyGrounded: false));
+        Assert.Equal("PASS_RECORD_INCONSISTENT", AcademyProductionService.Quality(Row("PASS", gate: "FAIL"), "INDEPENDENT", geographyGrounded: false));
+        Assert.Equal("REVISE", AcademyProductionService.Quality(Row("REVISE"), "INDEPENDENT", geographyGrounded: false));
     }
 
     [Fact]
@@ -600,6 +694,7 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         var (owner, workspace, brand, _) = await Setup();
         var briefRow = await Brief(owner, workspace, brand);
         var path = $"{Path(workspace)}/briefs/{briefRow.Id}";
+        await Ground(path);
         var job = Guid.NewGuid(); var png = Convert.FromBase64String(Pixel);
         var key = AcademyProductionService.FactoryJobKeyPrefix + job.ToString("D");
         var importer = new VerifiedPrincipal(Issuer, SubjectA);
