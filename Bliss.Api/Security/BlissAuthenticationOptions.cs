@@ -64,6 +64,9 @@ public sealed class BlissAuthenticationOptions
     public bool AdvertiserCreativeProviderConsentRequested { get; set; }
     // Separate private customer artwork review, never releases paid delivery or campaigns.
     public bool AdvertiserCreativeArtworkRequested { get; set; }
+    // T03: paid Starter preview/approve and status also require that the latest staff PASS was recorded with applicable staff
+    // market evidence bound to it (or research exactly not required). OFF by default: enabling it is an explicit commercial decision.
+    public bool StarterGeographyEvidenceRequested { get; set; }
     // Separate staff-only no-call readiness lane. Never enables a worker or submission.
     public bool StaffCreativeReadinessRequested { get; set; }
     // Explicit staff preparation writes only; no AI calls or queue submission.

@@ -344,6 +344,16 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                                     else if (review is not null && review.Decision == "PASS" && !review.CriticalDefect
                                         && review.ActorLabel != subject
                                         && new[] { review.Customization, review.QualityParity, review.Originality,
+                                            review.GeographicAuthenticity }.All(x => x == "PASS")
+                                        && auth.StarterGeographyEvidenceRequested
+                                        && await AcademyProductionService.StarterGeographyHeldAsync(db, prepared.WorkspaceId, prepared.Id,
+                                            draft.CampaignId, candidate.Id, candidate.ImageSha256, review.Id, ct))
+                                        // T03: same rule as preview/approve below. No customer artwork until staff record market evidence
+                                        // and then a fresh PASS; stored judgments and customer decisions are left untouched.
+                                        creativeProgress = AcademyProductionService.GeographyEvidenceRequired;
+                                    else if (review is not null && review.Decision == "PASS" && !review.CriticalDefect
+                                        && review.ActorLabel != subject
+                                        && new[] { review.Customization, review.QualityParity, review.Originality,
                                             review.GeographicAuthenticity }.All(x => x == "PASS"))
                                     {
                                         creativeProgress = "ADVERTISER_REVIEW_PENDING";
@@ -513,6 +523,13 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                 return NotFound();
             // Only an explicit staff PASS of this exact candidate makes it visible for private customer review.
             if (review.ActorLabel == subject) return StatusCode(403);
+            // T03 (when enabled): that PASS must have been recorded with applicable staff market evidence bound to it, unless this exact
+            // artwork was already released (fulfilled records are preserved). Same shared rule as the status projection and staff
+            // release; not visible, exactly like a non-PASS. Every check above is unchanged.
+            if (auth.StarterGeographyEvidenceRequested
+                && await AcademyProductionService.StarterGeographyHeldAsync(db, prepared.WorkspaceId, prepared.Id,
+                    draft.CampaignId, candidate.Id, candidate.ImageSha256, review.Id, ct))
+                return NotFound();
             CandidatePng.ValidateGenerated(candidate.ImageBytes);
             if (request.Action == "PREVIEW")
             {
