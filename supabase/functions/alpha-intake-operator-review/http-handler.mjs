@@ -110,21 +110,26 @@ export function createReviewHandler({ getEnv, createClient }) {
       if (requestError || !Array.isArray(requests) || requests.length > 50)
         throw Error("request-page-overflow-or-read");
       if (!requests.length) return await releaseQueue(buildReviewQueue({
-        requests: [], receipts: [], deliveries: []
+        requests: [], receipts: [], deliveries: [], claims: []
       }));
       const ids = requests.map(r => r.id);
-      const [received, delivered] = await Promise.all([
+      const [received, delivered, claimed] = await Promise.all([
         db.from("alpha_public_intake_receipts")
           .select("id,request_id,kind,notice_version,recorded_at").in("request_id", ids).limit(MAX_LINKED_ROWS + 1),
         db.from("alpha_ghl_delivery")
-          .select("request_id,state").in("request_id", ids).limit(MAX_LINKED_ROWS + 1)
+          .select("request_id,state").in("request_id", ids).limit(MAX_LINKED_ROWS + 1),
+        // T01 claimed origin: optional; a failed read (or table not yet applied) shows UNAVAILABLE, never fails the queue.
+        Promise.resolve(db.from("alpha_public_intake_prospect_provenance")
+          .select("request_id,presentation_ref,attribution").in("request_id", ids).limit(MAX_LINKED_ROWS + 1))
+          .catch(() => ({ data: null, error: true }))
       ]);
+      const linkClaims = !claimed.error && Array.isArray(claimed.data) && claimed.data.length <= MAX_LINKED_ROWS ? claimed.data : null;
       if (received.error || delivered.error || !Array.isArray(received.data) ||
           !Array.isArray(delivered.data) ||
           received.data.length > MAX_LINKED_ROWS || delivered.data.length > MAX_LINKED_ROWS)
         throw Error("linked-record-read");
       return await releaseQueue(buildReviewQueue({
-        requests, receipts: received.data, deliveries: delivered.data
+        requests, receipts: received.data, deliveries: delivered.data, claims: linkClaims
       }));
     } catch {
       // No SQL errors, JWT, private field contents, or provider credentials escape.

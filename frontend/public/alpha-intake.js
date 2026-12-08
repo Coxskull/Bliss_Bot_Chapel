@@ -92,6 +92,10 @@
       return;
     }
     if (kind === "advertiser") {
+      // T01: a held Factory presentation link may carry its opaque reference (p1-<32 hex>); only that exact
+      // shape is sent. It is a claim, never shown, and never changes what the inquiry asks for.
+      const ref = new URLSearchParams(window.location.search).get("ref");
+      if (ref && /^p1-[0-9a-f]{32}$/.test(ref)) draft.prospect_presentation_ref = ref;
       draft.market_code = value("market_code");
       draft.budget_amount = value("budget_amount");
       draft.budget_currency = value("budget_currency");

@@ -34,10 +34,16 @@ const indexBy = (rows, column) => {
   return out;
 };
 
-export function buildReviewQueue({ requests, receipts, deliveries }) {
+// T01: claims is the read of alpha_public_intake_prospect_provenance, or null when that read failed or the
+// table is not applied yet. The queue never fails because of it; the claim is shown to the operator as an
+// unverified link claim whose Factory origin must be confirmed through the authenticated Factory read.
+const PROSPECT_REF = /^p1-[0-9a-f]{32}$/;
+export function buildReviewQueue({ requests, receipts, deliveries, claims }) {
   if (!Array.isArray(requests) || requests.length > 50) throw new Error("REVIEW_PAGE_INVALID");
   const receiptMap = indexBy(receipts, "request_id");
   const deliveryMap = indexBy(deliveries, "request_id");
+  const claimsRead = claims === undefined ? "NOT_READ" : Array.isArray(claims) ? "READ" : "UNAVAILABLE";
+  const claimMap = indexBy(Array.isArray(claims) ? claims : [], "request_id");
   const seen = new Set();
   const items = [];
   for (const request of requests) {
@@ -59,6 +65,12 @@ export function buildReviewQueue({ requests, receipts, deliveries }) {
     const receipt = verifiedReceipt ? matches[0] : null;
     const linked = deliveriesForRequest.length === 1 ? deliveriesForRequest[0] : null;
     const crm = linked && deliveryStates.has(linked.state) ? linked.state : "UNCONFIRMED";
+    const claimRows = claimMap.get(request.id) || [];
+    const claim = request.kind === "advertiser" && claimRows.length === 1 &&
+      PROSPECT_REF.test(claimRows[0].presentation_ref) && claimRows[0].attribution === "LINK_CLAIM_UNVERIFIED"
+      ? Object.freeze({ presentation_ref: claimRows[0].presentation_ref, attribution: "LINK_CLAIM_UNVERIFIED",
+          factory_confirmation: "REQUIRED_VIA_AUTHENTICATED_FACTORY_READ" })
+      : null;
     let reviewState = "REVIEW_READY";
     if (!consentValid) reviewState = "HOLD_CONSENT";
     else if (request.intake_status !== "NOT_YET_VERIFIED") reviewState = "HOLD_STATUS";
@@ -71,6 +83,7 @@ export function buildReviewQueue({ requests, receipts, deliveries }) {
       receipt_id: receipt?.id ?? null,
       crm_delivery_state: crm,
       review_state: reviewState,
+      prospect_link_claim: claim,
       manual_identity_and_rights_review_required: true,
       invitation_authorized: false,
       campaign_authorized: false,
@@ -82,6 +95,7 @@ export function buildReviewQueue({ requests, receipts, deliveries }) {
     source: "BLISS_PUBLIC_INTEREST_ONLY",
     readonly: true,
     count: items.length,
+    prospect_link_claims: claimsRead,
     review_ready: items.filter(x => x.review_state === "REVIEW_READY").length,
     items
   });
