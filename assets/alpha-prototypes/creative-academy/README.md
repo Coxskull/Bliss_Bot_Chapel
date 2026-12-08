@@ -10,7 +10,7 @@ The source of record is [MANIFEST.tsv](MANIFEST.tsv), not an earlier
 registration snapshot. The consolidated catalog decision is documented in
 [Consolidated Academy + Catalog Readiness](../../../docs/architecture/CONSOLIDATED-ACADEMY-CATALOG-REPORT.md).
 
-The 50-niche roster is **50/50 UPLOADED and 50/50 ACTIVE**. All 50 expected
+The roster is **51/51 UPLOADED and 51/51 ACTIVE**. Niche 51, `advertising-agency` (ACA-051-V1), was added on 2026-12-09 with explicit owner approval (Factory #383 comment 7526927600). It is an original artwork authored in-session from Alpha's own identity, with provenance `in-session-original-svg`; its bytes are pinned by the verifier and its SVG source is in `proposals/`. The original 50-niche roster is described below. All 50 expected
 files exist in `inbox/`, including `ACA-005-V1.png` (used-car). Every
 reference records owner-supplied provenance/rights, human approval metadata,
 approved permitted **internal Academy quality-reference use**, and LEARN /

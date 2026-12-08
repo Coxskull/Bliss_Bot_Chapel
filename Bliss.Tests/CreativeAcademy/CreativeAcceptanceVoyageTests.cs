@@ -8,7 +8,7 @@ public sealed class CreativeAcceptanceVoyageTests
     [Fact]
     public void Candidate_files_do_not_cross_the_reference_gate()
     {
-        var references = Enumerable.Range(1, 50)
+        var references = Enumerable.Range(1, 51)
             .Select(number => new AcademyReferenceRecord(
                 $"ACA-{number:000}-V1",
                 number,

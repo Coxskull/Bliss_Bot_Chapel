@@ -85,7 +85,7 @@ public sealed class CreativeAcademyApiTests
         Assert.Equal(HttpStatusCode.OK, stored.StatusCode);
         Assert.True(first!.GetProperty("written").GetBoolean());
         Assert.Equal(9, first.GetProperty("lessons").GetArrayLength());
-        Assert.Equal(50, first.GetProperty("nicheRoster").GetArrayLength());
+        Assert.Equal(51, first.GetProperty("nicheRoster").GetArrayLength());
         Assert.Equal(10, first.GetProperty("createdCount").GetInt32());
         Assert.Equal(40, first.GetProperty("notCreatedCount").GetInt32());
         Assert.Equal(11, first.GetProperty("nextNiche").GetProperty("number").GetInt32());
@@ -309,7 +309,7 @@ public sealed class CreativeAcademyApiTests
         Assert.True(first.GetProperty("written").GetBoolean());
         Assert.False(first.GetProperty("duplicate").GetBoolean());
         Assert.Equal("BLOCKED", report.GetProperty("status").GetString());
-        Assert.Equal(50, report.GetProperty("referenceIntelligence").GetProperty("active").GetInt32());
+        Assert.Equal(51, report.GetProperty("referenceIntelligence").GetProperty("active").GetInt32());
         Assert.Equal(
             "READY",
             report.GetProperty("referenceIntelligence").GetProperty("status").GetString());

@@ -11,7 +11,7 @@ public sealed record NicheEntry(
     string Notice);
 
 /// <summary>
-/// The ordered 50-niche roster. Created niches are not repeated.
+/// The ordered 51-niche roster. Created niches are not repeated.
 /// A niche without a stored anchor stays not created.
 /// </summary>
 public static class NicheCatalog
@@ -87,7 +87,9 @@ public static class NicheCatalog
         Open(47, "packaged-bakery", "Bread / Packaged Bakery"),
         Open(48, "ice-cream", "Ice-Cream / Frozen Dessert"),
         Open(49, "personal-care", "Personal-Care / Cosmetics"),
-        Open(50, "household", "Household Cleaning / Consumer Products")
+        Open(50, "household", "Household Cleaning / Consumer Products"),
+        // AGM-015 T02: owner-approved 2026-12-09 (ACA-051-V1).
+        Open(51, "advertising-agency", "Advertising / Creative-Services Agency")
     ];
 
     public static NicheEntry NextOpen => All.First(item => item.Status == NotCreated);

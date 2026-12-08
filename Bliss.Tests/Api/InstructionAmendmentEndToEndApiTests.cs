@@ -22,8 +22,8 @@ public sealed class InstructionAmendmentEndToEndApiTests
         var references = board.GetProperty("references").GetProperty("items").EnumerateArray().ToList();
         var needs = board.GetProperty("ownerNeeds").GetProperty("items").EnumerateArray().ToList();
 
-        Assert.Equal(50, references.Count);
-        Assert.Equal(50, board.GetProperty("references").GetProperty("active").GetInt32());
+        Assert.Equal(51, references.Count);
+        Assert.Equal(51, board.GetProperty("references").GetProperty("active").GetInt32());
         Assert.Equal(0, board.GetProperty("references").GetProperty("awaitingUpload").GetInt32());
         Assert.All(references, reference =>
         {
@@ -114,7 +114,7 @@ public sealed class InstructionAmendmentEndToEndApiTests
             .OrderBy(id => id, StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(
-            ["ACA-AGENCY-REFERENCE", "ACA-QUALITY", "ARE-DELIVERY", "ARE-DURATION-PRICE", "ARE-ECONOMICS", "HOSTED-ACCEPTANCE", "OPENAI-CREDITS"],
+            ["ACA-QUALITY", "ARE-DELIVERY", "ARE-DURATION-PRICE", "ARE-ECONOMICS", "HOSTED-ACCEPTANCE", "OPENAI-CREDITS"],
             openNeeds);
         Assert.All(
             needs.Where(item => item.GetProperty("status").GetString() == "OPEN"),

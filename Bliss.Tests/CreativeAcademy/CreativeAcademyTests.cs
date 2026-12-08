@@ -428,7 +428,7 @@ public sealed class CreativeAcademyTests
     [Fact]
     public void The_roster_keeps_created_niches_and_queues_the_rest()
     {
-        Assert.Equal(50, NicheCatalog.All.Count);
+        Assert.Equal(51, NicheCatalog.All.Count);
         Assert.Equal(10, NicheCatalog.All.Count(item => item.Status == NicheCatalog.Created));
         Assert.Equal(40, NicheCatalog.All.Count(item => item.Status == NicheCatalog.NotCreated));
         Assert.Equal(11, NicheCatalog.NextOpen.Number);

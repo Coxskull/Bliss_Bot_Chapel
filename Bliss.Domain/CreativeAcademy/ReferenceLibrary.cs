@@ -96,7 +96,7 @@ public sealed record SimilarityResult(
     string Delivery);
 
 /// <summary>
-/// The 50 prototypes are quality references. Retrieval uses ACTIVE records only.
+/// The 51 prototypes are quality references. Retrieval uses ACTIVE records only.
 /// A missing file stays awaiting upload. The library does not invent an image.
 /// </summary>
 public static class ReferenceLibrary
