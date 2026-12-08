@@ -12,8 +12,14 @@ namespace Bliss.Api.Controllers;
 [ApiController]
 [Route("api/wedding-planner/workspaces/{workspaceId:guid}/production")]
 public sealed class AcademyProductionController(WeddingPlannerService planner, WeddingPlannerAccess access,
-    AcademyProductionService production, BlissAuthenticationOptions authentication) : ControllerBase
+    AcademyProductionService production, BlissAuthenticationOptions authentication, BlissDbContext db, IConfiguration configuration) : ControllerBase
 {
+    // T02: held Factory artwork imported for internal Academy assessment. Ordinary (advertiser-scoped) reads never see it; staff and
+    // authorized reviewers can read or assess it only while its custody is CURRENT (exact bytes, cleared rights, exact binding).
+    private async Task<string> Custody(Guid workspaceId, Bliss.Domain.Entities.AcademyProductionCandidate candidate, CancellationToken ct) =>
+        await FactoryArtworkCustody.Verify(db, configuration, production.References().Select(x => x.ReferenceId), workspaceId, candidate, ct);
+    private ActionResult CustodyUnavailable(string reason) =>
+        Conflict(new { error = "Imported Factory artwork is not currently assessable.", custody = reason, release = "HELD", delivery = "NOT_SENT" });
     [HttpGet("references")]
     public Task<ActionResult> References(Guid workspaceId, CancellationToken ct) => Execute(async () =>
     {
@@ -27,7 +33,8 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     [HttpGet("briefs/{briefId:guid}")]
     public Task<ActionResult> History(Guid workspaceId, Guid briefId, CancellationToken ct) => Execute(async () =>
     {
-        await Workspace(workspaceId, false, ct); return Ok(await production.HistoryAsync(workspaceId, briefId, ct));
+        await Workspace(workspaceId, false, ct);
+        return Ok(await production.HistoryAsync(workspaceId, briefId, ct, includeFactoryImports: access.Resolve(User).IsChapelStaff));
     });
     [Authorize]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
@@ -55,6 +62,11 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
         await Workspace(workspaceId, false, ct);
         await production.BriefAsync(workspaceId, briefId, ct);
         var candidate = await production.CandidateAsync(briefId, candidateId, ct);
+        if (FactoryArtworkCustody.IsFactoryKey(candidate.IdempotencyKey))
+        {
+            if (!access.Resolve(User).IsChapelStaff) return NotFound(new { error = "Production candidate was not found." });
+            if (await Custody(workspaceId, candidate, ct) is var reason && reason != FactoryArtworkCustody.Current) return CustodyUnavailable(reason);
+        }
         Response.Headers.CacheControl = "private, no-store";
         return File(candidate.ImageBytes, "image/png");
     });
@@ -74,6 +86,8 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
         await ReviewerWorkspace(workspaceId, ct);
         await production.BriefAsync(workspaceId, briefId, ct);
         var candidate = await production.CandidateAsync(briefId, candidateId, ct);
+        if (FactoryArtworkCustody.IsFactoryKey(candidate.IdempotencyKey)
+            && await Custody(workspaceId, candidate, ct) is var reason && reason != FactoryArtworkCustody.Current) return CustodyUnavailable(reason);
         Response.Headers.CacheControl = "private, no-store";
         return File(candidate.ImageBytes, "image/png");
     });
@@ -83,6 +97,10 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     public Task<ActionResult> Review(Guid workspaceId, Guid briefId, Guid candidateId, RecordProductionReview request, CancellationToken ct) => Execute(async () =>
     {
         var workspace = await ReviewerWorkspace(workspaceId, ct); var actor = access.Resolve(User);
+        await production.BriefAsync(workspaceId, briefId, ct);
+        var assessed = await production.CandidateAsync(briefId, candidateId, ct);
+        if (FactoryArtworkCustody.IsFactoryKey(assessed.IdempotencyKey)
+            && await Custody(workspaceId, assessed, ct) is var reason && reason != FactoryArtworkCustody.Current) return CustodyUnavailable(reason);
         var result = await production.ReviewAsync(workspace, briefId, candidateId, request, actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct,
             principal: Principal());
         return StatusCode(result.Replay ? 200 : 201, new { review = result.Row, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });

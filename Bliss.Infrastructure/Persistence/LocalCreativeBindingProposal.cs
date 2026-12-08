@@ -28,6 +28,9 @@ public sealed class LocalCreativeBindingProposal(BlissDbContext db)
             && x.ImageBytes.Length > 0 && x.ImageBytes.Length <= 10485760
             && db.AcademyProductionBriefs.Any(b => b.Id == x.BriefId && b.WorkspaceId == workspace.Id), ct)
             ?? throw new InvalidOperationException("Candidate not found in selected workspace scope.");
+        // T02: held Factory artwork imported for internal Academy assessment ("factory-job-" keys) is never bound to delivery.
+        if (candidate.IdempotencyKey.StartsWith("factory-job-", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Imported Factory artwork is internal assessment material.");
         var latest = await db.AcademyProductionCandidates.Where(x => x.BriefId == candidate.BriefId).MaxAsync(x => x.Version, ct);
         if (candidate.Version != selection.ExpectedVersion || candidate.Version != latest || candidate.ImageBytes.Length is 0 or > 10485760)
             throw new InvalidOperationException("Exact latest bounded stored candidate version required.");

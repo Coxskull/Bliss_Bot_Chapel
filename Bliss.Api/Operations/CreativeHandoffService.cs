@@ -112,6 +112,9 @@ public sealed class CreativeHandoffService(BlissDbContext db, AcademyProductionS
     }
     private async Task<AcademyProductionReview> Reviewed(AcademyProductionCandidate candidate, AcademyProductionBrief brief, Guid? reviewId, CancellationToken ct)
     {
+        // T02: held Factory artwork imported for internal Academy assessment is never approved, planned or handed to a campaign.
+        if (FactoryArtworkCustody.IsFactoryKey(candidate.IdempotencyKey))
+            throw new InvalidOperationException("Imported Factory artwork is internal assessment material and cannot be handed off.");
         var brand = await db.WeddingPlannerBrandDna.AsNoTracking().Where(x => x.WorkspaceId == brief.WorkspaceId).OrderByDescending(x => x.Version).FirstOrDefaultAsync(ct);
         if (brand?.Id != brief.BrandDnaId || brand.Status != "CONFIRMED") throw new WeddingPlannerConflictException("The brief no longer represents the latest confirmed Brand DNA.");
         if (candidate.Version != await db.AcademyProductionCandidates.Where(x => x.BriefId == brief.Id).MaxAsync(x => x.Version, ct))

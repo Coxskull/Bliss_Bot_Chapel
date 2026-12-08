@@ -126,13 +126,17 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     }
     public static string PlanSha256(AcademyCorrectionPlan plan) => Hash(Serialize(plan));
 
-    public async Task<object> HistoryAsync(Guid workspace, Guid id, CancellationToken ct)
+    // includeFactoryImports=false (ordinary advertiser-scoped reads): held Factory imports are internal assessment material and are
+    // omitted entirely (candidates, reviews, judgments, custody metadata). Staff and authorized reviewers see them.
+    public async Task<object> HistoryAsync(Guid workspace, Guid id, CancellationToken ct, bool includeFactoryImports = true)
     {
         var brief = await BriefAsync(workspace, id, ct);
         var candidates = await db.AcademyProductionCandidates.AsNoTracking().Where(x => x.BriefId == id).OrderBy(x => x.Version)
             .Select(x => new { x.Id, x.BriefId, x.Version, x.ExpectedVersion, x.Label, x.Notes, x.ImageSha256, x.ActorLabel, x.IdempotencyKey, x.CreatedAt }).ToListAsync(ct);
-        var reviews = await db.AcademyProductionReviews.AsNoTracking().Where(x => db.AcademyProductionCandidates.Any(c => c.BriefId == id && c.Id == x.CandidateId))
-            .OrderBy(x => x.CreatedAt).ToListAsync(ct);
+        if (!includeFactoryImports) candidates = candidates.Where(x => !x.IdempotencyKey.StartsWith(FactoryJobKeyPrefix, StringComparison.OrdinalIgnoreCase)).ToList();
+        var visible = candidates.Select(x => x.Id).ToHashSet();
+        var reviews = (await db.AcademyProductionReviews.AsNoTracking().Where(x => db.AcademyProductionCandidates.Any(c => c.BriefId == id && c.Id == x.CandidateId))
+            .OrderBy(x => x.CreatedAt).ToListAsync(ct)).Where(x => visible.Contains(x.CandidateId)).ToList();
         // Verified-principal bindings for this workspace; a binding counts only for its exact kind and row id.
         var bindings = (await db.WeddingPlannerAuditEvents.AsNoTracking()
                 .Where(x => x.WorkspaceId == workspace && x.Action == VerifiedPrincipal.AuditAction).Select(x => x.Detail).ToListAsync(ct))
@@ -265,12 +269,23 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
         if (factoryImport is not null && imageHash != factoryImport.ArtworkSha256) throw new InvalidOperationException("Factory artwork digest mismatch.");
         var fingerprint = Hash(Serialize(new { request.ExpectedVersion, label, notes, imageHash }));
         async Task<AcademyProductionCandidate?> Replay() => await db.AcademyProductionCandidates.AsNoTracking().SingleOrDefaultAsync(x => x.BriefId == briefId && x.IdempotencyKey == key, ct);
+        // A Factory import replays only onto a candidate that carries its exact, valid import binding (never a bare legacy key).
+        async Task<AcademyProductionCandidate> Bound(AcademyProductionCandidate existing)
+        {
+            if (factoryImport is null) return existing;
+            var details = await db.WeddingPlannerAuditEvents.AsNoTracking()
+                .Where(x => x.WorkspaceId == workspace.WorkspaceId && x.Action == FactoryImportAction).Select(x => x.Detail).ToListAsync(ct);
+            if (!details.Select(ParseFactoryImport).Any(b => b is not null && b.CandidateId == existing.Id && b.BriefId == briefId
+                    && b.JobId == factoryImport.JobId && b.ArtworkSha256 == existing.ImageSha256))
+                throw new WeddingPlannerConflictException("This key has no valid Factory import binding.");
+            return existing;
+        }
         var prior = await Replay();
-        if (prior is not null) { Same(prior.RequestSha256, fingerprint); return (prior, true); }
+        if (prior is not null) { Same(prior.RequestSha256, fingerprint); return (await Bound(prior), true); }
         var version = await db.AcademyProductionCandidates.Where(x => x.BriefId == briefId).Select(x => (int?)x.Version).MaxAsync(ct) ?? 0;
         if (request.ExpectedVersion != version)
         {
-            var winner = await Replay(); if (winner is not null) { Same(winner.RequestSha256, fingerprint); return (winner, true); }
+            var winner = await Replay(); if (winner is not null) { Same(winner.RequestSha256, fingerprint); return (await Bound(winner), true); }
             throw new WeddingPlannerConflictException("Candidate history changed. Reload before submitting a revision.");
         }
         var row = new AcademyProductionCandidate
@@ -278,13 +293,14 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             Id = Guid.NewGuid(), BriefId = briefId, Version = version + 1, ExpectedVersion = version, Label = label, Notes = notes,
             ImageBytes = bytes, ImageSha256 = imageHash, RequestSha256 = fingerprint, IdempotencyKey = key, ActorLabel = actorLabel, CreatedAt = DateTime.UtcNow
         };
-        return await Commit(row, fingerprint, Replay, x => x.RequestSha256, workspace, "PRODUCTION_CANDIDATE_SAVED", actorType, actorLabel, requestId, ct,
+        var committed = await Commit(row, fingerprint, Replay, x => x.RequestSha256, workspace, "PRODUCTION_CANDIDATE_SAVED", actorType, actorLabel, requestId, ct,
             principal, factoryImport is null ? VerifiedPrincipal.AcademyCandidate : VerifiedPrincipal.AcademyImporter,
             attachedRunId is not null ? (AttachmentAction, Serialize(new AttachmentBinding(AttachmentSchema, row.Id, attachedRunId.Value, imageHash)))
             : factoryImport is not null ? (FactoryImportAction, Serialize(new FactoryImportBinding(FactoryImportSchema, row.Id, briefId,
                 briefRow.BrandDnaId, factoryImport.JobId, imageHash, factoryImport.Rights,
                 factoryImport.RightsVersion, factoryImport.AcademyReferenceId, factoryImport.TaxonomyCodesSha256, FactoryBrandBinding, "UNVERIFIED")))
             : null);
+        return committed.Replay ? (await Bound(committed.Row), true) : committed;
     }
     public async Task<(AcademyProductionReview Row, bool Replay)> ReviewAsync(WeddingPlannerWorkspaceResult workspace,
         Guid briefId, Guid candidateId, RecordProductionReview request, string actorType, string actorLabel, string? requestId, CancellationToken ct,

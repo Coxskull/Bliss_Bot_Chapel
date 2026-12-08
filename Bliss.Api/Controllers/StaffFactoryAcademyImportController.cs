@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
@@ -28,39 +27,19 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
     WeddingPlannerService planner, AcademyProductionService production) : ControllerBase
 {
     public sealed record ImportRequest(Guid WorkspaceId, Guid BriefId, int ExpectedVersion, string Label);
-    private static readonly Regex Hex = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
-    private string? Token => configuration["FACTORY_CHANNEL_TOKEN_BLISS"];
     private bool Allowed() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private void NoStore() { Response.Headers.CacheControl = "private, no-store"; Response.Headers["X-Content-Type-Options"] = "nosniff"; }
-    public const string Cleared = "CLEARED_FOR_CLIENT";
 
-    // Every import precondition, from evidence already verified by the gallery parsers. Null means importable.
-    public static string? Refusal(StaffFactoryArtworkController.VerifiedArtwork? artwork, StaffFactoryArtworkController.QualityView? quality,
-        AcademyProductionBrief brief, WeddingPlannerBrandDna? currentBrand, IEnumerable<string> activeReferenceIds)
+    // Every import precondition beyond the shared custody evidence. Null means importable.
+    public static string? Refusal(Guid workspaceId, Guid? internalWorkspace, StaffFactoryArtworkController.VerifiedArtwork? artwork,
+        StaffFactoryArtworkController.QualityView? quality, AcademyProductionBrief brief, WeddingPlannerBrandDna? currentBrand, IEnumerable<string> activeReferenceIds)
     {
-        if (artwork is null) return "ARTWORK_UNVERIFIED";
-        if (artwork.Rights != Cleared) return "RIGHTS_NOT_CLEARED_FOR_CLIENT";
-        if (artwork.RightsVersion is not (>= 1)) return "RIGHTS_VERSION_UNKNOWN";
-        if (quality is null) return "QUALITY_RECORD_INVALID";
-        // The parent subject is the exact bytes just re-hashed; derivatives are out of scope.
-        if (quality.Subjects.Count == 0 || quality.Subjects[0].Kind != "PARENT_ARTWORK" || quality.Subjects[0].Sha256 != artwork.Sha256)
-            return "PARENT_DIGEST_MISMATCH";
-        if (quality.AcademyReferenceId is null) return "ACADEMY_REFERENCE_MISSING";
-        if (quality.AcademyReferenceId != brief.ReferenceId) return "ACADEMY_REFERENCE_MISMATCH";
-        if (!activeReferenceIds.Contains(quality.AcademyReferenceId, StringComparer.Ordinal)) return "ACADEMY_REFERENCE_INACTIVE";
+        // Only the single owner-configured internal assessment workspace; never inferred from niche or reference.
+        if (internalWorkspace is null || workspaceId != internalWorkspace || brief.WorkspaceId != workspaceId) return "WORKSPACE_NOT_INTERNAL_ASSESSMENT";
+        if (FactoryArtworkCustody.EvidenceRefusal(artwork, quality, null, activeReferenceIds) is { } evidence) return evidence;
+        if (quality!.AcademyReferenceId != brief.ReferenceId) return "ACADEMY_REFERENCE_MISMATCH";
         if (currentBrand is null || currentBrand.Status != "CONFIRMED" || currentBrand.Id != brief.BrandDnaId) return "BRAND_DNA_NOT_CURRENT_CONFIRMED";
         return null;
-    }
-
-    private async Task<(StaffFactoryArtworkController.VerifiedArtwork? Artwork, bool NotFound, StaffFactoryArtworkController.QualityView? Quality)> Evidence(
-        Guid assetId, string token, CancellationToken ct)
-    {
-        var id = assetId.ToString("D");
-        using var files = await StaffFactoryArtworkController.ReadChannel(token, "owner/ad-jobs/" + id + "/files?which=artwork", 16 * 1024 * 1024, ct);
-        var (artwork, notFound) = StaffFactoryArtworkController.ParseArtworkFile(files.RootElement, assetId, "artwork");
-        if (artwork is null) return (null, notFound, null);
-        using var quality = await StaffFactoryArtworkController.ReadChannel(token, "owner/ad-jobs/" + id + "/quality-reviews", 128 * 1024, ct);
-        return (artwork, false, StaffFactoryArtworkController.ParseQuality(quality.RootElement, assetId));
     }
 
     private Task<WeddingPlannerBrandDna?> CurrentBrand(Guid workspaceId, CancellationToken ct) =>
@@ -73,7 +52,7 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
     {
         NoStore();
         if (!Allowed() || VerifiedPrincipal.From(auth, User) is not { } principal) return StatusCode(403);
-        if (Token is not { } token || !Hex.IsMatch(token)) return StatusCode(503, new { error = "Factory read channel not configured." });
+        if (FactoryArtworkCustody.Token(configuration) is not { } token) return StatusCode(503, new { error = "Factory read channel not configured." });
         if (assetId == Guid.Empty || request is null || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty || request.ExpectedVersion < 0)
             return BadRequest();
         try
@@ -81,9 +60,12 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
             var subject = User.FindFirst("sub")!.Value;
             var workspace = await planner.GetWorkspaceAsync(request.WorkspaceId, true, null, "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct);
             var brief = await production.BriefAsync(workspace.WorkspaceId, request.BriefId, ct);
-            var (artwork, notFound, quality) = await Evidence(assetId, token, ct);
+            if (FactoryArtworkCustody.InternalWorkspace(configuration) != workspace.WorkspaceId)
+                return Conflict(new { error = "WORKSPACE_NOT_INTERNAL_ASSESSMENT", imported = false, providerCalls = 0 });
+            var (artwork, notFound, quality) = await FactoryArtworkCustody.Read(token, assetId, ct);
             if (notFound) return NotFound();
-            var refusal = Refusal(artwork, quality, brief, await CurrentBrand(workspace.WorkspaceId, ct), production.References().Select(x => x.ReferenceId));
+            var refusal = Refusal(workspace.WorkspaceId, FactoryArtworkCustody.InternalWorkspace(configuration), artwork, quality, brief,
+                await CurrentBrand(workspace.WorkspaceId, ct), production.References().Select(x => x.ReferenceId));
             if (refusal is not null) return Conflict(new { error = refusal, imported = false, providerCalls = 0 });
             var saved = await production.SubmitAsync(workspace, brief.Id,
                 new SubmitProductionCandidate(request.ExpectedVersion, request.Label, $"Held Factory parent artwork {assetId:D}; imported for Academy assessment.", "",
@@ -110,13 +92,12 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
         { return StatusCode(503, new { error = "Verified Factory artwork unavailable." }); }
     }
 
-    // Assessment-time re-check: the imported candidate's bound digest against the Factory's current bytes and rights.
+    // Assessment-time custody of the imported candidate (the same check the Academy image and review routes enforce).
     [HttpGet("{briefId:guid}")]
     public async Task<IActionResult> Custody(Guid assetId, Guid briefId, [FromQuery] Guid workspaceId, CancellationToken ct)
     {
         NoStore();
         if (!Allowed()) return StatusCode(403);
-        if (Token is not { } token || !Hex.IsMatch(token)) return StatusCode(503, new { error = "Factory read channel not configured." });
         if (assetId == Guid.Empty || briefId == Guid.Empty || workspaceId == Guid.Empty) return BadRequest();
         try
         {
@@ -124,20 +105,13 @@ public sealed class StaffFactoryAcademyImportController(BlissAuthenticationOptio
             var workspace = await planner.GetWorkspaceAsync(workspaceId, true, null, "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct);
             await production.BriefAsync(workspace.WorkspaceId, briefId, ct);
             var key = AcademyProductionService.FactoryJobKeyPrefix + assetId.ToString("D");
-            var candidate = await db.AcademyProductionCandidates.AsNoTracking().Where(x => x.BriefId == briefId && x.IdempotencyKey == key)
-                .Select(x => new { x.Id, x.ImageSha256 }).SingleOrDefaultAsync(ct);
+            var candidate = await db.AcademyProductionCandidates.AsNoTracking().SingleOrDefaultAsync(x => x.BriefId == briefId && x.IdempotencyKey == key, ct);
             if (candidate is null) return NotFound();
-            var (artwork, notFound, _) = await Evidence(assetId, token, ct);
-            var custody = notFound || artwork is null ? "UNAVAILABLE"
-                : artwork.Sha256 != candidate.ImageSha256 ? "DIGEST_CHANGED"
-                : artwork.Rights != Cleared ? "RIGHTS_CHANGED" : "CURRENT";
+            var custody = await FactoryArtworkCustody.Verify(db, configuration, production.References().Select(x => x.ReferenceId), workspace.WorkspaceId, candidate, ct);
             return Ok(new { candidateId = candidate.Id, jobId = assetId, boundSha256 = candidate.ImageSha256, custody,
-                currentRights = artwork?.Rights, currentRightsVersion = artwork?.RightsVersion,
-                assessable = custody == "CURRENT", release = "HELD", delivery = "NOT_SENT", providerCalls = 0 });
+                assessable = custody == FactoryArtworkCustody.Current, release = "HELD", delivery = "NOT_SENT", providerCalls = 0 });
         }
         catch (WeddingPlannerNotFoundException) { return NotFound(); }
         catch (WeddingPlannerForbiddenException) { return StatusCode(403); }
-        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or TaskCanceledException or FormatException)
-        { return Ok(new { jobId = assetId, custody = "UNAVAILABLE", assessable = false, release = "HELD", delivery = "NOT_SENT", providerCalls = 0 }); }
     }
 }

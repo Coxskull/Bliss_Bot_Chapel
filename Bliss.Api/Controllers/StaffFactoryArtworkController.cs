@@ -386,7 +386,7 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
 
     // Exact bytes of a held, completed asset from the Factory files response, re-hashed against the recorded digest, with the
     // asset's current rights and version from the same response. NotFound: not this job, not held, not completed or no files.
-    public sealed record VerifiedArtwork(byte[] Png, string Sha256, string? Rights, int? RightsVersion);
+    public sealed record VerifiedArtwork(byte[] Png, string Sha256, string? Rights, int? RightsVersion, string? ReceiptAcademyReferenceId = null);
     public static (VerifiedArtwork? Artwork, bool NotFound) ParseArtworkFile(JsonElement r, Guid assetId, string variant)
     {
         var id = assetId.ToString("D");
@@ -405,7 +405,10 @@ public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions aut
             || Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant() != expected) return (null, false);
         var asset = r.TryGetProperty("asset", out var a) && a.ValueKind == JsonValueKind.Object ? a : default;
         int? version = asset.ValueKind == JsonValueKind.Object && asset.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : null;
-        return (new VerifiedArtwork(png, expected, Field(asset, "rights"), version), false);
+        // The generation receipt's own Academy reference (receipt.academy.referenceId), compared by the import with the quality record.
+        var receipt = r.TryGetProperty("receipt", out var rc) && rc.ValueKind == JsonValueKind.Object ? rc : default;
+        var academy = receipt.ValueKind == JsonValueKind.Object && receipt.TryGetProperty("academy", out var ac) && ac.ValueKind == JsonValueKind.Object ? ac : default;
+        return (new VerifiedArtwork(png, expected, Field(asset, "rights"), version, Field(academy, "referenceId")), false);
     }
 
     [HttpGet("{assetId:guid}/{variant}")]
