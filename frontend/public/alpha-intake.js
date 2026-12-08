@@ -92,6 +92,10 @@
       return;
     }
     if (kind === "advertiser") {
+      // T01: a held Factory presentation link may carry its presentation id; only that exact shape is sent.
+      const ref = new URLSearchParams(window.location.search).get("ref");
+      if (ref && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[a-z]{2}$/.test(ref))
+        draft.prospect_presentation_ref = ref;
       draft.market_code = value("market_code");
       draft.budget_amount = value("budget_amount");
       draft.budget_currency = value("budget_currency");

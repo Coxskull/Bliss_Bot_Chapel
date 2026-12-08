@@ -238,6 +238,8 @@ jobs:
         run: node scripts/ask-alpha-creator.test.mjs
       - name: Ask Alpha Starter market links
         run: node scripts/ask-alpha-starter-market.test.mjs
+      - name: T01 prospect conversion provenance (link claim, best effort, no contact data)
+        run: node --test scripts/t01-prospect-provenance.test.mjs
       - name: Starter video queued lifecycle (bounded polling, checksum-verified preview)
         run: node scripts/starter-video-follow-render.test.mjs
       - name: Latent demand panel (exact formation and staff review only)
