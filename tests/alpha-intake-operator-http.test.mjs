@@ -21,7 +21,8 @@ const sample = {
     email: "must-never-be-returned@example.test" }],
   receipts: [{ id: RECEIPT, request_id: REQUEST, kind: "creator",
     notice_version: NOTICE, recorded_at: "2026-11-06T10:01:00Z" }],
-  deliveries: [{ request_id: REQUEST, state: "DELIVERED", ghl_contact_id: "private-ghl-id" }]
+  deliveries: [{ request_id: REQUEST, state: "DELIVERED", ghl_contact_id: "private-ghl-id" }],
+  claims: []
 };
 const defaultEnv = {
   ALPHA_INTAKE_REVIEW_ORIGINS: ORIGIN,
@@ -62,8 +63,9 @@ function fixture(options = {}) {
         calls.tables.push(table);
         const key = table === "alpha_public_intake_requests" ? "requests"
           : table === "alpha_public_intake_receipts" ? "receipts"
-          : table === "alpha_ghl_delivery" ? "deliveries" : null;
-        assert.ok(key, "only three approved tables may be read");
+          : table === "alpha_ghl_delivery" ? "deliveries"
+          : table === "alpha_public_intake_prospect_provenance" ? "claims" : null;
+        assert.ok(key, "only four approved tables may be read");
         let selected = "";
         const chain = {
           select: fields => { selected = fields; calls.selected.push({ table, fields }); return chain; },
@@ -116,7 +118,8 @@ test("valid role, matched signed claims, AAL2 and live session yields PII-free r
   assert.equal(f.calls.auth, 1);
   assert.equal(f.calls.rpc, 2);
   assert.deepEqual(f.calls.tables, [
-    "alpha_public_intake_requests", "alpha_public_intake_receipts", "alpha_ghl_delivery"
+    "alpha_public_intake_requests", "alpha_public_intake_receipts", "alpha_ghl_delivery",
+    "alpha_public_intake_prospect_provenance"
   ]);
   const serialized = JSON.stringify(json);
   for (const privateText of ["must-never-be-returned", "private-ghl-id", "PRIVATE-SERVER-KEY", "fixture-signature"])
@@ -242,4 +245,14 @@ test("revocation during queue assembly denies response without disclosing record
     assert.deepEqual(Object.keys(json), ["error"]);
     assert.equal(JSON.stringify(json).includes(REQUEST), false);
   }
+});
+
+test("T01: a failed or missing prospect-claim read never fails the operator queue", async () => {
+  const ok = await call(fixture());
+  assert.equal(ok.result.status, 200);
+  assert.equal(ok.json.prospect_link_claims, "READ");
+  const missing = await call(fixture({ tableError: "claims" }));
+  assert.equal(missing.result.status, 200);
+  assert.equal(missing.json.prospect_link_claims, "UNAVAILABLE");
+  assert.equal(missing.json.review_ready, ok.json.review_ready);
 });

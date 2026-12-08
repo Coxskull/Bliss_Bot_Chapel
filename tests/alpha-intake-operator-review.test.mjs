@@ -33,7 +33,7 @@ test("receipt-linked creator inquiry enters manual review but NEVER account or c
   assert.equal(result.review_ready, 1);
   assert.deepEqual(Object.keys(result.items[0]).sort(), [
     "campaign_authorized", "crm_delivery_state", "invitation_authorized", "kind",
-    "manual_identity_and_rights_review_required", "payment_authorized",
+    "manual_identity_and_rights_review_required", "payment_authorized", "prospect_link_claim",
     "receipt_id", "received_at", "request_id", "review_state"
   ].sort());
   assert.equal(result.items[0].review_state, "REVIEW_READY");
@@ -225,4 +225,40 @@ test("owner's exact operator readiness requires scoped email and never writes or
   const body = candidate.split("WITH selected_identity AS (")[1];
   for (const write of [/\bUPDATE\b/i,/\bINSERT\b/i,/\bDELETE\b/i,/\bCREATE\b/i,/\bALTER\b/i,/\bGRANT\b/i,/\bREVOKE\b/i])
     assert.equal(write.test(body), false, "read-only operator eligibility SQL");
+});
+
+test("T01: an advertiser's link claim is shown as unverified, never as Factory origin or approval", () => {
+  const advertiser = "22222222-2222-4222-8222-222222222222";
+  const ref = "p1-5508e9c9208ba4a6e5af3acba8cae50f";
+  const requests = [req(), req({ id: advertiser, kind: "advertiser" })];
+  const receipts = [rec(), rec({ id: "33333333-3333-4333-8333-333333333333", request_id: advertiser, kind: "advertiser" })];
+  const deliveries = [del(), del({ request_id: advertiser })];
+  const read = buildReviewQueue({ requests, receipts, deliveries,
+    claims: [{ request_id: advertiser, presentation_ref: ref, attribution: "LINK_CLAIM_UNVERIFIED" },
+             { request_id: id, presentation_ref: ref, attribution: "LINK_CLAIM_UNVERIFIED" }] });
+  assert.equal(read.prospect_link_claims, "READ");
+  const byId = Object.fromEntries(read.items.map(x => [x.request_id, x]));
+  assert.deepEqual(byId[advertiser].prospect_link_claim, { presentation_ref: ref, attribution: "LINK_CLAIM_UNVERIFIED",
+    factory_confirmation: "REQUIRED_VIA_AUTHENTICATED_FACTORY_READ" });
+  assert.equal(byId[id].prospect_link_claim, null); // creator inquiries never carry a prospect claim
+  for (const item of read.items) {
+    assert.equal(item.invitation_authorized, false);
+    assert.equal(item.campaign_authorized, false);
+    assert.equal(item.payment_authorized, false);
+    assert.equal(item.manual_identity_and_rights_review_required, true);
+  }
+  // A claim never changes review state, and malformed or ambiguous claims are not shown.
+  const plain = buildReviewQueue({ requests, receipts, deliveries, claims: [] });
+  assert.deepEqual(read.items.map(x => x.review_state), plain.items.map(x => x.review_state));
+  for (const claims of [
+    [{ request_id: advertiser, presentation_ref: "0b8f2c2e-6a1d-4c3e-9f00-1a2b3c4d5e6f.ro", attribution: "LINK_CLAIM_UNVERIFIED" }],
+    [{ request_id: advertiser, presentation_ref: ref, attribution: "VERIFIED" }],
+    [{ request_id: advertiser, presentation_ref: ref, attribution: "LINK_CLAIM_UNVERIFIED" },
+     { request_id: advertiser, presentation_ref: "p1-ffffffffffffffffffffffffffffffff", attribution: "LINK_CLAIM_UNVERIFIED" }]
+  ]) assert.equal(buildReviewQueue({ requests, receipts, deliveries, claims }).items.find(x => x.request_id === advertiser).prospect_link_claim, null);
+  // Unreadable claims (table not applied or read failure) keep the queue available.
+  const unavailable = buildReviewQueue({ requests, receipts, deliveries, claims: null });
+  assert.equal(unavailable.prospect_link_claims, "UNAVAILABLE");
+  assert.ok(unavailable.items.every(x => x.prospect_link_claim === null));
+  assert.equal(unavailable.review_ready, plain.review_ready);
 });
