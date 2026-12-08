@@ -114,7 +114,7 @@ public sealed class InstructionAmendmentEndToEndApiTests
             .OrderBy(id => id, StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(
-            ["ACA-QUALITY", "ARE-DELIVERY", "ARE-DURATION-PRICE", "ARE-ECONOMICS", "HOSTED-ACCEPTANCE", "OPENAI-CREDITS"],
+            ["ACA-AGENCY-REFERENCE", "ACA-QUALITY", "ARE-DELIVERY", "ARE-DURATION-PRICE", "ARE-ECONOMICS", "HOSTED-ACCEPTANCE", "OPENAI-CREDITS"],
             openNeeds);
         Assert.All(
             needs.Where(item => item.GetProperty("status").GetString() == "OPEN"),
