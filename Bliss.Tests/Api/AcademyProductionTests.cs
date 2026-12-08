@@ -689,4 +689,8 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
             new StaffFactoryAcademyImportController.ImportRequest(workspace, Guid.NewGuid(), 0, "x"))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync($"/api/internal/factory-artwork/{asset}/academy-candidate/{Guid.NewGuid()}?workspaceId={workspace}")).StatusCode);
     }
+
+    [Fact]
+    public void Registering_ACA_051_leaves_the_DoNotProduce_taxonomy_digest_pinned_by_the_Factory_unchanged() =>
+        Assert.Equal("58c9992a2f4e770efd31816049bc735db7b13f4060faaedb5f8a88e3e1121cc3", StaffFactoryArtworkController.TaxonomyCodesSha256);
 }

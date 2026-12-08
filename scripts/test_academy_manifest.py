@@ -1,5 +1,6 @@
 """Negative controls proving the Academy catalog gate detects drift."""
 import csv
+import hashlib
 import runpy
 import tempfile
 import unittest
@@ -10,6 +11,8 @@ GATE = runpy.run_path(str(Path(__file__).with_name("verify-academy-manifest.py")
 verify = GATE["verify_catalog"]
 COLUMNS = GATE["REQUIRED_COLUMNS"]
 PNG_HEADER = b"\x89PNG\r\n\x1a\n" + b"synthetic pixel fixture"
+# The real pinned digest belongs to the real artwork; fixtures pin their own synthetic bytes instead.
+GATE["IN_SESSION_ORIGINALS"]["ACA-051-V1"] = ("in-session-original-svg", hashlib.sha256(PNG_HEADER).hexdigest())
 
 
 class AcademyManifestGateTests(unittest.TestCase):
@@ -21,7 +24,7 @@ class AcademyManifestGateTests(unittest.TestCase):
         self.inbox = self.catalog / "inbox"
         self.inbox.mkdir(parents=True)
         self.rows = []
-        for number in range(1, 51):
+        for number in range(1, 52):
             filename = f"synthetic-{number:03d}.png"
             (self.inbox / filename).write_bytes(PNG_HEADER)
             self.rows.append({
@@ -35,7 +38,7 @@ class AcademyManifestGateTests(unittest.TestCase):
                 "learn": "Only lighting principles",
                 "doNotCopy": "The fictional pictured brand and composition",
                 "mappingNote": "Test-only owner approval metadata",
-                "provenanceSource": "owner-upload",
+                "provenanceSource": "in-session-original-svg" if number == 51 else "owner-upload",
                 "ownership": "owner",
                 "approvedOn": "2026-10-07",
                 "approvingAuthority": "owner",
@@ -49,16 +52,16 @@ class AcademyManifestGateTests(unittest.TestCase):
             writer.writeheader()
             writer.writerows(self.rows)
 
-    def test_exactly_fifty_approved_unique_images_pass(self):
+    def test_exactly_fifty_one_approved_unique_images_pass(self):
         self.assertEqual(
-            {"approved_references": 50, "mapped_local_images": 50},
+            {"approved_references": 51, "mapped_local_images": 51},
             verify(self.root),
         )
 
     def test_incomplete_inventory_refused(self):
         self.rows.pop()
         self.save()
-        with self.assertRaisesRegex(ValueError, "Expected 50"):
+        with self.assertRaisesRegex(ValueError, "Expected 51"):
             verify(self.root)
 
     def test_missing_image_and_bad_signature_refused(self):
@@ -95,6 +98,22 @@ class AcademyManifestGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     verify(self.root)
                 self.rows[0][field] = original
+
+    def test_in_session_original_provenance_is_exact_and_bytes_are_pinned(self):
+        self.rows[50]["provenanceSource"] = "owner-upload"
+        self.save()
+        with self.assertRaisesRegex(ValueError, "provenance or approval changed"):
+            verify(self.root)
+        self.rows[50]["provenanceSource"] = "in-session-original-svg"
+        self.rows[0]["provenanceSource"] = "in-session-original-svg"
+        self.save()
+        with self.assertRaisesRegex(ValueError, "provenance or approval changed"):
+            verify(self.root)
+        self.rows[0]["provenanceSource"] = "owner-upload"
+        self.save()
+        (self.inbox / self.rows[50]["expectedFile"]).write_bytes(PNG_HEADER + b"altered")
+        with self.assertRaisesRegex(ValueError, "original artwork bytes changed"):
+            verify(self.root)
 
 
 if __name__ == "__main__":

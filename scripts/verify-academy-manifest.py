@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Read-only integrity check of the 50 owner-approved Academy references.
+"""Read-only integrity check of the 51 owner-approved Academy references.
 
 This validates the approved local reference catalog, NOT a live generation,
 provider authorization, copyright clearance beyond the recorded declaration,
 human visual-quality signoff, or campaign readiness.
 """
 import argparse
+import hashlib
 import csv
 from datetime import date
 from pathlib import Path
 
+
+EXPECTED_REFERENCES = 51
+# Owner-approved originals authored in-session (not owner uploads): exact provenance and pinned bytes.
+# ACA-051-V1: owner approval 2026-12-09, Factory #383 comment 7526927600; SVG source in proposals/.
+IN_SESSION_ORIGINALS = {
+    "ACA-051-V1": ("in-session-original-svg", "40ff9a6c7ab78151b7e53e08a642fcd0d877927e67135237f3cc66995b5e22f8"),
+}
 
 REQUIRED_COLUMNS = (
     "referenceId", "nicheNumber", "nicheKey", "nicheName", "expectedFile",
@@ -32,8 +40,8 @@ def verify_catalog(root: Path) -> dict[str, int]:
             raise ValueError("Academy manifest schema changed without review")
         rows = list(reader)
 
-    if len(rows) != 50:
-        raise ValueError(f"Expected 50 approved Academy niches; found {len(rows)}")
+    if len(rows) != EXPECTED_REFERENCES:
+        raise ValueError(f"Expected {EXPECTED_REFERENCES} approved Academy niches; found {len(rows)}")
 
     used_ids: set[str] = set()
     used_keys: set[str] = set()
@@ -54,8 +62,9 @@ def verify_catalog(root: Path) -> dict[str, int]:
                 raise ValueError(f"{ref}: missing required {field}")
         if row["lifecycle"] != "ACTIVE" or row["status"] != "UPLOADED":
             raise ValueError(f"{ref}: owner-approved reference is no longer ACTIVE/UPLOADED")
+        expected_source = IN_SESSION_ORIGINALS.get(ref, ("owner-upload", None))[0]
         if (row["provenanceSource"], row["ownership"], row["approvingAuthority"]) != (
-            "owner-upload", "owner", "owner"
+            expected_source, "owner", "owner"
         ):
             raise ValueError(f"{ref}: owner provenance or approval changed")
         if row["permittedInternalUse"] != "Academy quality reference":
@@ -81,6 +90,9 @@ def verify_catalog(root: Path) -> dict[str, int]:
             valid = False
         if not valid:
             raise ValueError(f"{ref}: image format/signature does not match file extension")
+        if ref in IN_SESSION_ORIGINALS:
+            if hashlib.sha256(path.read_bytes()).hexdigest() != IN_SESSION_ORIGINALS[ref][1]:
+                raise ValueError(f"{ref}: approved original artwork bytes changed")
 
     return {"approved_references": len(rows), "mapped_local_images": len(used_files)}
 
@@ -92,8 +104,8 @@ def main() -> None:
     result = verify_catalog(args.root)
     print(
         "PASS: owner-approved Academy reference catalog: "
-        f"{result['approved_references']}/50 ACTIVE, "
-        f"{result['mapped_local_images']}/50 mapped local images. "
+        f"{result['approved_references']}/{EXPECTED_REFERENCES} ACTIVE, "
+        f"{result['mapped_local_images']}/{EXPECTED_REFERENCES} mapped local images. "
         "Provider usage, visual QA and delivery remain separately gated."
     )
 

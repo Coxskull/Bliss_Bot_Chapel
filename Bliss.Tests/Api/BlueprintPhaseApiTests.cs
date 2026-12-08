@@ -32,10 +32,10 @@ public sealed class BlueprintPhaseApiTests : IClassFixture<BlissApiFactory>
                 slot.GetProperty("width").GetInt32() * slot.GetProperty("height").GetInt32(),
                 slot.GetProperty("area").GetInt32());
         });
-        Assert.Equal(50, references.GetProperty("registered").GetInt32());
-        Assert.Equal(50, references.GetProperty("uploaded").GetInt32());
+        Assert.Equal(51, references.GetProperty("registered").GetInt32());
+        Assert.Equal(51, references.GetProperty("uploaded").GetInt32());
         Assert.Equal(0, references.GetProperty("awaitingUpload").GetInt32());
-        Assert.Equal(50, references.GetProperty("active").GetInt32());
+        Assert.Equal(51, references.GetProperty("active").GetInt32());
         Assert.Contains("will not state a number", board.GetProperty("economics").GetString());
         Assert.Equal("BASELINE_NOT_RECORDED", board.GetProperty("regressionStatus").GetString());
         Assert.Equal("RETRIEVED", board.GetProperty("sampleRetrieval").GetProperty("status").GetString());

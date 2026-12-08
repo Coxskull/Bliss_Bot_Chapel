@@ -1,4 +1,4 @@
-# Academy reference proposals (not registered)
+# Academy reference proposals
 
 Files here are **proposals for owner acceptance**. The Academy never reads this folder: it is not the manifest, not the inbox, and nothing here is retrievable or ACTIVE.
 
@@ -23,3 +23,20 @@ Files here are **proposals for owner acceptance**. The Academy never reads this 
    - mark `ACA-AGENCY-REFERENCE` as SUPPLIED.
 
 If the owner rejects or edits it, this folder is updated or removed; nothing else changes.
+
+## Status: ACCEPTED and REGISTERED (2026-12-09)
+
+The owner approved ACA-051-V1 in Factory #383 comment 7526927600. The owner confirmed ALPHA GLOBAL MEDIA ownership and permitted internal use, and accepted the LEARN and DO NOT COPY guidance.
+
+**Registration:**
+- The exact PNG (SHA-256 `40ff9a6c…`) is now `inbox/ACA-051-V1.png`.
+- `MANIFEST.tsv` row 51 is ACTIVE / UPLOADED, with:
+  - provenance `in-session-original-svg`;
+  - ownership owner;
+  - approved 2026-12-09 by owner;
+  - permitted use: Academy quality reference only;
+  - the accepted guidance, without the DRAFT prefix.
+- `NicheCatalog` gains `advertising-agency`, and the verifier and roster expectations move to 51 (with the bytes pinned).
+- `OWNER-NEEDS.tsv` marks `ACA-AGENCY-REFERENCE` as SUPPLIED.
+
+`ReferenceLibrary.DoNotProduce` is unchanged. The files in this folder remain as the provenance source and are still never read by the Academy.

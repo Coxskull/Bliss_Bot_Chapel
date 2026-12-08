@@ -22,8 +22,8 @@ public sealed class InstructionAmendmentEndToEndApiTests
         var references = board.GetProperty("references").GetProperty("items").EnumerateArray().ToList();
         var needs = board.GetProperty("ownerNeeds").GetProperty("items").EnumerateArray().ToList();
 
-        Assert.Equal(50, references.Count);
-        Assert.Equal(50, board.GetProperty("references").GetProperty("active").GetInt32());
+        Assert.Equal(51, references.Count);
+        Assert.Equal(51, board.GetProperty("references").GetProperty("active").GetInt32());
         Assert.Equal(0, board.GetProperty("references").GetProperty("awaitingUpload").GetInt32());
         Assert.All(references, reference =>
         {
@@ -33,9 +33,11 @@ public sealed class InstructionAmendmentEndToEndApiTests
             Assert.False(string.IsNullOrWhiteSpace(reference.GetProperty("learn").GetString()));
             Assert.False(string.IsNullOrWhiteSpace(reference.GetProperty("doNotCopy").GetString()));
             Assert.Equal("UNCLASSIFIED", reference.GetProperty("qualityStatus").GetString());
-            Assert.Equal("owner-upload", reference.GetProperty("provenanceSource").GetString());
+            // ACA-051-V1 (owner-approved 2026-12-09) is an in-session original, not an owner upload.
+            var original = reference.GetProperty("referenceId").GetString() == "ACA-051-V1";
+            Assert.Equal(original ? "in-session-original-svg" : "owner-upload", reference.GetProperty("provenanceSource").GetString());
             Assert.Equal("owner", reference.GetProperty("ownership").GetString());
-            Assert.Equal("2026-10-07", reference.GetProperty("approvedOn").GetString());
+            Assert.Equal(original ? "2026-12-09" : "2026-10-07", reference.GetProperty("approvedOn").GetString());
             Assert.Equal("owner", reference.GetProperty("approvingAuthority").GetString());
             Assert.Equal("Academy quality reference", reference.GetProperty("permittedInternalUse").GetString());
         });
@@ -114,7 +116,7 @@ public sealed class InstructionAmendmentEndToEndApiTests
             .OrderBy(id => id, StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(
-            ["ACA-AGENCY-REFERENCE", "ACA-QUALITY", "ARE-DELIVERY", "ARE-DURATION-PRICE", "ARE-ECONOMICS", "HOSTED-ACCEPTANCE", "OPENAI-CREDITS"],
+            ["ACA-QUALITY", "ARE-DELIVERY", "ARE-DURATION-PRICE", "ARE-ECONOMICS", "HOSTED-ACCEPTANCE", "OPENAI-CREDITS"],
             openNeeds);
         Assert.All(
             needs.Where(item => item.GetProperty("status").GetString() == "OPEN"),

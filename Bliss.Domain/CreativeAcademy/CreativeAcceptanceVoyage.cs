@@ -254,7 +254,7 @@ public static class CreativeAcceptance
         var assetsSent = provenance.Any(ReferenceLibrary.MaySendToProvider);
         var trace = new List<AcceptanceTraceStep>
         {
-            new(1, "STORAGE", references.Count == 50 ? "RECORDED" : "INCOMPLETE",
+            new(1, "STORAGE", references.Count == 51 ? "RECORDED" : "INCOMPLETE",
                 references.Count + " reference records; " + references.Count(item => item.AssetPresent) + " files on disk."),
             new(2, "REFERENCE_INTELLIGENCE", intelligence.Status, intelligence.Notice),
             new(3, "AUTOMATIC_RETRIEVAL", brief.Retrieval.Status, brief.Retrieval.Notice),
