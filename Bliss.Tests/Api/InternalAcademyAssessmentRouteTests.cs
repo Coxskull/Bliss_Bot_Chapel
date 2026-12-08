@@ -35,6 +35,7 @@ public sealed class InternalAcademyAssessmentRouteTests
         { "POST", $"/api/wedding-planner/workspaces/{Internal}/production/briefs/{B}/candidates", "Staff" },
         { "GET", $"/api/wedding-planner/workspaces/{Internal}/production/briefs/{B}/candidates/{C}/image", "Staff" },
         { "POST", $"/api/wedding-planner/workspaces/{Internal}/production/briefs/{B}/candidates/{C}/reviews", "Review" },
+        { "POST", $"/api/wedding-planner/workspaces/{Internal}/production/briefs/{B}/geography-evidence", "Review" },
         { "GET", $"/api/wedding-planner/workspaces/{Internal}/production/review/briefs/{B}", "Review" },
         { "GET", $"/api/wedding-planner/workspaces/{Internal}/production/review/briefs/{B}/candidates/{C}/image", "Review" },
         { "POST", $"/api/internal/factory-artwork/{A}/academy-candidate", "Staff" },
@@ -68,6 +69,8 @@ public sealed class InternalAcademyAssessmentRouteTests
     [InlineData("GET", "/api/wedding-planner/workspaces/{W}")]
     [InlineData("GET", "/api/wedding-planner/workspaces/{W}/production/briefs/not-a-guid")]
     [InlineData("GET", "/api/wedding-planner/workspaces/{W}/production/briefs/{B}/extra")]
+    [InlineData("GET", "/api/wedding-planner/workspaces/{W}/production/briefs/{B}/geography-evidence")]
+    [InlineData("POST", "/api/wedding-planner/workspaces/{W}/production/briefs/not-a-guid/geography-evidence")]
     [InlineData("GET", "/api/internal/factory-artwork/{A}/academy-candidate")]
     [InlineData("POST", "/api/internal/factory-artwork/{A}/academy-candidate/{B}")]
     [InlineData("POST", "/api/internal/factory-artwork/00000000-0000-0000-0000-000000000000/academy-candidate")]

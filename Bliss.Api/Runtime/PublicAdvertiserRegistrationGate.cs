@@ -121,7 +121,8 @@ public static class PublicAdvertiserRegistrationGate
         var allowed = InternalAcademyPath(method, path, internalWorkspace);
         if (!allowed) return InternalAcademyRoute.None;
         var s = path.Split('/');
-        var review = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) && s.Length == 11 && s[^1] == "reviews"
+        var review = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
+                && (s.Length == 11 && s[^1] == "reviews" || s.Length == 9 && s[^1] == "geography-evidence")
             || s.Length > 6 && s[5] == "production" && s[6] == "review";
         return review ? InternalAcademyRoute.Review : InternalAcademyRoute.Staff;
     }
@@ -168,6 +169,7 @@ public static class PublicAdvertiserRegistrationGate
         if (Is(rest, "production", "briefs", "{id}", "candidates")) return post;
         if (Is(rest, "production", "briefs", "{id}", "candidates", "{id}", "image")) return get;
         if (Is(rest, "production", "briefs", "{id}", "candidates", "{id}", "reviews")) return post;
+        if (Is(rest, "production", "briefs", "{id}", "geography-evidence")) return post;
         if (Is(rest, "production", "review", "briefs", "{id}")) return get;
         if (Is(rest, "production", "review", "briefs", "{id}", "candidates", "{id}", "image")) return get;
         return false;
