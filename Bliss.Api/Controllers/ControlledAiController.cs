@@ -74,7 +74,7 @@ public sealed class ControlledAiController(ControlledAiService ai, WeddingPlanne
         var submitted = await production.SubmitAsync(workspace, run.BriefId.Value,
             new SubmitProductionCandidate(request.ExpectedVersion, request.Label, $"AI draft from run {run.Id}; pending instructor assessment.", Convert.ToBase64String(run.OutputImage), "ai-run-" + run.Id),
             actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct,
-            principal: VerifiedPrincipal.From(authentication, User));
+            principal: VerifiedPrincipal.From(authentication, User), attachedRunId: run.Id);
         run.AttachedCandidateId = submitted.Row.Id;
         var attachment = new ControlledAiEvent { Id = Guid.NewGuid(), RunId = run.Id, Action = "IMAGE_ATTACHED", ActorLabel = actor.ActorLabel, CreatedAt = DateTime.UtcNow };
         db.Add(attachment);

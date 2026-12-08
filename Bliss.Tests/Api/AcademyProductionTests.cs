@@ -362,42 +362,87 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
     }
 
     [Fact]
-    public async Task An_ai_draft_is_judged_against_its_run_requester_not_its_attacher()
+    public async Task An_ai_draft_is_judged_against_its_run_requester_only_with_server_attachment_provenance_and_exact_bytes()
     {
         var (owner, workspace, brand, advertiser) = await Setup();
         var created = await owner.PostAsJsonAsync(Path(workspace) + "/briefs", new CreateProductionBrief(brand, "pharmacy", "Your neighborhood wellness partner", "Visit our store", "ai"));
         var briefId = (await created.Content.ReadFromJsonAsync<BriefWrite>())!.Brief.Id;
         var path = $"{Path(workspace)}/briefs/{briefId}";
-        var verifiedRun = Guid.NewGuid(); var unverifiedRun = Guid.NewGuid();
+        var png = Convert.FromBase64String(Pixel); var pngSha = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant();
+        var other = new byte[] { 1, 2, 3 }; var otherSha = Convert.ToHexString(SHA256.HashData(other)).ToLowerInvariant();
+        Guid verifiedRun = Guid.NewGuid(), unverifiedRun = Guid.NewGuid(), bytesRun = Guid.NewGuid(), unboundRun = Guid.NewGuid();
         using (var scope = factory.Services.CreateScope())
         {
-            // Fixture rows only (test database): two runs whose requester provenance differs. No provider is involved.
+            // Fixture rows only (test database): stored image runs with known requester provenance. No provider is involved.
             var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
-            foreach (var (id, label) in new[] { (verifiedRun, "Requester"), (unverifiedRun, "Unproven Requester") })
+            foreach (var id in new[] { verifiedRun, unverifiedRun, bytesRun, unboundRun })
+            {
                 db.ControlledAiRuns.Add(new ControlledAiRun { Id = id, WorkspaceId = workspace, BriefId = briefId, Kind = "IMAGE",
                     Status = "SUCCEEDED_PENDING_REVIEW", Provider = "TEST", Model = "TEST", InputSnapshotJson = "{}", InputSha256 = "0",
-                    RequestSha256 = "0", ExecutionConfigSha256 = "0", IdempotencyKey = "fixture-" + id, ActorLabel = label, CreatedAt = DateTime.UtcNow });
-            db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = advertiser, WorkspaceId = workspace,
-                Action = VerifiedPrincipal.AuditAction, ActorType = "OPERATOR", ActorLabel = "Requester", Outcome = "APPENDED",
-                Detail = new VerifiedPrincipal("https://identity.example.test", SubjectA).Detail(VerifiedPrincipal.AiRunRequest, verifiedRun), OccurredAt = DateTime.UtcNow });
+                    RequestSha256 = "0", ExecutionConfigSha256 = "0", IdempotencyKey = "fixture-" + id, ActorLabel = "Requester",
+                    OutputImage = png, OutputSha256 = pngSha, CreatedAt = DateTime.UtcNow });
+                if (id != unverifiedRun)
+                    db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = advertiser, WorkspaceId = workspace,
+                        Action = VerifiedPrincipal.AuditAction, ActorType = "OPERATOR", ActorLabel = "Requester", Outcome = "APPENDED",
+                        Detail = new VerifiedPrincipal(Issuer, SubjectA).Detail(VerifiedPrincipal.AiRunRequest, id), OccurredAt = DateTime.UtcNow });
+            }
             await db.SaveChangesAsync();
         }
-        // The attacher is a verified, different subject; the reviewer is the same principal as the attacher.
-        var attacher = await Client("bliss.admin", name: "Attacher", verifiedSubject: SubjectB);
-        var first = await attacher.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(0, "AI draft", "", Pixel, "ai-run-" + verifiedRun));
-        var c1 = (await first.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
-        Assert.Equal(HttpStatusCode.Created, (await attacher.PostAsJsonAsync($"{path}/candidates/{c1.Id}/reviews", Review(0))).StatusCode);
-        var j1 = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
-        Assert.Equal("AI_RUN_REQUESTER", j1.GetProperty("independence")[0].GetProperty("producerRole").GetString());
-        Assert.Equal("INDEPENDENT_PASS", j1.GetProperty("quality").GetString()); // requester A vs reviewer B
+        // Attacher and reviewer are the same verified principal B; the producer is the run requester A.
+        var staff = await Client("bliss.admin", name: "Attacher", verifiedSubject: SubjectB);
+        async Task<JsonElement> Attach(Guid run, int version)
+        {
+            var response = await staff.PostAsJsonAsync($"/api/wedding-planner/workspaces/{workspace}/ai/runs/{run}/attach-candidate", new AttachAiCandidate(version, "AI draft " + version));
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("candidate");
+        }
+        async Task<JsonElement> ReviewLatest(Guid candidate, string key)
+        {
+            Assert.Equal(HttpStatusCode.Created, (await staff.PostAsJsonAsync($"{path}/candidates/{candidate}/reviews", Review(0, key: key))).StatusCode);
+            return JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
+        }
 
-        var second = await attacher.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(1, "AI draft 2", "", Pixel, "ai-run-" + unverifiedRun));
-        var c2 = (await second.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
-        Assert.Equal(HttpStatusCode.Created, (await attacher.PostAsJsonAsync($"{path}/candidates/{c2.Id}/reviews", Review(0, key: "r2"))).StatusCode);
-        var j2 = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
-        // The attacher is verified, but the run requester is not: never independent.
-        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", j2.GetProperty("quality").GetString());
+        var j1 = await ReviewLatest((await Attach(verifiedRun, 0)).GetProperty("id").GetGuid(), "r1");
+        Assert.Equal("AI_RUN_REQUESTER", j1.GetProperty("independence")[0].GetProperty("producerRole").GetString());
+        Assert.Equal("INDEPENDENT_PASS", j1.GetProperty("quality").GetString()); // requester A vs reviewer B, not attacher B
+
+        var j2 = await ReviewLatest((await Attach(unverifiedRun, 1)).GetProperty("id").GetGuid(), "r2");
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", j2.GetProperty("quality").GetString()); // requester unproven
         Assert.Equal("UNVERIFIED", j2.GetProperty("independence")[1].GetProperty("producerEvidence").GetString());
+
+        // The public upload route cannot use the reserved key namespace (any case), whatever the bytes.
+        foreach (var key in new[] { "ai-run-" + bytesRun, "AI-RUN-" + unboundRun })
+            Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(2, "Spoof", "", Pixel, key))).StatusCode);
+
+        // Rows that bypass the attachment path (legacy or crafted): a bound attachment with different bytes, and a valid key
+        // and matching bytes with no attachment binding. Neither inherits the verified requester.
+        Guid differentBytes = Guid.NewGuid(), unbound = Guid.NewGuid();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            db.AcademyProductionCandidates.Add(new AcademyProductionCandidate { Id = differentBytes, BriefId = briefId, Version = 3, ExpectedVersion = 2,
+                Label = "Crafted", Notes = "", ImageBytes = other, ImageSha256 = otherSha, RequestSha256 = "0", IdempotencyKey = "ai-run-" + bytesRun,
+                ActorLabel = "Uploader", CreatedAt = DateTime.UtcNow });
+            db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = advertiser, WorkspaceId = workspace,
+                Action = AcademyProductionService.AttachmentAction, ActorType = "OPERATOR", ActorLabel = "Uploader", Outcome = "APPENDED",
+                Detail = JsonSerializer.Serialize(new { schema = AcademyProductionService.AttachmentSchema, candidateId = differentBytes, runId = bytesRun, imageSha256 = otherSha }),
+                OccurredAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var j3 = await ReviewLatest(differentBytes, "r3");
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", j3.GetProperty("quality").GetString());
+        Assert.Equal("AI_DRAFT_PROVENANCE_UNVERIFIED", j3.GetProperty("independence")[2].GetProperty("producerRole").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            db.AcademyProductionCandidates.Add(new AcademyProductionCandidate { Id = unbound, BriefId = briefId, Version = 4, ExpectedVersion = 3,
+                Label = "Unbound", Notes = "", ImageBytes = png, ImageSha256 = pngSha, RequestSha256 = "0", IdempotencyKey = "ai-run-" + unboundRun,
+                ActorLabel = "Uploader", CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var j4 = await ReviewLatest(unbound, "r4");
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", j4.GetProperty("quality").GetString());
+        Assert.Equal("AI_DRAFT_PROVENANCE_UNVERIFIED", j4.GetProperty("independence")[3].GetProperty("producerRole").GetString());
     }
 
     private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002";

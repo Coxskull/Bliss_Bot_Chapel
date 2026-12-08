@@ -76,7 +76,7 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                 var saved = await production.SubmitAsync(workspace, request.BriefId,
                     new SubmitProductionCandidate(version, "AI advertising draft", "Controlled image run " + run.Id,
                         "", key), "OPERATOR", subject, RequestCorrelation.Resolve(HttpContext), ct, run.OutputImage,
-                    VerifiedPrincipal.From(auth, User));
+                    VerifiedPrincipal.From(auth, User), run.Id);
                 candidate = new { saved.Row.Id, saved.Row.Version, saved.Row.ExpectedVersion, saved.Row.ImageSha256 };
             }
             if (request.Action is "RELEASE" or "DELIVERY_STATUS")
