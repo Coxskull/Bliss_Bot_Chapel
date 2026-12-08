@@ -72,14 +72,14 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     });
     // Only the Review policy can read evidence from an unrelated tenant.
     // These routes do not widen ordinary advertiser-scoped brief/image reads.
-    [Authorize(Policy = BlissAuthorization.ReviewPolicy)]
+    [Authorize]
     [HttpGet("review/briefs/{briefId:guid}")]
     public Task<ActionResult> ReviewHistory(Guid workspaceId, Guid briefId, CancellationToken ct) => Execute(async () =>
     {
         await ReviewerWorkspace(workspaceId, ct);
         return Ok(await production.HistoryAsync(workspaceId, briefId, ct));
     });
-    [Authorize(Policy = BlissAuthorization.ReviewPolicy)]
+    [Authorize]
     [HttpGet("review/briefs/{briefId:guid}/candidates/{candidateId:guid}/image")]
     public Task<ActionResult> ReviewImage(Guid workspaceId, Guid briefId, Guid candidateId, CancellationToken ct) => Execute(async () =>
     {
@@ -91,7 +91,7 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
         Response.Headers.CacheControl = "private, no-store";
         return File(candidate.ImageBytes, "image/png");
     });
-    [Authorize(Policy = BlissAuthorization.ReviewPolicy)]
+    [Authorize]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [HttpPost("briefs/{briefId:guid}/candidates/{candidateId:guid}/reviews")]
     public Task<ActionResult> Review(Guid workspaceId, Guid briefId, Guid candidateId, RecordProductionReview request, CancellationToken ct) => Execute(async () =>
@@ -109,12 +109,16 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     private VerifiedPrincipal? Principal() => VerifiedPrincipal.From(authentication, User);
     // Reviewer-role bypass is restricted to ReviewPolicy endpoints above.
     // Other tenant GET/POST routes continue to use ordinary workspace binding.
-    private Task<WeddingPlannerWorkspaceResult> ReviewerWorkspace(Guid id, CancellationToken ct)
+    private async Task<WeddingPlannerWorkspaceResult> ReviewerWorkspace(Guid id, CancellationToken ct)
     {
-        if (!BlissAuthorization.CanReviewWorkspace(User, authentication, id))
+        // Review policy (reviewer/admin role) plus workspace assignment, as before; or, for the internal assessment workspace only,
+        // an owner-designated reviewer subject (InternalAssessmentReviewers) whose roles and claims stay untouched.
+        if (!(BlissAuthorization.CanReview(User, authentication) && BlissAuthorization.CanReviewWorkspace(User, authentication, id))
+            && !(InternalAssessmentReviewers.IsDesignated(User, authentication, configuration, id)
+                && await FactoryArtworkCustody.IsInternalWorkspace(db, id, ct)))
             throw new WeddingPlannerForbiddenException("This reviewer is not assigned to this workspace.");
         var actor = access.Resolve(User);
-        return planner.GetWorkspaceAsync(id,
+        return await planner.GetWorkspaceAsync(id,
             true,
             actor.BoundAdvertiserId, actor.ActorType, actor.ActorLabel,
             RequestCorrelation.Resolve(HttpContext), ct);

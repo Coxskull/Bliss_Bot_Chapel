@@ -140,10 +140,17 @@ act(async () => {
   session = await api("/api/auth/session");
   if (session.authenticationEnabled && !session.isAuthenticated) { tell("Sign in with your authorized operator or assigned reviewer account."); return; }
   reviewer = session.canReview && !session.canWrite;
-  $("#who").textContent = `${session.displayName || "Signed in"} · ${reviewer ? "reviewer" : "operator"}`;
-  for (const id of ["#brand-section", "#brief-section", "#candidate-section"]) $(id).hidden = reviewer;
-  $("#review-section").hidden = !session.canReview;
-  $("#brief").hidden = reviewer; $("#brief-id-label").hidden = !reviewer;
+  // An owner-designated reviewer may hold an operator role (ACADEMY_INTERNAL_ASSESSMENT_REVIEWER_SUBJECTS); the server decides.
+  $("#as-reviewer-label").hidden = reviewer || !session.canWrite;
+  function applyMode() {
+    $("#who").textContent = `${session.displayName || "Signed in"} · ${reviewer ? "reviewer" : "operator"}`;
+    for (const id of ["#brand-section", "#brief-section", "#candidate-section"]) $(id).hidden = reviewer;
+    $("#review-section").hidden = !(session.canReview || reviewer);
+    $("#brief").hidden = reviewer; $("#brief-id-label").hidden = !reviewer;
+  }
+  $("#as-reviewer").addEventListener("change", () => { reviewer = $("#as-reviewer").checked; clearBrief(); applyMode();
+    tell(reviewer ? "Reviewer: enter the brief ID the operator shared, then open it." : "Operator mode."); });
+  applyMode();
   if (!reviewer) {
     await loadBrand();
     const references = await api(`${base()}/production/references`);

@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -102,9 +103,10 @@ public sealed class InternalAcademyAssessmentRouteTests
         }
     }
 
-    private static async Task<(WebApplication App, HttpClient Client)> Gate(Guid? internalWorkspace)
+    private static async Task<(WebApplication App, HttpClient Client)> Gate(Guid? internalWorkspace, params (string Key, string Value)[] settings)
     {
         var builder = WebApplication.CreateBuilder();
+        builder.Configuration.AddInMemoryCollection(settings.Select(s => new KeyValuePair<string, string?>(s.Key, s.Value)));
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton(Options());
         builder.Services.AddAuthentication("Fixture").AddScheme<AuthenticationSchemeOptions, Identities>("Fixture", _ => { });
@@ -177,6 +179,38 @@ public sealed class InternalAcademyAssessmentRouteTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(client, "GET",
             $"/api/wedding-planner/workspaces/{Internal}/production/review/briefs/{B}", ("X-Sub", StaffSub), ("X-Roles", "bliss.admin")));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(client, "POST", $"/api/internal/factory-artwork/{A}/academy-candidate", ("X-Sub", StaffSub), ("X-Roles", "bliss.admin")));
+    }
+
+    [Fact]
+    public async Task An_owner_designated_reviewer_subject_reaches_only_the_internal_review_routes_without_any_role_change()
+    {
+        // The designated subject keeps its sole operator role and no review-workspace claim (e.g. the Gemini MCP owner).
+        const string Designated = "92c88a99-0000-4000-8000-000000000002";
+        var (app, client) = await Gate(Internal, ("ACADEMY_INTERNAL_ASSESSMENT_WORKSPACE_ID", Internal.ToString("D")),
+            ("ACADEMY_INTERNAL_ASSESSMENT_REVIEWER_SUBJECTS", Designated));
+        await using var _ = app;
+        (string, string)[] designated = [("X-Sub", Designated), ("X-Roles", "bliss.operator")];
+        var reviewRoute = $"/api/wedding-planner/workspaces/{Internal}/production/review/briefs/{B}";
+        var reviewPost = $"/api/wedding-planner/workspaces/{Internal}/production/briefs/{B}/candidates/{C}/reviews";
+        Assert.Equal(HttpStatusCode.OK, await Send(client, "GET", reviewRoute, designated));
+        Assert.Equal(HttpStatusCode.OK, await Send(client, "POST", reviewPost, designated));
+        // Nothing else: staff routes, Factory import and other workspaces stay closed to it.
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(client, "POST", $"/api/wedding-planner/workspaces/{Internal}/brand-dna", designated));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(client, "POST", $"/api/internal/factory-artwork/{A}/academy-candidate", designated));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await Send(client, "GET", reviewRoute.Replace(Internal.ToString("D"), Guid.NewGuid().ToString("D")), designated));
+        // Not designated, foreign issuer, or a tenant context: refused.
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(client, "GET", reviewRoute, ("X-Sub", Guid.NewGuid().ToString("D")), ("X-Roles", "bliss.operator")));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(client, "GET", reviewRoute, ("X-Sub", Designated), ("X-Roles", "bliss.operator"), ("X-Sub-Issuer", "https://other.example.test")));
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(client, "GET", reviewRoute, ("X-Sub", Designated), ("X-Roles", "bliss.operator"), ("X-Advertiser", Guid.NewGuid().ToString("D"))));
+    }
+
+    [Fact]
+    public async Task Without_the_designation_setting_an_operator_cannot_review()
+    {
+        var (app, client) = await Gate(Internal, ("ACADEMY_INTERNAL_ASSESSMENT_WORKSPACE_ID", Internal.ToString("D")));
+        await using var _ = app;
+        Assert.Equal(HttpStatusCode.Forbidden, await Send(client, "GET", $"/api/wedding-planner/workspaces/{Internal}/production/review/briefs/{B}",
+            ("X-Sub", "92c88a99-0000-4000-8000-000000000002"), ("X-Roles", "bliss.operator")));
     }
 
     [Fact]

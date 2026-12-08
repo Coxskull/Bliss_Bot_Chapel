@@ -689,4 +689,56 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
             new StaffFactoryAcademyImportController.ImportRequest(workspace, Guid.NewGuid(), 0, "x"))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync($"/api/internal/factory-artwork/{asset}/academy-candidate/{Guid.NewGuid()}?workspaceId={workspace}")).StatusCode);
     }
+
+    [Fact]
+    public async Task A_designated_operator_reviewer_proves_independence_only_in_the_internal_workspace()
+    {
+        var config = factory.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
+        var ws = InternalAssessmentProvisioning.WorkspaceId;
+        using (var scope = factory.Services.CreateScope())
+            await InternalAssessmentProvisioning.RunAsync(scope.ServiceProvider.GetRequiredService<BlissDbContext>(), "APPLY", config,
+                _ => Task.FromResult<IReadOnlyList<string>>([]), _ => Task.FromResult<IReadOnlyList<string>>([]), CancellationToken.None);
+        const string Designated = "92c88a99-0000-4000-8000-000000000002";
+        config[FactoryArtworkCustody.WorkspaceSetting] = ws.ToString("D");
+        config[InternalAssessmentReviewers.Setting] = Designated;
+        try
+        {
+            // Producer: a different verified staff subject. Reviewer: the designated subject keeps its operator role only.
+            var producer = await Client("bliss.admin", name: "Producer", verifiedSubject: SubjectA);
+            var brandPath = $"/api/wedding-planner/workspaces/{ws}/brand-dna";
+            var versions = await producer.GetFromJsonAsync<List<WeddingPlannerBrandDna>>(brandPath);
+            var brand = versions!.LastOrDefault();
+            if (brand?.Status != "CONFIRMED")
+            {
+                var draft = await producer.PostAsJsonAsync(brandPath, new SaveBrandDnaRequest(new BrandDnaFields("TEST Internal Alpha", "pharmacy", "Taipei, Taiwan",
+                    "English", "Gold", "Montserrat", "Internal assessment", "No medical claims"), brand?.Version ?? 0, "internal-draft"));
+                draft.EnsureSuccessStatusCode();
+                var confirmed = await producer.PostAsJsonAsync(brandPath + "/confirm", new ConfirmBrandDnaRequest((await draft.Content.ReadFromJsonAsync<BrandWrite>())!.Revision.Version, "internal-confirm"));
+                confirmed.EnsureSuccessStatusCode();
+                brand = (await confirmed.Content.ReadFromJsonAsync<BrandWrite>())!.Revision;
+            }
+            var created = await producer.PostAsJsonAsync(Path(ws) + "/briefs", new CreateProductionBrief(brand.Id, "pharmacy", "Internal assessment", "Visit", Guid.NewGuid().ToString()));
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            var briefId = (await created.Content.ReadFromJsonAsync<BriefWrite>())!.Brief.Id;
+            var saved = await producer.PostAsJsonAsync($"{Path(ws)}/briefs/{briefId}/candidates", new SubmitProductionCandidate(0, "Genuine", "", Pixel, "genuine"));
+            var candidate = (await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
+
+            var designated = await Client("bliss.operator", name: "Designated Reviewer", verifiedSubject: Designated);
+            var notDesignated = await Client("bliss.operator", name: "Other Operator", verifiedSubject: Guid.NewGuid().ToString("D"));
+            Assert.Equal(HttpStatusCode.Forbidden, (await notDesignated.PostAsJsonAsync($"{Path(ws)}/briefs/{briefId}/candidates/{candidate.Id}/reviews", Review(0))).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await designated.GetAsync($"{Path(ws)}/review/briefs/{briefId}")).StatusCode);
+            Assert.Equal(HttpStatusCode.Created, (await designated.PostAsJsonAsync($"{Path(ws)}/briefs/{briefId}/candidates/{candidate.Id}/reviews", Review(0))).StatusCode);
+            var body = JsonDocument.Parse(await designated.GetStringAsync($"{Path(ws)}/review/briefs/{briefId}")).RootElement;
+            Assert.Equal("INDEPENDENT_PASS", body.GetProperty("quality").GetString());
+
+            // The designation never reaches an ordinary (ACTIVE) workspace.
+            var (_, other, _, _) = await Setup();
+            Assert.Equal(HttpStatusCode.Forbidden, (await designated.GetAsync($"{Path(other)}/review/briefs/{Guid.NewGuid()}")).StatusCode);
+        }
+        finally
+        {
+            config[FactoryArtworkCustody.WorkspaceSetting] = null;
+            config[InternalAssessmentReviewers.Setting] = null;
+        }
+    }
 }

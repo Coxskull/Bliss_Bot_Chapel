@@ -128,12 +128,14 @@ public static class PublicAdvertiserRegistrationGate
 
     // Authorization for an opened internal route. Never an advertiser, creator or pending applicant; always a verified principal.
     public static bool InternalAcademyPrincipalAllowed(System.Security.Claims.ClaimsPrincipal user, Bliss.Api.Security.BlissAuthenticationOptions auth,
-        InternalAcademyRoute route, Guid internalWorkspace)
+        InternalAcademyRoute route, Guid internalWorkspace, IConfiguration? configuration = null)
     {
         if (route == InternalAcademyRoute.None || user.Identity?.IsAuthenticated != true
             || Bliss.Api.Security.VerifiedPrincipal.From(auth, user) is null) return false;
         if (Bliss.Api.Controllers.StaffCreativeReadinessController.IsStaff(user, auth)) return true;
         if (route != InternalAcademyRoute.Review) return false;
+        // Owner-designated internal reviewer subject: review routes of the internal workspace only, no role or claim change.
+        if (configuration is not null && InternalAssessmentReviewers.IsDesignated(user, auth, configuration, internalWorkspace)) return true;
         var tenantClaims = new[] { BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType,
             BlissAuthenticationOptions.AdvertiserSelfServiceMarkerClaimType, BlissAuthenticationOptions.CreatorRegistrationPendingMarkerClaimType,
             auth.AdvertiserIdClaimType, auth.CreatorIdClaimType };
@@ -340,7 +342,8 @@ public static class PublicAdvertiserRegistrationGate
             var auth = context.RequestServices.GetService(typeof(Bliss.Api.Security.BlissAuthenticationOptions)) as Bliss.Api.Security.BlissAuthenticationOptions;
             var result = await Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(context);
             var user = result.Succeeded ? result.Principal! : new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity());
-            if (auth is not null && InternalAcademyPrincipalAllowed(user, auth, internalRoute, internalAssessmentWorkspace!.Value))
+            var configuration = context.RequestServices.GetService(typeof(IConfiguration)) as IConfiguration;
+            if (auth is not null && InternalAcademyPrincipalAllowed(user, auth, internalRoute, internalAssessmentWorkspace!.Value, configuration))
             {
                 context.User = user;
                 await next();
