@@ -29,6 +29,8 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
         Response.Headers.CacheControl = "private, no-store";
         if (!auth.StaffCreativePreparationRequested || !auth.AdvertiserCreativeProviderConsentRequested
             || !StaffCreativeReadinessController.IsStaff(User, auth)) return StatusCode(403);
+        // T03: the staff evidence write exists only while the Starter geography rule is explicitly enabled.
+        if (request.Action == "GEOGRAPHY_EVIDENCE" && !auth.StarterGeographyEvidenceRequested) return StatusCode(403);
         if (request.CampaignId == Guid.Empty || request.WorkspaceId == Guid.Empty || request.BriefId == Guid.Empty
             || request.RunId == Guid.Empty || request.BriefSha256 is not { Length: 64 }
             || request.Action is not ("PREVIEW" or "STATUS" or "ATTACH" or "REVIEW" or "RELEASE" or "DELIVERY_STATUS" or "GEOGRAPHY_EVIDENCE")
@@ -100,6 +102,14 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                     || approval is null || approval.ReviewId != review.Id || approval.Decision != "APPROVE"
                     || approval.ActorSubject == subject || approval.ActorSubject == review.ActorLabel)
                     return Conflict(new { error = "Latest staff PASS and independent advertiser approval required." });
+                // T03 (when enabled): a NEW release needs the latest PASS to have been recorded with applicable market evidence. An
+                // existing release of this exact artwork is preserved (replay and delivery readback unchanged).
+                if (request.Action == "RELEASE" && auth.StarterGeographyEvidenceRequested
+                    && await AcademyProductionService.StarterGeographyHeldAsync(db, request.WorkspaceId, request.BriefId, request.CampaignId,
+                        candidate.Id, candidate.ImageSha256, review.Id, ct))
+                    return Conflict(new { error = "Record market evidence, then a fresh staff PASS and a matching advertiser approval.",
+                        status = AcademyProductionService.GeographyEvidenceRequired, action = "RECORD_GEOGRAPHY_EVIDENCE_THEN_FRESH_REVIEW",
+                        release = "HELD", delivery = "NOT_SENT", dispatchAuthorized = false });
                 var payment = await StarterArtworkDelivery.Reconciliation(db, workspace.AdvertiserId,
                     workspace.WorkspaceId, request.CampaignId, request.ReconciliationId!.Value, ct);
                 if (payment is null) return Conflict(new { error = "Matching current reconciled order required." });
@@ -198,14 +208,17 @@ public sealed class StaffCreativeImageReviewController(BlissDbContext db, BlissA
                     }
                 }
             }
-            // T03: actionable geography status for the latest review (read-only; same shared rule as the customer preview).
-            var geographyEligible = latestReview is not null
-                && await AcademyProductionService.ReviewRecordedWithGeographyEvidenceAsync(db, request.WorkspaceId, request.BriefId, latestReview.Id, ct);
-            var geographyStatus = latestReview is null || latestReview.Decision != "PASS" || geographyEligible ? (string?)null
-                : auth.StarterGeographyEvidenceRequested ? AcademyProductionService.GeographyEvidenceRequired : "GEOGRAPHY_EVIDENCE_NOT_BOUND";
-            return Ok(new { runId = run.Id, candidateId = candidate?.Id, imageSha256 = run.OutputSha256,
-                geography = new { eligible = geographyEligible, status = geographyStatus, enforced = auth.StarterGeographyEvidenceRequested,
-                    action = geographyStatus is null ? null : "RECORD_GEOGRAPHY_EVIDENCE_THEN_FRESH_REVIEW" },
+            // T03: only while the rule is enabled, an actionable geography status for the latest PASS (same shared rule as the customer
+            // preview and release). Disabled: no extra reads and the response is exactly as before.
+            object? geography = null;
+            if (auth.StarterGeographyEvidenceRequested && candidate is not null && latestReview is not null && latestReview.Decision == "PASS")
+            {
+                var held = await AcademyProductionService.StarterGeographyHeldAsync(db, request.WorkspaceId, request.BriefId, request.CampaignId,
+                    candidate.Id, candidate.ImageSha256, latestReview.Id, ct);
+                geography = new { held, status = held ? AcademyProductionService.GeographyEvidenceRequired : null,
+                    action = held ? "RECORD_GEOGRAPHY_EVIDENCE_THEN_FRESH_REVIEW" : null };
+            }
+            return Ok(new { runId = run.Id, candidateId = candidate?.Id, imageSha256 = run.OutputSha256, geography,
                 advertiserRevisionRequest = revisionRequested && latestApproval is not null
                     ? new { decisionId = latestApproval.Id, reviewId = latestApproval.ReviewId,
                         version = latestApproval.Version, rationale = latestApproval.Rationale,

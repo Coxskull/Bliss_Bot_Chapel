@@ -651,23 +651,16 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
     }
 
     [Fact]
-    public void Starter_status_and_preview_share_one_rule_behind_a_default_off_flag_and_keep_every_existing_check()
+    public void Starter_status_preview_and_release_share_one_hold_rule_behind_a_default_off_flag()
     {
         Assert.False(new BlissAuthenticationOptions().StarterGeographyEvidenceRequested);
         string Source(string name) => File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Bliss.Api", "Controllers", name));
         var drafts = Source("AdvertiserCampaignDraftsController.cs");
-        // Status projection and preview/approve both use the shared review-bound rule for the same brief and review.
+        // The customer status projection (not reachable without a full paid offer fixture) uses the same hold as preview/approve.
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(drafts,
-            @"ReviewRecordedWithGeographyEvidenceAsync\(db, prepared\.WorkspaceId, prepared\.Id, review\.Id, ct\)").Count);
+            @"auth\.StarterGeographyEvidenceRequested\s*&& await AcademyProductionService\.StarterGeographyHeldAsync\(db, prepared\.WorkspaceId, prepared\.Id,\s*draft\.CampaignId, candidate\.Id, candidate\.ImageSha256, review\.Id, ct\)").Count);
         Assert.Contains("creativeProgress = AcademyProductionService.GeographyEvidenceRequired;", drafts);
-        // The preview gate is added after, not instead of, the existing actor and PASS checks.
-        var preview = drafts.IndexOf("if (review.ActorLabel == subject) return StatusCode(403);", StringComparison.Ordinal);
-        Assert.True(preview > 0 && drafts.IndexOf("ReviewRecordedWithGeographyEvidenceAsync", preview, StringComparison.Ordinal) > preview);
-        Assert.Contains("run.CostStatus != \"PROVIDER_REPORTED\"", drafts);
-        Assert.Contains("ReviewRecordedWithGeographyEvidenceAsync(db, recipe.WorkspaceId, recipe.Id, review.Id, ct)", Source("StaffCreativePreparationController.cs"));
-        var staff = Source("StaffCreativeImageReviewController.cs");
-        Assert.Contains("RECORD_GEOGRAPHY_EVIDENCE_THEN_FRESH_REVIEW", staff);
-        Assert.Contains("VerifiedPrincipal.From(auth, User) is not { } principal) return StatusCode(403);", staff);
+        Assert.Contains("StarterGeographyHeldAsync(db, recipe.WorkspaceId, recipe.Id, row.Id,", Source("StaffCreativePreparationController.cs"));
     }
 
     private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002",

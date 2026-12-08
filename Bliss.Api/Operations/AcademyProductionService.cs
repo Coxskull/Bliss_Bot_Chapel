@@ -239,6 +239,22 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
         return ReviewHadEvidence(basis, bound, applicable);
     }
 
+    // Paid Starter, only when StarterGeographyEvidenceRequested is on: HELD unless the latest review was recorded with applicable
+    // evidence, or an artwork release already exists for this exact campaign, candidate, review and approved decision (already
+    // fulfilled: preserved as it is and never re-held). Callers keep every existing check; this only adds a hold.
+    public static async Task<bool> StarterGeographyHeldAsync(BlissDbContext db, Guid workspace, Guid briefId, Guid campaignId,
+        Guid candidateId, string imageSha256, Guid reviewId, CancellationToken ct)
+    {
+        if (await ReviewRecordedWithGeographyEvidenceAsync(db, workspace, briefId, reviewId, ct)) return false;
+        var approval = await db.CandidateApprovalDecisions.AsNoTracking().Where(x => x.CandidateId == candidateId && x.ScopeKey == "ADVERTISER")
+            .OrderByDescending(x => x.Version).Select(x => new { x.Id, x.ReviewId, x.Decision }).FirstOrDefaultAsync(ct);
+        if (approval is null || approval.ReviewId != reviewId || approval.Decision != "APPROVE") return true;
+        var suffix = StarterArtworkDelivery.Suffix(campaignId, candidateId, reviewId, approval.Id, imageSha256);
+        return !await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x => x.WorkspaceId == workspace
+            && x.Action == StarterArtworkDelivery.ReleaseAction && x.ActorType == "OPERATOR" && x.Outcome == "RELEASED"
+            && x.Detail != null && x.Detail.EndsWith(suffix), ct);
+    }
+
     private static GeographySource[] ValidSources(IReadOnlyList<GeographySource?>? sources)
     {
         if (sources is null || sources.Count is < 1 or > 3) throw new InvalidOperationException("Record one to three genuine market sources.");
