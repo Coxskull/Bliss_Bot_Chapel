@@ -73,12 +73,14 @@ async function openBrief(id) {
   $("#current-brief").textContent = history.brief.id;
   const box = $("#history");
   line(box, `Brief ${history.brief.id} · reference ${history.brief.referenceId} · quality: ${history.quality}`);
-  // T03: the market and language the brief was prepared for, and whether they are grounded in recorded evidence,
-  // shown before any gate is chosen so geographic authenticity is judged against the brief, not an assumption.
+  // T03: the market and language the brief was prepared for and its staff-recorded evidence, shown before any gate is chosen so
+  // geographic authenticity is judged against the brief. Evidence is staff-recorded, NOT independently validated; it never upgrades
+  // an earlier verdict, so a fresh assessment is needed after evidence is added.
   const g = history.geography;
   if (g) {
-    line(box, `Geography: market ${g.market} · language ${g.language} · casting ${g.castingStatus} · ${g.grounding}`).id = "geography";
-    for (const e of g.evidence || []) line(box, `Market evidence (${e.recordedBy}, ${e.recordedAt}): ${e.sources.map(s => s.url ? `${s.description} <${s.url}>` : s.description).join(" | ")}`);
+    line(box, `Geography: market ${g.market} · language ${g.language} · casting ${g.castingStatus} · ${g.evidenceStatus}`).id = "geography";
+    if (g.latestReviewGeography) line(box, `Latest assessment geography: ${g.latestReviewGeography}${g.latestReviewGeography === "FRESH_REVIEW_REQUIRED" ? " (evidence was added after it; record a fresh assessment)" : ""}`);
+    for (const e of g.evidence || []) line(box, `Market evidence (${e.recordedBy}, ${e.recordedAt}, ${e.validation}${e.applies ? "" : ", NOT FOR THIS BRIEF SCOPE"}): ${e.sources.map(s => s.url ? `${s.description} <${s.url}>` : s.description).join(" | ")}`);
   }
   for (const c of history.candidates) line(box, `Candidate v${c.version} ${c.id} · ${c.label} · sha256 ${c.imageSha256}`);
   for (const j of history.independence || []) line(box, `Review ${j.reviewId} ${j.decision}: ${j.judgment} (producer ${j.producerRole}: ${j.producerEvidence}; reviewer: ${j.reviewerEvidence})`);
@@ -173,7 +175,7 @@ $("#geo-form").addEventListener("submit", e => { e.preventDefault(); act(async (
   const sources = [{ description, url: url || null }];
   const result = await api(`${base()}/production/briefs/${history.brief.id}/geography-evidence`,
     { sources, idempotencyKey: key(`geo-${history.brief.id}`, sources) });
-  await openBrief(history.brief.id); tell(`Market evidence recorded: ${result.grounding}.`);
+  await openBrief(history.brief.id); tell(`Market evidence recorded (staff-recorded, not independently validated). Record a fresh assessment for it to count.`);
 }); });
 $("#review-form").addEventListener("submit", e => { e.preventDefault(); act(async () => {
   if (!imageReady || !history?.candidates.length) throw new Error("The current candidate image must be loaded before assessment.");

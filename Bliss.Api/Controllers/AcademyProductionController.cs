@@ -105,8 +105,9 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
             principal: Principal());
         return StatusCode(result.Replay ? 200 : 201, new { review = result.Row, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });
     });
-    // T03: genuine market/language evidence for a brief. Grounding requires a server-verified principal; without one nothing is
-    // recorded (no anonymous or label-only grounding). Append-only, idempotent per key; does not generate, publish or contact anyone.
+    // T03: staff market/language evidence for a brief (recorded, not independently validated). Requires a server-verified principal;
+    // without one nothing is recorded. Append-only. Evidence never upgrades an earlier verdict: a fresh review is required, and only a
+    // review recorded after the evidence is bound to it. Does not generate, publish or contact anyone.
     [Authorize(Policy = BlissAuthorization.ReviewPolicy)]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [HttpPost("briefs/{briefId:guid}/geography-evidence")]
@@ -114,13 +115,13 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     {
         var workspace = await ReviewerWorkspace(workspaceId, ct); var actor = access.Resolve(User);
         if (Principal() is not { } principal)
-            return StatusCode(403, new { error = "Geography evidence requires a verified principal.", grounding = "NOT_RECORDED" });
+            return StatusCode(403, new { error = "Geography evidence requires a verified principal.", evidenceStatus = "NOT_RECORDED" });
         var result = await production.RecordGeographyAsync(workspace, briefId, request, principal, actor.ActorType, actor.ActorLabel,
             RequestCorrelation.Resolve(HttpContext), ct);
-        var basis = AcademyProductionService.Basis(await production.BriefAsync(workspaceId, briefId, ct));
-        var grounding = AcademyProductionService.Grounding(basis, await production.GeographyEvidenceAsync(workspaceId, briefId, ct));
-        return StatusCode(result.Replay ? 200 : 201, new { evidence = new { result.Evidence.Market, result.Evidence.Language, result.Evidence.Sources,
-            recordedBy = "VERIFIED_SUBJECT", result.Evidence.RecordedAt }, grounding, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });
+        var e = result.Stored.Evidence;
+        return StatusCode(result.Replay ? 200 : 201, new { evidence = new { e.Market, e.Language, e.BrandDnaVersion, e.Sources, recordedBy = "VERIFIED_SUBJECT", e.RecordedAt,
+            evidenceSha256 = result.Stored.Sha256, validation = AcademyProductionService.NotIndependentlyValidated },
+            evidenceStatus = AcademyProductionService.EvidenceRecorded, freshReviewRequired = true, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });
     });
     // T02: ActorLabel keeps its resolved-label semantics; proof of identity is the separate server-verified principal binding.
     private VerifiedPrincipal? Principal() => VerifiedPrincipal.From(authentication, User);

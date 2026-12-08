@@ -53,8 +53,9 @@ const other = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
     assert.equal(history.candidates.length, 1);
     // T03: the brief's market/language and grounding are read back and shown before any gate is chosen.
     assert.ok(history.geography && history.geography.market && history.geography.language);
-    assert.match(history.geography.grounding, /^GEOGRAPHY_(GROUNDED|UNGROUNDED|UNSTATED)$/);
-    assert.match(await page.locator("#geography").textContent(), new RegExp(`Geography: market .* · ${history.geography.grounding}$`));
+    assert.match(history.geography.evidenceStatus, /^(STAFF_EVIDENCE_RECORDED|NO_EVIDENCE_RECORDED|LOCALE_UNSTATED|RESEARCH_NOT_REQUIRED)$/);
+    assert.equal(history.geography.evidenceValidation, "STAFF_RECORDED_NOT_INDEPENDENTLY_VALIDATED");
+    assert.match(await page.locator("#geography").textContent(), new RegExp(`Geography: market .* · ${history.geography.evidenceStatus}$`));
 
     // Assessment stays disabled until every choice is explicit.
     assert.equal(await page.locator("#record").isDisabled(), true);

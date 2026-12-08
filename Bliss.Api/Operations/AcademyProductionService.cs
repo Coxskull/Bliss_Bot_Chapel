@@ -99,8 +99,8 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
         if (latest.Decision != "PASS") return latest.Decision;
         var gates = new[] { latest.Customization, latest.QualityParity, latest.Originality, latest.GeographicAuthenticity };
         if (latest.CriticalDefect || gates.Any(g => g != "PASS")) return "PASS_RECORD_INCONSISTENT";
-        // T03: a geographic-authenticity PASS counts only when the brief's market/language is grounded in recorded evidence.
-        if (!geographyGrounded) return "PASS_GEOGRAPHY_UNGROUNDED";
+        // T03: a geographic-authenticity PASS counts only if staff market evidence for the brief existed when it was recorded.
+        if (!geographyGrounded) return "PASS_GEOGRAPHY_EVIDENCE_MISSING";
         return latestJudgment switch
         {
             Independent => "INDEPENDENT_PASS", SelfReview => "PASS_SELF_REVIEW_ONLY", _ => "PASS_INDEPENDENCE_UNVERIFIED"
@@ -139,17 +139,25 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     }
     public static string PlanSha256(AcademyCorrectionPlan plan) => Hash(Serialize(plan));
 
-    // ---- T03 geographic grounding ----
+    // ---- T03 geographic evidence ----
     // Academy briefs record the Brand DNA market/language and a casting decision; production briefs are prepared with
-    // marketResearchComplete=false, so their casting is MARKET_RESEARCH_REQUIRED. Grounding is recorded explicitly: an
-    // append-only GEOGRAPHY_EVIDENCE_RECORDED audit event by a verified staff principal, bound to the exact brief and to the
-    // brief's own market and language, citing genuine sources. Nothing is inferred from names, niches or text.
+    // marketResearchComplete=false, so their casting is MARKET_RESEARCH_REQUIRED. Evidence is recorded explicitly: an append-only
+    // GEOGRAPHY_EVIDENCE_RECORDED audit event by a verified staff principal, scoped to the exact workspace, brief, Brand DNA revision,
+    // market and language. It means STAFF-RECORDED evidence only: the sources and the visual authenticity are NOT independently
+    // validated by the system, and the reviewer's own geographic gate remains the judgment. Nothing is inferred from names or text.
+    // Evidence never upgrades an earlier verdict: each review is bound, in the same transaction that saves it, to the digests of the
+    // evidence that existed when it was recorded (ACADEMY_REVIEW_GEOGRAPHY_BOUND). Evidence added later requires a fresh review.
     public const string GeographyEvidenceAction = "GEOGRAPHY_EVIDENCE_RECORDED", GeographyEvidenceSchema = "alpha.academy-geography-evidence/v1";
+    public const string ReviewGeographyAction = "ACADEMY_REVIEW_GEOGRAPHY_BOUND", ReviewGeographySchema = "alpha.academy-review-geography/v1";
     public const string UnspecifiedMarket = "Unspecified market", UnconfirmedLanguage = "Language to be confirmed";
+    public const string EvidenceRecorded = "STAFF_EVIDENCE_RECORDED", NoEvidence = "NO_EVIDENCE_RECORDED", LocaleUnstated = "LOCALE_UNSTATED",
+        ResearchNotRequired = "RESEARCH_NOT_REQUIRED", NotIndependentlyValidated = "STAFF_RECORDED_NOT_INDEPENDENTLY_VALIDATED";
     public sealed record GeographySource(string Description, string? Url);
-    public sealed record RecordGeographyEvidence(IReadOnlyList<GeographySource> Sources, string IdempotencyKey);
-    public sealed record GeographyEvidence(string Schema, Guid BriefId, string Market, string Language, GeographySource[] Sources,
-        string Issuer, string Subject, string IdempotencyKey, DateTime RecordedAt);
+    public sealed record RecordGeographyEvidence(IReadOnlyList<GeographySource?>? Sources, string IdempotencyKey);
+    public sealed record GeographyEvidence(string Schema, Guid WorkspaceId, Guid BriefId, Guid BrandDnaId, int BrandDnaVersion, string Market, string Language,
+        GeographySource[] Sources, string Issuer, string Subject, string IdempotencyKey, DateTime RecordedAt);
+    public sealed record StoredGeographyEvidence(GeographyEvidence Evidence, string Sha256);
+    public sealed record ReviewGeography(string Schema, Guid ReviewId, Guid BriefId, string[] EvidenceSha256);
     public sealed record GeographyBasis(string Market, string Language, string CastingStatus, bool ResearchRequired, Guid BrandDnaId, int BrandDnaVersion);
 
     public static GeographyBasis Basis(AcademyProductionBrief brief)
@@ -166,33 +174,48 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     public static bool LocaleStated(GeographyBasis basis) =>
         !string.IsNullOrWhiteSpace(basis.Market) && basis.Market != UnspecifiedMarket
         && !string.IsNullOrWhiteSpace(basis.Language) && basis.Language != UnconfirmedLanguage;
-    // Grounded: research was not required, or at least one valid evidence record exists for this exact brief, market and language.
-    public static string Grounding(GeographyBasis basis, IEnumerable<GeographyEvidence> evidence) =>
-        !LocaleStated(basis) ? "GEOGRAPHY_UNSTATED"
-        : !basis.ResearchRequired || evidence.Any(e => string.Equals(e.Market, basis.Market, StringComparison.Ordinal)
-            && string.Equals(e.Language, basis.Language, StringComparison.Ordinal)) ? "GEOGRAPHY_GROUNDED" : "GEOGRAPHY_UNGROUNDED";
+    // Evidence applies only to the exact workspace, brief, Brand DNA revision, market and language it was recorded for.
+    public static bool Applies(GeographyEvidence e, Guid workspace, Guid briefId, GeographyBasis basis) =>
+        e.WorkspaceId == workspace && e.BriefId == briefId && e.BrandDnaId == basis.BrandDnaId && e.BrandDnaVersion == basis.BrandDnaVersion
+        && string.Equals(e.Market, basis.Market, StringComparison.Ordinal) && string.Equals(e.Language, basis.Language, StringComparison.Ordinal);
+    // Status of the brief's evidence now (not of any verdict).
+    public static string EvidenceStatus(GeographyBasis basis, IEnumerable<GeographyEvidence> applicable) =>
+        !LocaleStated(basis) ? LocaleUnstated : !basis.ResearchRequired ? ResearchNotRequired : applicable.Any() ? EvidenceRecorded : NoEvidence;
+    // Whether ONE review was recorded with applicable evidence already present (its bound digests), never later evidence.
+    public static bool ReviewHadEvidence(GeographyBasis basis, IReadOnlyCollection<string> boundDigests, IReadOnlyDictionary<string, bool> applicableByDigest) =>
+        LocaleStated(basis) && (!basis.ResearchRequired || boundDigests.Any(d => applicableByDigest.GetValueOrDefault(d)));
 
-    private static GeographyEvidence? ParseGeography(string? detail)
+    private static T? ParseDetail<T>(string? detail) where T : class
     {
         if (string.IsNullOrEmpty(detail) || detail.Length > 2000) return null;
-        try
-        {
-            var e = JsonSerializer.Deserialize<GeographyEvidence>(detail, Json);
-            return e is not null && e.Schema == GeographyEvidenceSchema && e.BriefId != Guid.Empty && e.Sources is { Length: > 0 }
-                && !string.IsNullOrEmpty(e.Issuer) && Guid.TryParseExact(e.Subject, "D", out var s) && s != Guid.Empty ? e : null;
-        }
-        catch (JsonException) { return null; }
+        try { return JsonSerializer.Deserialize<T>(detail, Json); } catch (JsonException) { return null; }
     }
-    public async Task<List<GeographyEvidence>> GeographyEvidenceAsync(Guid workspace, Guid briefId, CancellationToken ct) =>
+    private static GeographyEvidence? ParseGeography(string? detail) =>
+        ParseDetail<GeographyEvidence>(detail) is { } e && e.Schema == GeographyEvidenceSchema && e.BriefId != Guid.Empty && e.WorkspaceId != Guid.Empty
+            && e.Sources is { Length: > 0 } && e.Sources.All(s => s is not null) && !string.IsNullOrEmpty(e.Issuer)
+            && Guid.TryParseExact(e.Subject, "D", out var s) && s != Guid.Empty ? e : null;
+    // All well-formed evidence events for the brief, oldest first. Plain appends have no unique key in the existing audit table, so
+    // two concurrent requests with one key can both be stored; readback keeps only the FIRST record per key (later duplicates,
+    // identical or not, are ignored). Sequential retries replay; concurrency safety is first-wins readback, not storage uniqueness.
+    public async Task<List<StoredGeographyEvidence>> GeographyEvidenceAsync(Guid workspace, Guid briefId, CancellationToken ct) =>
         (await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.WorkspaceId == workspace && x.Action == GeographyEvidenceAction)
+            .OrderBy(x => x.OccurredAt).ThenBy(x => x.Id).Select(x => x.Detail).ToListAsync(ct))
+        .Select(d => (Detail: d, Evidence: ParseGeography(d))).Where(x => x.Evidence is not null && x.Evidence.BriefId == briefId && x.Evidence.WorkspaceId == workspace)
+        .GroupBy(x => x.Evidence!.IdempotencyKey, StringComparer.Ordinal).Select(g => g.First())
+        .Select(x => new StoredGeographyEvidence(x.Evidence!, Hash(x.Detail!))).ToList();
+    private async Task<Dictionary<Guid, string[]>> ReviewGeographyAsync(Guid workspace, Guid briefId, CancellationToken ct) =>
+        (await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x => x.WorkspaceId == workspace && x.Action == ReviewGeographyAction)
             .OrderBy(x => x.OccurredAt).Select(x => x.Detail).ToListAsync(ct))
-        .Select(ParseGeography).Where(x => x is not null && x.BriefId == briefId).Select(x => x!).ToList();
+        .Select(ParseDetail<ReviewGeography>)
+        .Where(x => x is not null && x.Schema == ReviewGeographySchema && x.BriefId == briefId && x.EvidenceSha256 is not null)
+        .GroupBy(x => x!.ReviewId).ToDictionary(g => g.Key, g => g.First()!.EvidenceSha256);
 
-    private static GeographySource[] ValidSources(IReadOnlyList<GeographySource>? sources)
+    private static GeographySource[] ValidSources(IReadOnlyList<GeographySource?>? sources)
     {
         if (sources is null || sources.Count is < 1 or > 3) throw new InvalidOperationException("Record one to three genuine market sources.");
         return sources.Select(s =>
         {
+            if (s is null) throw new InvalidOperationException("Every market source needs a description.");
             var description = Text(s.Description, 400);
             if (description.Length < 20) throw new InvalidOperationException("Describe each market source in at least 20 characters.");
             var url = string.IsNullOrWhiteSpace(s.Url) ? null : s.Url.Trim();
@@ -202,8 +225,9 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
         }).ToArray();
     }
 
-    // Records genuine market evidence for a brief. Requires a verified staff principal; idempotent per key (same content replays).
-    public async Task<(GeographyEvidence Evidence, bool Replay)> RecordGeographyAsync(WeddingPlannerWorkspaceResult workspace, Guid briefId,
+    // Records staff market evidence for a brief. Requires a verified staff principal. A sequential retry with the same key, the same
+    // issuer and subject, and the same sources replays; anything else under that key conflicts.
+    public async Task<(StoredGeographyEvidence Stored, bool Replay)> RecordGeographyAsync(WeddingPlannerWorkspaceResult workspace, Guid briefId,
         RecordGeographyEvidence request, VerifiedPrincipal principal, string actorType, string actorLabel, string? requestId, CancellationToken ct)
     {
         var brief = await BriefAsync(workspace.WorkspaceId, briefId, ct);
@@ -211,11 +235,12 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
         if (!LocaleStated(basis)) throw new InvalidOperationException("The brief's Brand DNA must state a specific market and language before evidence is recorded.");
         var key = Text(request.IdempotencyKey, 128);
         var sources = ValidSources(request.Sources);
-        var existing = (await GeographyEvidenceAsync(workspace.WorkspaceId, briefId, ct)).FirstOrDefault(x => x.IdempotencyKey == key);
+        var existing = (await GeographyEvidenceAsync(workspace.WorkspaceId, briefId, ct)).FirstOrDefault(x => x.Evidence.IdempotencyKey == key);
         if (existing is not null)
-            return existing.Subject == principal.Subject && existing.Sources.SequenceEqual(sources) ? (existing, true)
-                : throw new WeddingPlannerConflictException("This idempotency key already recorded different evidence.");
-        var evidence = new GeographyEvidence(GeographyEvidenceSchema, briefId, basis.Market, basis.Language, sources, principal.Issuer, principal.Subject, key, DateTime.UtcNow);
+            return existing.Evidence.Issuer == principal.Issuer && existing.Evidence.Subject == principal.Subject && existing.Evidence.Sources.SequenceEqual(sources)
+                ? (existing, true) : throw new WeddingPlannerConflictException("This idempotency key already recorded different evidence.");
+        var evidence = new GeographyEvidence(GeographyEvidenceSchema, workspace.WorkspaceId, briefId, basis.BrandDnaId, basis.BrandDnaVersion, basis.Market,
+            basis.Language, sources, principal.Issuer, principal.Subject, key, DateTime.UtcNow);
         var detail = Serialize(evidence);
         // The existing append-only audit column holds at most 2000 characters; no schema change is made for evidence.
         if (detail.Length > 2000) throw new InvalidOperationException("The market evidence is too long. Shorten the source descriptions.");
@@ -225,7 +250,7 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             ActorType = actorType, ActorLabel = actorLabel, Outcome = "APPENDED", RequestId = requestId, Detail = detail, OccurredAt = evidence.RecordedAt
         });
         await db.SaveChangesAsync(ct);
-        return (evidence, false);
+        return (new StoredGeographyEvidence(evidence, Hash(detail)), false);
     }
 
     // includeFactoryImports=false (ordinary advertiser-scoped reads): held Factory imports are internal assessment material and are
@@ -292,15 +317,25 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             : reviews.Where(x => x.CandidateId == latestCandidate.Id).OrderBy(x => x.Version).LastOrDefault();
         var basis = Basis(brief);
         var geoEvidence = await GeographyEvidenceAsync(workspace, id, ct);
-        var grounding = Grounding(basis, geoEvidence);
-        var quality = Quality(latest, latest is null ? null : judgments[latest.Id], grounding == "GEOGRAPHY_GROUNDED");
+        var applicable = geoEvidence.ToDictionary(x => x.Sha256, x => Applies(x.Evidence, workspace, id, basis), StringComparer.Ordinal);
+        var reviewGeo = await ReviewGeographyAsync(workspace, id, ct);
+        bool HadEvidence(AcademyProductionReview r) => ReviewHadEvidence(basis, reviewGeo.GetValueOrDefault(r.Id) ?? Array.Empty<string>(), applicable);
+        var evidenceStatus = EvidenceStatus(basis, geoEvidence.Where(x => applicable[x.Sha256]).Select(x => x.Evidence));
+        // The latest verdict is judged with the evidence it was recorded with; later evidence asks for a fresh review instead.
+        var quality = Quality(latest, latest is null ? null : judgments[latest.Id], latest is null || HadEvidence(latest));
         var plan = latestCandidate is null ? null : CorrectionPlan(latest, id, latestCandidate.ImageSha256, basis.Market, basis.Language);
         var candidateRows = candidates.Select(x => new { x.Id, x.BriefId, x.Version, x.ExpectedVersion, x.Label, x.Notes, x.ImageSha256, x.ActorLabel, x.CreatedAt });
         var factoryImports = candidates.Where(x => imports.TryGetValue(x.Id, out var i) && i.ArtworkSha256 == x.ImageSha256)
             .Select(x => imports[x.Id]).Select(i => new { i.CandidateId, i.JobId, i.ArtworkSha256, rightsAtImport = i.Rights, rightsVersionAtImport = i.RightsVersion,
                 i.AcademyReferenceId, i.TaxonomyCodesSha256, i.BrandDnaBinding, producer = i.Producer }).ToList();
-        var geography = new { basis.Market, basis.Language, basis.CastingStatus, basis.ResearchRequired, basis.BrandDnaId, basis.BrandDnaVersion, grounding,
-            evidence = geoEvidence.Select(e => new { e.Market, e.Language, e.Sources, recordedBy = "VERIFIED_SUBJECT", e.RecordedAt }) };
+        var latestReviewGeography = latest is null ? null : HadEvidence(latest) ? "REVIEWED_WITH_EVIDENCE"
+            : evidenceStatus == EvidenceRecorded ? "FRESH_REVIEW_REQUIRED" : "REVIEWED_WITHOUT_EVIDENCE";
+        var geography = new { basis.Market, basis.Language, basis.CastingStatus, basis.ResearchRequired, basis.BrandDnaId, basis.BrandDnaVersion,
+            evidenceStatus, evidenceValidation = NotIndependentlyValidated, latestReviewGeography,
+            reviews = reviews.Select(r => new { reviewId = r.Id, r.GeographicAuthenticity, recordedWithEvidence = HadEvidence(r),
+                boundEvidenceSha256 = reviewGeo.GetValueOrDefault(r.Id) ?? Array.Empty<string>() }),
+            evidence = geoEvidence.Select(x => new { x.Evidence.Market, x.Evidence.Language, x.Evidence.Sources, recordedBy = "VERIFIED_SUBJECT",
+                x.Evidence.RecordedAt, evidenceSha256 = x.Sha256, applies = applicable[x.Sha256], validation = NotIndependentlyValidated }) };
         return new { brief, candidates = candidateRows, reviews, independence, quality, geography, factoryImports,
             correctionPlan = plan, correctionPlanSha256 = plan is null ? null : PlanSha256(plan), campaignReady = false, delivery = "NOT_SENT" };
     }
@@ -413,7 +448,7 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
         Guid briefId, Guid candidateId, RecordProductionReview request, string actorType, string actorLabel, string? requestId, CancellationToken ct,
         VerifiedPrincipal? principal = null)
     {
-        await BriefAsync(workspace.WorkspaceId, briefId, ct);
+        var briefRow = await BriefAsync(workspace.WorkspaceId, briefId, ct);
         var candidate = await CandidateAsync(briefId, candidateId, ct);
         var key = Text(request.IdempotencyKey, 128);
         var decision = Text(request.Decision, 32).ToUpperInvariant();
@@ -443,8 +478,14 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
             Customization = gates[0], QualityParity = gates[1], Originality = gates[2], GeographicAuthenticity = gates[3], CriticalDefect = request.CriticalDefect,
             Rationale = rationale, Preserve = preserve, Repair = repair, RequestSha256 = fingerprint, IdempotencyKey = key, ActorLabel = actorLabel, CreatedAt = DateTime.UtcNow
         };
+        // T03: bind this verdict to the applicable evidence that exists NOW, in the same transaction (at most 5 digests; one suffices).
+        var basis = Basis(briefRow);
+        var bound = (await GeographyEvidenceAsync(workspace.WorkspaceId, briefId, ct))
+            .Where(x => Applies(x.Evidence, workspace.WorkspaceId, briefId, basis)).Select(x => x.Sha256).Take(5).ToArray();
+        (string, string)? geography = bound.Length == 0 ? null
+            : (ReviewGeographyAction, Serialize(new ReviewGeography(ReviewGeographySchema, row.Id, briefId, bound)));
         return await Commit(row, fingerprint, Replay, x => x.RequestSha256, workspace, "PRODUCTION_REVIEW_RECORDED", actorType, actorLabel, requestId, ct,
-            principal, VerifiedPrincipal.AcademyReview);
+            principal, VerifiedPrincipal.AcademyReview, geography);
     }
     private static void Same(string old, string current)
     {

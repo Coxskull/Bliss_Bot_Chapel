@@ -55,7 +55,8 @@ is assessed honestly (REVISE or FAIL are valid results).</p>
 
 <section id="geo-section" hidden><h2>Market evidence (geographic grounding)</h2>
 <form id="geo-form"><p>Record only a source you actually consulted for the open brief's market and language (for example owner-supplied
-location photographs or a public local reference). A geographic PASS stays <code>PASS_GEOGRAPHY_UNGROUNDED</code> until evidence exists.</p>
+location photographs or a public local reference). Evidence is staff-recorded and not independently validated. A PASS recorded without evidence stays
+<code>PASS_GEOGRAPHY_EVIDENCE_MISSING</code>; adding evidence later does not change it, so record a fresh assessment afterwards.</p>
 <label>Source description <input id="geo-description" size="60" minlength="20" maxlength="400" required></label>
 <label>https URL (optional) <input id="geo-url" size="40" maxlength="300"></label> <button>Record evidence</button></form>
 </section>

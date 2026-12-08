@@ -9,6 +9,7 @@ using Bliss.Api.Security;
 using Bliss.Domain.CreativeAcademy;
 using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Bliss.Tests.Api;
@@ -458,23 +459,39 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
     }
 
     [Fact]
-    public void Geography_grounding_requires_a_stated_locale_and_evidence_for_that_exact_market_and_language()
+    public void Geography_evidence_applies_only_to_its_exact_scope_and_a_review_only_counts_evidence_bound_when_it_was_recorded()
     {
+        Guid ws = Guid.NewGuid(), brief = Guid.NewGuid(), dna = Guid.NewGuid();
         AcademyProductionService.GeographyBasis B(string market, string language, bool research = true) =>
-            new(market, language, research ? "MARKET_RESEARCH_REQUIRED" : "ADVERTISER_ASSET", research, Guid.NewGuid(), 1);
-        AcademyProductionService.GeographyEvidence E(string market, string language) =>
-            new(AcademyProductionService.GeographyEvidenceSchema, Guid.NewGuid(), market, language, [new("A genuine local market source description.", null)], Issuer, SubjectA, "k", DateTime.UtcNow);
-        Assert.Equal("GEOGRAPHY_UNSTATED", AcademyProductionService.Grounding(B(AcademyProductionService.UnspecifiedMarket, "English"), [E("Unspecified market", "English")]));
-        Assert.Equal("GEOGRAPHY_UNSTATED", AcademyProductionService.Grounding(B("Taipei, Taiwan", AcademyProductionService.UnconfirmedLanguage), []));
-        Assert.Equal("GEOGRAPHY_UNGROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), []));
-        Assert.Equal("GEOGRAPHY_UNGROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), [E("Manila", "English")]));
-        Assert.Equal("GEOGRAPHY_UNGROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), [E("Taipei, Taiwan", "Traditional Chinese")]));
-        Assert.Equal("GEOGRAPHY_GROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English"), [E("Taipei, Taiwan", "English")]));
-        Assert.Equal("GEOGRAPHY_GROUNDED", AcademyProductionService.Grounding(B("Taipei, Taiwan", "English", research: false), []));
+            new(market, language, research ? "MARKET_RESEARCH_REQUIRED" : "ADVERTISER_ASSET", research, dna, 2);
+        AcademyProductionService.GeographyEvidence E(string market = "Taipei, Taiwan", string language = "English", Guid? w = null, Guid? b = null, Guid? d = null, int v = 2) =>
+            new(AcademyProductionService.GeographyEvidenceSchema, w ?? ws, b ?? brief, d ?? dna, v, market, language, [new("A genuine local market source description.", null)], Issuer, SubjectA, "k", DateTime.UtcNow);
+        var basis = B("Taipei, Taiwan", "English");
+        Assert.True(AcademyProductionService.Applies(E(), ws, brief, basis));
+        Assert.False(AcademyProductionService.Applies(E(market: "Manila"), ws, brief, basis));
+        Assert.False(AcademyProductionService.Applies(E(language: "Traditional Chinese"), ws, brief, basis));
+        Assert.False(AcademyProductionService.Applies(E(w: Guid.NewGuid()), ws, brief, basis));
+        Assert.False(AcademyProductionService.Applies(E(b: Guid.NewGuid()), ws, brief, basis));
+        Assert.False(AcademyProductionService.Applies(E(d: Guid.NewGuid()), ws, brief, basis));
+        Assert.False(AcademyProductionService.Applies(E(v: 3), ws, brief, basis));
+
+        Assert.Equal(AcademyProductionService.LocaleUnstated, AcademyProductionService.EvidenceStatus(B(AcademyProductionService.UnspecifiedMarket, "English"), [E()]));
+        Assert.Equal(AcademyProductionService.LocaleUnstated, AcademyProductionService.EvidenceStatus(B("Taipei, Taiwan", AcademyProductionService.UnconfirmedLanguage), [E()]));
+        Assert.Equal(AcademyProductionService.NoEvidence, AcademyProductionService.EvidenceStatus(basis, []));
+        Assert.Equal(AcademyProductionService.EvidenceRecorded, AcademyProductionService.EvidenceStatus(basis, [E()]));
+        Assert.Equal(AcademyProductionService.ResearchNotRequired, AcademyProductionService.EvidenceStatus(B("Taipei, Taiwan", "English", research: false), []));
+
+        var applicable = new Dictionary<string, bool> { ["good"] = true, ["other-scope"] = false };
+        Assert.True(AcademyProductionService.ReviewHadEvidence(basis, ["good"], applicable));
+        Assert.False(AcademyProductionService.ReviewHadEvidence(basis, [], applicable));            // reviewed before evidence existed
+        Assert.False(AcademyProductionService.ReviewHadEvidence(basis, ["other-scope"], applicable));
+        Assert.False(AcademyProductionService.ReviewHadEvidence(basis, ["unknown"], applicable));
+        Assert.False(AcademyProductionService.ReviewHadEvidence(B(AcademyProductionService.UnspecifiedMarket, "English"), ["good"], applicable));
+        Assert.True(AcademyProductionService.ReviewHadEvidence(B("Taipei, Taiwan", "English", research: false), [], applicable));
     }
 
     [Fact]
-    public async Task Geography_is_read_back_and_a_pass_is_ungrounded_until_a_verified_principal_records_genuine_evidence()
+    public async Task Later_evidence_never_upgrades_an_earlier_pass_and_only_a_fresh_review_recorded_with_evidence_counts()
     {
         var (owner, workspace, brand, _) = await Setup();
         var brief = await Brief(owner, workspace, brand);
@@ -483,55 +500,96 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         var reviewer = await Client("bliss.admin", name: "Reviewer", verifiedSubject: SubjectB);
         var saved = await producer.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(0, "Draft", "", Pixel, "geo-candidate"));
         var candidate = (await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
-        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync($"{path}/candidates/{candidate.Id}/reviews", Review(0))).StatusCode);
+        var reviewPath = $"{path}/candidates/{candidate.Id}/reviews";
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync(reviewPath, Review(0, key: "before-evidence"))).StatusCode);
 
         var before = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
-        Assert.Equal("PASS_GEOGRAPHY_UNGROUNDED", before.GetProperty("quality").GetString()); // independent, but not grounded
+        Assert.Equal("PASS_GEOGRAPHY_EVIDENCE_MISSING", before.GetProperty("quality").GetString()); // independent, but no evidence
         var geo = before.GetProperty("geography");
         Assert.Equal("Taipei, Taiwan", geo.GetProperty("market").GetString());
         Assert.Equal("English", geo.GetProperty("language").GetString());
         Assert.Equal("MARKET_RESEARCH_REQUIRED", geo.GetProperty("castingStatus").GetString());
-        Assert.True(geo.GetProperty("researchRequired").GetBoolean());
-        Assert.Equal("GEOGRAPHY_UNGROUNDED", geo.GetProperty("grounding").GetString());
-        Assert.Empty(geo.GetProperty("evidence").EnumerateArray());
+        Assert.Equal(AcademyProductionService.NoEvidence, geo.GetProperty("evidenceStatus").GetString());
+        Assert.Equal(AcademyProductionService.NotIndependentlyValidated, geo.GetProperty("evidenceValidation").GetString());
+        Assert.Equal("REVIEWED_WITHOUT_EVIDENCE", geo.GetProperty("latestReviewGeography").GetString());
 
         var evidencePath = path + "/geography-evidence";
-        // No verified principal, an advertiser, or thin/unsafe sources: nothing is recorded.
+        // No verified principal, an advertiser, null/thin/unsafe/empty sources: nothing is recorded.
         Assert.Equal(HttpStatusCode.Forbidden, (await (await Client("bliss.admin")).PostAsJsonAsync(evidencePath, Evidence())).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.PostAsJsonAsync(evidencePath, Evidence())).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(evidencePath,
-            new AcademyProductionService.RecordGeographyEvidence([new("Too short", null)], "thin"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(evidencePath,
-            new AcademyProductionService.RecordGeographyEvidence([new("A long enough description of a genuine source.", "http://insecure.example.test")], "http"))).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(evidencePath,
-            new AcademyProductionService.RecordGeographyEvidence([], "none"))).StatusCode);
-        Assert.Equal("GEOGRAPHY_UNGROUNDED", JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement.GetProperty("geography").GetProperty("grounding").GetString());
+        foreach (var bad in new AcademyProductionService.RecordGeographyEvidence[] {
+            new([new("Too short", null)], "thin"), new([new("A long enough description of a genuine source.", "http://insecure.example.test")], "http"),
+            new([], "none"), new([null], "null-item"), new(null, "null-list") })
+            Assert.Equal(HttpStatusCode.BadRequest, (await reviewer.PostAsJsonAsync(evidencePath, bad)).StatusCode);
+        Assert.Equal(AcademyProductionService.NoEvidence, JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement.GetProperty("geography").GetProperty("evidenceStatus").GetString());
 
         var recorded = await reviewer.PostAsJsonAsync(evidencePath, Evidence());
         Assert.Equal(HttpStatusCode.Created, recorded.StatusCode);
         var receipt = JsonDocument.Parse(await recorded.Content.ReadAsStringAsync()).RootElement;
-        Assert.Equal("GEOGRAPHY_GROUNDED", receipt.GetProperty("grounding").GetString());
-        Assert.Equal("Taipei, Taiwan", receipt.GetProperty("evidence").GetProperty("market").GetString()); // bound to the brief, not the request
-        Assert.Equal("VERIFIED_SUBJECT", receipt.GetProperty("evidence").GetProperty("recordedBy").GetString());
+        Assert.True(receipt.GetProperty("freshReviewRequired").GetBoolean());
+        Assert.Equal("Taipei, Taiwan", receipt.GetProperty("evidence").GetProperty("market").GetString()); // the brief's scope, not the request's
+        Assert.Equal(AcademyProductionService.NotIndependentlyValidated, receipt.GetProperty("evidence").GetProperty("validation").GetString());
         Assert.DoesNotContain(SubjectB, receipt.ToString());
-        Assert.Equal(HttpStatusCode.OK, (await reviewer.PostAsJsonAsync(evidencePath, Evidence())).StatusCode); // exact replay
+        // Replay needs the same issuer AND subject AND sources.
+        Assert.Equal(HttpStatusCode.OK, (await reviewer.PostAsJsonAsync(evidencePath, Evidence())).StatusCode);
+        var foreign = await Client("bliss.admin", name: "Foreign", verifiedSubject: SubjectB, issuer: "https://other-issuer.example.test");
+        Assert.NotEqual(HttpStatusCode.OK, (await foreign.PostAsJsonAsync(evidencePath, Evidence())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await (await Client("bliss.admin", name: "Other", verifiedSubject: SubjectA)).PostAsJsonAsync(evidencePath, Evidence())).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await reviewer.PostAsJsonAsync(evidencePath,
             new AcademyProductionService.RecordGeographyEvidence([new("A different description of another genuine source.", null)], "geo"))).StatusCode);
 
+        // The earlier PASS is NOT upgraded by later evidence: it stays as judged, and a fresh review is requested.
+        var later = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
+        Assert.Equal("PASS_GEOGRAPHY_EVIDENCE_MISSING", later.GetProperty("quality").GetString());
+        Assert.Equal(AcademyProductionService.EvidenceRecorded, later.GetProperty("geography").GetProperty("evidenceStatus").GetString());
+        Assert.Equal("FRESH_REVIEW_REQUIRED", later.GetProperty("geography").GetProperty("latestReviewGeography").GetString());
+        Assert.False(later.GetProperty("geography").GetProperty("reviews")[0].GetProperty("recordedWithEvidence").GetBoolean());
+
+        // A fresh independent review recorded after the evidence is bound to it, and only that review counts.
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync(reviewPath, Review(1, key: "after-evidence"))).StatusCode);
         var after = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
         Assert.Equal("INDEPENDENT_PASS", after.GetProperty("quality").GetString());
-        Assert.Equal("GEOGRAPHY_GROUNDED", after.GetProperty("geography").GetProperty("grounding").GetString());
-        Assert.Single(after.GetProperty("geography").GetProperty("evidence").EnumerateArray());
+        var g = after.GetProperty("geography");
+        Assert.Equal("REVIEWED_WITH_EVIDENCE", g.GetProperty("latestReviewGeography").GetString());
+        Assert.Equal(new[] { false, true }, g.GetProperty("reviews").EnumerateArray().Select(x => x.GetProperty("recordedWithEvidence").GetBoolean()));
+        var digest = Assert.Single(g.GetProperty("evidence").EnumerateArray()).GetProperty("evidenceSha256").GetString();
+        Assert.Equal(digest, Assert.Single(g.GetProperty("reviews")[1].GetProperty("boundEvidenceSha256").EnumerateArray()).GetString());
         Assert.False(after.GetProperty("campaignReady").GetBoolean());
         Assert.Equal("NOT_SENT", after.GetProperty("delivery").GetString());
 
         // A geographic REVISE names the brief's own market and language in the plan; no generation is authorized.
-        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync($"{path}/candidates/{candidate.Id}/reviews",
-            new RecordProductionReview(1, "REVISE", "PASS", "PASS", "PASS", "FAIL", false, "Setting reads as another city.", "", "Localize setting", "geo-revise"))).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync(reviewPath,
+            new RecordProductionReview(2, "REVISE", "PASS", "PASS", "PASS", "FAIL", false, "Setting reads as another city.", "", "Localize setting", "geo-revise"))).StatusCode);
         var plan = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement.GetProperty("correctionPlan");
         Assert.Equal("Taipei, Taiwan", plan.GetProperty("targetMarket").GetString());
         Assert.Equal("English", plan.GetProperty("targetLanguage").GetString());
         Assert.False(plan.GetProperty("generationAuthorized").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Concurrent_same_key_evidence_collapses_to_the_first_record_in_readback()
+    {
+        var (owner, workspace, brand, advertiser) = await Setup();
+        var brief = await Brief(owner, workspace, brand);
+        var path = $"{Path(workspace)}/briefs/{brief.Id}";
+        await Ground(path, "race");
+        using (var scope = factory.Services.CreateScope())
+        {
+            // Simulates the losing side of a same-key race: a second stored record (existing audit storage has no key uniqueness).
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            var row = await db.AcademyProductionBriefs.AsNoTracking().SingleAsync(x => x.Id == brief.Id);
+            var basis = AcademyProductionService.Basis(row);
+            db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = advertiser, WorkspaceId = workspace,
+                Action = AcademyProductionService.GeographyEvidenceAction, ActorType = "OPERATOR", ActorLabel = "Racer", Outcome = "APPENDED",
+                Detail = JsonSerializer.Serialize(new AcademyProductionService.GeographyEvidence(AcademyProductionService.GeographyEvidenceSchema, workspace, brief.Id,
+                    basis.BrandDnaId, basis.BrandDnaVersion, basis.Market, basis.Language, [new("A second description stored by the losing request.", null)],
+                    Issuer, SubjectA, "race", DateTime.UtcNow.AddSeconds(5)), new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+                OccurredAt = DateTime.UtcNow.AddSeconds(5) });
+            await db.SaveChangesAsync();
+        }
+        var g = JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement.GetProperty("geography");
+        var only = Assert.Single(g.GetProperty("evidence").EnumerateArray());
+        Assert.StartsWith("Owner-supplied storefront", only.GetProperty("sources")[0].GetProperty("description").GetString());
     }
 
     private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002",
@@ -596,7 +654,7 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal("REVISE", AcademyProductionService.Quality(Row("REVISE"), "INDEPENDENT"));
         Assert.Equal("FAIL", AcademyProductionService.Quality(Row("FAIL"), "INDEPENDENT"));
         // T03: an all-gates PASS on an ungrounded brief never becomes any PASS class; non-PASS decisions are unaffected.
-        Assert.Equal("PASS_GEOGRAPHY_UNGROUNDED", AcademyProductionService.Quality(Row("PASS"), "INDEPENDENT", geographyGrounded: false));
+        Assert.Equal("PASS_GEOGRAPHY_EVIDENCE_MISSING", AcademyProductionService.Quality(Row("PASS"), "INDEPENDENT", geographyGrounded: false));
         Assert.Equal("PASS_RECORD_INCONSISTENT", AcademyProductionService.Quality(Row("PASS", gate: "FAIL"), "INDEPENDENT", geographyGrounded: false));
         Assert.Equal("REVISE", AcademyProductionService.Quality(Row("REVISE"), "INDEPENDENT", geographyGrounded: false));
     }
