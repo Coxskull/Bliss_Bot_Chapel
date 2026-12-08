@@ -533,7 +533,8 @@ if (!string.IsNullOrWhiteSpace(app.Configuration[InternalAssessmentProvisioning.
         var provisioningDb = provisioningScope.ServiceProvider.GetRequiredService<BlissDbContext>();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         receipt = await InternalAssessmentProvisioning.RunAsync(provisioningDb, app.Configuration[InternalAssessmentProvisioning.ModeSetting],
-            app.Configuration, async ct => !(await provisioningDb.Database.GetPendingMigrationsAsync(ct)).Any(), timeout.Token);
+            app.Configuration, async ct => (await provisioningDb.Database.GetPendingMigrationsAsync(ct)).ToList(),
+            ct => InternalAssessmentProvisioning.MissingSchemaContract(provisioningDb, ct), timeout.Token);
     }
     catch (Exception)
     {

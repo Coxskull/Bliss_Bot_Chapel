@@ -22,7 +22,8 @@ The command runs **once per service start**. It prints exactly one log line, `T0
 |---|---|
 | `REFUSED_INVALID_MODE` | Any value other than exactly `INSPECT` or `APPLY`. |
 | `REFUSED_WRONG_TARGET` | The existing `BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST` / `_NAME` pins are set and do not match the live connection. |
-| `REFUSED_MIGRATIONS_NOT_CURRENT` | Migrations are pending. |
+| `REFUSED_MIGRATIONS_NOT_CURRENT` | A pending migration is **not** on the reviewed allowlist of migrations unrelated to T02. The receipt lists every pending migration ID. |
+| `REFUSED_SCHEMA_CONTRACT_MISSING` | A table, column or unique index that T02 writes or reads is absent. The receipt lists them. |
 | `REFUSED_CONFIGURED_WORKSPACE_CONFLICT` | `ACADEMY_INTERNAL_ASSESSMENT_WORKSPACE_ID` already points somewhere else. |
 | `REFUSED_AMBIGUOUS_OR_CONFLICTING` | Some workspace other than the exact provisioned one carries an explicit internal marker, or the fixed identifiers are taken by other data. |
 
@@ -30,6 +31,16 @@ An explicit internal marker means:
 - status `INTERNAL_ASSESSMENT`;
 - a source system containing `INTERNAL`;
 - an advertiser named as Alpha internal.
+
+### Scoped migration guard
+
+Restricted production deliberately leaves some migrations unapplied. They have their own owner-gated one-shot installers.
+
+The command does not require "no pending migrations". It requires two things:
+1. Every pending migration is on `UnrelatedPendingMigrations`, a reviewed allowlist.
+2. The exact T02 schema contract is present, checked read-only through `information_schema` and `pg_indexes`.
+
+The allowlist currently holds one entry, `20261205010000_CreatorIndustryEvidence`. That migration creates `CreatorIndustryEvidence` plus a `ContentItems` index and touches no T02 table; a test pins this. The command never applies any migration.
 
 ### What APPLY creates
 

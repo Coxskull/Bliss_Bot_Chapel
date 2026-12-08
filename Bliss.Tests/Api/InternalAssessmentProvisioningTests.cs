@@ -13,8 +13,11 @@ public sealed class InternalAssessmentProvisioningTests
         .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning)).Options);
     private static IConfiguration Config(params (string Key, string Value)[] values) =>
         new ConfigurationBuilder().AddInMemoryCollection(values.Select(v => new KeyValuePair<string, string?>(v.Key, v.Value))).Build();
-    private static Task<InternalAssessmentProvisioning.Receipt> Run(BlissDbContext db, string? mode, IConfiguration? config = null, bool migrated = true) =>
-        InternalAssessmentProvisioning.RunAsync(db, mode, config ?? Config(), _ => Task.FromResult(migrated), CancellationToken.None);
+    private static Task<InternalAssessmentProvisioning.Receipt> Run(BlissDbContext db, string? mode, IConfiguration? config = null, bool migrated = true,
+        string[]? pending = null, string[]? missing = null) =>
+        InternalAssessmentProvisioning.RunAsync(db, mode, config ?? Config(),
+            _ => Task.FromResult<IReadOnlyList<string>>(pending ?? (migrated ? [] : ["29990101000000_SomethingThatTouchesT02"])),
+            _ => Task.FromResult<IReadOnlyList<string>>(missing ?? []), CancellationToken.None);
 
     private static async Task Customer(BlissDbContext db)
     {
@@ -122,5 +125,47 @@ public sealed class InternalAssessmentProvisioningTests
         await Customer(db);
         var customer = await db.WeddingPlannerWorkspaces.Where(x => x.Id != ws).Select(x => x.Id).SingleAsync();
         Assert.False(await FactoryArtworkCustody.IsInternalWorkspace(db, customer, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Only_reviewed_unrelated_pending_migrations_with_the_exact_t02_schema_contract_present_may_proceed()
+    {
+        await using var db = Db(Guid.NewGuid().ToString());
+        // The production case: CreatorIndustryEvidence pending, T02 contract present -> preflight proceeds and reports it.
+        var inspect = await Run(db, "INSPECT", pending: ["20261205010000_CreatorIndustryEvidence"]);
+        Assert.Equal("INSPECT_ABSENT", inspect.Outcome);
+        Assert.Equal((false, true, "PRESENT"), (inspect.MigrationsCurrent, inspect.PendingUnrelatedToT02Only, inspect.SchemaContract));
+        Assert.Equal(["20261205010000_CreatorIndustryEvidence"], inspect.PendingMigrations);
+        Assert.Equal("CREATED", (await Run(db, "APPLY", pending: ["20261205010000_CreatorIndustryEvidence"])).Outcome);
+
+        // Any other pending migration refuses, and the receipt names every pending ID.
+        var other = await Run(db, "APPLY", pending: ["20261205010000_CreatorIndustryEvidence", "20261210000000_Unreviewed"]);
+        Assert.Equal(("REFUSED_MIGRATIONS_NOT_CURRENT", false), (other.Outcome, other.PendingUnrelatedToT02Only));
+        Assert.Equal(["20261205010000_CreatorIndustryEvidence", "20261210000000_Unreviewed"], other.PendingMigrations);
+        // A missing contract column refuses even with nothing pending.
+        var missing = await Run(db, "APPLY", missing: ["WeddingPlannerWorkspaces.Status"]);
+        Assert.Equal(("REFUSED_SCHEMA_CONTRACT_MISSING", "MISSING"), (missing.Outcome, missing.SchemaContract));
+        Assert.Equal(["WeddingPlannerWorkspaces.Status"], missing.SchemaContractMissing);
+    }
+
+    [Fact]
+    public void Every_allowlisted_pending_migration_touches_no_t02_contract_table()
+    {
+        var sql = new Dictionary<string, string> { ["20261205010000_CreatorIndustryEvidence"] = Bliss.Infrastructure.Migrations.CreatorIndustryEvidence.UpSql };
+        Assert.Equal(InternalAssessmentProvisioning.UnrelatedPendingMigrations.Order(), sql.Keys.Order());
+        foreach (var (id, text) in sql)
+            foreach (var table in InternalAssessmentProvisioning.SchemaContractColumns.Keys)
+                Assert.False(text.Contains("\"" + table + "\"", StringComparison.Ordinal), $"{id} touches {table}");
+        Assert.Contains(sql.Keys.Single(), File.ReadAllText(FindMigration("20261205010000_CreatorIndustryEvidence.cs")));
+    }
+
+    private static string FindMigration(string file)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "Bliss.Infrastructure", "Migrations", file);
+            if (File.Exists(path)) return path;
+        }
+        throw new FileNotFoundException(file);
     }
 }

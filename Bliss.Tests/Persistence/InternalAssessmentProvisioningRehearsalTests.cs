@@ -36,13 +36,22 @@ public sealed class InternalAssessmentProvisioningRehearsalTests
         {
             await using var db = new BlissDbContext(options);
             return await InternalAssessmentProvisioning.RunAsync(db, mode, config,
-                async ct => !(await db.Database.GetPendingMigrationsAsync(ct)).Any(), CancellationToken.None);
+                async ct => (await db.Database.GetPendingMigrationsAsync(ct)).ToList(),
+                ct => InternalAssessmentProvisioning.MissingSchemaContract(db, ct), CancellationToken.None);
         }
         // Not migrated: refused before any read or write.
         Assert.Equal("REFUSED_MIGRATIONS_NOT_CURRENT", (await Run("APPLY")).Outcome);
+        // The hosted production shape: everything applied except the reviewed-unrelated CreatorIndustryEvidence.
+        await using (var db = new BlissDbContext(options))
+            await Microsoft.EntityFrameworkCore.Infrastructure.AccessorExtensions.GetService<Microsoft.EntityFrameworkCore.Migrations.IMigrator>(db)
+                .MigrateAsync("20261204170000_GeminiMcpConsumedCodes");
+        var production = await Run("INSPECT");
+        Assert.Equal(("INSPECT_ABSENT", "PRESENT", true), (production.Outcome, production.SchemaContract, production.PendingUnrelatedToT02Only));
+        Assert.Equal(["20261205010000_CreatorIndustryEvidence"], production.PendingMigrations);
         await using (var db = new BlissDbContext(options)) await db.Database.MigrateAsync();
 
-        Assert.Equal("INSPECT_ABSENT", (await Run("INSPECT")).Outcome);
+        var inspected = await Run("INSPECT");
+        Assert.Equal(("INSPECT_ABSENT", true, "PRESENT"), (inspected.Outcome, inspected.MigrationsCurrent, inspected.SchemaContract));
         var created = await Run("APPLY");
         Assert.Equal(("CREATED", true, true), (created.Outcome, created.Created, created.MigrationsCurrent));
         Assert.Equal("INTERNAL_ASSESSMENT", created.WorkspaceStatus);
