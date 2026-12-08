@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Internal Academy assessment | ALPHA GLOBAL MEDIA</title>
+<link rel="stylesheet" href="/alpha-brand-system.css">
+<script src="/internal-academy-assessment.js" defer></script></head>
+<body>
+<main style="max-width:960px;margin:0 auto;padding:24px;font:15px/1.5 system-ui">
+<h1>Internal Creative Academy assessment</h1>
+<p>Internal Alpha workspace only. Not a customer: nothing here is billed, sent, released or dispatched.
+<a href="/api/auth/login?returnUrl=%2Finternal-academy-assessment.html">Sign in</a></p>
+<p id="status" role="status">Loading…</p>
+<p><label>Workspace <input id="workspace" size="40" value="a1fa0215-0002-4000-8000-00000000b001"></label> <span id="who"></span></p>
+
+<section id="brand-section" hidden><h2>1. Brand DNA (operator)</h2>
+<p id="brand-state"></p>
+<form id="brand-form"><fieldset id="brand-fields">
+<label>Brand name <input name="brandName" required></label><br>
+<label>Niche <input name="niche" required></label><br>
+<label>Market <input name="market" required></label><br>
+<label>Language <input name="language" required></label><br>
+<label>Colors <input name="colors" required></label><br>
+<label>Font <input name="font" required></label><br>
+<label>Goals <input name="goals" required size="60"></label><br>
+<label>Restrictions <input name="restrictions" required size="60"></label><br>
+<button>Save draft</button> <button type="button" id="confirm-brand">Confirm latest draft</button>
+</fieldset></form></section>
+
+<section id="brief-section" hidden><h2>2. Brief (operator)</h2>
+<form id="brief-form"><label>Family <select id="family"></select></label> <span id="reference-note"></span><br>
+<label>Headline <input id="headline" required size="50"></label> <label>CTA <input id="cta" required></label> <button>Create brief</button></form>
+</section>
+
+<section><h2>Briefs</h2>
+<label>Brief <select id="brief"></select></label> <button type="button" id="open">Open</button>
+<div id="history"></div><img id="image" alt="Latest candidate" style="max-width:100%;display:none">
+</section>
+
+<section id="candidate-section" hidden><h2>3. Candidate (operator)</h2>
+<form id="upload-form"><p><strong>Genuine producer upload:</strong> only artwork you actually produced. You are recorded as its producer.</p>
+<label>PNG (≤ 1 MiB) <input type="file" id="png" accept="image/png" required></label>
+<label>Label <input id="upload-label" required></label> <label>Notes <input id="upload-notes" size="40"></label> <button>Upload</button></form>
+<form id="import-form"><p><strong>Held Factory artwork import:</strong> custody-bound, CLEARED_FOR_CLIENT parent only. Its producer stays UNVERIFIED, so it can never be an independent PASS.</p>
+<label>Factory asset ID <input id="asset" size="40" required></label> <label>Label <input id="import-label" required></label> <button>Import</button></form>
+</section>
+
+<section id="review-section" hidden><h2>4. Independent assessment (reviewer)</h2>
+<form id="review-form"><fieldset id="review-fields">
+<label>Decision <select name="decision"><option>PASS</option><option>REVISE</option><option>FAIL</option></select></label><br>
+<label>Customization <select name="customization"><option>PASS</option><option>FAIL</option></select></label>
+<label>Quality parity <select name="qualityParity"><option>PASS</option><option>FAIL</option></select></label>
+<label>Originality <select name="originality"><option>PASS</option><option>FAIL</option></select></label>
+<label>Geographic authenticity <select name="geographicAuthenticity"><option>PASS</option><option>FAIL</option></select></label><br>
+<label><input type="checkbox" name="criticalDefect"> Critical defect</label><br>
+<label>Rationale <input name="rationale" required size="70"></label><br>
+<label>Preserve <input name="preserve" size="70"></label><br>
+<label>Repair (required for REVISE) <input name="repair" size="70"></label><br>
+<button>Record assessment</button></fieldset></form></section>
+</main>
+</body>
+</html>
