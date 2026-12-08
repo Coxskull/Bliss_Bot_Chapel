@@ -65,7 +65,8 @@ public sealed class ControlledAiService(BlissDbContext db, BlissRuntimeOptions r
         .Where(x => x.RunId == run).OrderBy(x => x.CreatedAt).ToListAsync(ct);
 
     public async Task<(ControlledAiRun Run, bool Replay)> Submit(WeddingPlannerWorkspaceResult workspace, SubmitAiRun request,
-        string actorType, string actorLabel, string? requestId, CancellationToken ct, Guid? campaignConsentReceiptId = null)
+        string actorType, string actorLabel, string? requestId, CancellationToken ct, Guid? campaignConsentReceiptId = null,
+        Bliss.Api.Security.VerifiedPrincipal? requester = null)
     {
         var kind = (request.Kind ?? "").Trim().ToUpperInvariant(); var prompt = (request.Prompt ?? "").Trim();
         var key = (request.IdempotencyKey ?? "").Trim();
@@ -153,6 +154,12 @@ public sealed class ControlledAiService(BlissDbContext db, BlissRuntimeOptions r
             db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = workspace.AdvertiserId,
                 WorkspaceId = workspace.WorkspaceId, SessionId = request.SessionId, Action = "AI_RUN_QUEUED", ActorType = actorType,
                 ActorLabel = actorLabel, Outcome = "RESERVED", RequestId = requestId, Detail = $"AI run {run.Id}; role {kind}.", OccurredAt = run.CreatedAt });
+            // T02: explicit requester provenance (the producer of any candidate later attached from this run).
+            if (requester is not null)
+                db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = workspace.AdvertiserId,
+                    WorkspaceId = workspace.WorkspaceId, SessionId = request.SessionId, Action = Bliss.Api.Security.VerifiedPrincipal.AuditAction,
+                    ActorType = actorType, ActorLabel = actorLabel, Outcome = "APPENDED", RequestId = requestId,
+                    Detail = requester.Detail(Bliss.Api.Security.VerifiedPrincipal.AiRunRequest, run.Id), OccurredAt = run.CreatedAt });
             await db.SaveChangesAsync(ct); if (tx is not null) await tx.CommitAsync(ct); return (run, false);
         }
         catch (Exception ex) when (ReservationConflict(ex))

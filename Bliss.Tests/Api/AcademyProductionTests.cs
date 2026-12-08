@@ -5,6 +5,7 @@ using System.Text.Json;
 using Bliss.Api.Contracts;
 using Bliss.Api.Controllers;
 using Bliss.Api.Operations;
+using Bliss.Api.Security;
 using Bliss.Domain.CreativeAcademy;
 using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
@@ -25,10 +26,13 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
     private sealed record History(AcademyProductionBrief Brief, List<AcademyProductionCandidate> Candidates,
         List<AcademyProductionReview> Reviews, bool CampaignReady, string Delivery);
     private static string Path(Guid workspace) => $"/api/wedding-planner/workspaces/{workspace}/production";
-    private async Task<HttpClient> Client(string roles, Guid? advertiser = null, Guid? reviewWorkspace = null)
+    private async Task<HttpClient> Client(string roles, Guid? advertiser = null, Guid? reviewWorkspace = null,
+        string? name = null, string? verifiedSubject = null, string? issuer = null)
     {
         var client = factory.CreateSecureClient();
-        client.DefaultRequestHeaders.Add("X-Test-Name", $"Production Tester {Guid.NewGuid():N}");
+        client.DefaultRequestHeaders.Add("X-Test-Name", name ?? $"Production Tester {Guid.NewGuid():N}");
+        if (verifiedSubject is not null) client.DefaultRequestHeaders.Add("X-Test-Verified-Subject", verifiedSubject);
+        if (issuer is not null) client.DefaultRequestHeaders.Add("X-Test-Issuer", issuer);
         client.DefaultRequestHeaders.Add("X-Test-Roles", roles);
         if (advertiser.HasValue) client.DefaultRequestHeaders.Add("X-Test-Advertiser-Id", advertiser.Value.ToString());
         if (reviewWorkspace.HasValue) client.DefaultRequestHeaders.Add("X-Test-Review-Workspaces", reviewWorkspace.Value.ToString());
@@ -247,4 +251,273 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal("NOT_SENT", history.Delivery);
     }
 
+
+    [Fact]
+    public async Task Self_review_and_display_name_judgments_are_recorded_but_never_an_independent_pass()
+    {
+        var (owner, workspace, brand, _) = await Setup();
+        var brief = await Brief(owner, workspace, brand);
+        var path = $"{Path(workspace)}/briefs/{brief.Id}";
+        // Default test identities carry no verified principal: legacy-equivalent rows.
+        var producer = await Client("bliss.admin");
+        var saved = await producer.PostAsJsonAsync(path + "/candidates",
+            new SubmitProductionCandidate(0, "Staff draft", "Produced by staff", Pixel, "staff-candidate"));
+        Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+        var candidate = (await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate;
+        var reviewPath = $"{path}/candidates/{candidate.Id}/reviews";
+        Assert.Equal(HttpStatusCode.Created, (await producer.PostAsJsonAsync(reviewPath, Review(0, "PASS", "self-review"))).StatusCode);
+        using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
+        {
+            Assert.Equal("PASS_SELF_REVIEW_ONLY", body.RootElement.GetProperty("quality").GetString());
+            var only = Assert.Single(body.RootElement.GetProperty("independence").EnumerateArray());
+            Assert.Equal("SELF_REVIEW", only.GetProperty("judgment").GetString());
+            Assert.Equal("UNVERIFIED", only.GetProperty("producerEvidence").GetString());
+            // No plan for a PASS (null may be omitted by the API serializer).
+            Assert.True(!body.RootElement.TryGetProperty("correctionPlan", out var none) || none.ValueKind == JsonValueKind.Null);
+        }
+        var other = await Client("bliss.admin");
+        Assert.Equal(HttpStatusCode.Created, (await other.PostAsJsonAsync(reviewPath, Review(1, "PASS", "other-name"))).StatusCode);
+        using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
+        {
+            Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", body.RootElement.GetProperty("quality").GetString());
+            Assert.Equal(new[] { "SELF_REVIEW", "INDEPENDENCE_UNVERIFIED" },
+                body.RootElement.GetProperty("independence").EnumerateArray().Select(x => x.GetProperty("judgment").GetString()));
+        }
+        Assert.Equal(HttpStatusCode.Created, (await other.PostAsJsonAsync(reviewPath, Review(2, "REVISE", "other-revise"))).StatusCode);
+        using (var body = JsonDocument.Parse(await owner.GetStringAsync(path)))
+        {
+            Assert.Equal("REVISE", body.RootElement.GetProperty("quality").GetString()); // latest judgment, never the best one
+            // All four gates PASS: no structured reason, so no plan is invented from the repair text.
+            var plan = body.RootElement.GetProperty("correctionPlan");
+            Assert.Equal("UNAVAILABLE_NO_STRUCTURED_REASONS", plan.GetProperty("status").GetString());
+            Assert.Equal("NOT_RECORDED", plan.GetProperty("rejectionCodes").GetString());
+            Assert.Empty(plan.GetProperty("correctionLines").EnumerateArray());
+            Assert.Equal(0, plan.GetProperty("providerCalls").GetInt32());
+            Assert.False(plan.GetProperty("generationAuthorized").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task Only_distinct_verified_subjects_from_the_configured_issuer_prove_an_independent_pass()
+    {
+        var (owner, workspace, brand, _) = await Setup();
+        async Task<(string Path, string ReviewPath)> Candidate(HttpClient producer, string key)
+        {
+            var brief = await owner.PostAsJsonAsync(Path(workspace) + "/briefs", new CreateProductionBrief(brand, "pharmacy", "Your neighborhood wellness partner", "Visit our store", key));
+            Assert.Equal(HttpStatusCode.Created, brief.StatusCode);
+            var path = $"{Path(workspace)}/briefs/{(await brief.Content.ReadFromJsonAsync<BriefWrite>())!.Brief.Id}";
+            var saved = await producer.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(0, "Draft", "", Pixel, key));
+            Assert.Equal(HttpStatusCode.Created, saved.StatusCode);
+            return (path, $"{path}/candidates/{(await saved.Content.ReadFromJsonAsync<CandidateWrite>())!.Candidate.Id}/reviews");
+        }
+        async Task<JsonElement> Judge(string path) => JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
+
+        // Distinct verified subjects: proven independent.
+        var producer = await Client("bliss.admin", name: "Producer", verifiedSubject: SubjectA);
+        var reviewer = await Client("bliss.admin", name: "Reviewer", verifiedSubject: SubjectB);
+        var a = await Candidate(producer, "a");
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync(a.ReviewPath, Review(0))).StatusCode);
+        var ja = await Judge(a.Path);
+        Assert.Equal("INDEPENDENT_PASS", ja.GetProperty("quality").GetString());
+        var ia = Assert.Single(ja.GetProperty("independence").EnumerateArray());
+        Assert.Equal("VERIFIED_SUBJECT", ia.GetProperty("producerEvidence").GetString());
+        Assert.Equal("VERIFIED_SUBJECT", ia.GetProperty("reviewerEvidence").GetString());
+        Assert.Equal("SUBMITTER", ia.GetProperty("producerRole").GetString());
+        Assert.Equal("Reviewer", ja.GetProperty("reviews")[0].GetProperty("actorLabel").GetString()); // ActorLabel preserved
+
+        // Same principal under another display name (alias): self-review, not independent.
+        var alias = await Client("bliss.admin", name: "Different Name", verifiedSubject: SubjectA.ToUpperInvariant());
+        var b = await Candidate(producer, "b");
+        Assert.Equal(HttpStatusCode.Created, (await alias.PostAsJsonAsync(b.ReviewPath, Review(0))).StatusCode);
+        Assert.Equal("PASS_SELF_REVIEW_ONLY", (await Judge(b.Path)).GetProperty("quality").GetString());
+
+        // UUID-shaped DISPLAY names with no verified subject: syntax is not provenance.
+        var uuidNamedProducer = await Client("bliss.admin", name: SubjectA);
+        var uuidNamedReviewer = await Client("bliss.admin", name: SubjectB);
+        var c = await Candidate(uuidNamedProducer, "c");
+        Assert.Equal(HttpStatusCode.Created, (await uuidNamedReviewer.PostAsJsonAsync(c.ReviewPath, Review(0))).StatusCode);
+        var jc = await Judge(c.Path);
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", jc.GetProperty("quality").GetString());
+        Assert.Equal("UNVERIFIED", jc.GetProperty("independence")[0].GetProperty("producerEvidence").GetString());
+
+        // A subject from another issuer is not a verified principal of this deployment.
+        var foreign = await Client("bliss.admin", name: "Foreign", verifiedSubject: SubjectB, issuer: "https://other-issuer.example.test");
+        var d = await Candidate(producer, "d");
+        Assert.Equal(HttpStatusCode.Created, (await foreign.PostAsJsonAsync(d.ReviewPath, Review(0))).StatusCode);
+        var jd = await Judge(d.Path);
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", jd.GetProperty("quality").GetString());
+        Assert.Equal("UNVERIFIED", jd.GetProperty("independence")[0].GetProperty("reviewerEvidence").GetString());
+
+        // A later REVISE from the verified independent reviewer wins over the earlier independent PASS.
+        Assert.Equal(HttpStatusCode.Created, (await reviewer.PostAsJsonAsync(a.ReviewPath,
+            new RecordProductionReview(1, "REVISE", "PASS", "FAIL", "PASS", "FAIL", false, "Below reference bar.", "", "Repair parity", "a-revise"))).StatusCode);
+        var again = await Judge(a.Path);
+        Assert.Equal("REVISE", again.GetProperty("quality").GetString());
+        var plan = again.GetProperty("correctionPlan");
+        Assert.Equal("PLAN_ONLY_NO_GENERATION", plan.GetProperty("status").GetString());
+        Assert.Equal(new[] { "QUALITY_PARITY", "GEOGRAPHIC_AUTHENTICITY" }, plan.GetProperty("failedGates").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal(new[] { PaidStarterCorrectionPlan.GateLines["QUALITY_PARITY"], PaidStarterCorrectionPlan.GateLines["GEOGRAPHIC_AUTHENTICITY"] },
+            plan.GetProperty("correctionLines").EnumerateArray().Select(x => x.GetString()));
+        Assert.Matches("^[0-9a-f]{64}$", again.GetProperty("correctionPlanSha256").GetString()!);
+    }
+
+    [Fact]
+    public async Task An_ai_draft_is_judged_against_its_run_requester_only_with_server_attachment_provenance_and_exact_bytes()
+    {
+        var (owner, workspace, brand, advertiser) = await Setup();
+        var created = await owner.PostAsJsonAsync(Path(workspace) + "/briefs", new CreateProductionBrief(brand, "pharmacy", "Your neighborhood wellness partner", "Visit our store", "ai"));
+        var briefId = (await created.Content.ReadFromJsonAsync<BriefWrite>())!.Brief.Id;
+        var path = $"{Path(workspace)}/briefs/{briefId}";
+        var png = Convert.FromBase64String(Pixel); var pngSha = Convert.ToHexString(SHA256.HashData(png)).ToLowerInvariant();
+        var other = new byte[] { 1, 2, 3 }; var otherSha = Convert.ToHexString(SHA256.HashData(other)).ToLowerInvariant();
+        Guid verifiedRun = Guid.NewGuid(), unverifiedRun = Guid.NewGuid(), bytesRun = Guid.NewGuid(), unboundRun = Guid.NewGuid();
+        using (var scope = factory.Services.CreateScope())
+        {
+            // Fixture rows only (test database): stored image runs with known requester provenance. No provider is involved.
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            foreach (var id in new[] { verifiedRun, unverifiedRun, bytesRun, unboundRun })
+            {
+                db.ControlledAiRuns.Add(new ControlledAiRun { Id = id, WorkspaceId = workspace, BriefId = briefId, Kind = "IMAGE",
+                    Status = "SUCCEEDED_PENDING_REVIEW", Provider = "TEST", Model = "TEST", InputSnapshotJson = "{}", InputSha256 = "0",
+                    RequestSha256 = "0", ExecutionConfigSha256 = "0", IdempotencyKey = "fixture-" + id, ActorLabel = "Requester",
+                    OutputImage = png, OutputSha256 = pngSha, CreatedAt = DateTime.UtcNow });
+                if (id != unverifiedRun)
+                    db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = advertiser, WorkspaceId = workspace,
+                        Action = VerifiedPrincipal.AuditAction, ActorType = "OPERATOR", ActorLabel = "Requester", Outcome = "APPENDED",
+                        Detail = new VerifiedPrincipal(Issuer, SubjectA).Detail(VerifiedPrincipal.AiRunRequest, id), OccurredAt = DateTime.UtcNow });
+            }
+            await db.SaveChangesAsync();
+        }
+        // Attacher and reviewer are the same verified principal B; the producer is the run requester A.
+        var staff = await Client("bliss.admin", name: "Attacher", verifiedSubject: SubjectB);
+        async Task<JsonElement> Attach(Guid run, int version)
+        {
+            var response = await staff.PostAsJsonAsync($"/api/wedding-planner/workspaces/{workspace}/ai/runs/{run}/attach-candidate", new AttachAiCandidate(version, "AI draft " + version));
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("candidate");
+        }
+        async Task<JsonElement> ReviewLatest(Guid candidate, string key)
+        {
+            Assert.Equal(HttpStatusCode.Created, (await staff.PostAsJsonAsync($"{path}/candidates/{candidate}/reviews", Review(0, key: key))).StatusCode);
+            return JsonDocument.Parse(await owner.GetStringAsync(path)).RootElement;
+        }
+
+        var j1 = await ReviewLatest((await Attach(verifiedRun, 0)).GetProperty("id").GetGuid(), "r1");
+        Assert.Equal("AI_RUN_REQUESTER", j1.GetProperty("independence")[0].GetProperty("producerRole").GetString());
+        Assert.Equal("INDEPENDENT_PASS", j1.GetProperty("quality").GetString()); // requester A vs reviewer B, not attacher B
+
+        var j2 = await ReviewLatest((await Attach(unverifiedRun, 1)).GetProperty("id").GetGuid(), "r2");
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", j2.GetProperty("quality").GetString()); // requester unproven
+        Assert.Equal("UNVERIFIED", j2.GetProperty("independence")[1].GetProperty("producerEvidence").GetString());
+
+        // The public upload route cannot use the reserved key namespace (any case), whatever the bytes.
+        foreach (var key in new[] { "ai-run-" + bytesRun, "AI-RUN-" + unboundRun })
+            Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(path + "/candidates", new SubmitProductionCandidate(2, "Spoof", "", Pixel, key))).StatusCode);
+
+        // Rows that bypass the attachment path (legacy or crafted): a bound attachment with different bytes, and a valid key
+        // and matching bytes with no attachment binding. Neither inherits the verified requester.
+        Guid differentBytes = Guid.NewGuid(), unbound = Guid.NewGuid();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            db.AcademyProductionCandidates.Add(new AcademyProductionCandidate { Id = differentBytes, BriefId = briefId, Version = 3, ExpectedVersion = 2,
+                Label = "Crafted", Notes = "", ImageBytes = other, ImageSha256 = otherSha, RequestSha256 = "0", IdempotencyKey = "ai-run-" + bytesRun,
+                ActorLabel = "Uploader", CreatedAt = DateTime.UtcNow });
+            db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = advertiser, WorkspaceId = workspace,
+                Action = AcademyProductionService.AttachmentAction, ActorType = "OPERATOR", ActorLabel = "Uploader", Outcome = "APPENDED",
+                Detail = JsonSerializer.Serialize(new { schema = AcademyProductionService.AttachmentSchema, candidateId = differentBytes, runId = bytesRun, imageSha256 = otherSha }),
+                OccurredAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var j3 = await ReviewLatest(differentBytes, "r3");
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", j3.GetProperty("quality").GetString());
+        Assert.Equal("AI_DRAFT_PROVENANCE_UNVERIFIED", j3.GetProperty("independence")[2].GetProperty("producerRole").GetString());
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            db.AcademyProductionCandidates.Add(new AcademyProductionCandidate { Id = unbound, BriefId = briefId, Version = 4, ExpectedVersion = 3,
+                Label = "Unbound", Notes = "", ImageBytes = png, ImageSha256 = pngSha, RequestSha256 = "0", IdempotencyKey = "ai-run-" + unboundRun,
+                ActorLabel = "Uploader", CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var j4 = await ReviewLatest(unbound, "r4");
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", j4.GetProperty("quality").GetString());
+        Assert.Equal("AI_DRAFT_PROVENANCE_UNVERIFIED", j4.GetProperty("independence")[3].GetProperty("producerRole").GetString());
+    }
+
+    private const string SubjectA = "3beff0a7-0000-4000-8000-000000000001", SubjectB = "92c88a99-0000-4000-8000-000000000002";
+    private const string Issuer = "https://identity.example.test";
+    private static VerifiedPrincipal P(string subject, string issuer = Issuer) => new(issuer, subject);
+
+    [Fact]
+    public void Judgment_requires_verified_principals_and_never_reads_label_syntax()
+    {
+        Assert.Equal("INDEPENDENT", AcademyProductionService.Judgment(P(SubjectA), "x", P(SubjectB), "y"));
+        Assert.Equal("SELF_REVIEW", AcademyProductionService.Judgment(P(SubjectA), "Alice", P(SubjectA), "Bob"));       // alias
+        Assert.Equal("INDEPENDENCE_UNVERIFIED", AcademyProductionService.Judgment(P(SubjectA), "x", P(SubjectB, "https://other"), "y"));
+        Assert.Equal("INDEPENDENCE_UNVERIFIED", AcademyProductionService.Judgment(null, SubjectA, null, SubjectB));      // UUID-shaped labels
+        Assert.Equal("INDEPENDENCE_UNVERIFIED", AcademyProductionService.Judgment(P(SubjectA), "Alice", null, "Bob"));
+        Assert.Equal("INDEPENDENCE_UNVERIFIED", AcademyProductionService.Judgment(null, "Alice", null, "Bob"));
+        Assert.Equal("SELF_REVIEW", AcademyProductionService.Judgment(null, "Alice", null, " alice "));
+        Assert.Equal("SELF_REVIEW", AcademyProductionService.Judgment(null, SubjectA, P(SubjectB), SubjectA));         // same label = same actor
+        Assert.Equal("INDEPENDENCE_UNVERIFIED", AcademyProductionService.Judgment(null, "UNKNOWN", null, "UNKNOWN"));
+        Assert.Equal("INDEPENDENCE_UNVERIFIED", AcademyProductionService.Judgment(null, "DEV_OPERATOR", null, "DEV_OPERATOR"));
+        Assert.Equal("INDEPENDENCE_UNVERIFIED", AcademyProductionService.Judgment(null, "", null, null));
+    }
+
+    [Fact]
+    public void Verified_principal_needs_enabled_auth_an_authenticated_single_uuid_subject_from_the_configured_issuer()
+    {
+        var auth = new BlissAuthenticationOptions { Enabled = true, Authority = Issuer + "/" };
+        static System.Security.Claims.ClaimsPrincipal User(bool authenticated, params System.Security.Claims.Claim[] claims) =>
+            new(new System.Security.Claims.ClaimsIdentity(claims, authenticated ? "test" : null));
+        static System.Security.Claims.Claim Sub(string value, string issuer = Issuer) => new("sub", value, System.Security.Claims.ClaimValueTypes.String, issuer);
+        Assert.Equal(P(SubjectA), VerifiedPrincipal.From(auth, User(true, Sub(SubjectA.ToUpperInvariant()))));
+        Assert.Null(VerifiedPrincipal.From(new BlissAuthenticationOptions { Enabled = false, Authority = Issuer }, User(true, Sub(SubjectA))));
+        Assert.Null(VerifiedPrincipal.From(auth, User(false, Sub(SubjectA))));
+        Assert.Null(VerifiedPrincipal.From(auth, User(true, Sub(SubjectA, "LOCAL AUTHORITY"))));
+        Assert.Null(VerifiedPrincipal.From(auth, User(true, Sub(SubjectA, "https://other-issuer.example.test"))));
+        Assert.Null(VerifiedPrincipal.From(auth, User(true, Sub("test-alice"))));
+        Assert.Null(VerifiedPrincipal.From(auth, User(true, Sub(Guid.Empty.ToString()))));
+        Assert.Null(VerifiedPrincipal.From(auth, User(true, Sub(SubjectA), Sub(SubjectB))));
+        Assert.Null(VerifiedPrincipal.From(auth, User(true)));
+        // Binding round-trips; legacy/other details are not evidence.
+        var row = Guid.NewGuid();
+        Assert.Equal<(string, Guid, VerifiedPrincipal)?>((VerifiedPrincipal.AcademyReview, row, P(SubjectA)), VerifiedPrincipal.Parse(P(SubjectA).Detail(VerifiedPrincipal.AcademyReview, row)));
+        Assert.Null(VerifiedPrincipal.Parse($"PRODUCTION_REVIEW_RECORDED: {row}"));
+        Assert.Null(VerifiedPrincipal.Parse("{\"schema\":\"other/v1\"}"));
+    }
+
+    private static AcademyProductionReview Row(string decision, bool critical = false, string gate = "PASS") => new()
+    {
+        Id = Guid.NewGuid(), CandidateId = Guid.NewGuid(), Version = 1, Decision = decision, CriticalDefect = critical,
+        Customization = "PASS", QualityParity = gate, Originality = "PASS", GeographicAuthenticity = "PASS"
+    };
+
+    [Fact]
+    public void Quality_requires_a_consistent_latest_pass_with_a_proven_independent_judgment()
+    {
+        Assert.Equal("NOT_REVIEWED", AcademyProductionService.Quality(null, null));
+        Assert.Equal("INDEPENDENT_PASS", AcademyProductionService.Quality(Row("PASS"), "INDEPENDENT"));
+        Assert.Equal("PASS_SELF_REVIEW_ONLY", AcademyProductionService.Quality(Row("PASS"), "SELF_REVIEW"));
+        Assert.Equal("PASS_INDEPENDENCE_UNVERIFIED", AcademyProductionService.Quality(Row("PASS"), "INDEPENDENCE_UNVERIFIED"));
+        Assert.Equal("PASS_RECORD_INCONSISTENT", AcademyProductionService.Quality(Row("PASS", gate: "FAIL"), "INDEPENDENT"));
+        Assert.Equal("PASS_RECORD_INCONSISTENT", AcademyProductionService.Quality(Row("PASS", critical: true), "INDEPENDENT"));
+        Assert.Equal("REVISE", AcademyProductionService.Quality(Row("REVISE"), "INDEPENDENT"));
+        Assert.Equal("FAIL", AcademyProductionService.Quality(Row("FAIL"), "INDEPENDENT"));
+    }
+
+    [Fact]
+    public void Academy_correction_plan_uses_only_recorded_gate_failures_and_is_deterministic()
+    {
+        Assert.Null(AcademyProductionService.CorrectionPlan(null, Guid.NewGuid(), "sha"));
+        Assert.Null(AcademyProductionService.CorrectionPlan(Row("PASS"), Guid.NewGuid(), "sha"));
+        var brief = Guid.NewGuid(); var failed = Row("FAIL", critical: true, gate: "FAIL");
+        var plan = AcademyProductionService.CorrectionPlan(failed, brief, "sha")!;
+        Assert.Equal(("PLAN_ONLY_NO_GENERATION", "NOT_RECORDED", false, 0), (plan.Status, plan.RejectionCodes, plan.GenerationAuthorized, plan.ProviderCalls));
+        Assert.Equal(new[] { "QUALITY_PARITY" }, plan.FailedGates);
+        Assert.True(plan.CriticalDefect);
+        Assert.Equal(AcademyProductionService.PlanSha256(plan), AcademyProductionService.PlanSha256(AcademyProductionService.CorrectionPlan(failed, brief, "sha")!));
+        Assert.Equal("UNAVAILABLE_NO_STRUCTURED_REASONS", AcademyProductionService.CorrectionPlan(Row("REVISE"), brief, "sha")!.Status);
+    }
 }

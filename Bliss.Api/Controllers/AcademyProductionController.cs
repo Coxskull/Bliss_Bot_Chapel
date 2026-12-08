@@ -45,7 +45,8 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     public Task<ActionResult> Submit(Guid workspaceId, Guid briefId, SubmitProductionCandidate request, CancellationToken ct) => Execute(async () =>
     {
         var workspace = await Workspace(workspaceId, true, ct); var actor = access.Resolve(User);
-        var result = await production.SubmitAsync(workspace, briefId, request, actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct);
+        var result = await production.SubmitAsync(workspace, briefId, request, actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct,
+            principal: Principal());
         return StatusCode(result.Replay ? 200 : 201, new { candidate = result.Row, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });
     });
     [HttpGet("briefs/{briefId:guid}/candidates/{candidateId:guid}/image")]
@@ -82,9 +83,12 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     public Task<ActionResult> Review(Guid workspaceId, Guid briefId, Guid candidateId, RecordProductionReview request, CancellationToken ct) => Execute(async () =>
     {
         var workspace = await ReviewerWorkspace(workspaceId, ct); var actor = access.Resolve(User);
-        var result = await production.ReviewAsync(workspace, briefId, candidateId, request, actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct);
+        var result = await production.ReviewAsync(workspace, briefId, candidateId, request, actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct,
+            principal: Principal());
         return StatusCode(result.Replay ? 200 : 201, new { review = result.Row, isReplay = result.Replay, campaignReady = false, delivery = "NOT_SENT" });
     });
+    // T02: ActorLabel keeps its resolved-label semantics; proof of identity is the separate server-verified principal binding.
+    private VerifiedPrincipal? Principal() => VerifiedPrincipal.From(authentication, User);
     // Reviewer-role bypass is restricted to ReviewPolicy endpoints above.
     // Other tenant GET/POST routes continue to use ordinary workspace binding.
     private Task<WeddingPlannerWorkspaceResult> ReviewerWorkspace(Guid id, CancellationToken ct)
