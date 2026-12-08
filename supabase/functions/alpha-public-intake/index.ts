@@ -178,6 +178,8 @@ Deno.serve(async (req: Request) => {
     const { data, error } = await client.from("alpha_public_intake_requests")
       .insert(row).select("id,created_at").single();
     let record = data;
+    // True only when this request created the inquiry; a replay of an existing request key is not.
+    const created = !error && !!data;
     if (error) {
       if (error.code === "23505") {
         // Same random request key and the identical submitted information only.
@@ -216,7 +218,7 @@ Deno.serve(async (req: Request) => {
     if (receipt.error || !receipt.data)
       return out(origin, { error: "We could not verify your receipt. Please use the same page to retry." }, 503);
     // T01 conversion provenance: a separate best-effort row, never part of the request or its retry identity.
-    await recordProspectProvenance(client, record.id, prospectPresentationRef(kind, payload.prospect_presentation_ref));
+    await recordProspectProvenance(client, record.id, prospectPresentationRef(kind, payload.prospect_presentation_ref), created);
     // The authoritative Supabase receipt remains the source of truth.
     // HighLevel delivery may be pending, disabled or temporarily unavailable.
     // Only NEW notice-version creator/advertiser submissions are eligible;

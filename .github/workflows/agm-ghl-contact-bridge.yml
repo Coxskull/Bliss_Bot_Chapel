@@ -10,6 +10,8 @@ on:
       - 'supabase/migrations/20261105_alpha_ghl_contact_delivery.sql'
       - 'supabase/migrations/20261108130100_alpha_budget_first_intake.sql'
       - 'supabase/migrations/20261108170000_alpha_ghl_review_audit.sql'
+      - 'supabase/migrations/20261208090000_alpha_intake_prospect_provenance.sql'
+      - 'scripts/t01-*'
       - 'frontend/public/join-creator.html'
       - 'frontend/public/join-advertiser.html'
       - 'frontend/public/alpha-intake.js'
@@ -32,6 +34,38 @@ on:
 permissions:
   contents: read
 jobs:
+  t01-provenance-migration:
+    # Real PostgreSQL 17.6 (hosted major) rehearsal of the exact T01 Supabase migration; disposable, no secrets.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: postgres
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: T01 provenance behavior (first submission wins, best effort, opaque reference)
+        run: node --test scripts/t01-prospect-provenance.test.mjs
+      - name: T01 provenance migration on real PostgreSQL (privileges, immutability, checks, cascade, readback)
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGPASSWORD: ci_only_password
+        run: bash scripts/t01-provenance-migration-rehearsal.sh
   mapping-and-guards:
     runs-on: ubuntu-latest
     timeout-minutes: 5
