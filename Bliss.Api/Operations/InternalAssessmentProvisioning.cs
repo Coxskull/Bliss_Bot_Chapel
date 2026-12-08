@@ -31,7 +31,66 @@ public static class InternalAssessmentProvisioning
     public sealed record Candidate(Guid WorkspaceId, Guid AdvertiserId, string Status, string SourceSystem, bool ExactInternalAdvertiser, bool IsProvisioned);
     public sealed record Receipt(string Schema, string Mode, string Outcome, Guid ExpectedWorkspaceId, Guid ExpectedAdvertiserId, bool MigrationsCurrent,
         string Target, int Workspaces, int Advertisers, IReadOnlyList<Candidate> InternalCandidates, bool Created, string? ConfiguredWorkspace,
-        string? LatestBrandDnaStatus, string? WorkspaceStatus, string At);
+        string? LatestBrandDnaStatus, string? WorkspaceStatus, string At)
+    {
+        // Pending migration IDs (names only) and the T02 schema contract result; never SQL or connection details.
+        public IReadOnlyList<string> PendingMigrations { get; init; } = [];
+        public bool PendingUnrelatedToT02Only { get; init; }
+        public IReadOnlyList<string> SchemaContractMissing { get; init; } = [];
+        public string SchemaContract { get; init; } = "NOT_CHECKED";
+    }
+
+    // Pending migrations reviewed as NOT touching any table or column this command or the Academy assessment path uses.
+    // Restricted production deliberately leaves them unapplied (they have their own owner-gated one-shot installers); they do
+    // not make T02 unsafe. Every other pending migration still refuses. Adding an ID here is a reviewed code change, and a
+    // test pins each entry's SQL to tables outside the T02 contract.
+    public static readonly IReadOnlySet<string> UnrelatedPendingMigrations = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "20261205010000_CreatorIndustryEvidence" // CREATE TABLE "CreatorIndustryEvidence" + unique index on "ContentItems" only
+    };
+
+    // The exact schema T02 provisioning writes/reads and the Academy assessment path depends on (table -> columns).
+    public static readonly IReadOnlyDictionary<string, string[]> SchemaContractColumns = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["Advertisers"] = ["Id", "Name", "Website", "CountryCode", "Description", "CreatedAt"],
+        ["WeddingPlannerWorkspaces"] = ["Id", "AdvertiserId", "IsPrimary", "Status", "SourceSystem", "IdempotencyKey", "CreatedAt", "UpdatedAt"],
+        ["WeddingPlannerAuditEvents"] = ["Id", "AdvertiserId", "WorkspaceId", "SessionId", "MessageId", "Action", "ActorType", "ActorLabel", "Outcome", "RequestId", "Detail", "OccurredAt"],
+        ["WeddingPlannerBrandDna"] = ["Id", "WorkspaceId", "Version", "Status"],
+        ["AcademyProductionBriefs"] = ["Id", "WorkspaceId", "BrandDnaId", "ReferenceId", "IdempotencyKey"],
+        ["AcademyProductionCandidates"] = ["Id", "BriefId", "Version", "ImageBytes", "ImageSha256", "IdempotencyKey", "ActorLabel"],
+        ["AcademyProductionReviews"] = ["Id", "CandidateId", "Version", "Decision", "Customization", "QualityParity", "Originality", "GeographicAuthenticity", "CriticalDefect", "ActorLabel"],
+        ["ControlledAiRuns"] = ["Id", "WorkspaceId", "BriefId", "ActorLabel", "OutputSha256"]
+    };
+    public static readonly string[] SchemaContractIndexes = ["IX_WeddingPlannerWorkspaces_AdvertiserId", "IX_WeddingPlannerWorkspaces_SourceSystem_IdempotencyKey"];
+
+    // Missing contract items ("Table.Column" / "index:Name"), read from information_schema / pg_indexes (read-only).
+    public static async Task<IReadOnlyList<string>> MissingSchemaContract(BlissDbContext db, CancellationToken ct)
+    {
+        var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+        var opened = connection.State != System.Data.ConnectionState.Open;
+        if (opened) await connection.OpenAsync(ct);
+        try
+        {
+            var present = new HashSet<string>(StringComparer.Ordinal);
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ANY(@t)";
+                command.Parameters.AddWithValue("t", SchemaContractColumns.Keys.ToArray());
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct)) present.Add(reader.GetString(0) + "." + reader.GetString(1));
+            }
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = ANY(@i) AND indexdef LIKE 'CREATE UNIQUE INDEX%'";
+                command.Parameters.AddWithValue("i", SchemaContractIndexes);
+                await using var reader = await command.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct)) present.Add("index:" + reader.GetString(0));
+            }
+            return SchemaContractColumns.SelectMany(kv => kv.Value.Select(c => kv.Key + "." + c))
+                .Concat(SchemaContractIndexes.Select(i => "index:" + i)).Where(x => !present.Contains(x)).ToList();
+        }
+        finally { if (opened) await connection.CloseAsync(); }
+    }
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public static string Line(Receipt receipt) => ReceiptPrefix + JsonSerializer.Serialize(receipt, Json);
@@ -54,7 +113,8 @@ public static class InternalAssessmentProvisioning
                 && w.SourceSystem == SourceSystem && w.IdempotencyKey == IdempotencyKey);
         }).OrderBy(x => x.WorkspaceId).ToList();
 
-    public static async Task<Receipt> RunAsync(BlissDbContext db, string? mode, IConfiguration configuration, Func<CancellationToken, Task<bool>> migrationsCurrent,
+    public static async Task<Receipt> RunAsync(BlissDbContext db, string? mode, IConfiguration configuration,
+        Func<CancellationToken, Task<IReadOnlyList<string>>> pendingMigrations, Func<CancellationToken, Task<IReadOnlyList<string>>> missingSchemaContract,
         CancellationToken ct, DateTime? now = null)
     {
         var at = (now ?? DateTime.UtcNow).ToString("O");
@@ -72,9 +132,17 @@ public static class InternalAssessmentProvisioning
         {
             var target = Target(db, configuration);
             if (target == "MISMATCH") return Make("REFUSED_WRONG_TARGET", target: target);
-            if (!await migrationsCurrent(ct)) return Make("REFUSED_MIGRATIONS_NOT_CURRENT", target: target);
+            // Scoped migration guard: report every pending ID; proceed only when all of them are reviewed as unrelated to T02 AND
+            // the exact T02 schema contract is present. Nothing is migrated here; restricted production policy is unchanged.
+            var pending = (await pendingMigrations(ct)).OrderBy(x => x, StringComparer.Ordinal).ToList();
+            var unrelatedOnly = pending.All(UnrelatedPendingMigrations.Contains);
+            var missing = await missingSchemaContract(ct);
+            Receipt Scoped(Receipt r) => r with { MigrationsCurrent = pending.Count == 0, PendingMigrations = pending, PendingUnrelatedToT02Only = unrelatedOnly,
+                SchemaContractMissing = missing, SchemaContract = missing.Count == 0 ? "PRESENT" : "MISSING" };
+            if (!unrelatedOnly) return Scoped(Make("REFUSED_MIGRATIONS_NOT_CURRENT", target: target));
+            if (missing.Count > 0) return Scoped(Make("REFUSED_SCHEMA_CONTRACT_MISSING", target: target));
             // Activation pointing elsewhere is a configuration conflict: never provision beside it.
-            if (configuredState == "OTHER_OR_INVALID") return Make("REFUSED_CONFIGURED_WORKSPACE_CONFLICT", true, target);
+            if (configuredState == "OTHER_OR_INVALID") return Scoped(Make("REFUSED_CONFIGURED_WORKSPACE_CONFLICT", true, target));
 
             async Task<Receipt> Read(string outcome, bool created)
             {
@@ -82,8 +150,8 @@ public static class InternalAssessmentProvisioning
                 var workspace = await db.WeddingPlannerWorkspaces.AsNoTracking().Where(x => x.Id == WorkspaceId).Select(x => x.Status).SingleOrDefaultAsync(ct);
                 var brand = await db.WeddingPlannerBrandDna.AsNoTracking().Where(x => x.WorkspaceId == WorkspaceId)
                     .OrderByDescending(x => x.Version).Select(x => x.Status).FirstOrDefaultAsync(ct);
-                return Make(outcome, true, target, await db.WeddingPlannerWorkspaces.CountAsync(ct), await db.Advertisers.CountAsync(ct),
-                    candidates, created, brand, workspace);
+                return Scoped(Make(outcome, true, target, await db.WeddingPlannerWorkspaces.CountAsync(ct), await db.Advertisers.CountAsync(ct),
+                    candidates, created, brand, workspace));
             }
             static string Classify(List<Candidate> candidates, bool idTaken) =>
                 candidates.Count == 1 && candidates[0].IsProvisioned ? "PRESENT_VERIFIED"
