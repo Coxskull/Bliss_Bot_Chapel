@@ -318,4 +318,15 @@ public sealed class AcademyProductionTests : IClassFixture<WeddingPlannerOidcFac
         Assert.Equal("REVISE", AcademyProductionService.Quality(Row("REVISE", SubjectB), SubjectA));
         Assert.Equal("FAIL", AcademyProductionService.Quality(Row("FAIL", SubjectB), SubjectA));
     }
+
+    [Fact]
+    public void Identity_records_the_issuer_subject_only_when_authentication_verified_a_uuid()
+    {
+        static System.Security.Claims.ClaimsPrincipal User(string sub) =>
+            new(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim("sub", sub)], "test"));
+        Assert.Equal(SubjectA, AcademyProductionService.Identity(true, User(SubjectA.ToUpperInvariant()), "Alice"));
+        Assert.Equal("Alice", AcademyProductionService.Identity(false, User(SubjectA), "Alice"));      // auth disabled: no proof
+        Assert.Equal("Alice", AcademyProductionService.Identity(true, User("test-alice"), "Alice"));  // non-UUID subject
+        Assert.Equal("Alice", AcademyProductionService.Identity(true, User(Guid.Empty.ToString()), "Alice"));
+    }
 }

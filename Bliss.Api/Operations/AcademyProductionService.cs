@@ -45,6 +45,11 @@ public sealed class AcademyProductionService(BlissDbContext db, BlueprintPhaseSe
     // are INDEPENDENCE_UNVERIFIED, never INDEPENDENT. Equal labels are always SELF_REVIEW.
     public const string Independent = "INDEPENDENT", SelfReview = "SELF_REVIEW", Unverified = "INDEPENDENCE_UNVERIFIED";
     private static readonly string[] Unresolved = ["UNKNOWN", "DEV_OPERATOR"];
+    // The issuer subject (OIDC "sub", a UUID) when authentication is enabled; otherwise the display label, which Judgment
+    // never treats as proof of independence.
+    public static string Identity(bool authenticationEnabled, System.Security.Claims.ClaimsPrincipal user, string fallbackLabel) =>
+        authenticationEnabled && Guid.TryParseExact(user.FindFirst("sub")?.Value, "D", out var subject) && subject != Guid.Empty
+            ? subject.ToString("D") : fallbackLabel;
     public static string Judgment(string? producerLabel, string? reviewerLabel)
     {
         static bool Unusable(string? x) => string.IsNullOrWhiteSpace(x) || Unresolved.Contains(x.Trim(), StringComparer.OrdinalIgnoreCase);

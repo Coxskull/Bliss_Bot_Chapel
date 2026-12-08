@@ -88,8 +88,7 @@ public sealed class AcademyProductionController(WeddingPlannerService planner, W
     // T02: candidates and reviews record the issuer-verified subject (UUID "sub", as the staff image-review route already does),
     // so producer/reviewer independence can be proven; without one, the resolved label is kept and independence stays unverified.
     private string ProductionIdentity(Bliss.Api.Security.WeddingPlannerActor actor) =>
-        authentication.Enabled && Guid.TryParseExact(User.FindFirst("sub")?.Value, "D", out var subject) && subject != Guid.Empty
-            ? subject.ToString("D") : actor.ActorLabel;
+        AcademyProductionService.Identity(authentication.Enabled, User, actor.ActorLabel);
     // Reviewer-role bypass is restricted to ReviewPolicy endpoints above.
     // Other tenant GET/POST routes continue to use ordinary workspace binding.
     private Task<WeddingPlannerWorkspaceResult> ReviewerWorkspace(Guid id, CancellationToken ct)

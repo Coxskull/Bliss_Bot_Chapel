@@ -16,7 +16,8 @@ public sealed record AttachAiCandidate(int ExpectedVersion, string Label);
 [ApiController]
 [Route("api/wedding-planner/workspaces/{workspaceId:guid}/ai")]
 public sealed class ControlledAiController(ControlledAiService ai, WeddingPlannerService planner,
-    WeddingPlannerAccess access, AcademyProductionService production, BlissDbContext db) : ControllerBase
+    WeddingPlannerAccess access, AcademyProductionService production, BlissDbContext db,
+    BlissAuthenticationOptions authentication) : ControllerBase
 {
     [HttpGet("readiness")]
     public Task<ActionResult> Readiness(Guid workspaceId, CancellationToken ct) => Execute(async () =>
@@ -71,7 +72,7 @@ public sealed class ControlledAiController(ControlledAiService ai, WeddingPlanne
             throw new InvalidOperationException("Only a successful image draft can be attached for human review.");
         var submitted = await production.SubmitAsync(workspace, run.BriefId.Value,
             new SubmitProductionCandidate(request.ExpectedVersion, request.Label, $"AI draft from run {run.Id}; pending instructor assessment.", Convert.ToBase64String(run.OutputImage), "ai-run-" + run.Id),
-            actor.ActorType, actor.ActorLabel, RequestCorrelation.Resolve(HttpContext), ct);
+            actor.ActorType, AcademyProductionService.Identity(authentication.Enabled, User, actor.ActorLabel), RequestCorrelation.Resolve(HttpContext), ct);
         run.AttachedCandidateId = submitted.Row.Id;
         var attachment = new ControlledAiEvent { Id = Guid.NewGuid(), RunId = run.Id, Action = "IMAGE_ATTACHED", ActorLabel = actor.ActorLabel, CreatedAt = DateTime.UtcNow };
         db.Add(attachment);
