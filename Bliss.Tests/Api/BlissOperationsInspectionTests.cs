@@ -53,7 +53,7 @@ public sealed class BlissOperationsInspectionTests
             BlissOperationsInspection.Project(null,new(0,0,1,0,1),null,NoMatches,T,true)})
             Assert.All(Node(p)["sources"]!.AsArray(),s=>Assert.Equal((string?)s!["status"]=="INSPECTED",(bool)s["clearable"]!));
         var canonical=BlissOperationsInspection.Canonical(
-            new List<Dictionary<string,object?>>(),Array.Empty<BlissOperationsInspection.Finding>(),"2026-12-07T05:30:00Z","live");
+            new List<Dictionary<string,object?>>(),Array.Empty<BlissOperationsInspection.Finding>(),"2026-12-07T05:30:00Z","live",MarketSupplyDemand.Unknown("READ_FAILED"));
         Assert.DoesNotContain("closure",canonical,StringComparison.OrdinalIgnoreCase);
     }
 
@@ -97,9 +97,13 @@ public sealed class BlissOperationsInspectionTests
     {
         var p=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true);
         var expected=string.Join('\n',
-            "alpha.bliss-operations-inspection/v1","lines-v1","generated_utc=2026-12-07T05:30:00Z","environment=live",
+            "alpha.bliss-operations-inspection/v2","lines-v2","generated_utc=2026-12-07T05:30:00Z","environment=live",
             "S|STARTER_ORDERS|INSPECTED|1|1|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|3|0",
-            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE");
+            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE",
+            // No market read passed: the block is an explicit UNKNOWN with null counts, never zeros.
+            "D|UNKNOWN|READ_FAILED|-|"+Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion,
+            "M|CO|-|-|-|-|-","M|DO|-|-|-|-|-","M|ID|-|-|-|-|-","M|MY|-|-|-|-|-","M|PA|-|-|-|-|-","M|PH|-|-|-|-|-","M|RO|-|-|-|-|-",
+            "M|OTHER|-|-|-|-|-","M|UNATTRIBUTED|-|-|-|-|-");
         string Sha(string t)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t))).ToLowerInvariant();
         Assert.Equal(Sha(expected),(string?)p["envelope_sha256"]);
         var observation=string.Join('\n',expected.Split('\n').Where(l=>!l.StartsWith("generated_utc=")&&!l.StartsWith("environment=")));
@@ -113,6 +117,50 @@ public sealed class BlissOperationsInspectionTests
         Assert.Equal(300,(int?)Node(p)["freshness"]!["max_age_seconds"]);
     }
 
+    // AGM-015 T10: every retained demand is classified over the full evaluation (no candidate cap), by declared market.
+    [Fact]
+    public void Market_supply_demand_classifies_every_retained_demand_and_separates_shortage_from_pending_and_unknown()
+    {
+        var rule=new Bliss.Domain.Entities.RuleVersion{Id=Guid.NewGuid(),Version="2.0.0",IsActive=true,
+            DocumentJson="""{"minAudienceSize":1000,"requireOpportunityMarketCountry":true,"requireLanguageOverlap":true,"prohibitedCategories":[]}"""};
+        Bliss.Domain.Entities.AdvertiserOpportunity O(string? market,string lang="en")=>new(){Id=Guid.NewGuid(),Name="o",Status="ACTIVE",MarketCountryCode=market,Language=lang};
+        Bliss.Domain.Entities.Creator C(string? country,string lang="en")=>new(){Id=Guid.NewGuid(),Name="c",CountryCode=country,PrimaryLanguage=lang,AudienceSize=5000};
+        var phCreator=C(" ph");var roCreator=C("RO","ro");var noCountry=C(null);
+        var phOpen=O("PH");                // compatible unpaired PH supply
+        var phPaired=O("PH","tl");         // only PH creator is paired REVIEW_REQUIRED; nothing else compatible
+        var phRejected=O("ph","tl");       // only pair was rejected (INELIGIBLE): true shortage
+        var coNone=O("CO","es");           // no CO supply: true shortage
+        var es=O("ES","de");               // valid code outside the research markets; no creator speaks de
+        var unattributed=O(null);          // no declared market: geography is not checked by the rule, language en matches
+        var pairs=new Dictionary<(Guid,Guid),string>{[(phPaired.Id,phCreator.Id)]="REVIEW_REQUIRED",[(phRejected.Id,phCreator.Id)]="INELIGIBLE"};
+        // Every retained demand is classified from the evaluation itself, never from the capped candidate shortlist.
+        var manyDemand=Enumerable.Range(0,44).Select(_=>O("RO","ro")).ToArray();
+        var inputs=new CommercialReconsideration.Inputs(new[]{phOpen,phPaired,phRejected,coNone,es,unattributed}.Concat(manyDemand).ToArray(),
+            new[]{phCreator,roCreator,noCountry},pairs,rule);
+        var block=MarketSupplyDemand.Project(inputs);
+        Assert.Equal("COMPLETE",block["status"]);Assert.Null(block["reason"]);Assert.Equal("2.0.0",block["rule_version"]);
+        var rows=((Dictionary<string,object?>[])block["markets"]!).ToDictionary(r=>(string)r["market"]!);
+        Assert.Equal(MarketSupplyDemand.Buckets,rows.Keys.ToArray());
+        int?[] Of(string m)=>new[]{"demand_unmatched","with_compatible_supply","paired_pending_review","without_compatible_supply","supply_creators"}.Select(k=>(int?)rows[m][k]).ToArray();
+        Assert.Equal(new int?[]{3,1,1,1,1},Of("PH"));
+        Assert.Equal(new int?[]{1,0,0,1,0},Of("CO"));
+        Assert.Equal(new int?[]{44,44,0,0,1},Of("RO"));
+        Assert.Equal(new int?[]{1,0,0,1,0},Of("OTHER"));        // ES/de: no compatible creator (geography or language)
+        Assert.Equal(new int?[]{1,1,0,0,1},Of("UNATTRIBUTED")); // unknown demand market is reviewed, never discarded
+        foreach(var r in rows.Values)Assert.Equal((int?)r["demand_unmatched"],(int?)r["with_compatible_supply"]+(int?)r["paired_pending_review"]+(int?)r["without_compatible_supply"]);
+        // Unknown: a reason and only nulls; the canonical lines carry it.
+        var unknown=MarketSupplyDemand.Unknown("BOUND_EXCEEDED");
+        Assert.All((Dictionary<string,object?>[])unknown["markets"]!,r=>Assert.All(r.Where(kv=>kv.Key!="market"),kv=>Assert.Null(kv.Value)));
+        Assert.Equal("D|UNKNOWN|BOUND_EXCEEDED|-|"+Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion,MarketSupplyDemand.CanonicalLines(unknown).First());
+        Assert.Contains("M|PH|3|1|1|1|1",MarketSupplyDemand.CanonicalLines(block));
+        // The block is bound into the envelope digests.
+        var a=BlissOperationsInspection.Project(null,NoRender,Qa(),NoMatches,T,true,block);
+        var b=BlissOperationsInspection.Project(null,NoRender,Qa(),NoMatches,T,true,unknown);
+        Assert.NotEqual(a["observation_sha256"],b["observation_sha256"]);Assert.Same(block,a["market_supply_demand"]);
+        Assert.Equal(new[]{"PH","PH","OTHER","UNATTRIBUTED","CO"},new[]{" ph","ph","ES",null,"co"}.Select(MarketSupplyDemand.Bucket));
+        Assert.Equal("UNATTRIBUTED",MarketSupplyDemand.Bucket("PHL"));
+    }
+
     [Fact]
     public async Task Production_serializer_keeps_null_coverage_and_learning_keys()
     {
@@ -122,6 +170,12 @@ public sealed class BlissOperationsInspectionTests
         Assert.True(wire.AsObject().ContainsKey("learning"));Assert.Null(wire["learning"]);
         var orders=wire["sources"]![0]!.AsObject();
         Assert.True(orders.ContainsKey("rows_read")&&orders["rows_read"] is null);Assert.True(orders.ContainsKey("unvalidated")&&orders["unvalidated"] is null);
+        // v2 market block: exact snake_case keys and explicit nulls on the wire (the Factory receiver checks exact keys).
+        var market=wire["market_supply_demand"]!.AsObject();
+        Assert.Equal(new[]{"algorithm_version","basis","markets","reason","rule_version","status"},market.Select(kv=>kv.Key).OrderBy(k=>k,StringComparer.Ordinal));
+        var row=market["markets"]![0]!.AsObject();
+        Assert.Equal(new[]{"demand_unmatched","market","paired_pending_review","supply_creators","with_compatible_supply","without_compatible_supply"},row.Select(kv=>kv.Key).OrderBy(k=>k,StringComparer.Ordinal));
+        Assert.True(row.ContainsKey("supply_creators")&&row["supply_creators"] is null);
         var withFinding=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true),options))!;
         Assert.Equal(new[]{"accountable","basis","code","correction","count","scope","severity","subject"},
             withFinding["findings"]![0]!.AsObject().Select(kv=>kv.Key).OrderBy(k=>k));

@@ -17,8 +17,10 @@ namespace Bliss.Api.Operations;
 // it never proves a correction. Nothing here approves, spends, renders, dispatches or contacts anyone.
 public static class BlissOperationsInspection
 {
-    public const string Schema="alpha.bliss-operations-inspection/v1";
-    public const string CanonicalVersion="lines-v1";
+    // AGM-015 T10: v2 = v1 plus the count-only market_supply_demand block (MarketSupplyDemand), bound into both digests.
+    // Receiver first: the Factory receiver and the factory-inspection workflow script accept v1 and v2 before this ships.
+    public const string Schema="alpha.bliss-operations-inspection/v2";
+    public const string CanonicalVersion="lines-v2";
     public const int MaxAgeSeconds=300;
     // Value only (wire key and type unchanged): absence never closes; clearable means coverage, not correction.
     public const string ClosureRule="AGGREGATE_ABSENCE_NEVER_CLOSES_A_FINDING_POSITIVE_RESOLUTION_EVIDENCE_REQUIRED_CLEARABLE_MEANS_COVERAGE_ONLY";
@@ -94,21 +96,25 @@ public static class BlissOperationsInspection
     //   schema / canonical_version / [generated_utc=…] / [environment=…]
     //   S|source|status|clearable(0/1)|rows_read|unvalidated   (fixed source order; "-" when unavailable)
     //   F|code|subject|severity|count|accountable|scope         (ordinal by code, then subject)
+    //   D|status|reason|rule_version|algorithm_version  then  M|market|demand|compatible|paired|without|supply  (v2, fixed bucket order)
     // observation_sha256 omits generated_utc and environment; envelope_sha256 includes both.
-    public static string Canonical(IReadOnlyList<Dictionary<string,object?>> sources,IReadOnlyList<Finding> findings,string? generatedUtc,string? environment)
+    public static string Canonical(IReadOnlyList<Dictionary<string,object?>> sources,IReadOnlyList<Finding> findings,string? generatedUtc,string? environment,
+        Dictionary<string,object?> market)
     {
         var lines=new List<string>{Schema,CanonicalVersion};
         if(generatedUtc is not null)lines.Add("generated_utc="+generatedUtc);
         if(environment is not null)lines.Add("environment="+environment);
         foreach(var s in sources)lines.Add(string.Join('|',"S",s["source"],s["status"],(bool)s["clearable"]!?"1":"0",s["rows_read"]??"-",s["unvalidated"]??"-"));
         foreach(var f in findings)lines.Add(string.Join('|',"F",f.Code,f.Subject,f.Severity,f.Count,f.Accountable,f.Scope));
+        lines.AddRange(MarketSupplyDemand.CanonicalLines(market));
         return string.Join('\n',lines);
     }
     public static string Sha(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
     public static Dictionary<string,object?> Project(StarterLifecycleEvidence.Gathered? orders,RenderExceptions? render,
-        PaidStarterCorrectionPlan.Tally? qa,Matching? matching,DateTimeOffset generatedUtc,bool live)
+        PaidStarterCorrectionPlan.Tally? qa,Matching? matching,DateTimeOffset generatedUtc,bool live,Dictionary<string,object?>? market=null)
     {
+        market??=MarketSupplyDemand.Unknown("READ_FAILED");
         var findings=new List<Finding>();
         var sources=new List<Dictionary<string,object?>>();
         void Source(int index,Coverage? coverage,IEnumerable<Finding> raised)
@@ -138,8 +144,8 @@ public static class BlissOperationsInspection
             ["generated_utc"]=generated,
             ["environment"]=environment,
             ["completeness"]=sources.All(x=>(string?)x["status"]==Inspected)?"COMPLETE":"PARTIAL_OR_UNAVAILABLE_SOURCES",
-            ["observation_sha256"]=Sha(Canonical(sources,ordered,null,null)),
-            ["envelope_sha256"]=Sha(Canonical(sources,ordered,generated,environment)),
+            ["observation_sha256"]=Sha(Canonical(sources,ordered,null,null,market)),
+            ["envelope_sha256"]=Sha(Canonical(sources,ordered,generated,environment,market)),
             ["findings"]=ordered,
             ["sources"]=sources,
             // Learning signal (not findings): recorded human QA outcomes by reason; rejected work is never a positive reference.
@@ -151,7 +157,9 @@ public static class BlissOperationsInspection
             ["not_inspected"]=new[]{"CURRENT_STRIPE_REVERSAL_STATE_NO_LIVE_CALLS","FACTORY_CUSTODY"},
             ["freshness"]=new Dictionary<string,object?>{["max_age_seconds"]=MaxAgeSeconds,["replay"]="REJECT_IF_NOT_NEWER_THAN_LAST_ACCEPTED_FOR_ENVIRONMENT"},
             ["closure_rule"]=ClosureRule,
-            ["authority"]=new Dictionary<string,bool>{["approve"]=false,["spend"]=false,["render"]=false,["dispatch"]=false,["outreach"]=false,["close"]=false}
+            ["authority"]=new Dictionary<string,bool>{["approve"]=false,["spend"]=false,["render"]=false,["dispatch"]=false,["outreach"]=false,["close"]=false},
+            // Counts per declared market only: retained verified demand vs compatible placeable supply; not orders, intent or revenue.
+            ["market_supply_demand"]=market
         };
     }
 
@@ -215,6 +223,8 @@ public static class BlissOperationsInspection
         try{qa=await PaidStarterCorrectionPlan.ReadTallyAsync(db,MaxQaReviews,ct);}
         catch(Exception e) when(e is InvalidOperationException or DbUpdateException or System.Data.Common.DbException){qa=null;}
         var matching=await ReadMatchingAsync(db,ct);
-        return Project(orders,render,qa,matching,DateTimeOffset.UtcNow,host.IsProduction());
+        var now=DateTimeOffset.UtcNow;
+        var market=await MarketSupplyDemand.ReadAsync(db,now.UtcDateTime,ct);
+        return Project(orders,render,qa,matching,now,host.IsProduction(),market);
     }
 }

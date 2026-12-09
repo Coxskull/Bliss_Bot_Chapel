@@ -52,11 +52,16 @@ public static class CommercialReconsideration
 
     public sealed record Load(Result? Result, string? Error, int DemandBound = MaxDemand, int SupplyBound = MaxSupply);
 
-    // The full bounded reconsideration as of `now` (read-only), shared by the staff GET and the automatic pass.
-    public static async Task<Load> LoadAsync(BlissDbContext db, DateTime now, CancellationToken ct)
+    // The bounded inputs of one reconsideration (read-only): retained verified demand, effectively placeable verified supply,
+    // every existing pair with its match status, and the single active rule. Error codes: NO_SINGLE_ACTIVE_RULE, BOUND_EXCEEDED.
+    public sealed record Inputs(IReadOnlyList<AdvertiserOpportunity> Demand, IReadOnlyList<Creator> Supply,
+        IReadOnlyDictionary<(Guid OpportunityId, Guid CreatorId), string> ExistingPairs, RuleVersion Rule);
+    public sealed record InputsRead(Inputs? Inputs, string? ErrorCode, string? Error);
+
+    public static async Task<InputsRead> LoadInputsAsync(BlissDbContext db, DateTime now, CancellationToken ct)
     {
         var rules = await db.RuleVersions.AsNoTracking().Where(r => r.IsActive).Take(2).ToArrayAsync(ct);
-        if (rules.Length != 1) return new(null, "Exactly one active match rule version is required.");
+        if (rules.Length != 1) return new(null, "NO_SINGLE_ACTIVE_RULE", "Exactly one active match rule version is required.");
         var demand = await db.AdvertiserOpportunities.AsNoTracking()
             .Where(o => o.AuthorityStatus == "VERIFIED" && o.Status == "ACTIVE" && o.AdvertiserProgram.Status == "ACTIVE"
                 && !db.BlissMatches.Any(m => m.AdvertiserOpportunityId == o.Id && m.Status == "APPROVED"))
@@ -65,16 +70,26 @@ public static class CommercialReconsideration
             .Where(c => c.AuthorityStatus == "VERIFIED" && db.AdInventorySlots.Any(s => s.IsAvailable && s.ContentItem.CreatorId == c.Id
                 && !s.CampaignPlacements.Any(p => p.Status == "PLANNED")))
             .OrderBy(c => c.Id).Take(MaxSupply + 1).ToArrayAsync(ct);
-        if (demand.Length > MaxDemand || supply.Length > MaxSupply) return new(null, "Reconsideration page bound exceeded; nothing evaluated.");
+        if (demand.Length > MaxDemand || supply.Length > MaxSupply) return new(null, "BOUND_EXCEEDED", "Reconsideration page bound exceeded; nothing evaluated.");
         var placeable = await EffectiveSupply(db, supply.Select(c => c.Id).ToArray(), now, ct);
-        if (placeable is null) return new(null, "Inventory ledger bound exceeded; nothing evaluated.");
+        if (placeable is null) return new(null, "BOUND_EXCEEDED", "Inventory ledger bound exceeded; nothing evaluated.");
         supply = supply.Where(c => placeable.Contains(c.Id)).ToArray();
         var demandIds = demand.Select(o => o.Id).ToArray(); var supplyIds = supply.Select(c => c.Id).ToArray();
         var existing = (await db.BlissMatches.AsNoTracking()
             .Where(m => demandIds.Contains(m.AdvertiserOpportunityId) && supplyIds.Contains(m.CreatorId))
-            .Select(m => new { m.AdvertiserOpportunityId, m.CreatorId }).ToArrayAsync(ct))
-            .Select(x => (x.AdvertiserOpportunityId, x.CreatorId)).ToHashSet();
-        return new(Reconsider(demand, supply, existing, rules[0]), null);
+            .Select(m => new { m.AdvertiserOpportunityId, m.CreatorId, m.Status }).ToArrayAsync(ct))
+            .GroupBy(x => (x.AdvertiserOpportunityId, x.CreatorId))
+            // A pair with any match still awaiting review counts as pending; otherwise its (ineligible/rejected) status.
+            .ToDictionary(g => g.Key, g => g.Any(x => x.Status == EntityStatuses.ReviewRequired) ? EntityStatuses.ReviewRequired : g.First().Status);
+        return new(new Inputs(demand, supply, existing, rules[0]), null, null);
+    }
+
+    // The full bounded reconsideration as of `now` (read-only), shared by the staff GET and the automatic pass.
+    public static async Task<Load> LoadAsync(BlissDbContext db, DateTime now, CancellationToken ct)
+    {
+        var read = await LoadInputsAsync(db, now, ct);
+        if (read.Inputs is not { } i) return new(null, read.Error);
+        return new(Reconsider(i.Demand, i.Supply, i.ExistingPairs.Keys.ToHashSet(), i.Rule), null);
     }
 
     /// <summary>
