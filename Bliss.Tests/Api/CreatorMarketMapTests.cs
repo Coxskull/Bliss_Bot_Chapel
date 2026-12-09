@@ -30,6 +30,33 @@ public sealed class CreatorMarketMapTests
         return JsonDocument.Parse(raw.Replace(from, to)).RootElement.Clone();
     }
 
+    // AGM-015 T06: each Big Fish group is checked against the producer's exact contract; one inconsistent group refuses the read.
+    [Fact]
+    public void Big_fish_groups_must_match_the_producer_contract_and_cross_country_is_counted_apart_from_cross_city()
+    {
+        Assert.Equal(1, CreatorMarketMap.ParseDemand(Data(V1Ph), "PH")!.BigFishCrossCountryListed);   // ["ID","PH"]
+        Assert.Equal(0, CreatorMarketMap.ParseDemand(Data(V2Ph), "PH")!.BigFishCrossCountryListed);   // ["PH"] only
+        Assert.Equal("SHARED_WEBSITE_LISTING_CLUSTER_NOT_ENTERPRISE_OR_PURCHASING_INTENT", CreatorMarketMap.BigFishBasis);
+        foreach (var (from, to) in new[]
+        {
+            ("\"listings_in_scope\":3", "\"listings_in_scope\":4"),                         // more in scope than in the group
+            ("\"listings_in_scope\":3", "\"listings_in_scope\":0"),                         // a listed group has nothing in scope
+            ("\"verified_in_scope\":0", "\"verified_in_scope\":4"),                         // more verified than in scope
+            ("\"country_codes\":[\"PH\"]", "\"country_codes\":[\"RO\"]"),               // the requested market is absent
+            ("\"country_codes\":[\"PH\"]", "\"country_codes\":[\"PH\",\"PH\"]"),     // duplicate country
+            ("\"country_codes\":[\"PH\"]", "\"country_codes\":[\"ph\"]"),               // not a code
+            ("\"country_codes\":[\"PH\"]", "\"country_codes\":null"),                     // complete group without codes
+            ("\"discovery_ids_truncated\":false", "\"discovery_ids_truncated\":true"),     // every in-scope id is listed
+            ("00000000-0000-4000-8000-000000000006", "00000000-0000-4000-8000-000000000005"), // duplicate id
+            ("00000000-0000-4000-8000-000000000006", "not-a-uuid"),
+            ("\"complete\":true,\"phone_identities\"", "\"complete\":false,\"phone_identities\""), // incomplete group in a complete read
+        })
+            Assert.Null(CreatorMarketMap.ParseDemand(Mutate(V2Ph, from, to), "PH"));
+        // v1: the cross-country group must name the requested market among sorted codes.
+        Assert.Null(CreatorMarketMap.ParseDemand(Mutate(V1Ph, "\"country_codes\":[\"ID\",\"PH\"]", "\"country_codes\":[\"PH\",\"ID\"]"), "PH"));
+        Assert.Null(CreatorMarketMap.ParseDemand(Mutate(V1Ph, "\"listings_in_scope\":2", "\"listings_in_scope\":1"), "PH")); // 2 ids listed, 1 in scope
+    }
+
     [Fact]
     public void Factory_v1_envelope_verifies_and_parses_to_aggregates_without_identifiers()
     {
