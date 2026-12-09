@@ -14,7 +14,8 @@ public sealed class GeminiEngineeringWorkloadTests
     private const string Workflow = GeminiEngineeringWorkload.Repository + "/.github/workflows/agm-engineering.yml@" + GeminiEngineeringWorkload.Ref;
 
     private static string Token(RsaSecurityKey key, string? change = null, string? replacement = null,
-        string issuer = GeminiEngineeringWorkload.Issuer, string audience = GeminiEngineeringWorkload.Audience)
+        string issuer = GeminiEngineeringWorkload.Issuer, string audience = GeminiEngineeringWorkload.Audience,
+        IReadOnlyDictionary<string, string>? overrides = null)
     {
         var now = DateTime.UtcNow;
         var claims = new Dictionary<string, string>
@@ -34,6 +35,7 @@ public sealed class GeminiEngineeringWorkloadTests
             ["jti"] = "fixture-token-123"
         };
         if (change is not null) claims[change] = replacement!;
+        if (overrides is not null) foreach (var pair in overrides) claims[pair.Key] = pair.Value;
         var signed = new JwtSecurityToken(issuer, audience,
             claims.Select(pair => new Claim(pair.Key, pair.Value))
                 .Append(new Claim("iat", new DateTimeOffset(now).ToUnixTimeSeconds().ToString(), ClaimValueTypes.Integer64)),
@@ -69,6 +71,40 @@ public sealed class GeminiEngineeringWorkloadTests
         using var rsa = RSA.Create(2048);
         var key = new RsaSecurityKey(rsa) { KeyId = "fixture" };
         Assert.Null(GeminiEngineeringWorkload.Validate(Token(key, claim, value), [key], Workflow));
+    }
+
+    [Theory]
+    [InlineData(GeminiEngineeringWorkload.OperationsInspectionAudience, "factory-inspection.yml")]
+    [InlineData(GeminiEngineeringWorkload.CommercialOrdersAudience, "commercial-orders-readback.yml")]
+    public void Scheduled_readonly_feeds_require_exact_identity_and_private_first_attempt(string audience, string file)
+    {
+        using var rsa = RSA.Create(2048);
+        var key = new RsaSecurityKey(rsa) { KeyId = "fixture" };
+        var workflow = GeminiEngineeringWorkload.Repository + "/.github/workflows/" + file + "@" + GeminiEngineeringWorkload.Ref;
+        var claims = new Dictionary<string, string>
+        {
+            ["workflow_ref"] = workflow, ["event_name"] = "schedule",
+            ["repository_visibility"] = "private"
+        };
+        string Make(string aud, string? change = null, string? replacement = null)
+        {
+            var copy = new Dictionary<string, string>(claims);
+            if (change is not null) copy[change] = replacement!;
+            return Token(key, audience: aud, overrides: copy);
+        }
+        Assert.NotNull(GeminiEngineeringWorkload.Validate(Make(audience), [key], workflow, audience));
+        foreach (var (claim, value) in new[]
+        {
+            ("repository_visibility", "public"), ("run_attempt", "2"), ("actor_id", "999"),
+            ("event_name", "pull_request"), ("ref", "refs/heads/feature"),
+            ("repository_id", "999"), ("repository_owner_id", "999"), ("workflow_ref", Workflow)
+        })
+            Assert.Null(GeminiEngineeringWorkload.Validate(Make(audience, claim, value), [key], workflow, audience));
+        Assert.Null(GeminiEngineeringWorkload.Validate(Make(GeminiEngineeringWorkload.Audience), [key], workflow));
+        var otherAudience = audience == GeminiEngineeringWorkload.OperationsInspectionAudience
+            ? GeminiEngineeringWorkload.CommercialOrdersAudience : GeminiEngineeringWorkload.OperationsInspectionAudience;
+        Assert.Null(GeminiEngineeringWorkload.Validate(Make(otherAudience), [key], workflow, otherAudience));
+        Assert.Null(GeminiEngineeringWorkload.Validate(Make(audience, "workflow_ref", Workflow), [key], Workflow, audience));
     }
 
     [Fact]
