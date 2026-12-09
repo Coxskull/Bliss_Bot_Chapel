@@ -22,7 +22,15 @@ public static class CommercialReconsideration
 
     public sealed record Result(string Schema, Guid RuleVersionId, string RuleVersion, int DemandConsidered,
         int SupplyConsidered, int PairsEvaluated, int AlreadyPaired, int Ineligible, IReadOnlyList<Candidate> Candidates,
-        bool MatchFormed, bool ContactAuthorized, bool QuoteAuthorized);
+        bool MatchFormed, bool ContactAuthorized, bool QuoteAuthorized, string AlgorithmVersion = MatchEvaluationSnapshots.AlgorithmVersion);
+
+    // AGM-015 T09: the evidence a reviewer (or the automatic pass) acts on names the evaluator semantics that produced it.
+    // A candidate computed by an earlier algorithm hashes differently from the one current code recomputes, so its
+    // reviewed evidence can never form a match (staff Form 409 / automatic pass STALE); it must be reloaded.
+    public static string EvidenceJson(Guid opportunityId, Guid creatorId, Guid ruleVersionId, string matchStatus, decimal overallScore,
+        decimal confidenceScore, IReadOnlyList<string> reasons) =>
+        JsonSerializer.Serialize(new { opportunityId, creatorId, ruleVersionId, algorithmVersion = MatchEvaluationSnapshots.AlgorithmVersion,
+            matchStatus, overallScore, confidenceScore, reasons });
 
     // AGM-019 Task 7: one supply predicate for the reconsideration GET, staff formation and automatic passes.
     // Creators (from `creatorIds`) holding at least one slot that is effectively available now: slot flag plus the
@@ -90,8 +98,7 @@ public static class CommercialReconsideration
             if (outcome.MatchStatus == EntityStatuses.Ineligible) { ineligible++; continue; }
             var reasons = outcome.Checks.Where(c => c.Result == EntityStatuses.ReviewRequired)
                 .Select(c => c.ReasonCode ?? c.CheckType).ToArray();
-            var evidence = JsonSerializer.Serialize(new { opportunityId = opportunity.Id, creatorId = creator.Id,
-                ruleVersionId = rule.Id, outcome.MatchStatus, outcome.OverallScore, outcome.ConfidenceScore, reasons });
+            var evidence = EvidenceJson(opportunity.Id, creator.Id, rule.Id, outcome.MatchStatus, outcome.OverallScore, outcome.ConfidenceScore, reasons);
             candidates.Add(new Candidate(opportunity.Id, creator.Id, outcome.MatchStatus, outcome.OverallScore,
                 outcome.ConfidenceScore, reasons, rule.Id,
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evidence))).ToLowerInvariant()));

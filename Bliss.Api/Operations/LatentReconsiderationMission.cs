@@ -34,6 +34,16 @@ public sealed class LatentReconsiderationMission(BlissDbContext db, MatchFormati
     public const string Completed = "COMPLETED", SkippedFailClosed = "SKIPPED_FAIL_CLOSED", Failed = "FAILED";
     public sealed record PassSummary(DateTime StartedAtUtc, DateTime CompletedAtUtc, string Trigger, string Status, string? Error, bool Complete,
         int? Candidates, int? Formed, int? AlreadyFormed, int? Stale, int? Contended, int? Deferred, IReadOnlyList<Guid> FormedMatchIds);
+    // AGM-015 T09: one count-only receipt line per pass (no identifiers, names or evidence), so hosted logs distinguish a
+    // completed pass with zero candidates from a skipped or failed pass whose counts are unknown.
+    public static string ReceiptLine(PassSummary s)
+    {
+        static string N(int? v) => v is { } x ? x.ToString(System.Globalization.CultureInfo.InvariantCulture) : "unknown";
+        var trigger = new string(s.Trigger.Where(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '+' or ',' or ':').Take(160).ToArray());
+        return $"status={s.Status} complete={(s.Complete ? "true" : "false")} trigger={trigger} algorithm={Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion} "
+            + $"candidates={N(s.Candidates)} formed={N(s.Formed)} alreadyFormed={N(s.AlreadyFormed)} stale={N(s.Stale)} contended={N(s.Contended)} "
+            + $"deferred={N(s.Deferred)} durationMs={(long)Math.Max(0, (s.CompletedAtUtc - s.StartedAtUtc).TotalMilliseconds)}";
+    }
     public static PassSummary FailedBeforeLoad(DateTime started, string trigger) =>
         new(started, DateTime.UtcNow, trigger, Failed, "Pass failed before candidates were read; nothing is known about this pass.", false,
             null, null, null, null, null, null, []);
@@ -132,13 +142,16 @@ public sealed class LatentReconsiderationWorker(IServiceScopeFactory scopes, ICo
                     using var scope = scopes.CreateScope();
                     var summary = await scope.ServiceProvider.GetRequiredService<LatentReconsiderationMission>().RunPass(DateTime.UtcNow, trigger, stoppingToken);
                     signal.Record(summary);
+                    logger.LogInformation("LatentReconsiderationPass {Receipt}", LatentReconsiderationMission.ReceiptLine(summary));
                     if (summary.Deferred > 0) signal.Notify("DEFERRED_CANDIDATES");
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
                 catch (Exception)
                 {
                     // Recorded as FAILED with unknown counts: never shown as an empty or successful pass.
-                    signal.Record(LatentReconsiderationMission.FailedBeforeLoad(started, trigger));
+                    var failed = LatentReconsiderationMission.FailedBeforeLoad(started, trigger);
+                    signal.Record(failed);
+                    logger.LogInformation("LatentReconsiderationPass {Receipt}", LatentReconsiderationMission.ReceiptLine(failed));
                     logger.LogWarning("Latent reconsideration pass failed; each formation commits alone and the next pass retries.");
                 }
             }

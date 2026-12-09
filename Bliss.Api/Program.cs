@@ -420,6 +420,10 @@ if (builder.Configuration.GetValue<bool>(GeminiRelayPreflight.EnabledKey))
     builder.Services.AddHostedService<GeminiRelayPreflight>();
 
 var app = builder.Build();
+// AGM-015 T09: the automatic latent pass is registered only when enabled; say so once, so a hosted log with no
+// pass receipts reads as DISABLED rather than as "enabled and found nothing". Flag state only, no configuration values.
+app.Logger.LogInformation("LatentReconsiderationWorker {State}",
+    LatentReconsiderationMission.Enabled(app.Configuration) ? "ENABLED_REGISTERED" : "DISABLED_NOT_REGISTERED");
 
 if (applyMigrations)
 {
