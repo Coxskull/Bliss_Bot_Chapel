@@ -43,6 +43,48 @@ public sealed class CommercialReconsiderationTests
         Assert.Equal(r.Candidates.Select(c => c.EvidenceSha256), CommercialReconsideration.Reconsider(demand, supply, existing, Rule).Candidates.Select(c => c.EvidenceSha256));
     }
 
+    // AGM-015 T09: reviewed evidence is bound to the evaluator semantics that produced it. Evidence hashed without the
+    // algorithm (as before 2.1.0) or under another algorithm never equals what current code recomputes, so staff
+    // formation answers 409 and the automatic pass counts it STALE; nothing is formed from it.
+    [Fact]
+    public void Candidate_evidence_digest_binds_the_algorithm_version()
+    {
+        var r = CommercialReconsideration.Reconsider([Opp(1)], [Creator(2, audience: null)], new HashSet<(Guid, Guid)>(), Rule);
+        var c = Assert.Single(r.Candidates);
+        Assert.Equal(Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion, r.AlgorithmVersion);
+        var json = CommercialReconsideration.EvidenceJson(c.OpportunityId, c.CreatorId, c.RuleVersionId, c.MatchStatus, c.OverallScore, c.ConfidenceScore, c.ReviewReasons);
+        Assert.Contains("\"algorithmVersion\":\"" + Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion + "\"", json);
+        Assert.Equal(Sha(json), c.EvidenceSha256);
+        var legacy = System.Text.Json.JsonSerializer.Serialize(new { opportunityId = c.OpportunityId, creatorId = c.CreatorId, ruleVersionId = c.RuleVersionId,
+            c.MatchStatus, c.OverallScore, c.ConfidenceScore, reasons = c.ReviewReasons });
+        Assert.NotEqual(Sha(legacy), c.EvidenceSha256);
+        Assert.NotEqual(Sha(json.Replace(Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion, "deterministic-rules/2.0.0")), c.EvidenceSha256);
+    }
+
+    private static string Sha(string s) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(s))).ToLowerInvariant();
+
+    // AGM-015 T09: hosted receipts are count-only and keep unknown distinct from zero.
+    [Fact]
+    public void Pass_receipt_is_count_only_and_never_turns_unknown_into_zero()
+    {
+        var t = new DateTime(2026, 12, 9, 3, 0, 0, DateTimeKind.Utc);
+        var match = Guid.Parse("33333333-0000-4000-8000-000000000001");
+        var done = LatentReconsiderationMission.ReceiptLine(new(t, t.AddMilliseconds(42), "INTERVAL+FACTORY_RESEARCH_LEADS_REREAD:PH,RO", "COMPLETED", null, true,
+            0, 0, 0, 0, 0, 0, []));
+        Assert.Contains("status=COMPLETED complete=true trigger=INTERVAL+FACTORY_RESEARCH_LEADS_REREAD:PH,RO", done);
+        Assert.Contains("candidates=0 formed=0 alreadyFormed=0 stale=0 contended=0 deferred=0 durationMs=42", done);
+        Assert.Contains("algorithm=" + Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion, done);
+        var skipped = LatentReconsiderationMission.ReceiptLine(new(t, t.AddMilliseconds(5), "STARTUP", "SKIPPED_FAIL_CLOSED", "Reconsideration page bound exceeded; nothing evaluated.",
+            false, null, null, null, null, null, null, []));
+        Assert.Contains("candidates=unknown formed=unknown alreadyFormed=unknown stale=unknown contended=unknown deferred=unknown", skipped);
+        Assert.DoesNotContain("=0", skipped);
+        var formed = LatentReconsiderationMission.ReceiptLine(new(t, t, "EVENT\nforged=1 <x>", "COMPLETED", null, true, 1, 1, 0, 0, 0, 0, [match]));
+        Assert.DoesNotContain(match.ToString(), formed); Assert.DoesNotContain(match.ToString("N"), formed);
+        Assert.Contains("trigger=EVENTforged1x ", formed);
+        Assert.Contains("unknown", LatentReconsiderationMission.ReceiptLine(LatentReconsiderationMission.FailedBeforeLoad(t, "INTERVAL")));
+    }
+
     [Fact]
     public void Bounds_and_missing_rule_documents_fail_closed()
     {
