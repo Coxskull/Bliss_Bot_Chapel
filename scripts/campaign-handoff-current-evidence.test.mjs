@@ -72,4 +72,8 @@ test("booked slots are labelled and limited to their existing campaign; unknown 
  assert.equal(compatible(ctx.fixture.slots[1],ctx.fixture.campaigns[0]),true);
  assert.equal(compatible(ctx.fixture.slots[2],ctx.fixture.campaigns[0]),false);
  assert.equal(compatible(ctx.fixture.slots[0],ctx.fixture.campaigns[1]),true);
+ ctx.fixture.campaigns=[];
+ vm.runInContext('inventoryChoices()',ctx);
+ assert.deepEqual(get("#slot").options.map(x=>x.value),["free"],"free inventory remains selectable before creating a first draft");
+ assert.deepEqual(get("#campaign").options.map(x=>x.value),[],"no nonexistent draft is selectable");
 });
