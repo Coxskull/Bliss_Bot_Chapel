@@ -53,7 +53,7 @@ public sealed class BlissOperationsInspectionTests
             BlissOperationsInspection.Project(null,new(0,0,1,0,1),null,NoMatches,T,true)})
             Assert.All(Node(p)["sources"]!.AsArray(),s=>Assert.Equal((string?)s!["status"]=="INSPECTED",(bool)s["clearable"]!));
         var canonical=BlissOperationsInspection.Canonical(
-            new List<Dictionary<string,object?>>(),Array.Empty<BlissOperationsInspection.Finding>(),"2026-12-07T05:30:00Z","live");
+            new List<Dictionary<string,object?>>(),Array.Empty<BlissOperationsInspection.Finding>(),"2026-12-07T05:30:00Z","live",MarketSupplyDemand.Unknown("READ_FAILED"));
         Assert.DoesNotContain("closure",canonical,StringComparison.OrdinalIgnoreCase);
     }
 
@@ -97,9 +97,13 @@ public sealed class BlissOperationsInspectionTests
     {
         var p=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true);
         var expected=string.Join('\n',
-            "alpha.bliss-operations-inspection/v1","lines-v1","generated_utc=2026-12-07T05:30:00Z","environment=live",
+            "alpha.bliss-operations-inspection/v2","lines-v2","generated_utc=2026-12-07T05:30:00Z","environment=live",
             "S|STARTER_ORDERS|INSPECTED|1|1|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|3|0",
-            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE");
+            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE",
+            // No market read passed: the block is an explicit UNKNOWN with null counts, never zeros.
+            "D|UNKNOWN|READ_FAILED|-|"+Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion+"|-",
+            "M|CO|-|-|-|-|-|-|-|-|-","M|DO|-|-|-|-|-|-|-|-|-","M|ID|-|-|-|-|-|-|-|-|-","M|MY|-|-|-|-|-|-|-|-|-","M|PA|-|-|-|-|-|-|-|-|-",
+            "M|PH|-|-|-|-|-|-|-|-|-","M|RO|-|-|-|-|-|-|-|-|-","M|OTHER|-|-|-|-|-|-|-|-|-","M|UNATTRIBUTED|-|-|-|-|-|-|-|-|-");
         string Sha(string t)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(t))).ToLowerInvariant();
         Assert.Equal(Sha(expected),(string?)p["envelope_sha256"]);
         var observation=string.Join('\n',expected.Split('\n').Where(l=>!l.StartsWith("generated_utc=")&&!l.StartsWith("environment=")));
@@ -113,6 +117,74 @@ public sealed class BlissOperationsInspectionTests
         Assert.Equal(300,(int?)Node(p)["freshness"]!["max_age_seconds"]);
     }
 
+    // AGM-015 T10: every retained demand lands in exactly one class over the full evaluation (no candidate cap).
+    [Fact]
+    public void Market_supply_demand_separates_approved_review_pending_rejected_held_and_no_candidate()
+    {
+        var rule=new Bliss.Domain.Entities.RuleVersion{Id=Guid.NewGuid(),Version="2.0.0",IsActive=true,
+            DocumentJson="""{"minAudienceSize":1000,"requireOpportunityMarketCountry":true,"requireLanguageOverlap":true,"prohibitedCategories":[]}"""};
+        Bliss.Domain.Entities.AdvertiserOpportunity O(string? market,string lang="en")=>new(){Id=Guid.NewGuid(),Name="o",Status="ACTIVE",MarketCountryCode=market,Language=lang};
+        Bliss.Domain.Entities.Creator C(string? country,string lang="en",int? audience=5000)=>new(){Id=Guid.NewGuid(),Name="c",CountryCode=country,PrimaryLanguage=lang,AudienceSize=audience};
+        var ph=C(" ph");var phUnknownAudience=C("PH","tl",null);var ro=C("RO","ro");var heldCo=C("CO","es");
+        var approved=O("PH");                  // ph APPROVES
+        var review=O("PH","tl");               // only phUnknownAudience: REVIEW_REQUIRED (unknown audience), never an approval
+        var pending=O("PH","fil");             // no unpaired candidate; formed match with ph awaits review
+        var rejected=O("ph","fil");            // no unpaired candidate; its only match with ph was rejected
+        var held=O("CO","es");                 // no placeable candidate; the CO creator's slots are all held
+        var none=O("DO","es");                 // nothing at all: the only no_candidate
+        var other=O("ES","de");                // valid code outside the research markets, no candidate
+        var unattributed=O(null);              // no declared market: geography not checked; ph approves it
+        var pairs=new Dictionary<(Guid,Guid),string>{[(pending.Id,ph.Id)]="REVIEW_REQUIRED",[(rejected.Id,ph.Id)]="INELIGIBLE"};
+        var heldPair=O("CO","pt");             // no placeable or held candidate; its formed match is with the held CO creator: pending, not no_candidate
+        pairs[(heldPair.Id,heldCo.Id)]="REVIEW_REQUIRED";
+        var many=Enumerable.Range(0,41).Select(_=>O("RO","ro")).ToArray();   // classification never reads a capped shortlist
+        var inputs=new CommercialReconsideration.Inputs(new[]{approved,review,pending,rejected,held,none,other,unattributed,heldPair}.Concat(many).ToArray(),
+            new[]{ph,phUnknownAudience,ro},pairs,rule,new[]{heldCo});
+        var block=MarketSupplyDemand.Project(inputs);
+        Assert.Equal("COMPLETE",block["status"]);Assert.Null(block["reason"]);Assert.Equal("2.0.0",block["rule_version"]);Assert.Equal(true,block["rule_requires_market_country"]);
+        var rows=((Dictionary<string,object?>[])block["markets"]!).ToDictionary(r=>(string)r["market"]!);
+        Assert.Equal(MarketSupplyDemand.Buckets,rows.Keys.ToArray());
+        int?[] Of(string m)=>MarketSupplyDemand.RowKeys.Skip(1).Select(k=>(int?)rows[m][k]).ToArray();
+        //                         demand approved review pending rejected held none placeable heldOnly
+        Assert.Equal(new int?[]{4,1,1,1,1,0,0,2,0},Of("PH"));
+        Assert.Equal(new int?[]{2,0,0,1,0,1,0,0,1},Of("CO"));
+        Assert.Equal(new int?[]{1,0,0,0,0,0,1,0,0},Of("DO"));
+        Assert.Equal(new int?[]{41,41,0,0,0,0,0,1,0},Of("RO"));
+        Assert.Equal(new int?[]{1,0,0,0,0,0,1,0,0},Of("OTHER"));
+        Assert.Equal(new int?[]{1,1,0,0,0,0,0,0,0},Of("UNATTRIBUTED"));
+        foreach(var r in rows.Keys){var v=Of(r);Assert.Equal(v[0],v[1]+v[2]+v[3]+v[4]+v[5]+v[6]);}   // exactly one class each
+        // Unknown: a reason and only nulls.
+        var unknown=MarketSupplyDemand.Unknown("BOUND_EXCEEDED");
+        Assert.Null(unknown["rule_requires_market_country"]);
+        Assert.All((Dictionary<string,object?>[])unknown["markets"]!,r=>Assert.All(r.Where(kv=>kv.Key!="market"),kv=>Assert.Null(kv.Value)));
+        Assert.Equal("D|UNKNOWN|BOUND_EXCEEDED|-|"+Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion+"|-",MarketSupplyDemand.CanonicalLines(unknown).First());
+        var a=BlissOperationsInspection.Project(null,NoRender,Qa(),NoMatches,T,true,block);
+        var b=BlissOperationsInspection.Project(null,NoRender,Qa(),NoMatches,T,true,unknown);
+        Assert.NotEqual(a["observation_sha256"],b["observation_sha256"]);Assert.Same(block,a["market_supply_demand"]);
+        Assert.Equal(new[]{"PH","PH","OTHER","UNATTRIBUTED","CO","UNATTRIBUTED"},new[]{" ph","ph","ES",null,"co","PHL"}.Select(MarketSupplyDemand.Bucket));
+    }
+
+    // Shared cross-language vector: the same literal canonical text and digests are asserted by the Factory receiver
+    // (bliss-inspection-feed.test.mjs) and the factory-inspection workflow script (bliss-operations-inspection.test.mjs).
+    [Fact]
+    public void Canonical_v2_bytes_and_digests_match_the_shared_vector()
+    {
+        Dictionary<string,object?> Src(string n)=>new(){["source"]=n,["status"]="INSPECTED",["clearable"]=true,["rows_read"]=0,["unvalidated"]=0};
+        Dictionary<string,object?> Row(string m,params int[] v){var r=new Dictionary<string,object?>{["market"]=m};for(var i=0;i<9;i++)r[MarketSupplyDemand.RowKeys[i+1]]=v.Length==0?0:v[i];return r;}
+        var block=new Dictionary<string,object?>{["status"]="COMPLETE",["reason"]=null,["rule_version"]="2.0.0",["algorithm_version"]="deterministic-rules/2.1.0",
+            ["rule_requires_market_country"]=true,["basis"]=MarketSupplyDemand.Basis,
+            ["markets"]=new[]{Row("CO",1,0,0,0,0,0,1,0,0),Row("DO"),Row("ID"),Row("MY"),Row("PA"),Row("PH",4,1,1,0,0,1,1,2,1),Row("RO"),Row("OTHER"),Row("UNATTRIBUTED",1,1,0,0,0,0,0,0,0)}};
+        var sources=new List<Dictionary<string,object?>>{Src("STARTER_ORDERS"),Src("STARTER_RENDER_EXCEPTIONS"),Src("ACADEMY_QA"),Src("COMMERCIAL_MATCHING")};
+        var envelope=BlissOperationsInspection.Canonical(sources,Array.Empty<BlissOperationsInspection.Finding>(),"2026-12-09T06:00:00Z","live",block);
+        Assert.Equal(string.Join('\n',"alpha.bliss-operations-inspection/v2","lines-v2","generated_utc=2026-12-09T06:00:00Z","environment=live",
+            "S|STARTER_ORDERS|INSPECTED|1|0|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|0|0","S|COMMERCIAL_MATCHING|INSPECTED|1|0|0",
+            "D|COMPLETE|-|2.0.0|deterministic-rules/2.1.0|1","M|CO|1|0|0|0|0|0|1|0|0","M|DO|0|0|0|0|0|0|0|0|0","M|ID|0|0|0|0|0|0|0|0|0","M|MY|0|0|0|0|0|0|0|0|0",
+            "M|PA|0|0|0|0|0|0|0|0|0","M|PH|4|1|1|0|0|1|1|2|1","M|RO|0|0|0|0|0|0|0|0|0","M|OTHER|0|0|0|0|0|0|0|0|0","M|UNATTRIBUTED|1|1|0|0|0|0|0|0|0"),envelope);
+        Assert.Equal("2d60c86a78c9e116ca8ce62f8dab8b699596b5ec0d9f88782d8fa05d6f4610f5",BlissOperationsInspection.Sha(envelope));
+        Assert.Equal("c5a3aebdad68132507d0390710dbf6d5d0db0199fec96734de4ef3a57adaccd2",
+            BlissOperationsInspection.Sha(BlissOperationsInspection.Canonical(sources,Array.Empty<BlissOperationsInspection.Finding>(),null,null,block)));
+    }
+
     [Fact]
     public async Task Production_serializer_keeps_null_coverage_and_learning_keys()
     {
@@ -122,6 +194,13 @@ public sealed class BlissOperationsInspectionTests
         Assert.True(wire.AsObject().ContainsKey("learning"));Assert.Null(wire["learning"]);
         var orders=wire["sources"]![0]!.AsObject();
         Assert.True(orders.ContainsKey("rows_read")&&orders["rows_read"] is null);Assert.True(orders.ContainsKey("unvalidated")&&orders["unvalidated"] is null);
+        // v2 market block: exact snake_case keys and explicit nulls on the wire (the Factory receiver checks exact keys).
+        var market=wire["market_supply_demand"]!.AsObject();
+        Assert.Equal(new[]{"algorithm_version","basis","markets","reason","rule_requires_market_country","rule_version","status"},market.Select(kv=>kv.Key).OrderBy(k=>k,StringComparer.Ordinal));
+        Assert.True(market.ContainsKey("rule_requires_market_country")&&market["rule_requires_market_country"] is null);
+        var row=market["markets"]![0]!.AsObject();
+        Assert.Equal(MarketSupplyDemand.RowKeys,row.Select(kv=>kv.Key));
+        Assert.True(row.ContainsKey("supply_held_only")&&row["supply_held_only"] is null);
         var withFinding=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true),options))!;
         Assert.Equal(new[]{"accountable","basis","code","correction","count","scope","severity","subject"},
             withFinding["findings"]![0]!.AsObject().Select(kv=>kv.Key).OrderBy(k=>k));
