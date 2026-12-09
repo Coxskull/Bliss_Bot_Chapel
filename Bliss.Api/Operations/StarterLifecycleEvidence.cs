@@ -13,7 +13,10 @@ namespace Bliss.Api.Operations;
 public static class StarterLifecycleEvidence
 {
     public sealed record Gathered(List<StarterCustomerLifecycle.OrderFact> Facts,Dictionary<int,StarterStripeReceipt> Receipts,
-        int PaymentReviewRequired,Dictionary<int,ClosureRead>? Closures=null);
+        int PaymentReviewRequired,Dictionary<int,ClosureRead>? Closures=null,IReadOnlyList<Attestation>? ProvenanceAttestations=null);
+    // AGM-015 T12: per accepted offer with a recorded provenance attestation, the digest of that immutable event (row id +
+    // detail). Identifiers stay in Bliss; only opaque digests leave it, as positive resolution evidence.
+    public sealed record Attestation(Guid OfferId,string EvidenceSha256);
     // AGM-015 T11: a validated closure snapshot with its recorded render authorization (for the Factory cost read).
     public sealed record ClosureRead(StarterOrderCompletion.Snapshot Snapshot,StarterVideoRenderAuthorization.Authorization? Render,bool RenderValid);
 
@@ -24,6 +27,7 @@ public static class StarterLifecycleEvidence
         var receipts=new Dictionary<int,StarterStripeReceipt>();
         var paymentReview=0;
         var closures=new Dictionary<int,ClosureRead>();
+        var attestations=new List<Attestation>();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
             var rows=await db.WeddingPlannerAuditEvents.AsNoTracking()
@@ -75,11 +79,16 @@ public static class StarterLifecycleEvidence
                         }
                     }
                 }
-                facts.Add(new(row.AdvertiserId,true,state.Paid,state.Fulfilled,receipt?.PaymentIntentId,null,Provenance:provenance,
+                if(provenance is not null){
+                    var attestationId=StarterOfferProvenance.Id(row.Id);
+                    var attested=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x=>x.Id==attestationId,ct);
+                    attestations.Add(new(row.Id,BlissOperationsInspection.Sha(attested.Id.ToString("N")+"|"+(attested.Detail??""))));
+                }
+                facts.Add(new(row.AdvertiserId,true,state.Paid,state.Fulfilled,receipt?.PaymentIntentId,null,Provenance:provenance,OfferId:row.Id,
                     PaymentReceiptUtc:receiptUtc,Closure:closure,ClosedUtc:closedUtc,PaymentReview:progress.Milestone=="REVIEW_REQUIRED"));
             }
             await tx.CommitAsync(ct);
-            return new(facts,receipts,paymentReview,closures);
+            return new(facts,receipts,paymentReview,closures,attestations);
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){return null;}
     }
 

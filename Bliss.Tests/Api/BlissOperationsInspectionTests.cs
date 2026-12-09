@@ -97,9 +97,10 @@ public sealed class BlissOperationsInspectionTests
     {
         var p=BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true);
         var expected=string.Join('\n',
-            "alpha.bliss-operations-inspection/v2","lines-v2","generated_utc=2026-12-07T05:30:00Z","environment=live",
+            "alpha.bliss-operations-inspection/v3","lines-v3","generated_utc=2026-12-07T05:30:00Z","environment=live",
             "S|STARTER_ORDERS|INSPECTED|1|1|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|3|0",
-            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE",
+            // This fact carries no offer id, so its defect list is incomplete (|0) and no X line is written.
+            "S|COMMERCIAL_MATCHING|INSPECTED|1|0|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE|0",
             // No market read passed: the block is an explicit UNKNOWN with null counts, never zeros.
             "D|UNKNOWN|READ_FAILED|-|"+Bliss.Domain.Rules.MatchEvaluationSnapshots.AlgorithmVersion+"|-",
             "M|CO|-|-|-|-|-|-|-|-|-","M|DO|-|-|-|-|-|-|-|-|-","M|ID|-|-|-|-|-|-|-|-|-","M|MY|-|-|-|-|-|-|-|-|-","M|PA|-|-|-|-|-|-|-|-|-",
@@ -164,25 +165,91 @@ public sealed class BlissOperationsInspectionTests
         Assert.Equal(new[]{"PH","PH","OTHER","UNATTRIBUTED","CO","UNATTRIBUTED"},new[]{" ph","ph","ES",null,"co","PHL"}.Select(MarketSupplyDemand.Bucket));
     }
 
-    // Shared cross-language vector: the same literal canonical text and digests are asserted by the Factory receiver
-    // (bliss-inspection-feed.test.mjs) and the factory-inspection workflow script (bliss-operations-inspection.test.mjs).
+    // Shared cross-language vector (AGM-015 T12, v3): the same literal canonical text and digests are asserted by the Factory
+    // receiver (bliss-inspection-feed.test.mjs) and the factory-inspection workflow script (bliss-operations-inspection.test.mjs).
     [Fact]
-    public void Canonical_v2_bytes_and_digests_match_the_shared_vector()
+    public void Canonical_v3_bytes_and_digests_match_the_shared_vector()
     {
-        Dictionary<string,object?> Src(string n)=>new(){["source"]=n,["status"]="INSPECTED",["clearable"]=true,["rows_read"]=0,["unvalidated"]=0};
+        Dictionary<string,object?> Src(string n)=>new(){["source"]=n,["status"]="INSPECTED",["clearable"]=true,["rows_read"]=2,["unvalidated"]=0};
         Dictionary<string,object?> Row(string m,params int[] v){var r=new Dictionary<string,object?>{["market"]=m};for(var i=0;i<9;i++)r[MarketSupplyDemand.RowKeys[i+1]]=v.Length==0?0:v[i];return r;}
         var block=new Dictionary<string,object?>{["status"]="COMPLETE",["reason"]=null,["rule_version"]="2.0.0",["algorithm_version"]="deterministic-rules/2.1.0",
             ["rule_requires_market_country"]=true,["basis"]=MarketSupplyDemand.Basis,
             ["markets"]=new[]{Row("CO",1,0,0,0,0,0,1,0,0),Row("DO"),Row("ID"),Row("MY"),Row("PA"),Row("PH",4,1,1,0,0,1,1,2,1),Row("RO"),Row("OTHER"),Row("UNATTRIBUTED",1,1,0,0,0,0,0,0,0)}};
         var sources=new List<Dictionary<string,object?>>{Src("STARTER_ORDERS"),Src("STARTER_RENDER_EXCEPTIONS"),Src("ACADEMY_QA"),Src("COMMERCIAL_MATCHING")};
-        var envelope=BlissOperationsInspection.Canonical(sources,Array.Empty<BlissOperationsInspection.Finding>(),"2026-12-09T06:00:00Z","live",block);
-        Assert.Equal(string.Join('\n',"alpha.bliss-operations-inspection/v2","lines-v2","generated_utc=2026-12-09T06:00:00Z","environment=live",
-            "S|STARTER_ORDERS|INSPECTED|1|0|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|0|0","S|ACADEMY_QA|INSPECTED|1|0|0","S|COMMERCIAL_MATCHING|INSPECTED|1|0|0",
+        string d1=new('1',64),d2=new('2',64),e1=new('e',64);
+        var findings=new[]{
+            new BlissOperationsInspection.Finding("BLISS_MATCH_REVIEW_REQUIRED","MEDIUM","bliss:commercial-matching",3,"BLISS_STAFF","x","RECORDED_MATCH_STATUS","CURRENT_STATE"),
+            new BlissOperationsInspection.Finding(BlissOperationsInspection.ProvenanceCode,"MEDIUM","bliss:starter-offers",1,"OWNER","x","RECORDED_OFFER_PROVENANCE","CURRENT_STATE",[d1],true)};
+        var resolutions=new[]{new BlissOperationsInspection.Resolution(BlissOperationsInspection.HeldRenderCode,"bliss:starter-render",d2,"VALIDATED_PACKAGE_FOR_BOUND_ORDER","STAFF",e1)};
+        var envelope=BlissOperationsInspection.Canonical(sources,findings,"2026-12-10T06:00:00Z","live",block,resolutions);
+        Assert.Equal(string.Join('\n',"alpha.bliss-operations-inspection/v3","lines-v3","generated_utc=2026-12-10T06:00:00Z","environment=live",
+            "S|STARTER_ORDERS|INSPECTED|1|2|0","S|STARTER_RENDER_EXCEPTIONS|INSPECTED|1|2|0","S|ACADEMY_QA|INSPECTED|1|2|0","S|COMMERCIAL_MATCHING|INSPECTED|1|2|0",
+            "F|BLISS_MATCH_REVIEW_REQUIRED|bliss:commercial-matching|MEDIUM|3|BLISS_STAFF|CURRENT_STATE|0","F|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|MEDIUM|1|OWNER|CURRENT_STATE|1",
+            "X|BLISS_STARTER_OFFER_PROVENANCE_UNATTESTED|bliss:starter-offers|"+d1,"R|BLISS_STARTER_RENDER_EXCEPTION_HELD|bliss:starter-render|"+d2+"|VALIDATED_PACKAGE_FOR_BOUND_ORDER|STAFF|"+e1,
             "D|COMPLETE|-|2.0.0|deterministic-rules/2.1.0|1","M|CO|1|0|0|0|0|0|1|0|0","M|DO|0|0|0|0|0|0|0|0|0","M|ID|0|0|0|0|0|0|0|0|0","M|MY|0|0|0|0|0|0|0|0|0",
             "M|PA|0|0|0|0|0|0|0|0|0","M|PH|4|1|1|0|0|1|1|2|1","M|RO|0|0|0|0|0|0|0|0|0","M|OTHER|0|0|0|0|0|0|0|0|0","M|UNATTRIBUTED|1|1|0|0|0|0|0|0|0"),envelope);
-        Assert.Equal("2d60c86a78c9e116ca8ce62f8dab8b699596b5ec0d9f88782d8fa05d6f4610f5",BlissOperationsInspection.Sha(envelope));
-        Assert.Equal("c5a3aebdad68132507d0390710dbf6d5d0db0199fec96734de4ef3a57adaccd2",
-            BlissOperationsInspection.Sha(BlissOperationsInspection.Canonical(sources,Array.Empty<BlissOperationsInspection.Finding>(),null,null,block)));
+        Assert.Equal("de96fd4cfb36615ee3a4324ed6ee685d1874eeb1c85d19e97e9c50ca1f3f53b9",BlissOperationsInspection.Sha(envelope));
+        Assert.Equal("358e1181c2f56a05cafed708f8d4a301088e1ee64e2cbf77238c8ae28da19eb5",
+            BlissOperationsInspection.Sha(BlissOperationsInspection.Canonical(sources,findings,null,null,block,resolutions)));
+    }
+
+    // AGM-015 T12: per-defect tokens and positive resolutions. Fictional ids only; no identifier leaves Bliss.
+    private static readonly Guid O1=Guid.Parse("aaaaaaaa-0000-4000-8000-000000000001"),O2=Guid.Parse("aaaaaaaa-0000-4000-8000-000000000002"),
+        O3=Guid.Parse("aaaaaaaa-0000-4000-8000-000000000003"),R1=Guid.Parse("bbbbbbbb-0000-4000-8000-000000000001"),R2=Guid.Parse("bbbbbbbb-0000-4000-8000-000000000002");
+    private static StarterCustomerLifecycle.OrderFact Unattested(Guid offer)=>new(A,true,false,false,null,null,OfferId:offer);
+    private static StarterLifecycleEvidence.Gathered Attested(StarterCustomerLifecycle.OrderFact[] facts,params (Guid Offer,string Sha)[] attested)=>
+        new(facts.ToList(),new(),0,null,attested.Select(a=>new StarterLifecycleEvidence.Attestation(a.Offer,a.Sha)).ToList());
+
+    [Fact]
+    public void Resolvable_findings_list_one_opaque_token_per_defect_and_resolutions_name_the_corrected_defects_with_their_evidence()
+    {
+        var e1=new string('c',64);
+        var json=Node(BlissOperationsInspection.Project(Attested([Unattested(O1),Unattested(O2),new(B,true,false,false,null,null,Provenance:"LIVE_CUSTOMER",OfferId:O3)],(O3,e1)),
+            new(1,0,0,0,2,[R1],[new(R2,new string('d',64))]),Qa(),NoMatches,T,true));
+        var byCode=Findings(json).ToDictionary(x=>(string)x["code"]!,x=>x);
+        var prov=byCode[BlissOperationsInspection.ProvenanceCode];
+        Assert.True((bool)prov["defects_complete"]!);
+        Assert.Equal(new[]{O1,O2}.Select(x=>BlissOperationsInspection.DefectToken(BlissOperationsInspection.ProvenanceCode,x)).OrderBy(x=>x,StringComparer.Ordinal),
+            prov["defects"]!.AsArray().Select(x=>(string)x!));
+        Assert.Equal(BlissOperationsInspection.DefectToken(BlissOperationsInspection.HeldRenderCode,R1),(string?)byCode[BlissOperationsInspection.HeldRenderCode]["defects"]![0]);
+        var res=json["resolutions"]!.AsArray().Select(x=>x!.AsObject()).ToArray();
+        Assert.Equal(2,res.Length);
+        Assert.Equal(new[]{"attributed_to","code","defect","evidence","evidence_sha256","subject"},res[0].Select(kv=>kv.Key).OrderBy(k=>k,StringComparer.Ordinal));
+        var p=res.Single(r=>(string?)r["code"]==BlissOperationsInspection.ProvenanceCode);
+        Assert.Equal(BlissOperationsInspection.DefectToken(BlissOperationsInspection.ProvenanceCode,O3),(string?)p["defect"]);
+        Assert.Equal(("IMMUTABLE_PROVENANCE_ATTESTATION","OPERATOR",e1),((string?)p["evidence"],(string?)p["attributed_to"],(string?)p["evidence_sha256"]));
+        var h=res.Single(r=>(string?)r["code"]==BlissOperationsInspection.HeldRenderCode);
+        Assert.Equal(("VALIDATED_PACKAGE_FOR_BOUND_ORDER","STAFF"),((string?)h["evidence"],(string?)h["attributed_to"]));
+        // Tokens are opaque: no offer, exception or advertiser id appears anywhere on the wire.
+        foreach(var id in new[]{O1,O2,O3,R1,R2,A,B})Assert.DoesNotContain(id.ToString("N"),json.ToJsonString());
+        // Resolutions are bound into both digests.
+        var without=BlissOperationsInspection.Project(Attested([Unattested(O1),Unattested(O2),new(B,true,false,false,null,null,Provenance:"LIVE_CUSTOMER",OfferId:O3)]),
+            new(1,0,0,0,2,[R1],[new(R2,new string('d',64))]),Qa(),NoMatches,T,true);
+        Assert.NotEqual((string?)json["observation_sha256"],(string?)without["observation_sha256"]);
+    }
+
+    [Fact]
+    public void Incomplete_defect_lists_and_uninspected_sources_publish_nothing_that_could_close_a_record()
+    {
+        // A fact without an offer id: the count stands, the list is incomplete.
+        var json=Node(BlissOperationsInspection.Project(Attested([Unattested(O1),new(A,true,false,false,null,null)]),new(2,0,0,0,2,[R1],null),Qa(),NoMatches,T,true));
+        var byCode=Findings(json).ToDictionary(x=>(string)x["code"]!,x=>x);
+        Assert.False((bool)byCode[BlissOperationsInspection.ProvenanceCode]["defects_complete"]!);Assert.Null(byCode[BlissOperationsInspection.ProvenanceCode]["defects"]);
+        Assert.False((bool)byCode[BlissOperationsInspection.HeldRenderCode]["defects_complete"]!);   // 2 held, 1 id known
+        // More than MaxDefects: no list.
+        var many=Enumerable.Range(0,BlissOperationsInspection.MaxDefects+1).Select(i=>Unattested(Guid.NewGuid())).ToArray();
+        Assert.False((bool)Findings(Node(BlissOperationsInspection.Project(Attested(many),NoRender,Qa(),NoMatches,T,true)))[0]["defects_complete"]!);
+        // A non-resolvable code never carries defects.
+        var match=Findings(Node(BlissOperationsInspection.Project(null,NoRender,Qa(),new(5,2),T,true))).Single(f=>(string?)f["code"]=="BLISS_MATCH_REVIEW_REQUIRED");
+        Assert.Null(match["defects"]);Assert.False((bool)match["defects_complete"]!);
+        // Evidence from a PARTIAL source (an unvalidated row) is not published.
+        var partial=Node(BlissOperationsInspection.Project(Attested([Unattested(O1),new(A,false,false,false,null,null,MalformedOffer:true)],(O3,new string('c',64))),
+            new(0,0,1,0,2,null,[new(R2,new string('d',64))]),Qa(),NoMatches,T,true));
+        Assert.Empty(partial["resolutions"]!.AsArray());
+        // Over the bound: nothing published rather than a partial list.
+        var lots=Enumerable.Range(0,BlissOperationsInspection.MaxResolutions+1).Select(i=>(Guid.NewGuid(),new string('c',64))).ToArray();
+        Assert.Empty(Node(BlissOperationsInspection.Project(Attested([],lots),NoRender,Qa(),NoMatches,T,true))["resolutions"]!.AsArray());
+        Assert.Equal(new[]{BlissOperationsInspection.ProvenanceCode,BlissOperationsInspection.HeldRenderCode}.OrderBy(x=>x),BlissOperationsInspection.Resolvable.Keys.OrderBy(x=>x));
     }
 
     [Fact]
@@ -202,8 +269,11 @@ public sealed class BlissOperationsInspectionTests
         Assert.Equal(MarketSupplyDemand.RowKeys,row.Select(kv=>kv.Key));
         Assert.True(row.ContainsKey("supply_held_only")&&row["supply_held_only"] is null);
         var withFinding=JsonNode.Parse(JsonSerializer.Serialize<object>(BlissOperationsInspection.Project(Orders(0,UnattestedOffer),NoRender,Qa(),NoMatches,T,true),options))!;
-        Assert.Equal(new[]{"accountable","basis","code","correction","count","scope","severity","subject"},
-            withFinding["findings"]![0]!.AsObject().Select(kv=>kv.Key).OrderBy(k=>k));
+        Assert.Equal(new[]{"accountable","basis","code","correction","count","defects","defects_complete","scope","severity","subject"},
+            withFinding["findings"]![0]!.AsObject().Select(kv=>kv.Key).OrderBy(k=>k,StringComparer.Ordinal));
+        // v3: explicit null defects and an always-present (possibly empty) resolutions list on the production wire.
+        Assert.True(withFinding["findings"]![0]!.AsObject().ContainsKey("defects")&&withFinding["findings"]![0]!["defects"] is null);
+        Assert.Empty(withFinding["resolutions"]!.AsArray());
     }
 
     [Fact]
