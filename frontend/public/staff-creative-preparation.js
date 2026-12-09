@@ -226,6 +226,27 @@
       &&c.repeat_customer_cost==="NOT_ESTABLISHED"&&c.manufacturing_capacity==="NOT_ESTABLISHED"
       &&c.compute_cost_usd_cents===null&&c.processor_fees_usd_cents===null&&c.profit_usd_cents===null;
     const authorityOk=a=>keys(a)==="message,offer,outreach,payment,subscription"&&Object.values(a).every(v=>v===false);
+    // AGM-015 T11: retention timing (one-time repeat, never renewal), sustainable profitability before
+    // unmetered compute (never net profit) and referral status (no approved program).
+    const utc=v=>v===null||(typeof v==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v)&&Number.isFinite(Date.parse(v)));
+    const signedCents=v=>v===null||Number.isSafeInteger(v);
+    const PROFIT=["POSITIVE_BEFORE_UNMETERED_COMPUTE","NOT_POSITIVE_BEFORE_UNMETERED_COMPUTE","UNKNOWN","NO_COMPLETED_ORDER"];
+    const retentionOk=(r,complete)=>keys(r)==="basis,renewal_readiness,repeat_interval_days,repeat_purchases_are_renewals"
+      &&r.basis==="RECORDED_ONE_TIME_ORDER_TIMES"&&r.repeat_purchases_are_renewals===false&&r.renewal_readiness==="NOT_APPLICABLE_ONE_TIME_PACKAGE"
+      &&(r.repeat_interval_days===null||(complete&&keys(r.repeat_interval_days)==="count,max,median_lower,min"
+        &&Number.isSafeInteger(r.repeat_interval_days.count)&&r.repeat_interval_days.count>=0
+        &&(r.repeat_interval_days.count===0?["min","median_lower","max"].every(k=>r.repeat_interval_days[k]===null)
+          :["min","median_lower","max"].every(k=>Number.isSafeInteger(r.repeat_interval_days[k])&&r.repeat_interval_days[k]>=0)
+            &&r.repeat_interval_days.min<=r.repeat_interval_days.median_lower&&r.repeat_interval_days.median_lower<=r.repeat_interval_days.max)));
+    const sustainKeys="advertisers_not_positive,advertisers_positive,advertisers_unknown,basis,closure_review_required,completed_orders,current_contribution_known_orders,current_contribution_usd_cents,net_profit_established,unmetered_compute_included,validated_closures";
+    const sustainCounts=["completed_orders","validated_closures","closure_review_required","current_contribution_known_orders","advertisers_positive","advertisers_not_positive","advertisers_unknown"];
+    const sustainOk=(p,complete)=>keys(p)===sustainKeys&&p.basis==="CURRENT_STRIPE_REFUNDS_OPERATOR_COSTS_BEFORE_UNMETERED_COMPUTE"
+      &&p.net_profit_established===false&&p.unmetered_compute_included===false&&signedCents(p.current_contribution_usd_cents)
+      &&(complete?sustainCounts.every(k=>Number.isSafeInteger(p[k])&&p[k]>=0)&&p.current_contribution_known_orders<=p.completed_orders
+        &&(p.current_contribution_usd_cents===null)===(p.current_contribution_known_orders!==p.completed_orders)
+        :sustainCounts.every(k=>p[k]===null)&&p.current_contribution_usd_cents===null);
+    const referralsOk=r=>keys(r)==="eligible_advertisers,proposals,status"&&r.status==="NO_APPROVED_REFERRAL_PROGRAM"&&r.eligible_advertisers===null
+      &&Array.isArray(r.proposals)&&r.proposals.length===0;
     if(!d||d.schema!=="alpha.bliss-customer-lifecycle/v1"||!["live","test"].includes(d.environment)||!["CONNECTED","UNAVAILABLE"].includes(d.ledger_status)
       ||!recurringOk(d.recurring)||!costOk(d.cost_and_profit)||!authorityOk(d.authority))bad();
     if(typeof d.generated_utc!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(d.generated_utc))throw Error("Customer lifecycle timestamp invalid.");
@@ -243,6 +264,7 @@
       ||!Array.isArray(d.advertisers)||d.advertisers.length>50||typeof d.advertisers_truncated!=="boolean"||d.predicted_lifetime_value_usd_cents!==null
       ||d.additional_services?.status!=="NO_APPROVED_ADDITIONAL_SERVICE_CATALOG"||!Array.isArray(d.additional_services.proposals)||d.additional_services.proposals.length)bad();
     const complete=d.completeness==="COMPLETE";
+    if(!retentionOk(d.retention,complete)||!sustainOk(d.sustainable_profitability,complete)||!referralsOk(d.referrals))bad();
     const exact=["paying_advertisers","repeat_paying_advertisers","first_orders","repeat_one_time_orders","historical_gross_usd_cents","repeat_one_time_gross_usd_cents","eligible_for_human_review"];
     if(complete?!exact.every(k=>Number.isSafeInteger(t[k])&&t[k]>=0):!exact.every(k=>t[k]===null))throw Error("Customer lifecycle figures are inconsistent.");
     if(!cents(t.current_refunded_usd_cents)||!cents(t.realized_net_of_refunds_usd_cents))throw Error("Customer lifecycle figures are inconsistent.");
@@ -254,7 +276,7 @@
       throw Error("Customer lifecycle figures are inconsistent.");
     if(!complete&&(t.current_refunded_usd_cents!==null||t.realized_net_of_refunds_usd_cents!==null))throw Error("Customer lifecycle figures are inconsistent.");
     const seen=new Set();let eligibleRows=0;
-    const rowKeys="advertiserId,completedOrders,currentRefundedCents,heldCandidates,historicalGrossCents,openOrders,paidOrders,realizedNetOfRefundsCents,reasons,repeatEligibility,repeatOrders";
+    const rowKeys="advertiserId,completedOrders,currentContributionCents,currentRefundedCents,firstPaidOrderUtc,heldCandidates,historicalGrossCents,lastClosedUtc,lastPaidOrderUtc,openOrders,paidOrders,profitability,realizedNetOfRefundsCents,reasons,repeatEligibility,repeatOrders,validatedClosures";
     const candidateKeys="basis,currency,derivedOnRead,durableOffer,manufacturingEstablished,messageSent,offerCreated,paymentAuthorized,priceCents,recurring,status,type";
     const rows=[["Ledger",{live:"Live production ledger",test:"TEST DATA — not production revenue"}[d.environment]],["Generated (UTC)",d.generated_utc],
       ["Completeness",complete?"Complete":"Incomplete — review required; totals unknown and candidates suppressed"],
@@ -264,12 +286,29 @@
       ["Realized net of refunds (before fees)",usd(t.realized_net_of_refunds_usd_cents)],
       ["Recurring revenue","Unknown — no subscription or contract ledger; Starter is a one-time package"],
       ["Repeat-customer cost and profit","Not established"],["Manufacturing capacity","Not established"],
+      ["Completed orders with validated closure",shown(d.sustainable_profitability.validated_closures)+" of "+shown(d.sustainable_profitability.completed_orders)
+        +(d.sustainable_profitability.closure_review_required?" ("+d.sustainable_profitability.closure_review_required+" closure records need review)":"")],
+      ["Current contribution of completed orders (before unmetered compute; not net profit)",
+        d.sustainable_profitability.current_contribution_usd_cents===null?"Unknown":(d.sustainable_profitability.current_contribution_usd_cents<0?"-":"")
+          +"USD "+(Math.abs(d.sustainable_profitability.current_contribution_usd_cents)/100).toFixed(2)],
+      ["Days between repeat one-time orders (not renewals)",d.retention.repeat_interval_days===null?"Unknown"
+        :d.retention.repeat_interval_days.count===0?"No repeat orders":"min "+d.retention.repeat_interval_days.min+", median "
+          +d.retention.repeat_interval_days.median_lower+", max "+d.retention.repeat_interval_days.max+" ("+d.retention.repeat_interval_days.count+" gaps)"],
+      ["Renewal readiness","Not applicable — Starter is a one-time package"],
+      ["Referral eligibility","None — no approved referral program"],
       ["Held candidates for human review",shown(t.eligible_for_human_review)]];
     for(const a of d.advertisers){
       if(keys(a)!==rowKeys||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(a.advertiserId)||seen.has(a.advertiserId)
         ||![a.paidOrders,a.completedOrders,a.openOrders,a.repeatOrders].every(count)||![a.historicalGrossCents,a.currentRefundedCents,a.realizedNetOfRefundsCents].every(cents)
         ||!Array.isArray(a.reasons)||!a.reasons.every(r=>typeof r==="string"&&/^[A-Z_]+$/.test(r))||!Array.isArray(a.heldCandidates)
-        ||!["ELIGIBLE_FOR_HUMAN_REVIEW","NOT_ELIGIBLE","SUPPRESSED_INCOMPLETE_LEDGER"].includes(a.repeatEligibility))bad();
+        ||!["ELIGIBLE_FOR_HUMAN_REVIEW","NOT_ELIGIBLE","SUPPRESSED_INCOMPLETE_LEDGER"].includes(a.repeatEligibility)
+        ||!count(a.validatedClosures)||!signedCents(a.currentContributionCents)||!(a.profitability===null||PROFIT.includes(a.profitability))
+        ||![a.firstPaidOrderUtc,a.lastPaidOrderUtc,a.lastClosedUtc].every(utc)||(a.firstPaidOrderUtc===null)!==(a.lastPaidOrderUtc===null)
+        ||(a.firstPaidOrderUtc!==null&&a.firstPaidOrderUtc>a.lastPaidOrderUtc)
+        ||(a.paidOrders===null)!==(a.profitability===null)||(a.paidOrders===null)!==(a.validatedClosures===null)
+        ||(a.currentContributionCents===null)===(a.profitability==="POSITIVE_BEFORE_UNMETERED_COMPUTE"||a.profitability==="NOT_POSITIVE_BEFORE_UNMETERED_COMPUTE")
+        ||(a.profitability==="POSITIVE_BEFORE_UNMETERED_COMPUTE"&&!(a.currentContributionCents>0))
+        ||(a.profitability==="NOT_POSITIVE_BEFORE_UNMETERED_COMPUTE"&&a.currentContributionCents>0))bad();
       seen.add(a.advertiserId);
       if((a.repeatEligibility==="SUPPRESSED_INCOMPLETE_LEDGER")===complete)bad();
       const eligible=a.repeatEligibility==="ELIGIBLE_FOR_HUMAN_REVIEW";
@@ -282,7 +321,12 @@
       }else if(a.heldCandidates.length)bad();
       const status=eligible?"repeat Starter (USD 149) candidate derived for human review — not an offer, not authorized for manufacturing or payment"
         :a.repeatEligibility==="SUPPRESSED_INCOMPLETE_LEDGER"?"suppressed: ledger incomplete":"not eligible: "+(a.reasons.join(", ")||"—");
-      rows.push(["Advertiser "+a.advertiserId,"Paid "+shown(a.paidOrders)+", completed "+shown(a.completedOrders)+", open "+shown(a.openOrders)+" — "+status]);
+      const profit={POSITIVE_BEFORE_UNMETERED_COMPUTE:"prior contribution positive before unmetered compute",
+        NOT_POSITIVE_BEFORE_UNMETERED_COMPUTE:"prior contribution not positive",UNKNOWN:"prior contribution unknown",
+        NO_COMPLETED_ORDER:"no completed order"}[a.profitability]||"profitability unknown";
+      const last=a.lastPaidOrderUtc===null?"":"; last order "+a.lastPaidOrderUtc.slice(0,10);
+      rows.push(["Advertiser "+a.advertiserId,"Paid "+shown(a.paidOrders)+", completed "+shown(a.completedOrders)+", open "+shown(a.openOrders)
+        +" ("+profit+last+") — "+status]);
     }
     if(complete&&(d.advertisers_truncated?eligibleRows>t.eligible_for_human_review:eligibleRows!==t.eligible_for_human_review))
       throw Error("Customer lifecycle figures are inconsistent.");

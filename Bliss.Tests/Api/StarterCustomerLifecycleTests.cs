@@ -121,4 +121,82 @@ public sealed class StarterCustomerLifecycleTests
         Assert.Equal(50,many["advertisers"]!.AsArray().Count);Assert.True((bool)many["advertisers_truncated"]!);
         Assert.Equal(60,(int?)many["totals"]!["paying_advertisers"]);
     }
+
+    // ---- AGM-015 T11: sustainable profitability, retention timing, renewal and referral status ----
+    private static readonly DateTime T0=new(2026,11,1,10,0,0,DateTimeKind.Utc);
+    private static StarterCustomerLifecycle.OrderFact Closed(Guid adv,string intent,int day,long? contribution,StarterLivePaymentReadback.CurrentState? stripe=null)=>
+        Paid(adv,intent,stripe:stripe) with{OrderedUtc=T0.AddDays(day),Closure=StarterCustomerLifecycle.ClosureValidated,ClosedUtc=T0.AddDays(day+7),
+            CurrentContributionCents=contribution};
+
+    [Fact]
+    public void Known_contribution_is_summed_before_unmetered_compute_and_never_called_net_profit()
+    {
+        var json=Project(Closed(A,"pi_1",0,6200),Closed(A,"pi_2",20,6200),Closed(B,"pi_3",3,3600,Refund(4900)));
+        var p=json["sustainable_profitability"]!;
+        Assert.Equal(StarterProfitability.ContributionBasis,(string?)p["basis"]);
+        Assert.False((bool)p["net_profit_established"]!);Assert.False((bool)p["unmetered_compute_included"]!);
+        Assert.Equal(3,(int?)p["completed_orders"]);Assert.Equal(3,(int?)p["validated_closures"]);Assert.Equal(3,(int?)p["current_contribution_known_orders"]);
+        Assert.Equal(16000,(long?)p["current_contribution_usd_cents"]);Assert.Equal(2,(int?)p["advertisers_positive"]);
+        Assert.Null(json["cost_and_profit"]!["profit_usd_cents"]);
+        var a=json["advertisers"]!.AsArray().Single(x=>(string?)x!["advertiserId"]==A.ToString())!;
+        Assert.Equal(12400,(long?)a["currentContributionCents"]);Assert.Equal(StarterCustomerLifecycle.ProfitPositive,(string?)a["profitability"]);
+        Assert.Equal("2026-11-01T10:00:00Z",(string?)a["firstPaidOrderUtc"]);Assert.Equal("2026-11-21T10:00:00Z",(string?)a["lastPaidOrderUtc"]);
+        Assert.Equal("2026-11-28T10:00:00Z",(string?)a["lastClosedUtc"]);
+        Assert.Equal(StarterCustomerLifecycle.Eligible,(string?)a["repeatEligibility"]);
+        // Measured gaps between one-time repeat orders: never renewals or recurring revenue.
+        var r=json["retention"]!;
+        Assert.False((bool)r["repeat_purchases_are_renewals"]!);Assert.Equal("NOT_APPLICABLE_ONE_TIME_PACKAGE",(string?)r["renewal_readiness"]);
+        Assert.Equal(1,(int?)r["repeat_interval_days"]!["count"]);Assert.Equal(20,(int?)r["repeat_interval_days"]!["median_lower"]);
+        Assert.Null(json["recurring"]!["recurring_revenue_usd_cents"]);
+        var f=json["referrals"]!;
+        Assert.Equal("NO_APPROVED_REFERRAL_PROGRAM",(string?)f["status"]);Assert.Null(f["eligible_advertisers"]);Assert.Empty(f["proposals"]!.AsArray());
+    }
+
+    [Fact]
+    public void Unknown_contribution_stays_null_and_is_never_zero()
+    {
+        // One completed order without a validated closure (or without a computable contribution) makes the sum unknown.
+        foreach(var missing in new[]{Paid(A,"pi_2") with{OrderedUtc=T0.AddDays(5)},Closed(A,"pi_2",5,null)})
+        {
+            var json=Project(Closed(A,"pi_1",0,6200),missing);
+            var p=json["sustainable_profitability"]!;
+            Assert.True(p.AsObject().ContainsKey("current_contribution_usd_cents"));Assert.Null(p["current_contribution_usd_cents"]);
+            Assert.Equal(1,(int?)p["current_contribution_known_orders"]);Assert.Equal(1,(int?)p["advertisers_unknown"]);
+            var a=json["advertisers"]![0]!;
+            Assert.Null(a["currentContributionCents"]);Assert.Equal(StarterCustomerLifecycle.ProfitUnknown,(string?)a["profitability"]);
+            // Unknown alone keeps the AGM-019 eligibility; the row states it beside the held candidate.
+            Assert.Equal(StarterCustomerLifecycle.Eligible,(string?)a["repeatEligibility"]);
+        }
+        // Order times unknown for any paid order: retention gaps unknown, not zero.
+        var noTimes=Project(Closed(A,"pi_1",0,6200),Paid(A,"pi_2"));
+        Assert.Null(noTimes["retention"]!["repeat_interval_days"]);Assert.Null(noTimes["advertisers"]![0]!["firstPaidOrderUtc"]);
+        // Incomplete ledger: every sustainability figure is unknown.
+        var incomplete=Project(Closed(A,"pi_1",0,6200),Unpaid(B,null));
+        Assert.Null(incomplete["sustainable_profitability"]!["completed_orders"]);Assert.Null(incomplete["sustainable_profitability"]!["current_contribution_usd_cents"]);
+        Assert.Null(incomplete["retention"]!["repeat_interval_days"]);
+        // Empty complete ledger: an honest zero of nothing, distinct from unknown.
+        var empty=Project();
+        Assert.Equal(0,(long?)empty["sustainable_profitability"]!["current_contribution_usd_cents"]);
+        Assert.Equal(0,(int?)empty["retention"]!["repeat_interval_days"]!["count"]);Assert.Null(empty["retention"]!["repeat_interval_days"]!["min"]);
+    }
+
+    [Fact]
+    public void Non_positive_contribution_or_an_unvalidated_closure_withholds_the_repeat_candidate()
+    {
+        var loss=Eval(Closed(A,"pi_1",0,-1500));
+        Assert.Equal(StarterCustomerLifecycle.NotEligible,loss.RepeatEligibility);Assert.Contains("CONTRIBUTION_NOT_POSITIVE",loss.Reasons);
+        Assert.Equal(StarterCustomerLifecycle.ProfitNotPositive,loss.Profitability);Assert.Empty(loss.HeldCandidates);
+        var zero=Eval(Closed(A,"pi_1",0,0));
+        Assert.Equal(StarterCustomerLifecycle.ProfitNotPositive,zero.Profitability);Assert.Equal(0,zero.CurrentContributionCents);
+        var review=Eval(Paid(A,"pi_1") with{Closure=StarterCustomerLifecycle.ClosureReview});
+        Assert.Equal(StarterCustomerLifecycle.NotEligible,review.RepeatEligibility);Assert.Contains("CLOSURE_REVIEW_REQUIRED",review.Reasons);
+        Assert.Equal(0,review.ValidatedClosures);Assert.Null(review.CurrentContributionCents);
+        var ok=Eval(Closed(A,"pi_1",0,6200));
+        Assert.Equal(StarterCustomerLifecycle.Eligible,ok.RepeatEligibility);Assert.Single(ok.HeldCandidates);
+        var held=Node(ok.HeldCandidates[0]);
+        Assert.False((bool)held["offerCreated"]!);Assert.False((bool)held["recurring"]!);Assert.False((bool)held["paymentAuthorized"]!);
+        // An open (unfulfilled) order has no contribution yet and is not counted as completed.
+        var open=Eval(Closed(A,"pi_1",0,6200),Paid(A,"pi_2",fulfilled:false));
+        Assert.Equal(6200,open.CurrentContributionCents);Assert.Contains("OPEN_ORDER_IN_PROGRESS",open.Reasons);
+    }
 }

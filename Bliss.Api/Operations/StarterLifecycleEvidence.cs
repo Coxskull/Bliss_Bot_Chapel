@@ -6,11 +6,14 @@ namespace Bliss.Api.Operations;
 
 // Shared read-only evidence for the customer lifecycle view (T11) and the operations
 // inspection feed (T12): one RepeatableRead snapshot of validated Starter offers, their
-// accepted binding, recorded provenance, payment progress and signed receipt. No live calls.
+// accepted binding, recorded provenance, payment progress and signed receipt, and (AGM-015 T11) the
+// order time and validated operator closure snapshot. No live calls.
 public static class StarterLifecycleEvidence
 {
     public sealed record Gathered(List<StarterCustomerLifecycle.OrderFact> Facts,Dictionary<int,StarterStripeReceipt> Receipts,
-        int PaymentReviewRequired);
+        int PaymentReviewRequired,Dictionary<int,ClosureRead>? Closures=null);
+    // AGM-015 T11: a validated closure snapshot with its recorded render authorization (for the Factory cost read).
+    public sealed record ClosureRead(StarterOrderCompletion.Snapshot Snapshot,StarterVideoRenderAuthorization.Authorization? Render,bool RenderValid);
 
     // null = unavailable (bound exceeded or database error); never presented as an empty ledger.
     public static async Task<Gathered?> GatherAsync(BlissDbContext db,IHostEnvironment host,CancellationToken ct)
@@ -18,11 +21,12 @@ public static class StarterLifecycleEvidence
         var facts=new List<StarterCustomerLifecycle.OrderFact>();
         var receipts=new Dictionary<int,StarterStripeReceipt>();
         var paymentReview=0;
+        var closures=new Dictionary<int,ClosureRead>();
         try{
             await using var tx=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead,ct);
             var rows=await db.WeddingPlannerAuditEvents.AsNoTracking()
                 .Where(x=>x.Action==StarterServiceOffer.OfferAction&&x.Outcome=="OFFERED"&&x.ActorType=="OPERATOR")
-                .OrderBy(x=>x.Id).Select(x=>new{x.Id,x.AdvertiserId,x.WorkspaceId,x.Detail}).Take(501).ToArrayAsync(ct);
+                .OrderBy(x=>x.Id).Select(x=>new{x.Id,x.AdvertiserId,x.WorkspaceId,x.Detail,x.OccurredAt}).Take(501).ToArrayAsync(ct);
             if(rows.Length>500)return null;
             var evaluator=new CommercialOrdersReadbackController(db,host);
             foreach(var row in rows){
@@ -50,10 +54,28 @@ public static class StarterLifecycleEvidence
                     if(receipt is not null&&!StarterArtworkDelivery.MatchesSignedReceipt(reconciliation!,row.Id,terms.CampaignId,receipt))receipt=null;
                 }
                 if(receipt is not null)receipts[facts.Count]=receipt;
-                facts.Add(new(row.AdvertiserId,true,state.Paid,state.Fulfilled,receipt?.PaymentIntentId,null,Provenance:provenance));
+                // AGM-015 T11: the order's operator closure (stable id per offer) through the shared validated chain.
+                var closure=StarterCustomerLifecycle.ClosureNone;DateTime? closedUtc=null;
+                if(state.Paid){
+                    var closureId=StarterOrderCompletion.ClosureId(row.Id);
+                    var closureRow=await db.WeddingPlannerAuditEvents.AsNoTracking()
+                        .SingleOrDefaultAsync(x=>x.Id==closureId&&x.Action==StarterOrderCompletion.ClosureAction,ct);
+                    if(closureRow is not null){
+                        var snapshot=progress.ReconciliationId is not Guid rid?null
+                            :await StarterClosureEvidence.Snapshot(db,terms,accepted,rid,closureRow,ct);
+                        if(snapshot is null||snapshot.OfferId!=row.Id)closure=StarterCustomerLifecycle.ClosureReview;
+                        else{
+                            closure=StarterCustomerLifecycle.ClosureValidated;closedUtc=closureRow.OccurredAt;
+                            var (render,renderValid)=await StarterClosureEvidence.RecordedRenderAuthorization(db,accepted,row.Id,snapshot.ReconciliationId,ct);
+                            closures[facts.Count]=new(snapshot,render,renderValid);
+                        }
+                    }
+                }
+                facts.Add(new(row.AdvertiserId,true,state.Paid,state.Fulfilled,receipt?.PaymentIntentId,null,Provenance:provenance,
+                    OrderedUtc:row.OccurredAt,Closure:closure,ClosedUtc:closedUtc));
             }
             await tx.CommitAsync(ct);
-            return new(facts,receipts,paymentReview);
+            return new(facts,receipts,paymentReview,closures);
         }catch(Exception ex) when(ex is InvalidOperationException or DbUpdateException or Npgsql.NpgsqlException){return null;}
     }
 }

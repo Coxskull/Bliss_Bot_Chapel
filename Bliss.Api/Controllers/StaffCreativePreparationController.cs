@@ -296,20 +296,12 @@ public sealed class StaffCreativePreparationController(
                 if(accepted is null)continue;
                 var progress=await StarterServiceOffer.OrderProgressReference(db,accepted,terms.CampaignId,ct);
                 if(progress.ReconciliationId is not Guid rid||await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,terms.CampaignId,rid,ct) is null)continue;
-                var original=await StarterPackageEvidence.Recorded(db,terms,accepted,rid,ct);
-                if(original is null)continue;
-                var revision=await StarterPackageEvidence.RecordedRevision(db,accepted,original,ct);
-                var revised=revision is null?null:await StarterPackageEvidence.RecordedRevised(db,terms,accepted,rid,original,ct);
-                if(revision is not null&&revised is null)continue;
-                var current=revised??original;
-                var receipt=await StarterPackageEvidence.RecordedReceipt(db,accepted,current,ct);
-                var approval=receipt is null?null:await StarterOrderCompletion.RecordedApproval(db,accepted,current,receipt,ct);
-                if(approval is null)continue;
-                var snapshot=StarterOrderCompletion.ReadSnapshot(accepted,rid,approval,row);
+                // AGM-015 T11: the shared closure-evidence chain (also used by the customer lifecycle).
+                var snapshot=await StarterClosureEvidence.Snapshot(db,terms,accepted,rid,row,ct);
                 if(snapshot is null)continue;
                 snapshots.Add(snapshot);
-                var (render,renderValid)=await RecordedRenderAuthorization(accepted,snapshot.OfferId,rid,ct);
-                evidence.Add((snapshot,await SignedReceiptFor(accepted,terms.CampaignId,rid,ct),render,renderValid));
+                var (render,renderValid)=await StarterClosureEvidence.RecordedRenderAuthorization(db,accepted,snapshot.OfferId,rid,ct);
+                evidence.Add((snapshot,await StarterClosureEvidence.SignedReceiptFor(db,accepted,terms.CampaignId,rid,ct),render,renderValid));
             }
             await tx.CommitAsync(ct);
             await tx.DisposeAsync();
@@ -322,8 +314,7 @@ public sealed class StaffCreativePreparationController(
                 foreach(var item in evidence){
                     var stripe=item.Receipt is null?new StarterLivePaymentReadback.CurrentState(StarterLivePaymentReadback.Mismatch,null,null,null)
                         :await reader.ReadCurrent(item.Receipt,ct);
-                    var factory=!item.RenderValid?new StarterProfitability.FactoryCost(StarterProfitability.CostMismatch,null,null,null,null)
-                        :item.Render is null?StarterProfitability.NotRendered:await StarterFactoryVideoTransfer.Default.ReadCost(item.Render,ct);
+                    var factory=await StarterClosureEvidence.FactoryCost(item.Render,item.RenderValid,ct);
                     items.Add(new(item.Snapshot,item.Receipt?.PaymentIntentId,stripe,factory));
                 }
                 // Every candidate closure row counts: rows that failed validation are skipped candidates.
@@ -390,36 +381,9 @@ public sealed class StaffCreativePreparationController(
             // unresolved so the report is INCOMPLETE rather than silently omitting the order.
             if(progress.Milestone==StarterPaymentReviewRequired){links.Add(null);continue;}
             if(progress.Milestone!="RECONCILIATION_RECORDED")continue;
-            links.Add(await SignedReceiptFor(accepted,terms.CampaignId,progress.ReconciliationId,ct));
+            links.Add(await StarterClosureEvidence.SignedReceiptFor(db,accepted,terms.CampaignId,progress.ReconciliationId,ct));
         }
         return (links,malformed);
-    }
-
-    // The order's recorded one-render authorization, if any. Valid=false when a stored
-    // authorization in this workspace cannot be verified, so cost stays unknown.
-    private async Task<(StarterVideoRenderAuthorization.Authorization? Render,bool Valid)> RecordedRenderAuthorization(
-        StarterServiceOffer.Accepted accepted,Guid offerId,Guid reconciliationId,CancellationToken ct)
-    {
-        var rows=await db.WeddingPlannerAuditEvents.AsNoTracking().Where(x=>x.Action==StarterVideoRenderAuthorization.Action
-            &&x.AdvertiserId==accepted.AdvertiserId&&x.WorkspaceId==accepted.WorkspaceId).Take(21).ToArrayAsync(ct);
-        if(rows.Length>20)return (null,false);
-        StarterVideoRenderAuthorization.Authorization? found=null;
-        foreach(var row in rows){
-            var a=StarterVideoRenderAuthorization.ParseStored(row.Detail);
-            if(a is null||!StarterVideoRenderAuthorization.Matches(row,accepted.AdvertiserId,accepted.WorkspaceId,a))return (null,false);
-            if(a.OfferId!=offerId)continue;
-            if(found is not null||a.ReconciliationId!=reconciliationId)return (null,false);
-            found=a;
-        }
-        return (found,true);
-    }
-
-    private async Task<StarterStripeReceipt?> SignedReceiptFor(StarterServiceOffer.Accepted accepted,Guid campaignId,Guid? reconciliationId,CancellationToken ct)
-    {
-        if(reconciliationId is not Guid rid)return null;
-        var reconciliation=await StarterArtworkDelivery.Reconciliation(db,accepted.AdvertiserId,accepted.WorkspaceId,campaignId,rid,ct);
-        return reconciliation is null||string.IsNullOrWhiteSpace(reconciliation.RequestId)?null
-            :await StarterArtworkDelivery.FindSignedReceipt(db,reconciliation.RequestId,ct);
     }
 
     [HttpPost("starter-order-closure")]

@@ -171,6 +171,14 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             return StatusCode(503,new{error="More paid orders than the bounded live read; engineering review required."});
         var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
         foreach(var (index,receipt) in reads)facts[index]=facts[index] with{Stripe=await reader.ReadCurrent(receipt,ct)};
+        // AGM-015 T11: current contribution per validated closure, only where the live Stripe read happened
+        // (so at most the same 25 orders), using the existing Factory cost receipt; unknown stays null.
+        foreach(var (index,closure) in gathered.Closures??new())
+        {
+            if(facts[index].Stripe is not StarterLivePaymentReadback.CurrentState stripe)continue;
+            var factory=await StarterClosureEvidence.FactoryCost(closure.Render,closure.RenderValid,ct);
+            facts[index]=facts[index] with{CurrentContributionCents=StarterProfitability.CurrentContribution(closure.Snapshot,stripe,factory)};
+        }
         return Ok(StarterCustomerLifecycle.Project(facts,true,DateTimeOffset.UtcNow,host.IsProduction()));
     }
 
