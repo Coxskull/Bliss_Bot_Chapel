@@ -20,9 +20,16 @@ public static class DeclaredLocale
     };
 
     // Primary language of one declared token: subtag before '-' or '_', lower-case, alias-folded ("en-PH", "eng" -> "en").
-    public static string PrimaryLanguage(string token)
+    public static string? PrimaryLanguage(string token)
     {
-        var primary = token.Trim().Split('-', '_')[0].ToLowerInvariant();
+        var parts = token.Trim().Split('-', '_');
+        var primary = parts[0].ToLowerInvariant();
+        // Only well-shaped language tags participate in fallback matching. Preserve
+        // literal-token matching separately for legacy names and declarations.
+        if (primary.Length is < 2 or > 3 || !primary.All(c => c is >= 'a' and <= 'z')
+            || parts.Skip(1).Any(p => p.Length is < 1 or > 8 || !p.All(c =>
+                c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9')))
+            return null;
         return LanguageAliases.GetValueOrDefault(primary, primary);
     }
 }

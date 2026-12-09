@@ -84,6 +84,12 @@ public sealed class DeterministicRuleEvaluatorTests
     [InlineData("English / Tagalog", "Tagalog", "APPROVED", null)]
     [InlineData("es", "en", "INELIGIBLE", EligibilityReasonCodes.LanguageNotEligible)]
     [InlineData("en-PH", "es-PH", "INELIGIBLE", EligibilityReasonCodes.LanguageNotEligible)]
+    [InlineData("-en", "_es", "INELIGIBLE", EligibilityReasonCodes.LanguageNotEligible)]
+    [InlineData("123-PH", "123-US", "INELIGIBLE", EligibilityReasonCodes.LanguageNotEligible)]
+    [InlineData("en--PH", "en", "INELIGIBLE", EligibilityReasonCodes.LanguageNotEligible)]
+    [InlineData("en-123456789", "en", "INELIGIBLE", EligibilityReasonCodes.LanguageNotEligible)]
+    [InlineData("en-!", "en", "INELIGIBLE", EligibilityReasonCodes.LanguageNotEligible)]
+    [InlineData("en_PH", "eng", "REVIEW_REQUIRED", EligibilityReasonCodes.LanguagePrimaryOverlapReview)]
     public void Language_alias_or_region_overlap_is_reviewed_not_discarded(string creatorLanguage, string opportunityLanguage, string expected, string? reason)
     {
         var result = DeterministicRuleEvaluator.Evaluate(Creator("PH", creatorLanguage, 80000), Opportunity("PH", opportunityLanguage, "Creator Tools"), Rules);

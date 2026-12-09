@@ -236,8 +236,8 @@ public static class DeterministicRuleEvaluator
         {
             // AGM-015 T08: same primary language under a region subtag or ISO 639-2/3 alias ("en-PH", "eng" vs "en").
             // A person reviews it; it is neither an automatic pass nor silently discarded.
-            if (creatorTokens.Select(DeclaredLocale.PrimaryLanguage).ToHashSet()
-                .Overlaps(opportunityTokens.Select(DeclaredLocale.PrimaryLanguage)))
+            if (creatorTokens.Select(DeclaredLocale.PrimaryLanguage).OfType<string>().ToHashSet(StringComparer.Ordinal)
+                .Overlaps(opportunityTokens.Select(DeclaredLocale.PrimaryLanguage).OfType<string>()))
             {
                 return new EligibilityLine(
                     "LANGUAGE",
