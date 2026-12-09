@@ -45,9 +45,11 @@ public static class CreatorMarketMap
     public sealed record LanguageSupply(string Language, int Creators, int AvailableSlots, bool? MarketLanguage);
     // Slots on available inventory that the hold ledger makes unplaceable: an active hold, an exhausted ledger (PlaceHold
     // refuses generation >= MaxHoldGenerations), or an unreadable/inconsistent ledger (fail closed).
+    // AGM-015 T04: BookedSlots are slots already PLANNED for a campaign. Each slot is counted in exactly one bucket:
+    // booked first, then the ledger state (held, exhausted, invalid) or available.
     public sealed record Supply(int Creators, int AvailableSlots, int HeldSlots, int ExhaustedSlots, int LedgerInvalidSlots,
-        IReadOnlyList<LanguageSupply> ByLanguage, bool LanguagesTruncated);
-    public enum SlotLedger { Free, Held, Exhausted, Invalid }
+        IReadOnlyList<LanguageSupply> ByLanguage, bool LanguagesTruncated, int BookedSlots = 0);
+    public enum SlotLedger { Free, Held, Exhausted, Invalid, Booked }
     public sealed record SupplySnapshot(Supply? Market, int? UnattributedCreators, string Status);
 
     private static readonly string[] TopV1 = ["basis", "big_fish_candidates", "big_fish_candidates_total", "big_fish_candidates_truncated",
@@ -208,7 +210,7 @@ public static class CreatorMarketMap
     public static bool HoldFree(Guid slotId, IReadOnlyCollection<WeddingPlannerAuditEvent> rows, DateTime now) =>
         HoldState(slotId, rows, now) == SlotLedger.Free;
 
-    private sealed record SlotRow(Guid SlotId, Guid CreatorId, string? Country, string? Language);
+    private sealed record SlotRow(Guid SlotId, Guid CreatorId, string? Country, string? Language, bool Booked);
 
     // One REPEATABLE READ, READ ONLY snapshot: candidate slots (VERIFIED creator, IsAvailable, declared market or no usable
     // country) and their hold ledger rows are read together, so supply, language groups and the unattributed count agree.
@@ -218,15 +220,16 @@ public static class CreatorMarketMap
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         var slots = await db.AdInventorySlots.AsNoTracking()
-            // AGM-015 T04: a slot already planned for a campaign is booked, never counted as available supply.
-            .Where(s => s.IsAvailable && !s.CampaignPlacements.Any(p => p.Status == "PLANNED") && s.ContentItem.Creator.AuthorityStatus == "VERIFIED"
+            .Where(s => s.IsAvailable && s.ContentItem.Creator.AuthorityStatus == "VERIFIED"
                 // Declared market, or a missing/malformed country (reported unattributed). Valid other markets are out of scope.
                 && (s.ContentItem.Creator.CountryCode == null
                     || !Regex.IsMatch(s.ContentItem.Creator.CountryCode, @"^\s*[A-Za-z]{2}\s*$")
                     // Superset (whitespace handling differs between SQL and .NET); Compose classifies with the registration rule.
                     || s.ContentItem.Creator.CountryCode.ToUpper().Contains(market)))
             .OrderBy(s => s.Id)
-            .Select(s => new SlotRow(s.Id, s.ContentItem.CreatorId, s.ContentItem.Creator.CountryCode, s.ContentItem.Creator.PrimaryLanguage))
+            // AGM-015 T04: a slot already planned for a campaign is read as booked (reported, never counted as available).
+            .Select(s => new SlotRow(s.Id, s.ContentItem.CreatorId, s.ContentItem.Creator.CountryCode, s.ContentItem.Creator.PrimaryLanguage,
+                s.CampaignPlacements.Any(p => p.Status == "PLANNED")))
             .Take(MaxSupplySlots + 1).ToListAsync(ct);
         if (slots.Count > MaxSupplySlots) { await tx.RollbackAsync(ct); return new(null, null, "SUPPLY_BOUND_EXCEEDED"); }
         var keys = slots.Select(s => s.SlotId.ToString("N")).ToArray();
@@ -237,14 +240,15 @@ public static class CreatorMarketMap
         await tx.CommitAsync(ct);
         if (holdRows.Count > MaxHoldRows) return new(null, null, "SUPPLY_BOUND_EXCEEDED");
         return Compose(market, slots.Select(s => (s.SlotId, s.CreatorId, s.Country, s.Language)).ToArray(),
-            holdRows.ToLookup(x => x.RequestId!, StringComparer.Ordinal), now);
+            holdRows.ToLookup(x => x.RequestId!, StringComparer.Ordinal), now, slots.Where(s => s.Booked).Select(s => s.SlotId).ToHashSet());
     }
 
     // Pure composition over one snapshot (tested directly and through the real-PostgreSQL read).
     public static SupplySnapshot Compose(string market, IReadOnlyList<(Guid SlotId, Guid CreatorId, string? Country, string? Language)> slots,
-        ILookup<string, WeddingPlannerAuditEvent> holds, DateTime now)
+        ILookup<string, WeddingPlannerAuditEvent> holds, DateTime now, IReadOnlySet<Guid>? booked = null)
     {
-        var rows = slots.Select(s => (Slot: s, Country: CanonicalCountry(s.Country), State: HoldState(s.SlotId, holds[s.SlotId.ToString("N")].ToArray(), now)))
+        var rows = slots.Select(s => (Slot: s, Country: CanonicalCountry(s.Country),
+                State: booked?.Contains(s.SlotId) == true ? SlotLedger.Booked : HoldState(s.SlotId, holds[s.SlotId.ToString("N")].ToArray(), now)))
             .ToArray();
         var inMarket = rows.Where(r => r.Country == market).ToArray();
         var freeInMarket = inMarket.Where(r => r.State == SlotLedger.Free).Select(r => r.Slot).ToArray();
@@ -253,7 +257,8 @@ public static class CreatorMarketMap
             .OrderByDescending(g => g.Creators).ThenBy(g => g.Language, StringComparer.Ordinal).ToArray();
         var supply = new Supply(freeInMarket.Select(s => s.CreatorId).Distinct().Count(), freeInMarket.Length,
             inMarket.Count(r => r.State == SlotLedger.Held), inMarket.Count(r => r.State == SlotLedger.Exhausted),
-            inMarket.Count(r => r.State == SlotLedger.Invalid), groups.Take(MaxLanguages).ToArray(), groups.Length > MaxLanguages);
+            inMarket.Count(r => r.State == SlotLedger.Invalid), groups.Take(MaxLanguages).ToArray(), groups.Length > MaxLanguages,
+            inMarket.Count(r => r.State == SlotLedger.Booked));
         // Missing or malformed country only; a valid declaration of another market is out of scope, not unattributed.
         var unattributed = rows.Where(r => r.Country is null && r.State == SlotLedger.Free).Select(r => r.Slot.CreatorId).Distinct().Count();
         return new(supply, unattributed, "READ");

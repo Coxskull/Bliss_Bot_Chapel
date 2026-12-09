@@ -262,7 +262,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 bigFishCandidates=demand.BigFishCandidates,bigFishCrossMarketListed=demand.BigFishCrossMarketListed,bigFishTruncated=demand.BigFishTruncated,
                 bigFishMultiplePhoneIdentitiesListed=demand.BigFishMultiplePhoneIdentitiesListed,bigFishUnknownGroupingListed=demand.BigFishUnknownGroupingListed},
             supply=supply is null?null:new{verifiedCreatorsWithAvailableInventory=supply.Creators,availableSlots=supply.AvailableSlots,heldSlots=supply.HeldSlots,
-                exhaustedSlots=supply.ExhaustedSlots,ledgerInvalidSlots=supply.LedgerInvalidSlots,
+                exhaustedSlots=supply.ExhaustedSlots,ledgerInvalidSlots=supply.LedgerInvalidSlots,bookedSlots=supply.BookedSlots,
                 localLanguageCreators=CreatorMarketMap.LocalLanguageCreators(supply),
                 byDeclaredLanguage=supply.ByLanguage.Select(l=>new{language=l.Language,creators=l.Creators,availableSlots=l.AvailableSlots,marketLanguage=l.MarketLanguage}),
                 languagesTruncated=supply.LanguagesTruncated},

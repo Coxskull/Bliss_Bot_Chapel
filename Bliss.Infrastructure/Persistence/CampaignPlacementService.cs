@@ -37,7 +37,7 @@ public sealed class InventorySlotUnavailableException(string message) : InvalidO
 /// this advertiser now (null) or why not. Absent (unit tests of this service alone) means no ledger check.</summary>
 public interface IPlacementInventoryGuard
 {
-    Task<string?> RefusalAsync(Guid slotId, Guid advertiserId, DateTime now, CancellationToken cancellationToken);
+    Task<string?> RefusalAsync(Guid slotId, Guid advertiserId, Guid matchId, DateTime now, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -173,7 +173,8 @@ public sealed class CampaignPlacementService
         {
             throw new InventorySlotUnavailableException("This inventory slot is not available.");
         }
-        // Several intents for the same campaign stay allowed (Phase 7); another campaign's plan is a double booking.
+        // Several intents for the same campaign stay allowed (Phase 7); another campaign's plan is a double booking. Historical
+        // duplicates (two campaigns already planned on one slot) are never deleted or reassigned: every further plan is refused.
         if (await _db.CampaignPlacements.AnyAsync(x => x.AdInventorySlotId == slot.Id && x.Status == EntityStatuses.Planned
                 && x.CampaignId != campaign.Id, cancellationToken))
         {
@@ -183,7 +184,7 @@ public sealed class CampaignPlacementService
         {
             var advertiserId = await _db.AdvertiserPrograms.AsNoTracking()
                 .Where(x => x.Id == match.AdvertiserOpportunity.AdvertiserProgramId).Select(x => x.AdvertiserId).SingleAsync(cancellationToken);
-            if (await _guard.RefusalAsync(slot.Id, advertiserId, DateTime.UtcNow, cancellationToken) is { } refusal)
+            if (await _guard.RefusalAsync(slot.Id, advertiserId, match.Id, DateTime.UtcNow, cancellationToken) is { } refusal)
             {
                 throw new InventorySlotUnavailableException(refusal);
             }
