@@ -11,10 +11,14 @@ namespace Bliss.Api.Operations;
 // over the full evaluation, before any candidate truncation, into exactly one class, first match wins:
 //   with_approved_candidate     an unpaired placeable creator the active rule APPROVES
 //   with_review_candidate_only  only unpaired placeable creators the rule marks REVIEW_REQUIRED (potential, unreviewed)
-//   paired_pending_review_only  no unpaired candidate; a formed match with a placeable creator awaits review
+//   paired_pending_review_only  no unpaired candidate; a formed match awaiting review (REVIEW_REQUIRED) exists
 //   rejected_pair_only          no unpaired candidate; only formed matches already rejected/ineligible (history explains it)
-//   held_supply_only            none of the above; a verified creator whose slots are all held now would be a candidate
+//   held_supply_only            none of the above; an unpaired verified creator whose slots are all held now would be a candidate
 //   no_candidate                none of the above: no candidate under the active rule and current verified supply
+// Formed-match scope: matches with any loaded verified creator, i.e. one with available unplanned slots, whether
+// placeable now or held (both are within the 200 bound). Matches with creators outside that set (unverified, or with
+// no available slot left) are historical and out of scope. A held creator with a formed match therefore lands in
+// pending or rejected, never in held_supply_only or no_candidate.
 // Only no_candidate is a shortage signal, and only under the active rule and declared (never verified) data.
 // Buckets use the declared market with the registration rule (DeclaredLocale): research markets, OTHER, UNATTRIBUTED.
 // No single active rule, a bound or a read failure is UNKNOWN with null counts, never zero. No identifiers, names,
@@ -66,6 +70,9 @@ public static class MarketSupplyDemand
                 if (r == EntityStatuses.Approved) { approved = true; break; }
                 review |= r == EntityStatuses.ReviewRequired;
             }
+            if (!approved && !review)
+                foreach (var c in held)
+                    if (inputs.ExistingPairs.TryGetValue((o.Id, c.Id), out var status)) { if (status == EntityStatuses.ReviewRequired) pending = true; else rejected = true; }
             var cls = approved ? 1 : review ? 2 : pending ? 3 : rejected ? 4
                 : held.Any(c => !inputs.ExistingPairs.ContainsKey((o.Id, c.Id)) && Outcome(c, o) != EntityStatuses.Ineligible) ? 5 : 6;
             var row = counts[Bucket(o.MarketCountryCode)];

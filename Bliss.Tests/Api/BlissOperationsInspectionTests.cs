@@ -135,8 +135,10 @@ public sealed class BlissOperationsInspectionTests
         var other=O("ES","de");                // valid code outside the research markets, no candidate
         var unattributed=O(null);              // no declared market: geography not checked; ph approves it
         var pairs=new Dictionary<(Guid,Guid),string>{[(pending.Id,ph.Id)]="REVIEW_REQUIRED",[(rejected.Id,ph.Id)]="INELIGIBLE"};
-        var many=Enumerable.Range(0,42).Select(_=>O("RO","ro")).ToArray();   // classification never reads a capped shortlist
-        var inputs=new CommercialReconsideration.Inputs(new[]{approved,review,pending,rejected,held,none,other,unattributed}.Concat(many).ToArray(),
+        var heldPair=O("CO","pt");             // no placeable or held candidate; its formed match is with the held CO creator: pending, not no_candidate
+        pairs[(heldPair.Id,heldCo.Id)]="REVIEW_REQUIRED";
+        var many=Enumerable.Range(0,41).Select(_=>O("RO","ro")).ToArray();   // classification never reads a capped shortlist
+        var inputs=new CommercialReconsideration.Inputs(new[]{approved,review,pending,rejected,held,none,other,unattributed,heldPair}.Concat(many).ToArray(),
             new[]{ph,phUnknownAudience,ro},pairs,rule,new[]{heldCo});
         var block=MarketSupplyDemand.Project(inputs);
         Assert.Equal("COMPLETE",block["status"]);Assert.Null(block["reason"]);Assert.Equal("2.0.0",block["rule_version"]);Assert.Equal(true,block["rule_requires_market_country"]);
@@ -145,9 +147,9 @@ public sealed class BlissOperationsInspectionTests
         int?[] Of(string m)=>MarketSupplyDemand.RowKeys.Skip(1).Select(k=>(int?)rows[m][k]).ToArray();
         //                         demand approved review pending rejected held none placeable heldOnly
         Assert.Equal(new int?[]{4,1,1,1,1,0,0,2,0},Of("PH"));
-        Assert.Equal(new int?[]{1,0,0,0,0,1,0,0,1},Of("CO"));
+        Assert.Equal(new int?[]{2,0,0,1,0,1,0,0,1},Of("CO"));
         Assert.Equal(new int?[]{1,0,0,0,0,0,1,0,0},Of("DO"));
-        Assert.Equal(new int?[]{42,42,0,0,0,0,0,1,0},Of("RO"));
+        Assert.Equal(new int?[]{41,41,0,0,0,0,0,1,0},Of("RO"));
         Assert.Equal(new int?[]{1,0,0,0,0,0,1,0,0},Of("OTHER"));
         Assert.Equal(new int?[]{1,1,0,0,0,0,0,0,0},Of("UNATTRIBUTED"));
         foreach(var r in rows.Keys){var v=Of(r);Assert.Equal(v[0],v[1]+v[2]+v[3]+v[4]+v[5]+v[6]);}   // exactly one class each
