@@ -1,4 +1,5 @@
 using Bliss.Domain.Common;
+using Bliss.Domain.Entities;
 using Bliss.Domain.Rules;
 using Bliss.Infrastructure.Persistence;
 
