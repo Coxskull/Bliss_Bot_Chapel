@@ -135,7 +135,9 @@ public sealed class CreativeHandoffService(BlissDbContext db, AcademyProductionS
             && x.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId == workspace.AdvertiserId)
             .Select(x => new { x.Id, x.CreatorId, x.AdvertiserOpportunityId, creatorName = x.Creator.Name, opportunityName = x.AdvertiserOpportunity.Name }).ToListAsync(ct);
         var creators = matches.Select(x => x.CreatorId).ToList(); var opportunities = matches.Select(x => x.AdvertiserOpportunityId).ToList();
-        var slots = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && creators.Contains(x.ContentItem.CreatorId))
+        // AGM-015 T04: a slot planned for another advertiser's campaign is not offered (planning refuses it anyway).
+        var slots = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && creators.Contains(x.ContentItem.CreatorId)
+                && !x.CampaignPlacements.Any(p => p.Status == "PLANNED" && !(p.Campaign.AdvertiserOpportunityId.HasValue && opportunities.Contains(p.Campaign.AdvertiserOpportunityId.Value))))
             .Select(x => new { x.Id, x.ContentItemId, x.ContentItem.CreatorId, x.SlotType, x.DurationSeconds, contentTitle = x.ContentItem.Title }).ToListAsync(ct);
         var campaigns = await db.Campaigns.AsNoTracking().Where(x => x.Status == EntityStatuses.Draft && x.AdvertiserOpportunityId.HasValue && opportunities.Contains(x.AdvertiserOpportunityId.Value))
             .Select(x => new { x.Id, x.Name, x.AdvertiserOpportunityId }).ToListAsync(ct);

@@ -32,7 +32,8 @@ public static class CommercialReconsideration
     {
         if (creatorIds.Count == 0) return [];
         var ids = creatorIds.Distinct().ToArray();
-        var slots = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && ids.Contains(x.ContentItem.CreatorId))
+        var slots = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && !x.CampaignPlacements.Any(p => p.Status == "PLANNED")
+                && ids.Contains(x.ContentItem.CreatorId))
             .OrderBy(x => x.Id).Select(x => new { x.Id, x.ContentItem.CreatorId }).Take(CommercialPlacementOffer.MaxLedgerSlots + 1).ToListAsync(ct);
         if (slots.Count > CommercialPlacementOffer.MaxLedgerSlots) return null;
         IReadOnlyDictionary<Guid, InventoryHoldLedger.State> states;
@@ -53,7 +54,8 @@ public static class CommercialReconsideration
                 && !db.BlissMatches.Any(m => m.AdvertiserOpportunityId == o.Id && m.Status == "APPROVED"))
             .OrderBy(o => o.Id).Take(MaxDemand + 1).ToArrayAsync(ct);
         var supply = await db.Creators.AsNoTracking()
-            .Where(c => c.AuthorityStatus == "VERIFIED" && db.AdInventorySlots.Any(s => s.IsAvailable && s.ContentItem.CreatorId == c.Id))
+            .Where(c => c.AuthorityStatus == "VERIFIED" && db.AdInventorySlots.Any(s => s.IsAvailable && s.ContentItem.CreatorId == c.Id
+                && !s.CampaignPlacements.Any(p => p.Status == "PLANNED")))
             .OrderBy(c => c.Id).Take(MaxSupply + 1).ToArrayAsync(ct);
         if (demand.Length > MaxDemand || supply.Length > MaxSupply) return new(null, "Reconsideration page bound exceeded; nothing evaluated.");
         var placeable = await EffectiveSupply(db, supply.Select(c => c.Id).ToArray(), now, ct);

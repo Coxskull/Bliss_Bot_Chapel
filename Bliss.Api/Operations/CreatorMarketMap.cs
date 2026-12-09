@@ -218,7 +218,8 @@ public static class CreatorMarketMap
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
         var slots = await db.AdInventorySlots.AsNoTracking()
-            .Where(s => s.IsAvailable && s.ContentItem.Creator.AuthorityStatus == "VERIFIED"
+            // AGM-015 T04: a slot already planned for a campaign is booked, never counted as available supply.
+            .Where(s => s.IsAvailable && !s.CampaignPlacements.Any(p => p.Status == "PLANNED") && s.ContentItem.Creator.AuthorityStatus == "VERIFIED"
                 // Declared market, or a missing/malformed country (reported unattributed). Valid other markets are out of scope.
                 && (s.ContentItem.Creator.CountryCode == null
                     || !Regex.IsMatch(s.ContentItem.Creator.CountryCode, @"^\s*[A-Za-z]{2}\s*$")

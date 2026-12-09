@@ -1,4 +1,5 @@
 using Bliss.Api.Contracts;
+using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
 using Bliss.Domain.Common;
@@ -45,6 +46,15 @@ public sealed class CampaignPlacementsController : ControllerBase
                     request.ContentItemId,
                     request.AdInventorySlotId),
                 cancellationToken);
+        }
+        catch (InventorySlotUnavailableException ex)
+        {
+            // AGM-015 T04: the slot cannot take this plan; nothing was written.
+            return Conflict(new { error = ex.Message, inventoryReserved = false });
+        }
+        catch (Exception ex) when (CommercialPlacementOffer.Contention(ex))
+        {
+            return Conflict(new { error = "A concurrent plan for this inventory slot won; nothing was written.", inventoryReserved = false });
         }
         catch (InvalidOperationException ex)
         {

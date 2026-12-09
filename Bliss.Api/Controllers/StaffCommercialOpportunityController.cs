@@ -194,7 +194,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             // Canonical eligibility (Task 6, same as reconsideration and placement): VERIFIED creator with a slot that is
             // IsAvailable and placeable per the hold ledger; ranked by those slots before the cap. Over the bound: unknown.
             var slotRows=await db.AdInventorySlots.AsNoTracking()
-                .Where(s=>s.IsAvailable&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
+                .Where(s=>s.IsAvailable&&!s.CampaignPlacements.Any(p=>p.Status=="PLANNED")&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
                     &&s.ContentItem.Creator.CountryCode.ToUpper()==market)
                 .OrderBy(s=>s.Id).Select(s=>new{s.Id,s.ContentItem.CreatorId,s.ContentItem.Creator.Name,s.ContentItem.Creator.PrimaryLanguage})
                 .Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);

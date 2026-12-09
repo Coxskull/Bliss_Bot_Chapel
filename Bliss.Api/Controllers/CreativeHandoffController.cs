@@ -105,6 +105,7 @@ public sealed class CreativeHandoffController(CreativeHandoffService handoff, As
         catch (WeddingPlannerNotFoundException ex) { return NotFound(new { error = ex.Message }); }
         catch (WeddingPlannerForbiddenException ex) { return StatusCode(403, new { error = ex.Message }); }
         catch (WeddingPlannerConflictException ex) { return Conflict(new { error = ex.Message }); }
+        catch (Bliss.Infrastructure.Persistence.InventorySlotUnavailableException ex) { return Conflict(new { error = ex.Message, inventoryReserved = false }); }
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
     }
 }
