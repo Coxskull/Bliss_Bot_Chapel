@@ -225,11 +225,8 @@ public static class CreatorMarketMap
 
     // AGM-015 T05: ISO 639-2/3 (and the deprecated "in") forms of the market languages above. BCP-47 prefers the two-letter
     // code, but a declared "eng", "spa" or "ind" names the same language; without this it was labelled NOT market-local.
-    public static readonly IReadOnlyDictionary<string, string> LanguageAliases = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["eng"] = "en", ["spa"] = "es", ["msa"] = "ms", ["may"] = "ms", ["zsm"] = "ms", ["ind"] = "id", ["in"] = "id",
-        ["ron"] = "ro", ["rum"] = "ro", ["tgl"] = "tl"
-    };
+    // AGM-015 T08: one alias table, shared with the deterministic match rule (Bliss.Domain.Rules.DeclaredLocale).
+    public static IReadOnlyDictionary<string, string> LanguageAliases => Bliss.Domain.Rules.DeclaredLocale.LanguageAliases;
 
     // Only a recognized tag can be labelled market-local; absent or unrecognized stays null (unknown), never inferred.
     public static bool? IsMarketLanguage(string market, string language)
@@ -241,11 +238,7 @@ public static class CreatorMarketMap
     }
 
     // Registration rule: trimmed, upper-cased, exactly two ASCII A-Z letters. Null when absent or malformed.
-    public static string? CanonicalCountry(string? declared)
-    {
-        var t = declared?.Trim().ToUpperInvariant();
-        return t is { Length: 2 } && t.All(c => c is >= 'A' and <= 'Z') ? t : null;
-    }
+    public static string? CanonicalCountry(string? declared) => Bliss.Domain.Rules.DeclaredLocale.CanonicalCountry(declared);
 
     // The commercial hold ledger's effective availability (InventoryHoldLedger, the one canonical reading), evaluated over
     // hold and release rows already read in the same snapshot.

@@ -6,7 +6,7 @@ namespace Bliss.Domain.Rules;
 
 public static class MatchEvaluationSnapshots
 {
-    public const string AlgorithmVersion = "deterministic-rules/2.0.0";
+    public const string AlgorithmVersion = "deterministic-rules/2.1.0";   // 2.1.0: AGM-015 T08 declared-locale normalization (DeclaredLocale)
 
     public static readonly JsonSerializerOptions JsonOptions = new()
     {
