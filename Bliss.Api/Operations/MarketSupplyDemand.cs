@@ -5,60 +5,75 @@ using Bliss.Infrastructure.Persistence;
 namespace Bliss.Api.Operations;
 
 // AGM-015 T10: count-only per-market supply/demand projection for the Factory Mission Control, carried in the
-// operations inspection feed v2. It reuses the bounded reconsideration inputs (retained verified demand, effectively
-// placeable verified supply, existing pairs, the single active rule) and classifies EVERY retained demand over the
-// full evaluation, before any candidate truncation:
-//   with_compatible_supply    at least one unpaired placeable creator the active rule does not find INELIGIBLE
-//   paired_pending_review     none of those, but a formed match for it is awaiting review (REVIEW_REQUIRED)
-//   without_compatible_supply none of either: true shortage under the active rule and current supply
-// Demand and supply buckets use the declared (never verified) market with the registration rule (DeclaredLocale):
-// one of the research markets, OTHER (another valid code) or UNATTRIBUTED (missing or malformed).
-// Any reason the full evaluation is not available (no single active rule, a bound, a read failure) is UNKNOWN with
-// null counts, never zero. No identifiers, names, prices, intent or revenue; nothing is formed, contacted or changed.
+// operations inspection feed v2. It reuses the bounded reconsideration inputs (at most 50 retained verified demands and
+// 200 verified creators with available unplanned slots; the single active rule) and classifies EVERY retained demand
+// over the full evaluation, before any candidate truncation, into exactly one class, first match wins:
+//   with_approved_candidate     an unpaired placeable creator the active rule APPROVES
+//   with_review_candidate_only  only unpaired placeable creators the rule marks REVIEW_REQUIRED (potential, unreviewed)
+//   paired_pending_review_only  no unpaired candidate; a formed match with a placeable creator awaits review
+//   rejected_pair_only          no unpaired candidate; only formed matches already rejected/ineligible (history explains it)
+//   held_supply_only            none of the above; a verified creator whose slots are all held now would be a candidate
+//   no_candidate                none of the above: no candidate under the active rule and current verified supply
+// Only no_candidate is a shortage signal, and only under the active rule and declared (never verified) data.
+// Buckets use the declared market with the registration rule (DeclaredLocale): research markets, OTHER, UNATTRIBUTED.
+// No single active rule, a bound or a read failure is UNKNOWN with null counts, never zero. No identifiers, names,
+// prices, intent or revenue; nothing is formed, contacted or changed.
 public static class MarketSupplyDemand
 {
-    public const string Basis = "RETAINED_VERIFIED_DEMAND_VS_PLACEABLE_VERIFIED_CREATOR_SUPPLY_ACTIVE_RULE_DECLARED_GEOGRAPHY";
+    public const string Basis = "RETAINED_VERIFIED_DEMAND_VS_VERIFIED_CREATOR_SUPPLY_ACTIVE_RULE_DECLARED_GEOGRAPHY";
     public const string Other = "OTHER", Unattributed = "UNATTRIBUTED";
     public static readonly string[] Buckets = ["CO", "DO", "ID", "MY", "PA", "PH", "RO", Other, Unattributed];
+    public static readonly string[] RowKeys = ["market", "demand_unmatched", "with_approved_candidate", "with_review_candidate_only",
+        "paired_pending_review_only", "rejected_pair_only", "held_supply_only", "no_candidate", "supply_placeable", "supply_held_only"];
 
     public static string Bucket(string? declared) =>
         DeclaredLocale.CanonicalCountry(declared) is not { } c ? Unattributed : Array.IndexOf(Buckets, c) is >= 0 and < 7 ? c : Other;
 
-    static Dictionary<string, object?> Row(string market, int? d, int? c, int? p, int? w, int? s) => new()
+    static Dictionary<string, object?> Row(string market, int?[] v)
     {
-        ["market"] = market, ["demand_unmatched"] = d, ["with_compatible_supply"] = c, ["paired_pending_review"] = p,
-        ["without_compatible_supply"] = w, ["supply_creators"] = s
+        var row = new Dictionary<string, object?> { ["market"] = market };
+        for (var i = 1; i < RowKeys.Length; i++) row[RowKeys[i]] = v[i - 1];
+        return row;
+    }
+
+    static Dictionary<string, object?> Block(string status, string? reason, string? ruleVersion, bool? geography, Dictionary<string, object?>[] markets) => new()
+    {
+        ["status"] = status, ["reason"] = reason, ["rule_version"] = ruleVersion, ["algorithm_version"] = MatchEvaluationSnapshots.AlgorithmVersion,
+        ["rule_requires_market_country"] = geography, ["basis"] = Basis, ["markets"] = markets
     };
 
-    public static Dictionary<string, object?> Unknown(string reason, string? ruleVersion = null) => new()
-    {
-        ["status"] = "UNKNOWN", ["reason"] = reason, ["rule_version"] = ruleVersion,
-        ["algorithm_version"] = MatchEvaluationSnapshots.AlgorithmVersion, ["basis"] = Basis,
-        ["markets"] = Buckets.Select(b => Row(b, null, null, null, null, null)).ToArray()
-    };
+    public static Dictionary<string, object?> Unknown(string reason) =>
+        Block("UNKNOWN", reason, null, null, Buckets.Select(b => Row(b, new int?[RowKeys.Length - 1])).ToArray());
 
     public static Dictionary<string, object?> Project(CommercialReconsideration.Inputs inputs)
     {
         var document = DeterministicRuleEvaluator.ParseDocument(inputs.Rule.DocumentJson);
-        var counts = Buckets.ToDictionary(b => b, _ => new int[5], StringComparer.Ordinal);
+        var held = inputs.HeldOnlySupply ?? [];
+        var counts = Buckets.ToDictionary(b => b, _ => new int[RowKeys.Length - 1], StringComparer.Ordinal);
+        string Outcome(Creator c, AdvertiserOpportunity o) => DeterministicRuleEvaluator.Evaluate(c, o, document).MatchStatus;
         foreach (var o in inputs.Demand)
         {
-            bool compatible = false, pending = false;
+            bool approved = false, review = false, pending = false, rejected = false;
             foreach (var c in inputs.Supply)
             {
-                if (inputs.ExistingPairs.TryGetValue((o.Id, c.Id), out var status)) { pending |= status == EntityStatuses.ReviewRequired; continue; }
-                if (DeterministicRuleEvaluator.Evaluate(c, o, document).MatchStatus != EntityStatuses.Ineligible) { compatible = true; break; }
+                if (inputs.ExistingPairs.TryGetValue((o.Id, c.Id), out var status))
+                {
+                    if (status == EntityStatuses.ReviewRequired) pending = true; else rejected = true;
+                    continue;
+                }
+                var r = Outcome(c, o);
+                if (r == EntityStatuses.Approved) { approved = true; break; }
+                review |= r == EntityStatuses.ReviewRequired;
             }
+            var cls = approved ? 1 : review ? 2 : pending ? 3 : rejected ? 4
+                : held.Any(c => !inputs.ExistingPairs.ContainsKey((o.Id, c.Id)) && Outcome(c, o) != EntityStatuses.Ineligible) ? 5 : 6;
             var row = counts[Bucket(o.MarketCountryCode)];
-            row[0]++; row[compatible ? 1 : pending ? 2 : 3]++;
+            row[0]++; row[cls]++;
         }
-        foreach (var c in inputs.Supply) counts[Bucket(c.CountryCode)][4]++;
-        return new()
-        {
-            ["status"] = "COMPLETE", ["reason"] = null, ["rule_version"] = inputs.Rule.Version,
-            ["algorithm_version"] = MatchEvaluationSnapshots.AlgorithmVersion, ["basis"] = Basis,
-            ["markets"] = Buckets.Select(b => { var x = counts[b]; return Row(b, x[0], x[1], x[2], x[3], x[4]); }).ToArray()
-        };
+        foreach (var c in inputs.Supply) counts[Bucket(c.CountryCode)][7]++;
+        foreach (var c in held) counts[Bucket(c.CountryCode)][8]++;
+        return Block("COMPLETE", null, inputs.Rule.Version, document.RequireOpportunityMarketCountry,
+            Buckets.Select(b => Row(b, counts[b].Select(x => (int?)x).ToArray())).ToArray());
     }
 
     // A rule version that cannot be written into the canonical line is reported as an unknown projection, not mangled.
@@ -77,14 +92,14 @@ public static class MarketSupplyDemand
             or System.Text.Json.JsonException) { return Unknown("READ_FAILED"); }
     }
 
-    // Canonical lines appended in v2 (after the F lines): D|status|reason|rule_version|algorithm_version, then one
-    // M|market|demand_unmatched|with_compatible_supply|paired_pending_review|without_compatible_supply|supply_creators per bucket.
+    // Canonical lines appended in v2 after the F lines:
+    //   D|status|reason|rule_version|algorithm_version|rule_requires_market_country(1/0/-)
+    //   M|market|<the nine counts in RowKeys order>   one per bucket, fixed order; "-" for null
     public static IEnumerable<string> CanonicalLines(Dictionary<string, object?> block)
     {
-        static string D(object? x) => x?.ToString() ?? "-";
-        yield return string.Join('|', "D", block["status"], D(block["reason"]), D(block["rule_version"]), block["algorithm_version"]);
+        static string D(object? x) => x switch { null => "-", bool b => b ? "1" : "0", _ => x.ToString()! };
+        yield return string.Join('|', "D", block["status"], D(block["reason"]), D(block["rule_version"]), block["algorithm_version"], D(block["rule_requires_market_country"]));
         foreach (var m in (Dictionary<string, object?>[])block["markets"]!)
-            yield return string.Join('|', "M", m["market"], D(m["demand_unmatched"]), D(m["with_compatible_supply"]), D(m["paired_pending_review"]),
-                D(m["without_compatible_supply"]), D(m["supply_creators"]));
+            yield return "M|" + string.Join('|', RowKeys.Select(k => D(m[k])));
     }
 }

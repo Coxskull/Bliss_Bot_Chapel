@@ -54,8 +54,11 @@ public static class CommercialReconsideration
 
     // The bounded inputs of one reconsideration (read-only): retained verified demand, effectively placeable verified supply,
     // every existing pair with its match status, and the single active rule. Error codes: NO_SINGLE_ACTIVE_RULE, BOUND_EXCEEDED.
+    // HeldOnlySupply: verified creators with available, unplanned slots of which none is placeable now (held, exhausted or
+    // unreadable on the hold ledger). They are not supply; they only explain demand that would otherwise have none.
     public sealed record Inputs(IReadOnlyList<AdvertiserOpportunity> Demand, IReadOnlyList<Creator> Supply,
-        IReadOnlyDictionary<(Guid OpportunityId, Guid CreatorId), string> ExistingPairs, RuleVersion Rule);
+        IReadOnlyDictionary<(Guid OpportunityId, Guid CreatorId), string> ExistingPairs, RuleVersion Rule,
+        IReadOnlyList<Creator>? HeldOnlySupply = null);
     public sealed record InputsRead(Inputs? Inputs, string? ErrorCode, string? Error);
 
     public static async Task<InputsRead> LoadInputsAsync(BlissDbContext db, DateTime now, CancellationToken ct)
@@ -73,15 +76,16 @@ public static class CommercialReconsideration
         if (demand.Length > MaxDemand || supply.Length > MaxSupply) return new(null, "BOUND_EXCEEDED", "Reconsideration page bound exceeded; nothing evaluated.");
         var placeable = await EffectiveSupply(db, supply.Select(c => c.Id).ToArray(), now, ct);
         if (placeable is null) return new(null, "BOUND_EXCEEDED", "Inventory ledger bound exceeded; nothing evaluated.");
-        supply = supply.Where(c => placeable.Contains(c.Id)).ToArray();
+        var heldOnly = supply.Where(c => !placeable.Contains(c.Id)).ToArray();
         var demandIds = demand.Select(o => o.Id).ToArray(); var supplyIds = supply.Select(c => c.Id).ToArray();
+        supply = supply.Where(c => placeable.Contains(c.Id)).ToArray();
         var existing = (await db.BlissMatches.AsNoTracking()
             .Where(m => demandIds.Contains(m.AdvertiserOpportunityId) && supplyIds.Contains(m.CreatorId))
             .Select(m => new { m.AdvertiserOpportunityId, m.CreatorId, m.Status }).ToArrayAsync(ct))
             .GroupBy(x => (x.AdvertiserOpportunityId, x.CreatorId))
             // A pair with any match still awaiting review counts as pending; otherwise its (ineligible/rejected) status.
             .ToDictionary(g => g.Key, g => g.Any(x => x.Status == EntityStatuses.ReviewRequired) ? EntityStatuses.ReviewRequired : g.First().Status);
-        return new(new Inputs(demand, supply, existing, rules[0]), null, null);
+        return new(new Inputs(demand, supply, existing, rules[0], heldOnly), null, null);
     }
 
     // The full bounded reconsideration as of `now` (read-only), shared by the staff GET and the automatic pass.
