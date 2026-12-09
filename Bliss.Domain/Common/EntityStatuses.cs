@@ -25,6 +25,9 @@ public static class EligibilityReasonCodes
     public const string MinimumAudienceUnknown = "MINIMUM_AUDIENCE_UNKNOWN";
     public const string LanguageNotEligible = "LANGUAGE_NOT_ELIGIBLE";
     public const string LanguageUnknown = "LANGUAGE_UNKNOWN";
+    // AGM-015 T08: no literal token overlap, but the same primary language (region subtag or ISO 639-2/3 alias, e.g.
+    // "en-PH" or "eng" for "en"). Reviewed by a person; never an automatic pass and never discarded as ineligible.
+    public const string LanguagePrimaryOverlapReview = "LANGUAGE_PRIMARY_OVERLAP_REVIEW";
     public const string OpportunityInactive = "OPPORTUNITY_INACTIVE";
     public const string CategoryProhibited = "CATEGORY_PROHIBITED";
 }

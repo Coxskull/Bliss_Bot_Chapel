@@ -159,13 +159,25 @@ public static class DeterministicRuleEvaluator
                 "Creator country is UNKNOWN; not treated as a failed zero match.");
         }
 
-        if (!string.Equals(creator.CountryCode, opportunity.MarketCountryCode, StringComparison.OrdinalIgnoreCase))
+        // AGM-015 T08: the declared country is read with the registration rule (DeclaredLocale.CanonicalCountry), the same
+        // reading the creator market map uses: " ph" declares PH. A malformed declaration is unknown, not a failed match.
+        var creatorCountry = DeclaredLocale.CanonicalCountry(creator.CountryCode);
+        if (creatorCountry is null)
+        {
+            return new EligibilityLine(
+                "GEOGRAPHY",
+                EntityStatuses.ReviewRequired,
+                EligibilityReasonCodes.GeoUnknown,
+                "Creator country is not a two-letter declaration (UNKNOWN); not treated as a failed zero match.");
+        }
+
+        if (!string.Equals(creatorCountry, opportunity.MarketCountryCode.Trim(), StringComparison.OrdinalIgnoreCase))
         {
             return new EligibilityLine(
                 "GEOGRAPHY",
                 EntityStatuses.Ineligible,
                 EligibilityReasonCodes.GeoNotEligible,
-                $"Creator country {creator.CountryCode} is not {opportunity.MarketCountryCode}.");
+                $"Creator country {creatorCountry} is not {opportunity.MarketCountryCode.Trim()}.");
         }
 
         return new EligibilityLine("GEOGRAPHY", EntityStatuses.Approved, null, "Creator country matches opportunity market.");
@@ -222,6 +234,18 @@ public static class DeterministicRuleEvaluator
         var opportunityTokens = SplitTokens(opportunity.Language);
         if (!creatorTokens.Overlaps(opportunityTokens))
         {
+            // AGM-015 T08: same primary language under a region subtag or ISO 639-2/3 alias ("en-PH", "eng" vs "en").
+            // A person reviews it; it is neither an automatic pass nor silently discarded.
+            if (creatorTokens.Select(DeclaredLocale.PrimaryLanguage).ToHashSet()
+                .Overlaps(opportunityTokens.Select(DeclaredLocale.PrimaryLanguage)))
+            {
+                return new EligibilityLine(
+                    "LANGUAGE",
+                    EntityStatuses.ReviewRequired,
+                    EligibilityReasonCodes.LanguagePrimaryOverlapReview,
+                    "Creator and opportunity declare the same primary language under a different tag; review required.");
+            }
+
             return new EligibilityLine(
                 "LANGUAGE",
                 EntityStatuses.Ineligible,
