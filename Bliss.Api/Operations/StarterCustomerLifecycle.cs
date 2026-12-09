@@ -22,7 +22,8 @@ public static class StarterCustomerLifecycle
     // null). MalformedOffer = the row could not be validated or its accepted binding disagrees.
     // AGM-015 T11 additions (read-only evidence that already exists per order): PaymentReview = the
     // order's recorded payment progress is REVIEW_REQUIRED (unresolved reconciliation), so its paid state
-    // cannot be classified; PaymentReceiptUtc = when Bliss received the order's verified, reconciled signed
+    // cannot be classified (AGM-015 T12: OfferId = the offer row id, used only inside Bliss to derive opaque defect
+    // tokens for the operations inspection feed); PaymentReceiptUtc = when Bliss received the order's verified, reconciled signed
     // Stripe receipt (alpha_starter_stripe_receipts.received_at), null when there is none; Closure = whether a validated operator closure snapshot exists for the order
     // (StarterClosureEvidence, the same chain as the country closure report); ClosedUtc = that closure
     // row's time; CurrentContributionCents = StarterProfitability.CurrentContribution after the live Stripe
@@ -31,7 +32,7 @@ public static class StarterCustomerLifecycle
     public sealed record OrderFact(Guid AdvertiserId,bool Accepted,bool Paid,bool Fulfilled,string? PaymentIntentId,
         StarterLivePaymentReadback.CurrentState? Stripe,bool MalformedOffer=false,string? Provenance=null,
         DateTime? PaymentReceiptUtc=null,string Closure=ClosureNone,DateTime? ClosedUtc=null,long? CurrentContributionCents=null,
-        bool PaymentReview=false);
+        bool PaymentReview=false,Guid? OfferId=null);
 
     // Production MVC JSON omits null properties (WhenWritingNull). Unknown must stay an explicit
     // null on the wire, so every nullable field of this DTO is pinned to always serialize.
