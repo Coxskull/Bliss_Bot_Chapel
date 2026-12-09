@@ -195,7 +195,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             // IsAvailable and placeable per the hold ledger; ranked by those slots before the cap. Over the bound: unknown.
             var slotRows=await db.AdInventorySlots.AsNoTracking()
                 .Where(s=>s.IsAvailable&&!s.CampaignPlacements.Any(p=>p.Status=="PLANNED")&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
-                    &&s.ContentItem.Creator.CountryCode.ToUpper()==market)
+                    &&s.ContentItem.Creator.CountryCode.Trim().ToUpper()==market)
                 .OrderBy(s=>s.Id).Select(s=>new{s.Id,s.ContentItem.CreatorId,s.ContentItem.Creator.Name,s.ContentItem.Creator.PrimaryLanguage})
                 .Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
             if(slotRows.Count>CommercialPlacementOffer.MaxLedgerSlots)throw new InvalidOperationException("Inventory ledger bound exceeded.");
