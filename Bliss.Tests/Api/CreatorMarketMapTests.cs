@@ -235,6 +235,14 @@ public sealed class CreatorMarketMapTests
         Assert.Null(CreatorMarketMap.IsMarketLanguage("PH", "UNKNOWN"));
         Assert.True(CreatorMarketMap.IsMarketLanguage("PH", "fil-ph"));
         Assert.True(CreatorMarketMap.IsMarketLanguage("CO", "es-419"));
+        // AGM-015 T05: three-letter (ISO 639-2/3) forms of a market language are the same language, not "non-local".
+        foreach (var (market, tag) in new[] { ("PH", "eng"), ("PH", "tgl"), ("CO", "spa-419"), ("PA", "spa"), ("DO", "spa"), ("ID", "ind"), ("ID", "in"),
+            ("MY", "zsm"), ("MY", "msa"), ("MY", "may"), ("RO", "ron"), ("RO", "rum") })
+            Assert.True(CreatorMarketMap.IsMarketLanguage(market, tag), market + " " + tag);
+        // A different language stays non-local; an alias never crosses markets.
+        Assert.False(CreatorMarketMap.IsMarketLanguage("PH", "deu"));
+        Assert.False(CreatorMarketMap.IsMarketLanguage("RO", "spa"));
+        Assert.False(CreatorMarketMap.IsMarketLanguage("ID", "eng"));
         Assert.False(CreatorMarketMap.IsMarketLanguage("RO", "es"));
         Assert.False(CreatorMarketMap.IsMarketLanguage("ID", "en"));
 

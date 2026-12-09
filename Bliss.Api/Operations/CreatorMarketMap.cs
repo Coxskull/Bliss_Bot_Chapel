@@ -181,10 +181,22 @@ public static class CreatorMarketMap
         return t.Length <= 35 && LanguageTag.IsMatch(t) ? t.ToLowerInvariant() : Unrecognized;
     }
 
+    // AGM-015 T05: ISO 639-2/3 (and the deprecated "in") forms of the market languages above. BCP-47 prefers the two-letter
+    // code, but a declared "eng", "spa" or "ind" names the same language; without this it was labelled NOT market-local.
+    public static readonly IReadOnlyDictionary<string, string> LanguageAliases = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["eng"] = "en", ["spa"] = "es", ["msa"] = "ms", ["may"] = "ms", ["zsm"] = "ms", ["ind"] = "id", ["in"] = "id",
+        ["ron"] = "ro", ["rum"] = "ro", ["tgl"] = "tl"
+    };
+
     // Only a recognized tag can be labelled market-local; absent or unrecognized stays null (unknown), never inferred.
-    public static bool? IsMarketLanguage(string market, string language) =>
-        language is Unknown or Unrecognized ? null
-            : MarketLanguages.TryGetValue(market, out var local) && local.Contains(language.Split('-')[0], StringComparer.Ordinal);
+    public static bool? IsMarketLanguage(string market, string language)
+    {
+        if (language is Unknown or Unrecognized) return null;
+        var primary = language.Split('-')[0];
+        primary = LanguageAliases.GetValueOrDefault(primary, primary);
+        return MarketLanguages.TryGetValue(market, out var local) && local.Contains(primary, StringComparer.Ordinal);
+    }
 
     // Registration rule: trimmed, upper-cased, exactly two ASCII A-Z letters. Null when absent or malformed.
     public static string? CanonicalCountry(string? declared)
