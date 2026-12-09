@@ -56,6 +56,9 @@ public sealed class CampaignPlacementService
         _guard = guard;
     }
 
+    /// <summary>True when the hold-ledger guard is wired (every production instance; pinned by a DI test).</summary>
+    public bool InventoryGuarded => _guard is not null;
+
     public async Task<CampaignPlacementResult> BindAsync(
         CampaignPlacementCommand command,
         CancellationToken cancellationToken = default)

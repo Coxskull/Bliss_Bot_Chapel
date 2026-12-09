@@ -135,10 +135,13 @@ public sealed class CreativeHandoffService(BlissDbContext db, AcademyProductionS
             && x.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId == workspace.AdvertiserId)
             .Select(x => new { x.Id, x.CreatorId, x.AdvertiserOpportunityId, creatorName = x.Creator.Name, opportunityName = x.AdvertiserOpportunity.Name }).ToListAsync(ct);
         var creators = matches.Select(x => x.CreatorId).ToList(); var opportunities = matches.Select(x => x.AdvertiserOpportunityId).ToList();
-        // AGM-015 T04: a slot planned for another advertiser's campaign is not offered (planning refuses it anyway).
-        var slots = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && creators.Contains(x.ContentItem.CreatorId)
-                && !x.CampaignPlacements.Any(p => p.Status == "PLANNED" && !(p.Campaign.AdvertiserOpportunityId.HasValue && opportunities.Contains(p.Campaign.AdvertiserOpportunityId.Value))))
+        // AGM-015 T04: only slots a NEW plan could take: never one already planned for any campaign, and only those the hold
+        // ledger leaves free (one held for an offer is not offered as generally available). Unreadable ledger: none offered.
+        var candidates = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && creators.Contains(x.ContentItem.CreatorId)
+                && !x.CampaignPlacements.Any(p => p.Status == "PLANNED"))
             .Select(x => new { x.Id, x.ContentItemId, x.ContentItem.CreatorId, x.SlotType, x.DurationSeconds, contentTitle = x.ContentItem.Title }).ToListAsync(ct);
+        var placeable = await CommercialPlacementOffer.LedgerAvailableSlots(db, candidates.Select(x => x.Id).ToArray(), DateTime.UtcNow, ct) ?? [];
+        var slots = candidates.Where(x => placeable.Contains(x.Id)).ToList();
         var campaigns = await db.Campaigns.AsNoTracking().Where(x => x.Status == EntityStatuses.Draft && x.AdvertiserOpportunityId.HasValue && opportunities.Contains(x.AdvertiserOpportunityId.Value))
             .Select(x => new { x.Id, x.Name, x.AdvertiserOpportunityId }).ToListAsync(ct);
         var lines = await db.QuoteLineItems.AsNoTracking().Where(x => x.Quantity == 1 && x.QuoteVersion.Quote.Status == QuoteStatuses.Accepted

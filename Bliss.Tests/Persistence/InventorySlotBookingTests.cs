@@ -243,10 +243,11 @@ public sealed class InventorySlotBookingTests
         }
     }
 
-    // Disposable PostgreSQL: a placement races another advertiser's hold (the acceptance writer: canonical availability then
-    // PlaceHold, Serializable) on the same slot. Exactly one of them commits; the loser writes nothing.
+    // Disposable PostgreSQL, deterministic overlap: a placement and another advertiser's hold (the acceptance writer: canonical
+    // availability then PlaceHold, Serializable) both read the free slot before either writes. Whichever commits first wins;
+    // the other fails with a serialization error and leaves no row. Both commit orders, exactly one winner each time.
     [CampaignAuthorityPostgresFact]
-    public async Task A_placement_and_another_advertisers_hold_never_both_commit_on_postgresql()
+    public async Task A_placement_and_another_advertisers_hold_have_exactly_one_winner_on_postgresql()
     {
         var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
         var builder = new NpgsqlConnectionStringBuilder(connection);
@@ -272,50 +273,41 @@ public sealed class InventorySlotBookingTests
                     SourceSystem = "SLOT_RACE_TEST", IdempotencyKey = "slot-race-" + workspace.ToString("N"), CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
                 await db.SaveChangesAsync();
             }
-            for (var round = 0; round < 6; round++)
+            for (var round = 0; round < 4; round++)
             {
-                Guid slot;
+                var placementFirst = round % 2 == 0;
+                var slot = Guid.NewGuid();
                 await using (var db = new BlissDbContext(options))
                 {
-                    slot = Guid.NewGuid();
                     db.AdInventorySlots.Add(new AdInventorySlot { Id = slot, ContentItemId = Phase2DataSeeder.BrazilContentId,
                         SlotType = InventorySlotTypes.CornerOverlay, StartSecond = 50 + round, DurationSeconds = 5, IsAvailable = true });
                     await db.SaveChangesAsync();
                 }
-                async Task<bool> Place()
+                await using var pdb = new BlissDbContext(options);
+                await using var hdb = new BlissDbContext(options);
+                await using var ptx = await pdb.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+                await using var htx = await hdb.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+                var now = DateTime.UtcNow;
+                // Both read before either writes: the placement's checks (flag, other campaigns, hold ledger via the guard) ...
+                var staged = await new CampaignPlacementService(pdb, new PlacementInventoryGuard(pdb))
+                    .PrepareAsync(Command($"exact-race-{round}", Phase2DataSeeder.Campaign2Id) with { AdInventorySlotId = slot });
+                Assert.False(staged.IsReplay);
+                // ... and the hold writer's canonical availability and hold placement.
+                Assert.True(await CommercialPlacementOffer.SlotEffectivelyAvailable(hdb, slot, Phase2DataSeeder.BrazilCreatorId, Phase2DataSeeder.BrazilContentId, now, default));
+                Assert.NotNull(await CommercialPlacementOffer.PlaceHold(hdb, new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = holder, WorkspaceId = workspace },
+                    slot, "staff-subject", now, default));
+                async Task<bool> Commit(BlissDbContext db, Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction tx)
                 {
-                    await using var db = new BlissDbContext(options);
-                    try
-                    {
-                        await new CampaignPlacementService(db, new PlacementInventoryGuard(db)).BindAsync(Command($"hold-race-{round}", Phase2DataSeeder.Campaign2Id) with { AdInventorySlotId = slot });
-                        return true;
-                    }
-                    catch (Exception e) when (e is InventorySlotUnavailableException || CommercialPlacementOffer.Contention(e)) { return false; }
-                }
-                async Task<bool> HoldIt()
-                {
-                    await using var db = new BlissDbContext(options);
-                    try
-                    {
-                        await using var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
-                        var now = DateTime.UtcNow;
-                        if (!await CommercialPlacementOffer.SlotEffectivelyAvailable(db, slot, Phase2DataSeeder.BrazilCreatorId, Phase2DataSeeder.BrazilContentId, now, default))
-                            return false;
-                        var offer = new WeddingPlannerAuditEvent { Id = Guid.NewGuid(), AdvertiserId = holder, WorkspaceId = workspace };
-                        if (await CommercialPlacementOffer.PlaceHold(db, offer, slot, "staff-subject", now, default) is null) return false;
-                        await db.SaveChangesAsync();
-                        await tx.CommitAsync();
-                        return true;
-                    }
+                    try { await db.SaveChangesAsync(); await tx.CommitAsync(); return true; }
                     catch (Exception e) when (CommercialPlacementOffer.Contention(e)) { return false; }
                 }
-                var results = await Task.WhenAll(Place(), HoldIt());
+                bool placed, held;
+                if (placementFirst) { placed = await Commit(pdb, ptx); held = await Commit(hdb, htx); }
+                else { held = await Commit(hdb, htx); placed = await Commit(pdb, ptx); }
+                Assert.True(placementFirst ? placed && !held : held && !placed, $"round {round}: placed={placed} held={held}");
                 await using var check = new BlissDbContext(options);
-                var placed = await check.CampaignPlacements.CountAsync(x => x.AdInventorySlotId == slot && x.Status == "PLANNED");
-                var heldRows = await check.WeddingPlannerAuditEvents.CountAsync(x => x.RequestId == slot.ToString("N") && x.Action == CommercialPlacementOffer.HoldAction);
-                Assert.False(placed > 0 && heldRows > 0, $"round {round}: both a placement and another advertiser's hold committed");
-                Assert.Equal(results[0] ? 1 : 0, placed);
-                Assert.Equal(results[1] ? 1 : 0, heldRows);
+                Assert.Equal(placed ? 1 : 0, await check.CampaignPlacements.CountAsync(x => x.AdInventorySlotId == slot && x.Status == "PLANNED"));
+                Assert.Equal(held ? 1 : 0, await check.WeddingPlannerAuditEvents.CountAsync(x => x.RequestId == slot.ToString("N") && x.Action == CommercialPlacementOffer.HoldAction));
             }
         }
         finally

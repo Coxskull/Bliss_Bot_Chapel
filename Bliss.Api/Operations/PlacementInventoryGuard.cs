@@ -29,6 +29,11 @@ public sealed class PlacementInventoryGuard(BlissDbContext db) : IPlacementInven
                 var terms = CommercialPlacementOffer.Parse(offer?.Detail);
                 if (offer?.WorkspaceId is not Guid workspaceId || terms is null || offer.AdvertiserId != advertiserId
                     || !CommercialPlacementOffer.IsOffer(offer, offer.Detail!)) return HeldForAnother;
+                // Acceptance provenance: the advertiser's own exact acceptance of exactly these offer terms.
+                var sha = ControlledAiService.Hash(offer.Detail!);
+                if (!await db.WeddingPlannerAuditEvents.AsNoTracking().AnyAsync(x => x.Id == CommercialPlacementOffer.AcceptanceId(offer.Id)
+                        && x.Action == CommercialPlacementOffer.AcceptAction && x.Outcome == "ACCEPTED" && x.ActorType == "ADVERTISER"
+                        && x.Detail == sha && x.AdvertiserId == advertiserId && x.WorkspaceId == workspaceId, cancellationToken)) return HeldForAnother;
                 var draft = await AdvertiserPlacementOffersController.Draft(db, advertiserId, workspaceId, terms, cancellationToken);
                 return HoldAuthorizes(draft?.Basis, matchId, slotId) ? null : HeldForAnother;
             case InventoryHoldLedger.State.Exhausted:

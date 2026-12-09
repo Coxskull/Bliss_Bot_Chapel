@@ -233,6 +233,9 @@ public static class CommercialPlacementOffer
     {
         var (generations, active) = await SlotHold(db, slotId, now, ct);
         if (active is not null || generations >= MaxHoldGenerations) return null;
+        // AGM-015 T04: a slot already planned for a campaign is booked; no hold is placed on it (callers also check this
+        // through BasisCurrent -> SlotEffectivelyAvailable in the same serializable transaction).
+        if (await db.CampaignPlacements.AnyAsync(p => p.AdInventorySlotId == slotId && p.Status == "PLANNED", ct)) return null;
         var hold = new Hold(HoldSchema, offer.Id, slotId, generations, now, now + HoldDuration);
         db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = HoldId(slotId, generations), AdvertiserId = offer.AdvertiserId,
             WorkspaceId = offer.WorkspaceId, Action = HoldAction, ActorType = "SYSTEM", ActorLabel = actor, Outcome = "HELD",
