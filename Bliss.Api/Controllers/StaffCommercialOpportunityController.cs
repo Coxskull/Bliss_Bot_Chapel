@@ -195,10 +195,12 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             // IsAvailable and placeable per the hold ledger; ranked by those slots before the cap. Over the bound: unknown.
             var slotRows=await db.AdInventorySlots.AsNoTracking()
                 .Where(s=>s.IsAvailable&&!s.CampaignPlacements.Any(p=>p.Status=="PLANNED")&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
-                    &&s.ContentItem.Creator.CountryCode.Trim().ToUpper()==market)
-                .OrderBy(s=>s.Id).Select(s=>new{s.Id,s.ContentItem.CreatorId,s.ContentItem.Creator.Name,s.ContentItem.Creator.PrimaryLanguage})
+                    &&s.ContentItem.Creator.CountryCode.ToUpper().Contains(market))
+                .OrderBy(s=>s.Id).Select(s=>new{s.Id,s.ContentItem.CreatorId,s.ContentItem.Creator.Name,s.ContentItem.Creator.PrimaryLanguage,Country=s.ContentItem.Creator.CountryCode})
                 .Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
             if(slotRows.Count>CommercialPlacementOffer.MaxLedgerSlots)throw new InvalidOperationException("Inventory ledger bound exceeded.");
+            // AGM-015 T07: SQL is a superset; the declared market is classified by CreatorMarketMap.CanonicalCountry (the market map's rule).
+            slotRows=slotRows.Where(x=>CreatorMarketMap.CanonicalCountry(x.Country)==market).ToList();
             var slotStates=await CommercialPlacementOffer.LedgerStates(db,slotRows.Select(x=>x.Id).ToArray(),DateTime.UtcNow,ct);
             var rows=slotRows.Where(x=>InventoryHoldLedger.Available(slotStates[x.Id])).GroupBy(x=>(x.CreatorId,x.Name,x.PrimaryLanguage))
                 .Select(g=>new{Id=g.Key.CreatorId,g.Key.Name,g.Key.PrimaryLanguage,Slots=g.Count()})

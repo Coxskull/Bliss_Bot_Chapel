@@ -40,6 +40,7 @@ public static class CreatorIndustryEvidenceStore
     public sealed class SlotRow
     {
         public Guid CreatorId { get; set; } public string Name { get; set; } = ""; public string? PrimaryLanguage { get; set; } public Guid SlotId { get; set; }
+        public string? Country { get; set; }
     }
 
     // Verified creators in a market with effectively available inventory (IsAvailable and placeable per the canonical
@@ -51,17 +52,20 @@ public static class CreatorIndustryEvidenceStore
     {
         var bound = CommercialPlacementOffer.MaxLedgerSlots;
         var rows = await db.Database.SqlQuery<SlotRow>($"""
-            SELECT DISTINCT c."Id" AS "CreatorId", c."Name" AS "Name", c."PrimaryLanguage" AS "PrimaryLanguage", s."Id" AS "SlotId"
+            SELECT DISTINCT c."Id" AS "CreatorId", c."Name" AS "Name", c."PrimaryLanguage" AS "PrimaryLanguage", s."Id" AS "SlotId", c."CountryCode" AS "Country"
             FROM "Creators" c
             JOIN "CreatorIndustryEvidence" e ON e."CreatorId" = c."Id" AND e."Industry" = {industry} AND e."RevokedAt" IS NULL
             JOIN "ContentItems" i ON i."CreatorId" = c."Id" AND (e."ContentItemId" IS NULL OR e."ContentItemId" = i."Id")
             JOIN "AdInventorySlots" s ON s."ContentItemId" = i."Id" AND s."IsAvailable"
                 AND NOT EXISTS (SELECT 1 FROM "CampaignPlacements" p WHERE p."AdInventorySlotId" = s."Id" AND p."Status" = 'PLANNED')
-            WHERE c."AuthorityStatus" = 'VERIFIED' AND upper(c."CountryCode") = {market}
+            WHERE c."AuthorityStatus" = 'VERIFIED' AND strpos(upper(c."CountryCode"), {market}) > 0
             ORDER BY c."Id", s."Id"
             LIMIT {bound + 1}
             """).ToListAsync(ct);
         if (rows.Count > bound) throw new InvalidOperationException("Inventory ledger bound exceeded.");
+        // AGM-015 T07: the SQL filter is a superset; the declared market is classified by the one rule the market map and
+        // research-lead supply use (CreatorMarketMap.CanonicalCountry), so " ph " counts as PH here too.
+        rows = rows.Where(r => CreatorMarketMap.CanonicalCountry(r.Country) == market).ToList();
         var states = await CommercialPlacementOffer.LedgerStates(db, rows.Select(r => r.SlotId).Distinct().ToArray(), now ?? DateTime.UtcNow, ct);
         return rows.Where(r => InventoryHoldLedger.Available(states[r.SlotId]))
             .GroupBy(r => (r.CreatorId, r.Name, r.PrimaryLanguage))
