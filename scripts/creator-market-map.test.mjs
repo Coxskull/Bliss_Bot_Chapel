@@ -32,7 +32,7 @@ const run=async body=>{
 let r=await run(ok);
 assert.deepEqual(r.urls,["/api/internal/commercial-opportunities/creator-market-map?market=PH"]);
 assert.equal(r.hidden,false);assert.equal(r.status,"Read-only. Counts only.");
-assert.match(r.text,/heuristic, not verified/);assert.match(r.text,/Big Fish groups 1/);
+assert.match(r.text,/heuristic, not verified/);assert.match(r.text,/Big Fish groups \(listings sharing one website; not an enterprise, decision-maker or purchasing intent\) 1/);assert.match(r.text,/several cities listed 1, several countries listed unknown/);
 assert.match(r.text,/fil \(market-local\): 1 creator/);assert.match(r.text,/language not declared \(unknown\): 1 creator/);
 assert.match(r.text,/not attributed to any market\): 1/);
 assert.match(r.text,/placeable \(1 held, 1 hold ledger exhausted, 0 ledger unreadable\)/);assert.match(r.text,/unrecognized language declaration \(unknown\): 1 creator/);assert.match(r.text,/Listing language evidence: UNKNOWN/);assert.match(r.text,/not approved \(historical\)/);

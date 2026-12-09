@@ -534,8 +534,8 @@
         if(d.demand){const m=d.demand;
           say("Demand (held listing fields, heuristic, not verified"+(m.complete?"":"; incomplete observation — lower bounds")+"): "+m.listings+" listings in "+m.cityMarkets+" city market(s), "+
             m.verifiedResearchListings+" verified research, "+m.unreviewedListings+" unreviewed. Phone calling code in market "+m.phoneNative+", other "+m.phoneForeign+", unknown "+m.phoneUnknown+
-            ". Own website "+m.ownWebsites+", market ccTLD "+m.websiteNative+" (calling codes and ccTLDs are not city or language proof). Multi-location "+m.multiLocationListings+". Big Fish groups "+n(m.bigFishCandidates)+
-            (m.bigFishTruncated?" (list capped)":"")+", cross-market listed "+m.bigFishCrossMarketListed+
+            ". Own website "+m.ownWebsites+", market ccTLD "+m.websiteNative+" (calling codes and ccTLDs are not city or language proof). Multi-location "+m.multiLocationListings+". Big Fish groups (listings sharing one website; not an enterprise, decision-maker or purchasing intent) "+n(m.bigFishCandidates)+
+            (m.bigFishTruncated?" (list capped)":"")+", several cities listed "+m.bigFishCrossMarketListed+", several countries listed "+(Number.isInteger(m.bigFishCrossCountryListed)?m.bigFishCrossCountryListed:"unknown")+
             (Number.isInteger(m.bigFishUnknownGroupingListed)?" (phone identity: "+m.bigFishMultiplePhoneIdentitiesListed+" multiple, "+m.bigFishUnknownGroupingListed+" unknown)":"")+".");
           say("Factory "+m.schema+". Listing language evidence: "+m.languageEvidence+". Mission market: "+(m.operationallyApproved===true?"approved":m.operationallyApproved===false?"not approved (historical)":"unknown")+".");
           if(m.lineage){const g=m.lineage;
