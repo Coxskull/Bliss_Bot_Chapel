@@ -11,22 +11,27 @@ namespace Bliss.Api.Operations;
 // establishes neither manufacturing capacity nor cost or profit.
 public static class StarterCustomerLifecycle
 {
-    public const string Schema="alpha.bliss-customer-lifecycle/v1";
+    // v2 (AGM-015 T11) adds per-advertiser profitability and payment-receipt timing plus the retention,
+    // sustainable_profitability and referrals blocks. The renderer accepts v1 and v2 explicitly.
+    public const string Schema="alpha.bliss-customer-lifecycle/v2";
     public const long StarterPriceCents=14900; // existing approved Starter price; no other price is invented
     public const string Eligible="ELIGIBLE_FOR_HUMAN_REVIEW",NotEligible="NOT_ELIGIBLE",Suppressed="SUPPRESSED_INCOMPLETE_LEDGER";
 
     // One offer row. Paid = reconciled signed live receipt; PaymentIntentId = its signed intent
     // (null when unresolved); Provenance = recorded attestation (LIVE_CUSTOMER, TEST_OR_FIXTURE or
     // null). MalformedOffer = the row could not be validated or its accepted binding disagrees.
-    // AGM-015 T11 additions (read-only evidence that already exists per order): OrderedUtc = when the
-    // offer row was recorded; Closure = whether a validated operator closure snapshot exists for the order
+    // AGM-015 T11 additions (read-only evidence that already exists per order): PaymentReview = the
+    // order's recorded payment progress is REVIEW_REQUIRED (unresolved reconciliation), so its paid state
+    // cannot be classified; PaymentReceiptUtc = when Bliss received the order's verified, reconciled signed
+    // Stripe receipt (alpha_starter_stripe_receipts.received_at), null when there is none; Closure = whether a validated operator closure snapshot exists for the order
     // (StarterClosureEvidence, the same chain as the country closure report); ClosedUtc = that closure
     // row's time; CurrentContributionCents = StarterProfitability.CurrentContribution after the live Stripe
     // read and the Factory cost receipt (before unmetered compute; never net profit), null when unknown.
     public const string ClosureNone="NO_VALIDATED_CLOSURE",ClosureReview="CLOSURE_REVIEW_REQUIRED",ClosureValidated="VALIDATED_CLOSURE";
     public sealed record OrderFact(Guid AdvertiserId,bool Accepted,bool Paid,bool Fulfilled,string? PaymentIntentId,
         StarterLivePaymentReadback.CurrentState? Stripe,bool MalformedOffer=false,string? Provenance=null,
-        DateTime? OrderedUtc=null,string Closure=ClosureNone,DateTime? ClosedUtc=null,long? CurrentContributionCents=null);
+        DateTime? PaymentReceiptUtc=null,string Closure=ClosureNone,DateTime? ClosedUtc=null,long? CurrentContributionCents=null,
+        bool PaymentReview=false);
 
     // Production MVC JSON omits null properties (WhenWritingNull). Unknown must stay an explicit
     // null on the wire, so every nullable field of this DTO is pinned to always serialize.
@@ -39,11 +44,14 @@ public static class StarterCustomerLifecycle
         [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] int? ValidatedClosures=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] long? CurrentContributionCents=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] string? Profitability=null,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] string? FirstPaidOrderUtc=null,
-        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] string? LastPaidOrderUtc=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] int? NonPositiveCompletedOrders=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] string? FirstPaymentReceiptUtc=null,
+        [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] string? LastPaymentReceiptUtc=null,
         [property:JsonIgnore(Condition=JsonIgnoreCondition.Never)] string? LastClosedUtc=null);
 
-    // Profitability of an advertiser's completed orders, from current contribution before unmetered compute.
+    // Profitability of an advertiser's completed orders, per order, from current contribution before unmetered
+    // compute: POSITIVE = every completed order known and positive; NOT_POSITIVE = at least one completed order
+    // known non-positive (whatever the others are); UNKNOWN = none known non-positive but at least one unknown.
     public const string ProfitPositive="POSITIVE_BEFORE_UNMETERED_COMPUTE",ProfitNotPositive="NOT_POSITIVE_BEFORE_UNMETERED_COMPUTE",
         ProfitUnknown="UNKNOWN",ProfitNoCompleted="NO_COMPLETED_ORDER";
     private static string Utc(DateTime t)=>DateTime.SpecifyKind(t,DateTimeKind.Utc).ToString("yyyy-MM-ddTHH:mm:ss'Z'");
@@ -74,6 +82,9 @@ public static class StarterCustomerLifecycle
         // an unpaid unattested offer cannot be classified, so open-order state is unknown.
         var unpaid=valid.Where(x=>!x.Paid).ToArray();
         if(unpaid.Any(x=>x.Provenance is null))reasons.Add("UNATTESTED_OFFER_CLASSIFICATION_UNKNOWN");
+        // AGM-015 T11: an unresolved payment review means paid state is unknown, whatever was attested
+        // (including TEST_OR_FIXTURE): never silently an unpaid or excluded order.
+        if(valid.Any(x=>x.PaymentReview))reasons.Add("PAYMENT_REVIEW_REQUIRED");
         var ambiguous=reasons.Count>0;
         int? paidCount=ambiguous?null:paid.Length;
         int? completed=ambiguous?null:paid.Count(x=>x.Fulfilled);
@@ -91,23 +102,25 @@ public static class StarterCustomerLifecycle
             if(paid.Any(x=>x.Stripe?.RefundedCents>0))reasons.Add("PAYMENT_REFUNDED");
             if(!refundsKnown)reasons.Add("CURRENT_PAYMENT_STATUS_UNKNOWN");
         }
-        // AGM-015 T11 sustainable profitability: every completed order needs a validated closure and a
-        // known current contribution; otherwise UNKNOWN (never zero). A known non-positive contribution, or a
-        // closure record that fails validation, withholds the repeat candidate. Unknown alone does not
-        // (unchanged AGM-019 eligibility); the row states it so a reviewer sees it next to the candidate.
+        // AGM-015 T11 sustainable profitability, per completed order. A validated closure must belong to a
+        // completed (fulfilled) paid order; one on an open order is inconsistent evidence and needs review.
+        // A known non-positive completed order, or any closure needing review, withholds the repeat candidate.
+        // Unknown alone does not (unchanged AGM-019 eligibility); the row states it beside the candidate.
         var completedPaid=paid.Where(x=>x.Fulfilled).ToArray();
-        long? contribution=!ambiguous&&completedPaid.Length>0&&completedPaid.All(x=>x.Closure==ClosureValidated&&x.CurrentContributionCents is not null)
-            ?completedPaid.Sum(x=>x.CurrentContributionCents!.Value):null;
-        string? profitability=ambiguous?null:completedPaid.Length==0?ProfitNoCompleted:contribution is not long c?ProfitUnknown
-            :c>0?ProfitPositive:ProfitNotPositive;
+        var known=completedPaid.Where(x=>x.Closure==ClosureValidated&&x.CurrentContributionCents is not null).ToArray();
+        var nonPositive=known.Count(x=>x.CurrentContributionCents<=0);
+        long? contribution=!ambiguous&&completedPaid.Length>0&&known.Length==completedPaid.Length?known.Sum(x=>x.CurrentContributionCents!.Value):null;
+        string? profitability=ambiguous?null:completedPaid.Length==0?ProfitNoCompleted:nonPositive>0?ProfitNotPositive
+            :known.Length==completedPaid.Length?ProfitPositive:ProfitUnknown;
         if(!ambiguous)
         {
             if(paid.Any(x=>x.Closure==ClosureReview))reasons.Add("CLOSURE_REVIEW_REQUIRED");
-            if(profitability==ProfitNotPositive)reasons.Add("CONTRIBUTION_NOT_POSITIVE");
+            if(paid.Any(x=>x.Closure==ClosureValidated&&!x.Fulfilled))reasons.Add("CLOSURE_FULFILLMENT_INCONSISTENT");
+            if(nonPositive>0)reasons.Add("CONTRIBUTION_NOT_POSITIVE");
         }
-        // Retention timing from recorded order times; unknown when any paid order's time is unknown.
-        var times=!ambiguous&&paid.Length>0&&paid.All(x=>x.OrderedUtc is not null)?paid.Select(x=>x.OrderedUtc!.Value).Order().ToArray():null;
-        var closedTimes=paid.Where(x=>x.Closure==ClosureValidated&&x.ClosedUtc is not null).Select(x=>x.ClosedUtc!.Value).ToArray();
+        // Retention timing from verified signed payment receipt times; unknown when any paid order lacks one.
+        var times=!ambiguous&&paid.Length>0&&paid.All(x=>x.PaymentReceiptUtc is not null)?paid.Select(x=>x.PaymentReceiptUtc!.Value).Order().ToArray():null;
+        var closedTimes=completedPaid.Where(x=>x.Closure==ClosureValidated&&x.ClosedUtc is not null).Select(x=>x.ClosedUtc!.Value).ToArray();
         // No candidate from incomplete evidence: an incomplete ledger suppresses every candidate.
         var eligibility=!ledgerComplete?Suppressed
             :reasons.Count==0&&paid.All(x=>x.Stripe is not null&&StarterLivePaymentReadback.DeliveryAllowed(x.Stripe))?Eligible:NotEligible;
@@ -118,8 +131,9 @@ public static class StarterCustomerLifecycle
                 manufacturingEstablished=false,paymentAuthorized=false}
         ]:[];
         return new(advertiserId,paidCount,completed,open,paidCount is int p?Math.Max(0,p-1):null,gross,refunded,net,eligibility,
-            reasons.ToArray(),candidates,ambiguous?null:paid.Count(x=>x.Closure==ClosureValidated),contribution,profitability,
-            times is null?null:Utc(times[0]),times is null?null:Utc(times[^1]),ambiguous||closedTimes.Length==0?null:Utc(closedTimes.Max()));
+            reasons.ToArray(),candidates,ambiguous?null:completedPaid.Count(x=>x.Closure==ClosureValidated),contribution,profitability,
+            ambiguous?null:nonPositive,times is null?null:Utc(times[0]),times is null?null:Utc(times[^1]),
+            ambiguous||closedTimes.Length==0?null:Utc(closedTimes.Max()));
     }
 
     public static Dictionary<string,object?> Project(IReadOnlyList<OrderFact>? orders,bool ledgerComplete,DateTimeOffset generatedUtc,bool live,int maxRows=50)
@@ -175,17 +189,18 @@ public static class StarterCustomerLifecycle
         return result;
     }
 
-    // AGM-015 T11: measured gaps between one-time repeat purchases (whole days between consecutive paid order
-    // records of the same advertiser). They are repeat purchases, never renewals or recurring revenue.
+    // AGM-015 T11: measured gaps between one-time repeat purchases (whole days between consecutive verified
+    // signed payment receipts of the same advertiser; count equals repeat_one_time_orders). They are repeat
+    // purchases, never renewals or recurring revenue. Unknown when any paid order has no receipt time.
     private static Dictionary<string,object?> Retention(IReadOnlyList<OrderFact> orders,bool complete)
     {
         var paid=orders.Where(x=>!x.MalformedOffer&&x.Accepted&&x.Paid).ToArray();
         Dictionary<string,object?>? intervals=null;
-        if(complete&&paid.All(x=>x.OrderedUtc is not null))
+        if(complete&&paid.All(x=>x.PaymentReceiptUtc is not null))
         {
             var days=paid.GroupBy(x=>x.AdvertiserId).SelectMany(g=>
             {
-                var t=g.Select(x=>x.OrderedUtc!.Value).Order().ToArray();
+                var t=g.Select(x=>x.PaymentReceiptUtc!.Value).Order().ToArray();
                 return t.Zip(t.Skip(1),(a,b)=>(int)Math.Floor((b-a).TotalDays));
             }).Order().ToArray();
             intervals=new()
@@ -196,7 +211,7 @@ public static class StarterCustomerLifecycle
         }
         return new()
         {
-            ["basis"]="RECORDED_ONE_TIME_ORDER_TIMES",["repeat_purchases_are_renewals"]=false,
+            ["basis"]="SIGNED_STRIPE_RECEIPT_RECEIVED_TIMES",["repeat_purchases_are_renewals"]=false,
             ["repeat_interval_days"]=intervals,["renewal_readiness"]="NOT_APPLICABLE_ONE_TIME_PACKAGE"
         };
     }
@@ -209,12 +224,15 @@ public static class StarterCustomerLifecycle
         var paid=orders.Where(x=>!x.MalformedOffer&&x.Accepted&&x.Paid).ToArray();
         var completed=paid.Where(x=>x.Fulfilled).ToArray();
         var known=completed.Where(x=>x.Closure==ClosureValidated&&x.CurrentContributionCents is not null).ToArray();
+        // Closures are counted within the completed-paid population; review covers failed validation and
+        // validated closures on orders that are not completed.
         return new()
         {
             ["basis"]=StarterProfitability.ContributionBasis,["net_profit_established"]=false,["unmetered_compute_included"]=false,
             ["completed_orders"]=complete?completed.Length:null,
-            ["validated_closures"]=complete?paid.Count(x=>x.Closure==ClosureValidated):null,
-            ["closure_review_required"]=complete?paid.Count(x=>x.Closure==ClosureReview):null,
+            ["validated_closures"]=complete?completed.Count(x=>x.Closure==ClosureValidated):null,
+            ["closure_review_required"]=complete?paid.Count(x=>x.Closure==ClosureReview||x.Closure==ClosureValidated&&!x.Fulfilled):null,
+            ["non_positive_completed_orders"]=complete?known.Count(x=>x.CurrentContributionCents<=0):null,
             ["current_contribution_known_orders"]=complete?known.Length:null,
             ["current_contribution_usd_cents"]=complete&&known.Length==completed.Length?known.Sum(x=>x.CurrentContributionCents!.Value):null,
             ["advertisers_positive"]=complete?views.Count(v=>v.Profitability==ProfitPositive):null,

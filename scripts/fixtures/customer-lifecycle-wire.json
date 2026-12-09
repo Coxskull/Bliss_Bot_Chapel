@@ -1,6 +1,6 @@
 {
  "complete": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "CONNECTED",
@@ -48,8 +48,9 @@
     "validatedClosures": 0,
     "currentContributionCents": null,
     "profitability": "UNKNOWN",
-    "firstPaidOrderUtc": null,
-    "lastPaidOrderUtc": null,
+    "nonPositiveCompletedOrders": 0,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
     "lastClosedUtc": null
    },
    {
@@ -69,8 +70,9 @@
     "validatedClosures": 0,
     "currentContributionCents": null,
     "profitability": "UNKNOWN",
-    "firstPaidOrderUtc": null,
-    "lastPaidOrderUtc": null,
+    "nonPositiveCompletedOrders": 0,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
     "lastClosedUtc": null
    }
   ],
@@ -88,7 +90,7 @@
   },
   "predicted_lifetime_value_usd_cents": null,
   "retention": {
-   "basis": "RECORDED_ONE_TIME_ORDER_TIMES",
+   "basis": "SIGNED_STRIPE_RECEIPT_RECEIVED_TIMES",
    "repeat_purchases_are_renewals": false,
    "repeat_interval_days": null,
    "renewal_readiness": "NOT_APPLICABLE_ONE_TIME_PACKAGE"
@@ -100,6 +102,7 @@
    "completed_orders": 3,
    "validated_closures": 0,
    "closure_review_required": 0,
+   "non_positive_completed_orders": 0,
    "current_contribution_known_orders": 0,
    "current_contribution_usd_cents": null,
    "advertisers_positive": 0,
@@ -127,7 +130,7 @@
   }
  },
  "incomplete": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "CONNECTED",
@@ -160,8 +163,9 @@
     "validatedClosures": 0,
     "currentContributionCents": null,
     "profitability": "UNKNOWN",
-    "firstPaidOrderUtc": null,
-    "lastPaidOrderUtc": null,
+    "nonPositiveCompletedOrders": 0,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
     "lastClosedUtc": null
    },
    {
@@ -181,8 +185,9 @@
     "validatedClosures": null,
     "currentContributionCents": null,
     "profitability": null,
-    "firstPaidOrderUtc": null,
-    "lastPaidOrderUtc": null,
+    "nonPositiveCompletedOrders": null,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
     "lastClosedUtc": null
    }
   ],
@@ -200,7 +205,7 @@
   },
   "predicted_lifetime_value_usd_cents": null,
   "retention": {
-   "basis": "RECORDED_ONE_TIME_ORDER_TIMES",
+   "basis": "SIGNED_STRIPE_RECEIPT_RECEIVED_TIMES",
    "repeat_purchases_are_renewals": false,
    "repeat_interval_days": null,
    "renewal_readiness": "NOT_APPLICABLE_ONE_TIME_PACKAGE"
@@ -212,6 +217,7 @@
    "completed_orders": null,
    "validated_closures": null,
    "closure_review_required": null,
+   "non_positive_completed_orders": null,
    "current_contribution_known_orders": null,
    "current_contribution_usd_cents": null,
    "advertisers_positive": null,
@@ -239,7 +245,7 @@
   }
  },
  "empty": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "CONNECTED",
@@ -271,7 +277,7 @@
   },
   "predicted_lifetime_value_usd_cents": null,
   "retention": {
-   "basis": "RECORDED_ONE_TIME_ORDER_TIMES",
+   "basis": "SIGNED_STRIPE_RECEIPT_RECEIVED_TIMES",
    "repeat_purchases_are_renewals": false,
    "repeat_interval_days": {
     "count": 0,
@@ -288,6 +294,7 @@
    "completed_orders": 0,
    "validated_closures": 0,
    "closure_review_required": 0,
+   "non_positive_completed_orders": 0,
    "current_contribution_known_orders": 0,
    "current_contribution_usd_cents": 0,
    "advertisers_positive": 0,
@@ -315,7 +322,7 @@
   }
  },
  "unavailable": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "UNAVAILABLE",

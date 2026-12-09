@@ -169,8 +169,11 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
         var reads=receipts.Where(x=>unique.Contains(x.Value.PaymentIntentId)).ToArray();
         if(reads.Length>MaxLifecyclePaidOrders)
             return StatusCode(503,new{error="More paid orders than the bounded live read; engineering review required."});
-        var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
-        foreach(var (index,receipt) in reads)facts[index]=facts[index] with{Stripe=await reader.ReadCurrent(receipt,ct)};
+        if(reads.Length>0)
+        {
+            var reader=HttpContext.RequestServices.GetRequiredService<StarterLivePaymentReadback>();
+            foreach(var (index,receipt) in reads)facts[index]=facts[index] with{Stripe=await reader.ReadCurrent(receipt,ct)};
+        }
         // AGM-015 T11: current contribution per validated closure, only where the live Stripe read happened
         // (so at most the same 25 orders), using the existing Factory cost receipt; unknown stays null.
         foreach(var (index,closure) in gathered.Closures??new())
@@ -179,7 +182,9 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             var factory=await StarterClosureEvidence.FactoryCost(closure.Render,closure.RenderValid,ct);
             facts[index]=facts[index] with{CurrentContributionCents=StarterProfitability.CurrentContribution(closure.Snapshot,stripe,factory)};
         }
-        return Ok(StarterCustomerLifecycle.Project(facts,true,DateTimeOffset.UtcNow,host.IsProduction()));
+        // AGM-015 T11: unresolved payment review (REVIEW_REQUIRED progress) is never a complete ledger. Each such
+        // order is also flagged on its fact, so its advertiser's figures are unknown and every candidate is held.
+        return Ok(StarterCustomerLifecycle.Project(facts,gathered.PaymentReviewRequired==0,DateTimeOffset.UtcNow,host.IsProduction()));
     }
 
     // Factory research leads (#481) through the existing #768 channel, with a market-level shortlist of verified
