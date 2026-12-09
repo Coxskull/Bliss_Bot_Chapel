@@ -104,6 +104,30 @@ public sealed class CreatorIndustryEvidencePostgresTests
                 var ranked = await CreatorIndustryEvidenceStore.RankedAsync(db, "PH", "HOTEL", 5, default);
                 Assert.Equal((a, 3), (ranked[0].CreatorId, ranked[0].AvailableSlots));
             }
+
+            // AGM-015 T07: one declared-market rule across the market map, research-lead supply and industry evidence.
+            // " ph\t" declares PH (CreatorMarketMap.CanonicalCountry); "PHL" only contains PH and is not a PH declaration.
+            Guid spaced = Guid.NewGuid(), spacedItem = Guid.NewGuid(), longer = Guid.NewGuid(), longerItem = Guid.NewGuid();
+            await using (var db = new BlissDbContext(options))
+            {
+                db.AddRange(
+                    new Creator { Id = spaced, Name = "Creator S", CountryCode = " ph\t", AuthorityStatus = "VERIFIED", CreatedAt = now, UpdatedAt = now },
+                    new Creator { Id = longer, Name = "Creator L", CountryCode = "PHL", AuthorityStatus = "VERIFIED", CreatedAt = now, UpdatedAt = now },
+                    new ContentItem { Id = spacedItem, CreatorId = spaced, ContentType = "VIDEO", Title = "S1", CreatedAt = now },
+                    new ContentItem { Id = longerItem, CreatorId = longer, ContentType = "VIDEO", Title = "L1", CreatedAt = now },
+                    new AdInventorySlot { Id = Guid.NewGuid(), ContentItemId = spacedItem, SlotType = "MID_ROLL", IsAvailable = true },
+                    new AdInventorySlot { Id = Guid.NewGuid(), ContentItemId = longerItem, SlotType = "MID_ROLL", IsAvailable = true });
+                await db.SaveChangesAsync();
+            }
+            await Exec(Insert(Guid.NewGuid(), spaced, null, "HOTEL"));
+            await Exec(Insert(Guid.NewGuid(), longer, null, "HOTEL"));
+            await using (var db = new BlissDbContext(options))
+            {
+                var ranked = await CreatorIndustryEvidenceStore.RankedAsync(db, "PH", "HOTEL", 5, default);
+                Assert.Contains(ranked, c => c.CreatorId == spaced && c.AvailableSlots == 1);
+                Assert.DoesNotContain(ranked, c => c.CreatorId == longer);
+                Assert.Equal(3, ranked.Count);
+            }
         }
         finally
         {
