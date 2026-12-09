@@ -1,6 +1,6 @@
 {
  "complete": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "CONNECTED",
@@ -44,7 +44,14 @@
       "manufacturingEstablished": false,
       "paymentAuthorized": false
      }
-    ]
+    ],
+    "validatedClosures": 0,
+    "currentContributionCents": null,
+    "profitability": "UNKNOWN",
+    "nonPositiveCompletedOrders": 0,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
+    "lastClosedUtc": null
    },
    {
     "advertiserId": "22222222-2222-4222-8222-222222222222",
@@ -59,7 +66,14 @@
     "reasons": [
      "PAYMENT_REFUNDED"
     ],
-    "heldCandidates": []
+    "heldCandidates": [],
+    "validatedClosures": 0,
+    "currentContributionCents": null,
+    "profitability": "UNKNOWN",
+    "nonPositiveCompletedOrders": 0,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
+    "lastClosedUtc": null
    }
   ],
   "advertisers_truncated": false,
@@ -75,6 +89,31 @@
    "proposals": []
   },
   "predicted_lifetime_value_usd_cents": null,
+  "retention": {
+   "basis": "SIGNED_STRIPE_RECEIPT_RECEIVED_TIMES",
+   "repeat_purchases_are_renewals": false,
+   "repeat_interval_days": null,
+   "renewal_readiness": "NOT_APPLICABLE_ONE_TIME_PACKAGE"
+  },
+  "sustainable_profitability": {
+   "basis": "CURRENT_STRIPE_REFUNDS_OPERATOR_COSTS_BEFORE_UNMETERED_COMPUTE",
+   "net_profit_established": false,
+   "unmetered_compute_included": false,
+   "completed_orders": 3,
+   "validated_closures": 0,
+   "closure_review_required": 0,
+   "non_positive_completed_orders": 0,
+   "current_contribution_known_orders": 0,
+   "current_contribution_usd_cents": null,
+   "advertisers_positive": 0,
+   "advertisers_not_positive": 0,
+   "advertisers_unknown": 2
+  },
+  "referrals": {
+   "status": "NO_APPROVED_REFERRAL_PROGRAM",
+   "eligible_advertisers": null,
+   "proposals": []
+  },
   "cost_and_profit": {
    "repeat_customer_cost": "NOT_ESTABLISHED",
    "compute_cost_usd_cents": null,
@@ -91,7 +130,7 @@
   }
  },
  "incomplete": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "CONNECTED",
@@ -120,7 +159,14 @@
     "realizedNetOfRefundsCents": 14900,
     "repeatEligibility": "SUPPRESSED_INCOMPLETE_LEDGER",
     "reasons": [],
-    "heldCandidates": []
+    "heldCandidates": [],
+    "validatedClosures": 0,
+    "currentContributionCents": null,
+    "profitability": "UNKNOWN",
+    "nonPositiveCompletedOrders": 0,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
+    "lastClosedUtc": null
    },
    {
     "advertiserId": "22222222-2222-4222-8222-222222222222",
@@ -135,7 +181,14 @@
     "reasons": [
      "UNATTESTED_OFFER_CLASSIFICATION_UNKNOWN"
     ],
-    "heldCandidates": []
+    "heldCandidates": [],
+    "validatedClosures": null,
+    "currentContributionCents": null,
+    "profitability": null,
+    "nonPositiveCompletedOrders": null,
+    "firstPaymentReceiptUtc": null,
+    "lastPaymentReceiptUtc": null,
+    "lastClosedUtc": null
    }
   ],
   "advertisers_truncated": false,
@@ -151,6 +204,31 @@
    "proposals": []
   },
   "predicted_lifetime_value_usd_cents": null,
+  "retention": {
+   "basis": "SIGNED_STRIPE_RECEIPT_RECEIVED_TIMES",
+   "repeat_purchases_are_renewals": false,
+   "repeat_interval_days": null,
+   "renewal_readiness": "NOT_APPLICABLE_ONE_TIME_PACKAGE"
+  },
+  "sustainable_profitability": {
+   "basis": "CURRENT_STRIPE_REFUNDS_OPERATOR_COSTS_BEFORE_UNMETERED_COMPUTE",
+   "net_profit_established": false,
+   "unmetered_compute_included": false,
+   "completed_orders": null,
+   "validated_closures": null,
+   "closure_review_required": null,
+   "non_positive_completed_orders": null,
+   "current_contribution_known_orders": null,
+   "current_contribution_usd_cents": null,
+   "advertisers_positive": null,
+   "advertisers_not_positive": null,
+   "advertisers_unknown": null
+  },
+  "referrals": {
+   "status": "NO_APPROVED_REFERRAL_PROGRAM",
+   "eligible_advertisers": null,
+   "proposals": []
+  },
   "cost_and_profit": {
    "repeat_customer_cost": "NOT_ESTABLISHED",
    "compute_cost_usd_cents": null,
@@ -167,7 +245,7 @@
   }
  },
  "empty": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "CONNECTED",
@@ -198,6 +276,36 @@
    "proposals": []
   },
   "predicted_lifetime_value_usd_cents": null,
+  "retention": {
+   "basis": "SIGNED_STRIPE_RECEIPT_RECEIVED_TIMES",
+   "repeat_purchases_are_renewals": false,
+   "repeat_interval_days": {
+    "count": 0,
+    "min": null,
+    "median_lower": null,
+    "max": null
+   },
+   "renewal_readiness": "NOT_APPLICABLE_ONE_TIME_PACKAGE"
+  },
+  "sustainable_profitability": {
+   "basis": "CURRENT_STRIPE_REFUNDS_OPERATOR_COSTS_BEFORE_UNMETERED_COMPUTE",
+   "net_profit_established": false,
+   "unmetered_compute_included": false,
+   "completed_orders": 0,
+   "validated_closures": 0,
+   "closure_review_required": 0,
+   "non_positive_completed_orders": 0,
+   "current_contribution_known_orders": 0,
+   "current_contribution_usd_cents": 0,
+   "advertisers_positive": 0,
+   "advertisers_not_positive": 0,
+   "advertisers_unknown": 0
+  },
+  "referrals": {
+   "status": "NO_APPROVED_REFERRAL_PROGRAM",
+   "eligible_advertisers": null,
+   "proposals": []
+  },
   "cost_and_profit": {
    "repeat_customer_cost": "NOT_ESTABLISHED",
    "compute_cost_usd_cents": null,
@@ -214,7 +322,7 @@
   }
  },
  "unavailable": {
-  "schema": "alpha.bliss-customer-lifecycle/v1",
+  "schema": "alpha.bliss-customer-lifecycle/v2",
   "generated_utc": "2026-12-04T23:41:54Z",
   "environment": "live",
   "ledger_status": "UNAVAILABLE",
