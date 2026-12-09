@@ -43,6 +43,11 @@ function currentPlacementApprovals(review, advertiser, qa, fit, slotId) {
     [advertiser,qa,fit].every(a=>!!a?.id && a.decision==="APPROVE" && a.reviewId===review.id) &&
     fit.adInventorySlotId===slotId && fit.dimensionsVerified===true && fit.formatVerified===true && fit.creatorSafeAreaVerified===true;
 }
+// A booked slot is visible only for its recorded campaign, never a new campaign recommendation.
+function slotCampaignCompatible(slot, campaign) {
+  return !!slot && !!campaign && (slot.availableForNewPlan === true && slot.plannedForCampaignId == null ||
+    slot.availableForNewPlan === false && !!slot.plannedForCampaignId && slot.plannedForCampaignId === campaign.id);
+}
 // Rank only recorded combinations; never invent audience fit, price or availability.
 function placementRecommendations() {
   const panel=$("#placement-recommendations");panel.replaceChildren();
@@ -63,14 +68,14 @@ function placementRecommendations() {
     const fit=latest("FIT:"+slot.id);
     const fitRecorded=approved("FIT:"+slot.id) && fit.adInventorySlotId===slot.id && fit.dimensionsVerified===true && fit.formatVerified===true && fit.creatorSafeAreaVerified===true;
     const drafts=campaignsByOpportunity.get(match.advertiserOpportunityId)||[];
-    for(const campaign of drafts)rows.push({match,slot,quote,campaign,rank:Number(creativeReviewed)+Number(fitRecorded)});
+    for(const campaign of drafts)if(slotCampaignCompatible(slot,campaign))rows.push({match,slot,quote,campaign,rank:Number(creativeReviewed)+Number(fitRecorded)});
   }
   rows.sort((a,b)=>b.rank-a.rank || a.match.creatorName.localeCompare(b.match.creatorName) || a.quote.id.localeCompare(b.quote.id));
   text(panel,"p",rows.length?rows.length+" combinations with a recorded accepted quote and draft campaign. Showing up to 20; ordered by matching approval evidence, not predicted performance.":"No complete match, available overlay, draft and accepted quote combination. Prepare the missing Economics or campaign record.");
   for(const row of rows.slice(0,20)){
     const item=document.createElement("section");panel.append(item);
     text(item,"h3",row.match.creatorName+" · "+row.slot.slotType);
-    text(item,"p",row.campaign.name+" · "+row.slot.contentTitle+" · "+row.slot.durationSeconds+" seconds");
+    text(item,"p",row.campaign.name+" · "+row.slot.contentTitle+" · "+row.slot.durationSeconds+" seconds"+(row.slot.availableForNewPlan===false?" · Existing campaign only":""));
     text(item,"p","Recorded accepted quote: "+row.quote.lineAmount+" "+row.quote.currencyCode);
     text(item,"p",row.rank===2?"Matching creative and inventory approvals recorded; current authority must still be checked.":"Additional creative or inventory approvals required.");
     const choose=document.createElement("button");choose.type="button";choose.textContent="Select placement for review";item.append(choose);
@@ -86,13 +91,15 @@ function placementRecommendations() {
 function inventoryChoices() {
   resetIntent();
   const match = options?.matches.find(x => x.id === $("#match").value);
-  choices("#slot", options?.slots.filter(x => x.creatorId === match?.creatorId) || [], x => x.id, x => `${x.slotType} · ${x.contentTitle}`);
-  choices("#campaign", options?.campaigns.filter(x => x.advertiserOpportunityId === match?.advertiserOpportunityId) || [], x => x.id, x => x.name);
+  const campaigns = options?.campaigns.filter(x => x.advertiserOpportunityId === match?.advertiserOpportunityId) || [];
+  choices("#slot", options?.slots.filter(x => x.creatorId === match?.creatorId && campaigns.some(c => slotCampaignCompatible(x,c))) || [], x => x.id, x => `${x.slotType} · ${x.contentTitle}${x.availableForNewPlan===false?" · Existing campaign only":""}`);
   quoteChoices();
 }
 function quoteChoices() {
   resetIntent();
   const match = options?.matches.find(x => x.id === $("#match").value);
+  const slot = options?.slots.find(x => x.id === $("#slot").value);
+  choices("#campaign", options?.campaigns.filter(x => x.advertiserOpportunityId === match?.advertiserOpportunityId && slotCampaignCompatible(slot,x)) || [], x => x.id, x => x.name);
   choices("#quote", options?.quoteLines.filter(x => match && x.advertiserOpportunityId === match.advertiserOpportunityId && x.blissMatchId === match.id && x.adInventorySlotId === $("#slot").value) || [], x => x.id, x => `${x.description} · ${x.lineAmount} ${x.currencyCode}`);
   const line = options?.quoteLines.find(x => x.id === $("#quote").value);
   $("#price").textContent = line ? `Accepted Economics amount: ${line.lineAmount} ${line.currencyCode} for quantity ${line.quantity}.` : "No accepted quote for this exact match and slot. Prepare, approve, and accept a quote in Economics first.";
@@ -220,7 +227,7 @@ $("#plan-form").addEventListener("submit", event => { event.preventDefault(); ac
   const slot = options.slots.find(x => x.id === $("#slot").value && x.creatorId === match?.creatorId);
   const campaign = options.campaigns.find(x => x.id === $("#campaign").value && x.advertiserOpportunityId === match?.advertiserOpportunityId);
   const quote = options.quoteLines.find(x => x.id === $("#quote").value && x.blissMatchId === match?.id && x.adInventorySlotId === slot?.id && x.advertiserOpportunityId === match?.advertiserOpportunityId);
-  if (!match || !slot || !campaign || !quote || quote.quantity !== 1) throw Error("Selected match, slot, draft and single-placement accepted quote do not agree.");
+  if (!match || !slot || !campaign || !quote || quote.quantity !== 1 || !slotCampaignCompatible(slot,campaign)) throw Error("Selected match, available slot, draft and single-placement accepted quote do not agree.");
   const advertiser = latest("ADVERTISER"), qa = latest("ALPHA_QA"), fit = latest(`FIT:${$("#slot").value}`);
   const review=latestReview();
   if (!currentPlacementApprovals(review,advertiser,qa,fit,slot.id)) throw new Error("The latest advertiser approval, Alpha QA, and exact inventory fit must all be approved for the current passing creative review, with all three slot-fit checks confirmed.");
