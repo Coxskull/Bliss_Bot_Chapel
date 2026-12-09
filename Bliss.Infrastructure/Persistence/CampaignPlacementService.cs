@@ -29,27 +29,50 @@ public sealed record CampaignPlacementResult(
     DateTime CompletedAt,
     bool IsReplay);
 
+/// <summary>A slot cannot take this planning intent: unavailable, planned for another campaign, or held for another
+/// advertiser's offer. Nothing is written; the API answers 409.</summary>
+public sealed class InventorySlotUnavailableException(string message) : InvalidOperationException(message);
+
+/// <summary>AGM-015 T04: the commercial hold ledger lives in the API layer; it answers whether a slot may be planned for
+/// this advertiser now (null) or why not. Absent (unit tests of this service alone) means no ledger check.</summary>
+public interface IPlacementInventoryGuard
+{
+    Task<string?> RefusalAsync(Guid slotId, Guid advertiserId, Guid matchId, DateTime now, CancellationToken cancellationToken);
+}
+
 /// <summary>
-/// Records explicit campaign planning intent. It does not reserve slots,
-/// schedule, deliver, measure, or settle media.
+/// Records explicit campaign planning intent. It does not schedule, deliver, measure, or settle media, and does not
+/// mutate the slot. AGM-015 T04: one slot is never planned for two campaigns, never planned while its own flag is off,
+/// and never planned while the hold ledger holds it for another advertiser (checks and insert in one serializable unit).
 /// </summary>
 public sealed class CampaignPlacementService
 {
     private readonly BlissDbContext _db;
+    private readonly IPlacementInventoryGuard? _guard;
 
-    public CampaignPlacementService(BlissDbContext db)
+    public CampaignPlacementService(BlissDbContext db, IPlacementInventoryGuard? guard = null)
     {
         _db = db;
+        _guard = guard;
     }
+
+    /// <summary>True when the hold-ledger guard is wired (every production instance; pinned by a DI test).</summary>
+    public bool InventoryGuarded => _guard is not null;
 
     public async Task<CampaignPlacementResult> BindAsync(
         CampaignPlacementCommand command,
         CancellationToken cancellationToken = default)
     {
-        var prepared = await PrepareAsync(command, cancellationToken);
-        if (prepared.IsReplay) return prepared;
+        // The availability reads and the insert share one serializable transaction: two concurrent plans for one slot
+        // cannot both commit (the loser fails with a serialization error and nothing of it is written).
         await using var transaction = _db.Database.IsRelational() && _db.Database.CurrentTransaction is null
-            ? await _db.Database.BeginTransactionAsync(cancellationToken) : null;
+            ? await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken) : null;
+        var prepared = await PrepareAsync(command, cancellationToken);
+        if (prepared.IsReplay)
+        {
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+            return prepared;
+        }
         await _db.SaveChangesAsync(cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         return prepared;
@@ -148,6 +171,26 @@ public sealed class CampaignPlacementService
         if (slot.ContentItemId != content.Id)
         {
             throw new InvalidOperationException("AdInventorySlotId must belong to the supplied content item.");
+        }
+        if (!slot.IsAvailable)
+        {
+            throw new InventorySlotUnavailableException("This inventory slot is not available.");
+        }
+        // Several intents for the same campaign stay allowed (Phase 7); another campaign's plan is a double booking. Historical
+        // duplicates (two campaigns already planned on one slot) are never deleted or reassigned: every further plan is refused.
+        if (await _db.CampaignPlacements.AnyAsync(x => x.AdInventorySlotId == slot.Id && x.Status == EntityStatuses.Planned
+                && x.CampaignId != campaign.Id, cancellationToken))
+        {
+            throw new InventorySlotUnavailableException("This inventory slot is already planned for another campaign.");
+        }
+        if (_guard is not null)
+        {
+            var advertiserId = await _db.AdvertiserPrograms.AsNoTracking()
+                .Where(x => x.Id == match.AdvertiserOpportunity.AdvertiserProgramId).Select(x => x.AdvertiserId).SingleAsync(cancellationToken);
+            if (await _guard.RefusalAsync(slot.Id, advertiserId, match.Id, DateTime.UtcNow, cancellationToken) is { } refusal)
+            {
+                throw new InventorySlotUnavailableException(refusal);
+            }
         }
 
         var startedAt = DateTime.UtcNow;

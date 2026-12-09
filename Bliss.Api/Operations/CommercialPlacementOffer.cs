@@ -123,7 +123,11 @@ public static class CommercialPlacementOffer
         try
         {
             var states = await LedgerStates(db, slotIds, now, ct);
-            return states.Where(x => InventoryHoldLedger.Available(x.Value)).Select(x => x.Key).ToHashSet();
+            // AGM-015 T04: a slot already planned for a campaign is booked, whatever its ledger says.
+            var ids = slotIds.Distinct().ToArray();
+            var booked = (await db.CampaignPlacements.AsNoTracking().Where(p => p.Status == "PLANNED" && ids.Contains(p.AdInventorySlotId))
+                .Select(p => p.AdInventorySlotId).Distinct().ToListAsync(ct)).ToHashSet();
+            return states.Where(x => InventoryHoldLedger.Available(x.Value) && !booked.Contains(x.Key)).Select(x => x.Key).ToHashSet();
         }
         catch (InvalidOperationException) { return null; }
     }
@@ -135,8 +139,9 @@ public static class CommercialPlacementOffer
     public static async Task<bool> SlotEffectivelyAvailable(BlissDbContext db, Guid slotId, Guid creatorId, Guid? contentItemId, DateTime now,
         CancellationToken ct, Guid? forOffer = null)
     {
+        // AGM-015 T04: a slot already planned for a campaign is booked, whatever its ledger says.
         if (!await db.AdInventorySlots.AsNoTracking().AnyAsync(x => x.Id == slotId && x.IsAvailable && x.ContentItem.CreatorId == creatorId
-                && (!contentItemId.HasValue || x.ContentItemId == contentItemId), ct)) return false;
+                && (!contentItemId.HasValue || x.ContentItemId == contentItemId) && !x.CampaignPlacements.Any(p => p.Status == "PLANNED"), ct)) return false;
         return InventoryHoldLedger.Available(await Ledger(db, slotId, now, ct), forOffer);
     }
 
@@ -228,6 +233,9 @@ public static class CommercialPlacementOffer
     {
         var (generations, active) = await SlotHold(db, slotId, now, ct);
         if (active is not null || generations >= MaxHoldGenerations) return null;
+        // AGM-015 T04: a slot already planned for a campaign is booked; no hold is placed on it (callers also check this
+        // through BasisCurrent -> SlotEffectivelyAvailable in the same serializable transaction).
+        if (await db.CampaignPlacements.AnyAsync(p => p.AdInventorySlotId == slotId && p.Status == "PLANNED", ct)) return null;
         var hold = new Hold(HoldSchema, offer.Id, slotId, generations, now, now + HoldDuration);
         db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent { Id = HoldId(slotId, generations), AdvertiserId = offer.AdvertiserId,
             WorkspaceId = offer.WorkspaceId, Action = HoldAction, ActorType = "SYSTEM", ActorLabel = actor, Outcome = "HELD",

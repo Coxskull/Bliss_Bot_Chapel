@@ -534,6 +534,104 @@ public sealed class CommercialMatchmakingPostgresTests
         }
     }
 
+    // AGM-015 T04 on real PostgreSQL with the persisted offer chain (proposal draft -> staff offer -> the advertiser's exact
+    // acceptance through the real endpoint -> 72 h hold): only that exact accepted offer's match may plan the held slot;
+    // the same advertiser with another match, or another advertiser, may not; and an offer on a booked slot cannot be accepted.
+    [CampaignAuthorityPostgresFact]
+    public async Task A_held_slot_is_plannable_only_by_the_exact_accepted_offer_and_a_booked_slot_cannot_be_accepted()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var schema = "t04_offer_" + Guid.NewGuid().ToString("N");
+        await using var admin = new NpgsqlConnection(connection);
+        await admin.OpenAsync();
+        await using (var command = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", admin)) await command.ExecuteNonQueryAsync();
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>()
+                .UseNpgsql(new NpgsqlConnectionStringBuilder(connection) { SearchPath = schema }.ConnectionString).Options;
+            var on = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [CommercialPlacementOffer.EnabledKey] = "true" }).Build();
+            var f = new Fixture();
+            var a = f.AddCreator("Creator A"); var b = f.AddCreator("Creator B");
+            var quoteA = f.Quote([f.Rate(a)], [149m]); var quoteB = f.Quote([f.Rate(b)], [149m]);
+            var campaign = Guid.NewGuid();
+            f.Rows.Add(new Campaign { Id = campaign, AdvertiserOpportunityId = f.Opportunity, Name = "T04 campaign", Status = "DRAFT", AuthorityStatus = "VERIFIED", CreatedAt = f.Now });
+            f.Rows.Add(new AdvertiserAccountMembership { Id = Guid.NewGuid(), Subject = "customer", AdvertiserId = f.Advertiser, Status = "ACTIVE", CreatedAt = f.Now });
+            f.Rows.Add(new AdvertiserRegistrationReceipt { Id = Guid.NewGuid(), RequestKey = Guid.NewGuid(), Subject = "customer", AdvertiserId = f.Advertiser,
+                RequestSha256 = Hash, PrivacyNoticeVersion = AdvertiserRegistrationController.PrivacyNoticeVersion,
+                TermsVersion = AdvertiserRegistrationController.TermsVersion, ProcessingConsent = true, TermsAccepted = true, CreatedAt = f.Now });
+            await using (var db = new BlissDbContext(options))
+            {
+                await db.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
+                db.AddRange(f.Rows);
+                await db.SaveChangesAsync();
+            }
+            async Task<(Guid Id, string Sha)> DraftRef(Guid match, Guid quote)
+            {
+                Guid id;
+                await using (var db = new BlissDbContext(options))
+                    id = Body(await Staff(new StaffCommercialProposalController(db, Auth)).Prepare(new(match, quote, f.Workspace,
+                        "SPONSORED_PARTNERSHIP", "One mid-roll placement in Manila", Hash, true), default)).GetProperty("proposalId").GetGuid();
+                await using var read = new BlissDbContext(options);
+                return (id, ControlledAiService.Hash((await read.WeddingPlannerAuditEvents.AsNoTracking().SingleAsync(x => x.Id == id)).Detail!));
+            }
+            async Task<JsonElement> Issue((Guid Id, string Sha) draft)
+            {
+                await using var db = new BlissDbContext(options);
+                return Body(await Staff(new StaffCommercialPlacementOfferController(db, CustomerAuth, on)).Issue(new(draft.Id, draft.Sha, true), default));
+            }
+            async Task<IActionResult> Accept(JsonElement offer)
+            {
+                await using var db = new BlissDbContext(options);
+                return await Customer(new AdvertiserPlacementOffersController(db, CustomerAuth, on), "customer")
+                    .Accept(new(offer.GetProperty("offerId").GetGuid(), offer.GetProperty("offerSha256").GetString()!, true), default);
+            }
+            int Status(IActionResult r) => Assert.IsAssignableFrom<IStatusCodeActionResult>(r).StatusCode ?? 200;
+            async Task<CampaignPlacementResult> Plan(FixtureMember c, string key)
+            {
+                await using var db = new BlissDbContext(options);
+                return await new CampaignPlacementService(db, new PlacementInventoryGuard(db)).BindAsync(
+                    new CampaignPlacementCommand("T04_TEST", key, "staff", c.Match, campaign, c.Content, c.Slot), default);
+            }
+
+            // The advertiser's exact acceptance through the real endpoint places the 72 h hold on A's slot.
+            var offerA = await Issue(await DraftRef(a.Match, quoteA.Quote));
+            Assert.Equal("ACCEPTED_HELD", Body(await Accept(offerA)).GetProperty("state").GetString());
+            await using (var db = new BlissDbContext(options))
+            {
+                var guard = new PlacementInventoryGuard(db);
+                Assert.Null(await guard.RefusalAsync(a.Slot, f.Advertiser, a.Match, DateTime.UtcNow, default));                       // exact basis
+                Assert.Equal(PlacementInventoryGuard.HeldForAnother, await guard.RefusalAsync(a.Slot, f.Advertiser, b.Match, DateTime.UtcNow, default)); // same advertiser, unrelated match
+                Assert.Equal(PlacementInventoryGuard.HeldForAnother, await guard.RefusalAsync(a.Slot, Guid.NewGuid(), a.Match, DateTime.UtcNow, default)); // another advertiser
+            }
+            // End to end: the exact accepted offer's match plans the held slot; nothing else changes the slot.
+            var planned = await Plan(new(a.Match, a.Content, a.Slot), "t04-exact");
+            Assert.Equal("PLANNED", planned.Outcome);
+            await using (var db = new BlissDbContext(options))
+            {
+                Assert.True((await db.AdInventorySlots.AsNoTracking().SingleAsync(x => x.Id == a.Slot)).IsAvailable);
+                Assert.Equal(1, await db.WeddingPlannerAuditEvents.CountAsync(x => x.Action == CommercialPlacementOffer.HoldAction));
+            }
+
+            // A slot booked by a placement can no longer be accepted through the real endpoint, and reads as unavailable.
+            var offerB = await Issue(await DraftRef(b.Match, quoteB.Quote));
+            Assert.Equal("PLANNED", (await Plan(new(b.Match, b.Content, b.Slot), "t04-book-b")).Outcome);
+            Assert.Equal(409, Status(await Accept(offerB)));
+            await using (var db = new BlissDbContext(options))
+            {
+                Assert.Equal(0, await db.WeddingPlannerAuditEvents.CountAsync(x => x.Action == CommercialPlacementOffer.HoldAction && x.RequestId == b.Slot.ToString("N")));
+                Assert.Equal(0, await db.WeddingPlannerAuditEvents.CountAsync(x => x.Action == CommercialPlacementOffer.AcceptAction
+                    && x.Id == CommercialPlacementOffer.AcceptanceId(offerB.GetProperty("offerId").GetGuid())));
+            }
+        }
+        finally
+        {
+            await using var command = new NpgsqlCommand($"DROP SCHEMA \"{schema}\" CASCADE", admin);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed record FixtureMember(Guid Match, Guid Content, Guid Slot);
+
     private static T As<T>(T controller, string subject, string role) where T : ControllerBase
     {
         controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {

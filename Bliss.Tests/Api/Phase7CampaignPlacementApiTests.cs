@@ -68,6 +68,45 @@ public sealed class Phase7CampaignPlacementApiTests : IClassFixture<BlissApiFact
         Assert.Contains("APPROVED", await response.Content.ReadAsStringAsync());
     }
 
+    // AGM-015 T04: a slot planned for one campaign answers 409 to another campaign; nothing is written.
+    [Fact]
+    public async Task A_second_campaign_on_a_planned_slot_gets_409_and_nothing_is_written()
+    {
+        await SeedAsync();
+        var client = _factory.CreateClient();
+        var first = await client.PostAsJsonAsync("/api/campaign-placements", Request($"api-first-{Guid.NewGuid():N}"));
+        Assert.True(first.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK);
+        Guid other;
+        int runs;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            other = Guid.NewGuid();
+            db.Campaigns.Add(new Bliss.Domain.Entities.Campaign { Id = other, AdvertiserOpportunityId = Phase2DataSeeder.OpportunityBrId,
+                Name = "Synthetic other campaign", Status = "DRAFT", AuthorityStatus = "SYNTHETIC_FIXTURE", CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+            runs = db.CampaignPlacementRuns.Count();
+        }
+        var second = await client.PostAsJsonAsync("/api/campaign-placements", Request($"api-second-{Guid.NewGuid():N}") with { CampaignId = other });
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Contains("another campaign", await second.Content.ReadAsStringAsync());
+        using (var scope = _factory.Services.CreateScope())
+            Assert.Equal(runs, scope.ServiceProvider.GetRequiredService<BlissDbContext>().CampaignPlacementRuns.Count());
+    }
+
+    // AGM-015 T04: every production placement writer gets the hold-ledger guard from DI (the API controller and creative
+    // handoff both resolve CampaignPlacementService from the container); it cannot be omitted by configuration.
+    [Fact]
+    public void Production_dependency_injection_always_wires_the_inventory_guard()
+    {
+        using var scope = _factory.Services.CreateScope();
+        Assert.True(scope.ServiceProvider.GetRequiredService<CampaignPlacementService>().InventoryGuarded);
+        Assert.IsType<Bliss.Api.Operations.PlacementInventoryGuard>(scope.ServiceProvider.GetRequiredService<IPlacementInventoryGuard>());
+        var handoff = File.ReadAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Bliss.Api", "Operations", "CreativeHandoffService.cs"));
+        Assert.Contains("CampaignPlacementService placements", handoff);
+        Assert.DoesNotContain("new CampaignPlacementService(", handoff);
+    }
+
     private async Task SeedAsync()
     {
         using var scope = _factory.Services.CreateScope();

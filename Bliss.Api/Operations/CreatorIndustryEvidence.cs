@@ -56,6 +56,7 @@ public static class CreatorIndustryEvidenceStore
             JOIN "CreatorIndustryEvidence" e ON e."CreatorId" = c."Id" AND e."Industry" = {industry} AND e."RevokedAt" IS NULL
             JOIN "ContentItems" i ON i."CreatorId" = c."Id" AND (e."ContentItemId" IS NULL OR e."ContentItemId" = i."Id")
             JOIN "AdInventorySlots" s ON s."ContentItemId" = i."Id" AND s."IsAvailable"
+                AND NOT EXISTS (SELECT 1 FROM "CampaignPlacements" p WHERE p."AdInventorySlotId" = s."Id" AND p."Status" = 'PLANNED')
             WHERE c."AuthorityStatus" = 'VERIFIED' AND upper(c."CountryCode") = {market}
             ORDER BY c."Id", s."Id"
             LIMIT {bound + 1}

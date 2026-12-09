@@ -194,7 +194,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
             // Canonical eligibility (Task 6, same as reconsideration and placement): VERIFIED creator with a slot that is
             // IsAvailable and placeable per the hold ledger; ranked by those slots before the cap. Over the bound: unknown.
             var slotRows=await db.AdInventorySlots.AsNoTracking()
-                .Where(s=>s.IsAvailable&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
+                .Where(s=>s.IsAvailable&&!s.CampaignPlacements.Any(p=>p.Status=="PLANNED")&&s.ContentItem.Creator.AuthorityStatus=="VERIFIED"&&s.ContentItem.Creator.CountryCode!=null
                     &&s.ContentItem.Creator.CountryCode.ToUpper()==market)
                 .OrderBy(s=>s.Id).Select(s=>new{s.Id,s.ContentItem.CreatorId,s.ContentItem.Creator.Name,s.ContentItem.Creator.PrimaryLanguage})
                 .Take(CommercialPlacementOffer.MaxLedgerSlots+1).ToListAsync(ct);
@@ -262,7 +262,7 @@ public sealed class StaffCommercialOpportunityController(BlissDbContext db,Bliss
                 bigFishCandidates=demand.BigFishCandidates,bigFishCrossMarketListed=demand.BigFishCrossMarketListed,bigFishTruncated=demand.BigFishTruncated,
                 bigFishMultiplePhoneIdentitiesListed=demand.BigFishMultiplePhoneIdentitiesListed,bigFishUnknownGroupingListed=demand.BigFishUnknownGroupingListed},
             supply=supply is null?null:new{verifiedCreatorsWithAvailableInventory=supply.Creators,availableSlots=supply.AvailableSlots,heldSlots=supply.HeldSlots,
-                exhaustedSlots=supply.ExhaustedSlots,ledgerInvalidSlots=supply.LedgerInvalidSlots,
+                exhaustedSlots=supply.ExhaustedSlots,ledgerInvalidSlots=supply.LedgerInvalidSlots,bookedSlots=supply.BookedSlots,
                 localLanguageCreators=CreatorMarketMap.LocalLanguageCreators(supply),
                 byDeclaredLanguage=supply.ByLanguage.Select(l=>new{language=l.Language,creators=l.Creators,availableSlots=l.AvailableSlots,marketLanguage=l.MarketLanguage}),
                 languagesTruncated=supply.LanguagesTruncated},

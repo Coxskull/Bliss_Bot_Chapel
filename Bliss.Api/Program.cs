@@ -167,6 +167,8 @@ builder.Services.AddSingleton<ProspectDemonstrationStore>();
 builder.Services.AddSingleton<DemonstrationVideoStudio>();
 builder.Services.AddSingleton<ProspectDemonstrationService>();
 builder.Services.AddScoped<EconomicsAcceptedPriceReader>();
+// AGM-015 T04: placement planning consults the canonical hold ledger (CampaignPlacementService is in Infrastructure).
+builder.Services.AddScoped<Bliss.Infrastructure.Persistence.IPlacementInventoryGuard, PlacementInventoryGuard>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("FinancialPreparation").Get<Bliss.Api.Financials.FinancialPreparationOptions>() ?? new Bliss.Api.Financials.FinancialPreparationOptions());
 builder.Services.AddScoped<Bliss.Api.Financials.AcceptedFinancialQuoteImporter>();
 builder.Services.AddScoped<Bliss.Api.Financials.IFinancialPreparation, Bliss.Api.Financials.FinancialPreparationService>();

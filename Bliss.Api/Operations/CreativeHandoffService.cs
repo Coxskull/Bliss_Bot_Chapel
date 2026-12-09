@@ -135,8 +135,19 @@ public sealed class CreativeHandoffService(BlissDbContext db, AcademyProductionS
             && x.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId == workspace.AdvertiserId)
             .Select(x => new { x.Id, x.CreatorId, x.AdvertiserOpportunityId, creatorName = x.Creator.Name, opportunityName = x.AdvertiserOpportunity.Name }).ToListAsync(ct);
         var creators = matches.Select(x => x.CreatorId).ToList(); var opportunities = matches.Select(x => x.AdvertiserOpportunityId).ToList();
-        var slots = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && creators.Contains(x.ContentItem.CreatorId))
-            .Select(x => new { x.Id, x.ContentItemId, x.ContentItem.CreatorId, x.SlotType, x.DurationSeconds, contentTitle = x.ContentItem.Title }).ToListAsync(ct);
+        // AGM-015 T04: never a slot planned for any campaign outside this advertiser. A slot already planned for one of this
+        // advertiser's campaigns stays listed (to read back and replay that plan) with plannedForCampaignId and
+        // availableForNewPlan=false; planning it for any other campaign is refused by the placement service. Otherwise only
+        // slots the hold ledger leaves free are listed (one held for an offer is never shown as generally available; an
+        // unreadable ledger shows none).
+        var candidates = await db.AdInventorySlots.AsNoTracking().Where(x => x.IsAvailable && creators.Contains(x.ContentItem.CreatorId)
+                && !x.CampaignPlacements.Any(p => p.Status == "PLANNED" && !(p.Campaign.AdvertiserOpportunityId.HasValue && opportunities.Contains(p.Campaign.AdvertiserOpportunityId.Value))))
+            .Select(x => new { x.Id, x.ContentItemId, x.ContentItem.CreatorId, x.SlotType, x.DurationSeconds, contentTitle = x.ContentItem.Title,
+                planned = x.CampaignPlacements.Where(p => p.Status == "PLANNED").Select(p => p.CampaignId).Distinct().ToList() }).ToListAsync(ct);
+        var placeable = await CommercialPlacementOffer.LedgerAvailableSlots(db, candidates.Where(x => x.planned.Count == 0).Select(x => x.Id).ToArray(), DateTime.UtcNow, ct) ?? [];
+        var slots = candidates.Where(x => x.planned.Count == 1 || x.planned.Count == 0 && placeable.Contains(x.Id))
+            .Select(x => new { x.Id, x.ContentItemId, x.CreatorId, x.SlotType, x.DurationSeconds, x.contentTitle,
+                plannedForCampaignId = x.planned.Count == 1 ? x.planned[0] : (Guid?)null, availableForNewPlan = x.planned.Count == 0 }).ToList();
         var campaigns = await db.Campaigns.AsNoTracking().Where(x => x.Status == EntityStatuses.Draft && x.AdvertiserOpportunityId.HasValue && opportunities.Contains(x.AdvertiserOpportunityId.Value))
             .Select(x => new { x.Id, x.Name, x.AdvertiserOpportunityId }).ToListAsync(ct);
         var lines = await db.QuoteLineItems.AsNoTracking().Where(x => x.Quantity == 1 && x.QuoteVersion.Quote.Status == QuoteStatuses.Accepted
