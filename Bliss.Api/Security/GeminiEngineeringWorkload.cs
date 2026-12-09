@@ -62,10 +62,20 @@ public static class GeminiEngineeringWorkload
             var sub = Claim("sub");
             var expectedSub = "repo:" + Repository + ":ref:" + Ref;
             var immutableSub = "repo:Alpha-Galaxy@" + OwnerId + "/alpha-shipping-yard-test@" + RepositoryId + ":ref:" + Ref;
+            // AGM-015 T10: only the two exact report-only feed identities may use scheduled runs.
+            // Engineering and all other audiences retain the original manual-only gate.
+            var eventName = Claim("event_name");
+            var scheduledFeed = eventName == "schedule"
+                && Claim("repository_visibility") == "private"
+                && Claim("run_attempt") == "1"
+                && ((audience == OperationsInspectionAudience
+                        && workflow == Repository + "/.github/workflows/factory-inspection.yml@" + Ref)
+                    || (audience == CommercialOrdersAudience
+                        && workflow == Repository + "/.github/workflows/commercial-orders-readback.yml@" + Ref));
             if (Claim("aud") != audience || Claim("repository") != Repository
                 || Claim("repository_id") != RepositoryId || Claim("repository_owner_id") != OwnerId
                 || Claim("ref") != Ref || Claim("ref_type") != "branch"
-                || Claim("workflow_ref") != workflow || Claim("event_name") != "workflow_dispatch"
+                || Claim("workflow_ref") != workflow || (eventName != "workflow_dispatch" && !scheduledFeed)
                 || (sub != expectedSub && sub != immutableSub)
                 || Claim("actor_id") is not ("119336582" or "284761460")
                 || !Numeric("iat", out var issued) || !Numeric("nbf", out var notBefore)
