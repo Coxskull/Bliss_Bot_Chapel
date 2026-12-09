@@ -58,6 +58,39 @@ public sealed class CreatorMarketMapTests
     }
 
     [Fact]
+    public void Unclassified_market_is_not_a_country_and_does_not_discard_valid_listing_evidence()
+    {
+        var unknown = CreatorMarketMap.ParseDemand(Mutate(V1Ph, "\"country_codes\":[\"ID\",\"PH\"]", "\"country_codes\":[\"PH\",\"UNCLASSIFIED\"]"), "PH");
+        Assert.NotNull(unknown);
+        Assert.Null(unknown!.BigFishCrossCountryListed);
+        Assert.Equal(1, unknown.BigFishCrossMarketListed);
+        Assert.Equal(1, unknown.BigFishCandidates);
+
+        var raw = Data(V1Ph).GetRawText().Replace("\"listings\":3,\"markets\":2", "\"listings\":4,\"markets\":3")
+            .Replace("\"country_codes\":[\"ID\",\"PH\"]", "\"country_codes\":[\"ID\",\"PH\",\"UNCLASSIFIED\"]");
+        var known = CreatorMarketMap.ParseDemand(JsonDocument.Parse(raw).RootElement, "PH");
+        Assert.NotNull(known);
+        Assert.Equal(1, known!.BigFishCrossCountryListed);
+        Assert.Null(CreatorMarketMap.ParseDemand(Mutate(V1Ph, "\"country_codes\":[\"ID\",\"PH\"]", "\"country_codes\":[\"PH\",\"unclassified\"]"), "PH"));
+
+        var rawV2 = Data(V2Ph).GetRawText().Replace("\"listings\":3,\"markets\":1,\"cross_market\":false", "\"listings\":4,\"markets\":2,\"cross_market\":true")
+            .Replace("\"country_codes\":[\"PH\"]", "\"country_codes\":[\"PH\",\"UNCLASSIFIED\"]");
+        var v2 = CreatorMarketMap.ParseDemand(JsonDocument.Parse(rawV2).RootElement, "PH");
+        Assert.NotNull(v2);
+        Assert.Null(v2!.BigFishCrossCountryListed);
+        Assert.Equal(1, v2.BigFishCrossMarketListed);
+    }
+
+    [Fact]
+    public void Discovery_uuid_uses_the_producers_canonical_lowercase_shape_including_zero()
+    {
+        const string original = "00000000-0000-4000-8000-000000000004";
+        Assert.NotNull(CreatorMarketMap.ParseDemand(Mutate(V1Ph, original, "00000000-0000-0000-0000-000000000000"), "PH"));
+        Assert.NotNull(CreatorMarketMap.ParseDemand(Mutate(V1Ph, original, "a0000000-0000-4000-8000-000000000004"), "PH"));
+        Assert.Null(CreatorMarketMap.ParseDemand(Mutate(V1Ph, original, "A0000000-0000-4000-8000-000000000004"), "PH"));
+    }
+
+    [Fact]
     public void Factory_v1_envelope_verifies_and_parses_to_aggregates_without_identifiers()
     {
         var read = Read(V1Ph, "PH");

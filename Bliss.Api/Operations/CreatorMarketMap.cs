@@ -45,7 +45,7 @@ public static class CreatorMarketMap
         int? BigFishCrossCountryListed = null);
     // AGM-015 T06: what a Factory "Big Fish" group is. Listings that share one website, grouped by the Factory; never an
     // enterprise identity, a decision-maker, a budget or purchasing intent. Cross-market means several CITY markets;
-    // cross-country is counted separately from the groups' country codes (unknown when a listed group is incomplete).
+    // cross-country is counted separately from known country codes (unknown when an incomplete or unclassified group is ambiguous).
     public const string BigFishBasis = "SHARED_WEBSITE_LISTING_CLUSTER_NOT_ENTERPRISE_OR_PURCHASING_INTENT";
     public sealed record LanguageSupply(string Language, int Creators, int AvailableSlots, bool? MarketLanguage);
     // Slots on available inventory that the hold ledger makes unplaceable: an active hold, an exhausted ledger (PlaceHold
@@ -167,7 +167,8 @@ public static class CreatorMarketMap
                 || ids.GetArrayLength() > gl) return null;
             var idSet = new HashSet<Guid>();
             foreach (var id in ids.EnumerateArray())
-                if (id.ValueKind != JsonValueKind.String || !Guid.TryParseExact(id.GetString(), "D", out var parsed) || parsed == Guid.Empty || !idSet.Add(parsed))
+                if (id.ValueKind != JsonValueKind.String || !Guid.TryParseExact(id.GetString(), "D", out var parsed)
+                    || id.GetString() != parsed.ToString("D") || !idSet.Add(parsed))
                     return null;
             if (groupComplete)
             {
@@ -177,10 +178,15 @@ public static class CreatorMarketMap
                     || codes.GetArrayLength() > gm) return null;
                 var list = new List<string>();
                 foreach (var c in codes.EnumerateArray())
-                    if (c.ValueKind != JsonValueKind.String || c.GetString() is not { Length: 2 } code || code.Any(ch => ch is < 'A' or > 'Z')) return null;
+                    if (c.ValueKind != JsonValueKind.String || c.GetString() is not string code
+                        || (code != "UNCLASSIFIED" && (code.Length != 2 || code.Any(ch => ch is < 'A' or > 'Z')))) return null;
                     else list.Add(code);
                 if (!list.SequenceEqual(list.Distinct().Order(StringComparer.Ordinal)) || !list.Contains(market)) return null;
-                if (list.Count > 1) crossCountry++;
+                // The producer explicitly emits UNCLASSIFIED for markets outside its country mapping.
+                // It is not a country: two known codes prove the heuristic spans countries; otherwise unknown remains unknown.
+                var knownCodes = list.Count(code => code != "UNCLASSIFIED");
+                if (knownCodes > 1) crossCountry++;
+                else if (list.Contains("UNCLASSIFIED")) crossCountryKnown = false;
             }
             else
             {
