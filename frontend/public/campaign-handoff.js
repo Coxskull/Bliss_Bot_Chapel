@@ -92,7 +92,7 @@ function inventoryChoices() {
   resetIntent();
   const match = options?.matches.find(x => x.id === $("#match").value);
   const campaigns = options?.campaigns.filter(x => x.advertiserOpportunityId === match?.advertiserOpportunityId) || [];
-  choices("#slot", options?.slots.filter(x => x.creatorId === match?.creatorId && campaigns.some(c => slotCampaignCompatible(x,c))) || [], x => x.id, x => `${x.slotType} · ${x.contentTitle}${x.availableForNewPlan===false?" · Existing campaign only":""}`);
+  choices("#slot", options?.slots.filter(x => x.creatorId === match?.creatorId && (x.availableForNewPlan === true && x.plannedForCampaignId == null || campaigns.some(c => slotCampaignCompatible(x,c)))) || [], x => x.id, x => `${x.slotType} · ${x.contentTitle}${x.availableForNewPlan===false?" · Existing campaign only":""}`);
   quoteChoices();
 }
 function quoteChoices() {
