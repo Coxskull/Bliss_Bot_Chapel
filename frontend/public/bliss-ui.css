@@ -1,3 +1,4 @@
+/* Public account shells must still render when feature stylesheets are unavailable. */
 :root {
   --agm-navy: #071c3c;
   --agm-navy-mid: #15345c;

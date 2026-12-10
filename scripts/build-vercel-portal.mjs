@@ -76,6 +76,7 @@ await copyFile(resolve(source, 'bliss-ui.css'), resolve(output, 'bliss-ui.css'))
 await copyFile(resolve(source, 'favicon.ico'), resolve(output, 'favicon.ico'));
 await copyFile(resolve(source, 'launch-navigation.js'), resolve(output, 'launch-navigation.js'));
 await copyFile(resolve(source, 'launch-status.js'), resolve(output, 'launch-status.js'));
+await copyFile(resolve(source, 'public-catalog.js'), resolve(output, 'public-catalog.js'));
 await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
 // The two account-specific notices are READ-ONLY, effective-dated policy pages.

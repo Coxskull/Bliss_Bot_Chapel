@@ -86,14 +86,14 @@ public sealed class PublicRealEstateCatalogTests
     [Fact]
     public void Gate_allows_only_exact_public_reads()
     {
-        foreach (var path in new[] { "/api/public/advertising-real-estate/catalog", "/services.html" })
+        foreach (var path in new[] { "/api/public/advertising-real-estate/catalog", "/services.html", "/public-catalog.js" })
         {
             Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path)), path);
             Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("HEAD", new PathString(path)), path);
             Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path)), path);
         }
         foreach (var path in new[] { "/api/public/advertising-real-estate", "/api/public/advertising-real-estate/catalog/x", "/api/operations/blueprint",
-                     "/api/public/advertising-real-estate/availability" })
+                     "/api/public/advertising-real-estate/availability", "/public-catalog.js/extra" })
             Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path)), path);
     }
 }
