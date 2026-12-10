@@ -283,14 +283,25 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (a is null) return NotFound();
         if (resource is not null && resource != a.Resource) return OAuthError("invalid_target");
         GeminiMcpAuthority.Tokens? tokens;
-        if (grantType == "refresh_token") tokens = a.Refresh(refreshToken, clientId, scope);
+        var db = services.GetRequiredService<BlissDbContext>();
+        if (grantType == "refresh_token")
+        {
+            // Durable grants are extended atomically in the store; legacy stateless grants keep their fixed expiry.
+            var store = await GeminiMcpRefreshStore.SchemaPresentAsync(db, ct);
+            tokens = await a.RefreshAsync(refreshToken, clientId, scope,
+                store ? (grant, token) => GeminiMcpRefreshStore.ExtendAsync(db, grant, token) : null, ct);
+        }
         else if (grantType == "authorization_code")
         {
-            var db = services.GetRequiredService<BlissDbContext>();
+            var durable = await GeminiMcpRefreshStore.SchemaPresentAsync(db, ct);
             tokens = await a.RedeemAsync(code, clientId, redirectUri, codeVerifier,
                 async (digest, token) => await db.Database.ExecuteSqlInterpolatedAsync(
                     $"""INSERT INTO "GeminiMcpConsumedCodes" ("Digest", "ConsumedAt") VALUES ({digest}, now()) ON CONFLICT ("Digest") DO NOTHING""",
-                    token) == 1, ct);
+                    token) == 1, ct, durable);
+            // The code is already consumed; if the grant row cannot be recorded, return the access token without a
+            // refresh token (the owner reconnects later) rather than a refresh token that would fail closed.
+            if (tokens?.Durable is { } grant && !await GeminiMcpRefreshStore.RecordAsync(db, grant, ct))
+                tokens = tokens with { RefreshToken = null, Durable = null };
         }
         else return OAuthError("unsupported_grant_type");
         if (tokens is null) return OAuthError("invalid_grant");

@@ -82,6 +82,10 @@ var industryIncrementalInstall = MigrationCommand.CreatorIndustryIncrementalRequ
 if (args.Contains(MigrationCommand.CreatorIndustryIncrementalArgument, StringComparer.Ordinal)
     && !industryIncrementalInstall)
     throw new InvalidOperationException("Invalid guarded creator-industry invocation.");
+var mcpRefreshIncrementalInstall = MigrationCommand.McpRefreshIncrementalRequested(args);
+if (args.Contains(MigrationCommand.McpRefreshIncrementalArgument, StringComparer.Ordinal)
+    && !mcpRefreshIncrementalInstall)
+    throw new InvalidOperationException("Invalid guarded Gemini MCP refresh invocation.");
 var applyMigrations = MigrationCommand.Requested(args);
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 var authentication = builder.Configuration
@@ -150,7 +154,7 @@ if (!runtime.RestrictedPreview || runtime.PublicAdvertiserRegistrationOnly)
 // Restricted preview refuses ordinary migrations. Only the existing guarded
 // empty-catalog initial install or a ONE-MIGRATION creator-only path with a
 // current off-host/isolated recovery receipt can execute as one-shot processes.
-if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall)
+if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall && !mcpRefreshIncrementalInstall)
     throw new InvalidOperationException("Migrations are unavailable in restricted preview.");
 
 builder.Services.AddControllers()
@@ -498,6 +502,28 @@ if (applyMigrations)
         catch
         {
             Console.WriteLine("GEMINI_ENGINEERING_SCHEMA=REFUSED_OR_NOT_VERIFIED");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
+    if (mcpRefreshIncrementalInstall)
+    {
+        try
+        {
+            var connectionString = app.Configuration.GetConnectionString("DefaultConnection");
+            var before = await HostedDatabaseDiagnostic.RunAsync(connectionString);
+            // Same populated-production target, TLS and recovery-evidence check; own recovery receipt.
+            MigrationCommand.ValidateGeminiIncrementalHostedInstall(
+                app.Environment.IsProduction(), connectionString, before,
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
+                Environment.GetEnvironmentVariable("BLISS_GEMINI_MCP_REFRESH_RECOVERY_MANIFEST_SHA256"));
+            var changed = await GeminiMcpRefreshIncrementalMigration.ApplyOnceAsync(migrateDb, connectionString!, before);
+            Console.WriteLine(changed ? "GEMINI_MCP_REFRESH_SCHEMA=PASS" : "GEMINI_MCP_REFRESH_SCHEMA=ALREADY_PRESENT_VERIFIED");
+        }
+        catch
+        {
+            Console.WriteLine("GEMINI_MCP_REFRESH_SCHEMA=REFUSED_OR_NOT_VERIFIED");
             Environment.ExitCode = 2;
         }
         return;

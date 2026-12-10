@@ -38,6 +38,12 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
     // same token). Stateless sealing cannot extend an expiry, so the lifetime is a fixed 30 days, after
     // which the owner reconnects once. Rotating TokenVersion or changing the owner subject revokes it.
     public static readonly TimeSpan RefreshLifetime = TimeSpan.FromDays(30);
+    // Persistent linking (Google connected-apps OAuth guide: return the same refresh token and extend its
+    // expiry on the backend). A durable refresh token is sealed for an absolute maximum and backed by a
+    // PostgreSQL row (digest only) whose sliding inactivity expiry is extended atomically on each use.
+    // Without the row (schema not applied, revoked, expired or mismatched) the grant fails closed.
+    public static readonly TimeSpan DurableRefreshInactivity = TimeSpan.FromDays(30);
+    public static readonly TimeSpan DurableRefreshAbsoluteLifetime = TimeSpan.FromDays(365);
     private const int MaxRedirects = 8;
 
     public string Origin => origin;
@@ -144,11 +150,15 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
     public static string ChallengeOf(string verifier) =>
         Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    public sealed record Tokens(string AccessToken, int ExpiresIn, string GrantedScope = Scope, string? RefreshToken = null);
+    public sealed record Tokens(string AccessToken, int ExpiresIn, string GrantedScope = Scope, string? RefreshToken = null,
+        RefreshGrant? Durable = null);
+
+    // Exactly what the durable store binds; Digest is SHA-256 of the refresh token (the token is never stored).
+    public sealed record RefreshGrant(string Digest, string Subject, string ClientDigest, string Resource, string Scope, string Version);
 
     // The caller must atomically persist consumption before any token is returned.
     public async Task<Tokens?> RedeemAsync(string? code, string? clientId, string? redirectUri, string? verifier,
-        Func<string, CancellationToken, Task<bool>> consume, CancellationToken ct)
+        Func<string, CancellationToken, Task<bool>> consume, CancellationToken ct, bool durable = false)
     {
         var c = Open("Code", code);
         if (c is null || clientId is null || verifier is null || RedirectsOf(clientId) is null ||
@@ -161,25 +171,41 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         var granted = Str(c, "scope");
         if (subject is null || subject != ownerSubject || Str(c, "aud") != Resource || granted is null ||
             ResolveScope(granted) != granted || !await consume(Hash(code!), ct)) return null;
-        return Issue(subject, clientId, granted);
+        return Issue(subject, clientId, granted, durable: durable);
     }
 
-    private Tokens Issue(string subject, string clientId, string grantedScope, string? refresh = null)
+    private Tokens Issue(string subject, string clientId, string grantedScope, string? refresh = null, bool durable = false)
     {
         var access = Seal("Access", new JsonObject
             { ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = grantedScope, ["ver"] = tokenVersion }, AccessLifetime);
-        refresh ??= Seal("Refresh", new JsonObject
+        if (refresh is null)
         {
-            ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = grantedScope, ["ver"] = tokenVersion,
-            ["jti"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
-        }, RefreshLifetime);
-        return new(access, (int)AccessLifetime.TotalSeconds, grantedScope, refresh);
+            var payload = new JsonObject
+            {
+                ["sub"] = subject, ["cid"] = Hash(clientId), ["aud"] = Resource, ["scope"] = grantedScope, ["ver"] = tokenVersion,
+                ["jti"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant()
+            };
+            if (durable) payload["dur"] = "1";
+            refresh = Seal("Refresh", payload, durable ? DurableRefreshAbsoluteLifetime : RefreshLifetime);
+        }
+        var grant = durable ? GrantOf(refresh, subject, clientId, grantedScope) : null;
+        return new(access, (int)AccessLifetime.TotalSeconds, grantedScope, refresh, grant);
     }
+
+    private RefreshGrant GrantOf(string refresh, string subject, string clientId, string grantedScope) =>
+        new(Hash(refresh), subject, Hash(clientId), Resource, grantedScope, tokenVersion);
 
     // refresh_token grant: same owner subject, same registered client, same resource and the exact same
     // scope (no change, no escalation; a scope the server no longer offers fails and forces reconnect).
     // Returns a new access token and the SAME refresh token (no rotation, per Gemini's connector guide).
-    public Tokens? Refresh(string? refreshToken, string? clientId, string? requestedScope)
+    // Legacy (stateless, fixed 30-day) grants only; a durable grant needs the store and fails here.
+    public Tokens? Refresh(string? refreshToken, string? clientId, string? requestedScope) =>
+        RefreshAsync(refreshToken, clientId, requestedScope, null, CancellationToken.None).GetAwaiter().GetResult();
+
+    // A durable grant additionally requires `extend` to atomically find the matching unrevoked, unexpired row
+    // (same digest, owner, client, resource, scope and version) and slide its expiry; otherwise it fails closed.
+    public async Task<Tokens?> RefreshAsync(string? refreshToken, string? clientId, string? requestedScope,
+        Func<RefreshGrant, CancellationToken, Task<bool>>? extend, CancellationToken ct)
     {
         var r = Open("Refresh", refreshToken);
         if (r is null || clientId is null || RedirectsOf(clientId) is null || Str(r, "cid") != Hash(clientId) ||
@@ -187,7 +213,10 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         var granted = Str(r, "scope");
         if (granted is null || ResolveScope(granted) != granted) return null;
         if (requestedScope is not null && ResolveScope(requestedScope) != granted) return null;
-        return Issue(ownerSubject, clientId, granted, refreshToken);
+        var durable = r["dur"] is not null;
+        if (durable && (Str(r, "dur") != "1" || extend is null ||
+            !await extend(GrantOf(refreshToken!, ownerSubject, clientId, granted), ct))) return null;
+        return Issue(ownerSubject, clientId, granted, refreshToken, durable);
     }
 
     // The controller must enforce the grant for each operation. Existing callers
