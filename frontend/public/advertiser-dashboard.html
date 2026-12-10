@@ -4,6 +4,7 @@
 <meta name="theme-color" content="#071c3c"><title>Advertiser dashboard | ALPHA GLOBAL MEDIA™</title>
 <link rel="stylesheet" href="/creator-dashboard.css"><script defer src="/advertiser-dashboard.js"></script><script defer src="/advertiser-campaign-drafts.js"></script><script defer src="/advertiser-placement-offers.js"></script><link rel="stylesheet" href="/bliss-ui.css">
 <link rel="icon" href="/favicon.ico" sizes="any">
+<script src="/launch-navigation.js" defer></script>
 </head>
 <body class="bliss-ui"><a class="skip" href="#dashboard">Skip to advertiser dashboard</a>
 <header class="topbar bliss-header"><a class="brand" href="/">ALPHA <span>GLOBAL MEDIA™</span></a>
@@ -34,17 +35,18 @@
 <div><dt>Advertiser ID</dt><dd id="business-id">—</dd></div>
 <div><dt>Country</dt><dd id="business-country">—</dd></div>
 <div><dt>Website</dt><dd id="business-website">—</dd></div></dl>
-<p class="muted">Your approved business profile. Private leads, payments, quotes, billing and account edits remain disabled.</p></section>
+<p class="muted">Your approved business profile. Saved campaigns below check the protected service for your own drafts, issued offers and order progress. Approval alone is not checkout eligibility.</p></section>
 <div class="panel-actions"><button id="refresh" type="button">Refresh account status</button>
 <button id="logout" type="button" hidden>Sign out</button></div></section>
 <section class="panel" id="draft-panel" aria-labelledby="draft-title" hidden><h2 id="draft-title">Your campaign drafts</h2>
 <p>Prepare an advertising brief for review. Saving a draft does not launch advertisements, order services, generate AI content, or incur charges.</p>
+<p>For a Starter order, save a brief, then open <strong>Review $149 service offer</strong> on that saved campaign. ALPHA must issue an offer before you can review and accept its exact scope and terms. Only an eligible accepted order can show its verified secure Stripe link. Refresh order progress to read recorded payment and fulfillment evidence; do not pay twice.</p>
 <form id="draft-form"><label for="draft-name">Campaign name</label><input id="draft-name" maxlength="256" required><label for="draft-brief">Advertising brief</label><textarea id="draft-brief" maxlength="4000" rows="5" required placeholder="Product or service, target audience, market, goal and creative requirements"></textarea><button type="submit" id="draft-save">Save campaign draft</button></form><p id="draft-status" role="status" aria-live="polite"></p>
 <div id="draft-tools" hidden><label for="draft-search">Find a saved campaign</label><input id="draft-search" type="search" maxlength="256" placeholder="Search by campaign name or reference"><button id="draft-refresh" type="button">Refresh saved campaigns</button><p id="draft-count" role="status" aria-live="polite"></p></div>
 <p id="draft-readback" role="status" aria-live="polite"></p><div id="draft-list"></div></section>
 <section class="locked-grid" aria-label="Feature availability">
-<article><span>01</span><h3>Campaign execution</h3><p>Not yet enabled</p></article>
-<article><span>02</span><h3>Messages</h3><p>Not yet enabled</p></article>
-<article><span>03</span><h3>Payments</h3><p>Not yet enabled</p></article>
+<article><span>01</span><h3>Campaign execution</h3><p>Requires separate approval and authorized delivery. Saving a draft does not dispatch work.</p></article>
+<article><span>02</span><h3>Messages</h3><p>Use <a href="/contact.html">ALPHA contact</a> for support. Account approval does not enable outbound messaging.</p></article>
+<article><span>03</span><h3>Orders and payments</h3><p>Read your issued offer and current eligibility on its saved campaign. No public or automatic checkout.</p></article>
 </section><p class="footnote">Account access is permission-scoped. Your public form receipt alone cannot activate a private workspace.</p></main>
 <footer class="bliss-footer">© 2026 ALPHA GLOBAL MEDIA LLC.</footer></body></html>

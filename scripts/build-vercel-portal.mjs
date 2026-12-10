@@ -1,6 +1,7 @@
 import { mkdir, readFile, copyFile, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import navigation from '../frontend/public/launch-navigation.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const input = process.env.BLISS_APPLICATION_ORIGIN;
@@ -11,6 +12,19 @@ if (origin.protocol !== 'https:' || origin.username || origin.password || origin
 }
 const source = resolve(root, 'frontend/public');
 const output = resolve(root, '.vercel-portal');
+function publicPage(page) {
+  page = page.replace(/href="([^"]+)"/g, (_, value) => {
+    const target = new URL(value, 'https://alphacreativecontent.com');
+    if (process.env.ALPHA_ADVERTISER_REGISTRATION_PUBLIC_ENABLED !== 'true'
+        && target.pathname === '/advertiser-registration.html'
+        && ['https://alphacreativecontent.com', origin.origin].includes(target.origin))
+      return `href="${new URL('/advertiser-login.html', origin).href}" title="Check advertiser registration availability on the application website"`;
+    return `href="${navigation.href(value, 'https://alphacreativecontent.com', origin.origin, true)}"`;
+  });
+  if (!page.includes('name="alpha-application-origin"'))
+    page = page.replace('</head>', `<meta name="alpha-application-origin" content="${origin.origin}">\n</head>`);
+  return page;
+}
 let html = await readFile(resolve(source, 'global-media.html'), 'utf8');
 // Open the whole protected workspace on the application origin. Never split
 // its session, CSRF and OIDC requests across Vercel and Railway origins.
@@ -54,12 +68,14 @@ if(process.env.ALPHA_ASK_ALPHA_IMAGE_FRONTEND_ENABLED==="true"){
 // application origin. Public configuration, not a credential.
 if (!html.includes('</head>') || html.includes('name="alpha-application-origin"')) throw new Error('Portal head changed; fail closed');
 html = html.replace('</head>', `<meta name="alpha-application-origin" content="${origin.origin}">\n</head>`);
-await writeFile(resolve(output, 'index.html'), html);
+await writeFile(resolve(output, 'index.html'), publicPage(html));
 await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-media.css'));
 for (const filename of ['robots.txt','sitemap.xml']) await copyFile(resolve(source, filename), resolve(output, filename));
 await copyFile(resolve(source, 'alpha-brand-system.css'), resolve(output, 'alpha-brand-system.css'));
 await copyFile(resolve(source, 'bliss-ui.css'), resolve(output, 'bliss-ui.css'));
 await copyFile(resolve(source, 'favicon.ico'), resolve(output, 'favicon.ico'));
+await copyFile(resolve(source, 'launch-navigation.js'), resolve(output, 'launch-navigation.js'));
+await copyFile(resolve(source, 'launch-status.js'), resolve(output, 'launch-status.js'));
 await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
 // The two account-specific notices are READ-ONLY, effective-dated policy pages.
@@ -75,10 +91,13 @@ for (const filename of [
   'alpha-privacy.html', 'alpha-terms.html',
   'advertiser-account-privacy.html', 'advertiser-account-terms.html',
   'services.html', 'contact.html', 'support.html',
+  'source-media.html', 'acquisition.html', 'workspace-access.html',
   'support-operator.html', 'support-operator.css', 'support-operator.js',
   'alpha-intake.css', 'alpha-intake.js'
 ]) {
-  await copyFile(resolve(source, filename), resolve(output, filename));
+  if (filename.endsWith('.html') && filename !== 'support-operator.html')
+    await writeFile(resolve(output, filename), publicPage(await readFile(resolve(source, filename), 'utf8')));
+  else await copyFile(resolve(source, filename), resolve(output, filename));
 }
 let creatorAccount = await readFile(resolve(source, 'creator-account.html'), 'utf8');
 for (const route of [
@@ -91,7 +110,7 @@ for (const route of [
     `href="${new URL(route, origin).href}"`
   );
 }
-await writeFile(resolve(output, 'creator-account.html'), creatorAccount);
+await writeFile(resolve(output, 'creator-account.html'), publicPage(creatorAccount));
 
 // Only account login redirects leave Vercel: passwords and sessions remain
 // on Railway. Never publish protected dashboards or their API requests here.
@@ -119,10 +138,10 @@ for (const [filename, routes] of [
       ));
     } else {
       page = page.replace(link,
-        '<span class="submit secondary-action" aria-disabled="true">Account registration not yet available</span>');
+        `<a class="submit secondary-action" href="${new URL('/advertiser-login.html', origin).href}">Check advertiser registration availability</a>`);
     }
   }
-  await writeFile(resolve(output, filename), page);
+  await writeFile(resolve(output, filename), publicPage(page));
 }
 
 // Public-only files: deterministic vectors and non-sensitive browser-side rendering.

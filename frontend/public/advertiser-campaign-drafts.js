@@ -556,7 +556,7 @@
               receipt.replaceWith(link);
             });
             offerPanel.appendChild(receipt);
-            const help=document.createElement("a");help.href="/support.html";help.textContent="Contact ALPHA support about this order";offerPanel.appendChild(help);
+            const help=document.createElement("a");help.href=window.alphaLaunchHref ? window.alphaLaunchHref("/support.html") : "https://alphacreativecontent.com/support.html";help.textContent="Contact ALPHA support about this order";offerPanel.appendChild(help);
             const refresh=document.createElement("button");refresh.type="button";refresh.textContent="Refresh order progress";
             refresh.addEventListener("click",()=>serviceOffer("STATUS"));offerPanel.appendChild(refresh);
           }

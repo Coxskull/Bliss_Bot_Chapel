@@ -113,7 +113,7 @@
       el("business-country").textContent = body.countryCode || "Not recorded";
       el("business-website").textContent = body.website || "Not recorded";
       badge.textContent = "APPROVED";
-      message("Your approved business profile is available. Campaign execution and payments remain disabled.");
+      message("Your approved business profile is available. Check saved campaigns for your own issued offers and current order status. Account approval alone does not authorize payment or campaign execution.");
       show("profile-panel", true);
       document.dispatchEvent(new Event("alpha-profile-approved"));
     } catch {

@@ -3,6 +3,8 @@
 fetch('/preview-status', { cache: 'no-store' }).then(async response => {
   if (!response.ok) return;
   const status = await response.json();
+  // Onboarding is released independently of full commercial operation.
+  if (status.advertiserRegistrationOpen === true || status.creatorRegistrationOpen === true) return;
   if (status.restrictedPreview !== true || status.operational !== false) return;
 
   const banner = document.createElement('aside');

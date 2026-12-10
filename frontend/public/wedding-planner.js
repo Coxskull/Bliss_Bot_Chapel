@@ -346,6 +346,7 @@ function askAlphaApplicationOrigin() {
   catch { return ""; }
 }
 function askAlphaHref(href) {
+  if (typeof window.alphaLaunchHref === "function") return window.alphaLaunchHref(href);
   return /^\/(?:advertiser-dashboard\.html|api\/)/.test(href) ? askAlphaApplicationOrigin() + href : href;
 }
 // AGM-019 Task 8: Advertising Real Estate questions are answered from the live read-only catalog projection
