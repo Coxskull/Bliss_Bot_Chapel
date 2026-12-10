@@ -353,3 +353,42 @@ dialog::backdrop { background:rgba(7,16,13,.56);backdrop-filter:blur(3px); }
 .sidebar .brand{display:block;width:100%;min-height:62px;margin:0 0 16px;padding:0;border-radius:7px;background:#fff var(--agm-logo) center/contain no-repeat;font-size:0;color:transparent}.sidebar .brand span,.sidebar .brand strong,.sidebar .brand small{font-size:0;color:transparent;display:inline}.sidebar .brand-mark svg{display:none}
 .nav-heading{color:#aebed4}.nav-item{color:#d5dfec}.nav-icon{color:#f0cc74}.nav-item.active{background:#ffffff17;box-shadow:inset 3px 0 var(--agm-gold)}.nav-count{color:#e5ecf5}.connection-card small{color:#b4c1d3}
 .topbar{background:#fffffff2}.eyebrow{color:var(--agm-gold-deep)}.topbar h1{font-weight:700}.welcome-row{background:linear-gradient(135deg,var(--agm-navy),var(--agm-navy-mid));color:#fff}
+
+/* ===== AGM-UI-360-003: premium Mission Control shell (owner-approved navy/gold direction) =====
+   Cinematic navy shell + luminous gold accents; dense work surfaces stay light and high-contrast so every
+   table, badge and form across the 28 views keeps its legibility. Styling only: the views keep their real,
+   API-driven data and states, and no metric is invented. */
+:root{--mc-night:#040f22;--mc-navy:#071c3c;--mc-blue:#3d7bd8;--mc-glow:#f2c25a;--mc-gold:#d5a333;--mc-paper:#f3f6fb}
+body{background:radial-gradient(1200px 600px at 100% -10%,#dbe6f6 0,transparent 60%),var(--mc-paper)}
+.sidebar{background:radial-gradient(420px 300px at 0 100%,#3d7bd826,transparent 70%),radial-gradient(300px 220px at 100% 0,#d5a3331f,transparent 70%),linear-gradient(170deg,#0b2550,var(--mc-night) 72%);box-shadow:8px 0 40px #040f2233;border-right:1px solid #ffffff10}
+.sidebar .brand{background-color:#ffffff;box-shadow:0 8px 24px #0006}
+.nav-heading{color:#8fa6c6;letter-spacing:.16em}
+.nav-item{color:#cfdbec;border-radius:10px;position:relative}
+.nav-item:hover{background:#ffffff0f;color:#fff}
+.nav-item.active{background:linear-gradient(90deg,#d5a3332e,#ffffff08);color:#fff;box-shadow:inset 3px 0 var(--mc-glow),0 0 22px #f2c25a14}
+.nav-item.active .nav-icon{color:var(--mc-glow);text-shadow:0 0 12px #f2c25a99}
+.nav-count{background:#ffffff14;color:#e6eefb}
+.topbar{background:linear-gradient(90deg,#071c3cf2,#0b2a55eb);border-bottom:1px solid #f2c25a33;color:#fff;backdrop-filter:blur(16px)}
+.topbar h1{color:#fff;letter-spacing:-.01em}
+.topbar .eyebrow{color:var(--mc-glow)}
+.topbar :is(button,.secondary-button){color:#fff;border-color:#ffffff40;background:#ffffff12}
+.topbar :is(button,.secondary-button):hover{background:#ffffff22}
+.welcome-row{position:relative;overflow:hidden;color:#fff;border:1px solid #f2c25a3d;background:radial-gradient(520px 260px at 88% 20%,#3d7bd84d,transparent 70%),radial-gradient(380px 200px at 70% 110%,#d5a33340,transparent 70%),linear-gradient(120deg,#0b2a55,var(--mc-night) 75%);box-shadow:0 24px 60px #040f2233}
+.welcome-row::after{content:"";position:absolute;right:-120px;top:-120px;width:420px;height:420px;border-radius:50%;border:1px solid #f2c25a40;box-shadow:0 0 0 40px #f2c25a08,0 0 0 90px #3d7bd80a;animation:mc-orbit 28s linear infinite;pointer-events:none}
+.welcome-row > *{position:relative;z-index:1}
+.welcome-row h2{font-weight:700;letter-spacing:-.02em}
+.welcome-row .eyebrow{color:var(--mc-glow)}
+.welcome-row p:last-child{color:#c6d4ea}
+.welcome-row .secondary-button{color:#fff;border-color:#ffffff3a;background:#ffffff12}
+.stat-card{position:relative;border:1px solid #d6deea;border-radius:14px;background:linear-gradient(180deg,#fff,#f8fafd);box-shadow:0 1px 0 #fff inset,0 10px 30px #071c3c0d;transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}
+.stat-card::before{content:"";position:absolute;inset:0 0 auto;height:3px;border-radius:14px 14px 0 0;background:linear-gradient(90deg,var(--mc-gold),var(--mc-blue))}
+.stat-card:hover{transform:translateY(-3px);border-color:#c5d2e4;box-shadow:0 18px 40px #071c3c1f}
+.stat-card > strong{color:var(--mc-navy);font-weight:700}
+.panel,.metric-box{border-color:#d6deea;border-radius:14px;box-shadow:0 10px 30px #071c3c0a}
+.panel-header h2,.panel-header h3{color:var(--mc-navy)}
+.status-bar{background:#e4eaf3}
+.view.active{animation:mc-enter .35s cubic-bezier(.2,.7,.2,1)}
+@keyframes mc-enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes mc-orbit{to{transform:rotate(360deg)}}
+:is(.nav-item,.stat-card,button,a):focus-visible{outline:3px solid var(--mc-glow);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.welcome-row::after,.view.active{animation:none!important}.stat-card,.stat-card:hover{transition:none;transform:none}}
