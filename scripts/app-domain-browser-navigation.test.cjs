@@ -2,7 +2,7 @@
 // Offline tests for the browser navigation classifier (no network, no browser).
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { classify, launchProblems } = require("./app-domain-browser-navigation.cjs");
+const { classify, launchProblems, followOfficial, isProbeable } = require("./app-domain-browser-navigation.cjs");
 const APP = "https://app.alphacreativecontent.com";
 
 test("classifies statuses and redirects", () => {
@@ -29,4 +29,33 @@ test("launch criteria flag banner, disabled links, dead and Railway links, but a
   ] });
   assert.equal(p.length, 4);
   assert.match(p[0], /banner/); assert.match(p[1], /disabled link/); assert.match(p[2], /closed/); assert.match(p[3], /railway-host-link/);
+});
+
+test("official 301/307/308 redirects are followed (bounded) to the final destination; IdP and foreign are not fetched", async () => {
+  const map = {
+    [APP + "/join-advertiser.html"]: { status: 308, location: "https://alphacreativecontent.com/join-advertiser.html" },
+    "https://alphacreativecontent.com/join-advertiser.html": { status: 200, location: null },
+    [APP + "/api/auth/login"]: { status: 302, location: "https://giujjtscdvtpyjpnceag.supabase.co/auth/v1/authorize?x" },
+    [APP + "/loop"]: { status: 301, location: APP + "/loop" },
+    [APP + "/out"]: { status: 307, location: "https://evil.example.test/" },
+  };
+  const fetched = [];
+  const get = async u => { fetched.push(u); return map[u]; };
+  const a = await followOfficial(get, APP + "/join-advertiser.html");
+  assert.equal(a.status, 200); assert.equal(a.hops, 1); assert.equal(classify(a.url, a.status, a.location), "public");
+  const b = await followOfficial(get, APP + "/api/auth/login");
+  assert.equal(classify(b.url, b.status, b.location), "sign-in");
+  const c = await followOfficial(get, APP + "/loop");
+  assert.equal(c.hops, 3);
+  const d = await followOfficial(get, APP + "/out");
+  assert.equal(classify(d.url, d.status, d.location), "redirect-foreign");
+  assert.ok(!fetched.some(u => /supabase|evil/.test(u)), "IdP and foreign hosts are never fetched");
+  assert.equal(classify(APP + "/x", 308, "https://alphacreativecontent.com/x"), "redirect-official");
+});
+
+test("only official and Railway hosts are probeable", () => {
+  assert.ok(isProbeable(APP + "/"));
+  assert.ok(isProbeable("https://www.alphacreativecontent.com/"));
+  assert.equal(isProbeable("https://www.linkedin.com/company/x"), false);
+  assert.equal(isProbeable("https://giujjtscdvtpyjpnceag.supabase.co/"), false);
 });

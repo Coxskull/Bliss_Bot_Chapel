@@ -2,7 +2,7 @@
 // Offline tests for the signed-in acceptance helpers (no network, no browser, no credentials).
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { fixtureKey, cookieFindings, ROLE_MATRIX } = require("./app-domain-signed-in-acceptance.cjs");
+const { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory } = require("./app-domain-signed-in-acceptance.cjs");
 const HOST = "app.alphacreativecontent.com";
 
 test("fixture keys are deterministic, per-identity, case-insensitive and UUID-shaped", () => {
@@ -21,7 +21,7 @@ test("cookie findings require Secure, HttpOnly, Lax/Strict and host-only", () =>
   assert.ok(cookieFindings(good, HOST).every(([, ok]) => ok));
   const bad = [{ name: "__Host-Bliss-Session", secure: true, httpOnly: false, sameSite: "None", domain: ".alphacreativecontent.com", path: "/" }];
   const failed = cookieFindings(bad, HOST).filter(([, ok]) => !ok).map(([c]) => c);
-  assert.deepEqual(failed, ["session cookie HttpOnly", "session cookie SameSite=Lax", "session cookie host-only on app host", "no cookie scoped to a parent domain"]);
+  assert.deepEqual(failed, ["session cookie HttpOnly", "session cookie SameSite=Lax", "session cookie host-only on app host", "csrf cookie present", "no cookie scoped to a parent domain"]);
   assert.deepEqual(cookieFindings([], HOST)[0], ["session cookie present", false]);
 });
 
@@ -30,4 +30,32 @@ test("role matrix keeps advertiser, creator and staff surfaces disjoint", () => 
   assert.ok(ROLE_MATRIX.creator.deny.includes("/api/advertisers/me"));
   assert.ok(ROLE_MATRIX.advertiser.deny.includes("/api/creators/registration"));
   for (const r of Object.values(ROLE_MATRIX)) for (const p of r.allow) assert.ok(!r.deny.includes(p));
+});
+
+test("credentials are typed only on the exact official login page with an authorization id", () => {
+  assert.ok(trustedCredentialPage("https://app.alphacreativecontent.com/login.html?authorization_id=abc12345-def"));
+  for (const bad of ["http://app.alphacreativecontent.com/login.html?authorization_id=abc12345",
+    "https://app.alphacreativecontent.com/oauth-consent.html?authorization_id=abc12345",
+    "https://app.alphacreativecontent.com.evil.test/login.html?authorization_id=abc12345",
+    "https://bliss-bot-production-5eb8.up.railway.app/login.html?authorization_id=abc12345",
+    "https://app.alphacreativecontent.com/login.html", "https://app.alphacreativecontent.com/login.html?authorization_id=<x>",
+    "https://user:pw@app.alphacreativecontent.com/login.html?authorization_id=abc12345", "not a url"])
+    assert.equal(trustedCredentialPage(bad), false, bad);
+});
+
+test("role check requires the lane role and rejects another lane's role", () => {
+  assert.ok(roleOk(["bliss.advertiser"], "advertiser"));
+  assert.ok(roleOk(["bliss.advertiser", "bliss.viewer"], "advertiser_b"));
+  assert.ok(roleOk(["bliss.operator"], "staff"));
+  assert.equal(roleOk(["bliss.advertiser", "bliss.creator"], "advertiser"), false);
+  assert.equal(roleOk(["bliss.creator", "bliss.admin"], "creator"), false);
+  assert.equal(roleOk([], "advertiser"), false);
+  assert.equal(roleOk(null, "staff"), false);
+});
+
+test("failures are reported as fixed categories without exception text", () => {
+  assert.equal(failureCategory(new Error("page.fill: secret@example.test at https://x/login.html?authorization_id=1")), "UNEXPECTED");
+  assert.equal(failureCategory(new Error("Timeout 30000ms exceeded")), "TIMEOUT");
+  assert.equal(failureCategory(new Error("challenge not as expected; credentials not entered")), "CHALLENGE_NOT_AS_EXPECTED");
+  assert.equal(failureCategory(new Error("credential page not trusted; credentials not entered")), "CREDENTIAL_PAGE_NOT_TRUSTED");
 });

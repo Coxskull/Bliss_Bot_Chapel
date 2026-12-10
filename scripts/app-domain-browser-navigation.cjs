@@ -24,13 +24,16 @@ const START_PAGES = [
 const VIEWPORTS = { desktop: { width: 1440, height: 1000 }, mobile: { width: 390, height: 844 } };
 const BANNER = /INTERFACE PREVIEW/i;
 
-// Pure classification, unit-tested offline.
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const isProbeable = target => { const h = new URL(target).host; return OFFICIAL_HOSTS.has(h) || h === new URL(RAILWAY).host; };
+// Pure classification, unit-tested offline. `location` is the final hop's Location (bounded official redirects
+// are followed by the caller); a remaining redirect is classified by where it points.
 function classify(target, status, location) {
   const u = new URL(target);
   if (!OFFICIAL_HOSTS.has(u.host) && u.host !== new URL(RAILWAY).host) return "external";
   if (u.host === new URL(RAILWAY).host) return "railway-host-link";
   if (status === 200) return "public";
-  if ((status === 302 || status === 303) && location) {
+  if (REDIRECTS.has(status) && location) {
     const l = new URL(location, target);
     if (l.host === IDP_HOST) return "sign-in";
     if (OFFICIAL_HOSTS.has(l.host)) return "redirect-official";
@@ -51,7 +54,17 @@ function launchProblems(page) {
   }
   return problems;
 }
-module.exports = { classify, launchProblems, OFFICIAL_HOSTS };
+// Follow at most 3 redirects, and only while they stay on official hosts; returns the final hop.
+async function followOfficial(get, target) {
+  let url = target, hop = await get(url), hops = 0;
+  while (REDIRECTS.has(hop.status) && hop.location && hops < 3) {
+    const next = new URL(hop.location, url);
+    if (!OFFICIAL_HOSTS.has(next.host)) break; // IdP or foreign: classify, never fetch
+    url = next.href; hop = await get(url); hops++;
+  }
+  return { url, ...hop, hops };
+}
+module.exports = { classify, launchProblems, followOfficial, isProbeable, OFFICIAL_HOSTS };
 
 async function main() {
   const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (i % 2 ? a : [...a, [v.replace(/^--/, ""), all[i + 1]]]), []));
@@ -63,13 +76,14 @@ async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   const api = await request.newContext({ maxRedirects: 0, userAgent: "agm-571-browser-navigation/1" });
   const statusCache = new Map();
-  async function probe(target) {
+  async function get(target) {
     if (!statusCache.has(target)) {
       const r = await api.get(target, { maxRedirects: 0, failOnStatusCode: false });
       statusCache.set(target, { status: r.status(), location: r.headers()["location"] ?? null });
     }
     return statusCache.get(target);
   }
+  const probe = target => followOfficial(get, target);
   const report = { mode, at: new Date().toISOString(), pages: [], signIn: [], hardFailures: [], launchFailures: [] };
   for (const [vpName, viewport] of Object.entries(VIEWPORTS)) {
     for (const [origin, p] of START_PAGES) {
@@ -93,7 +107,9 @@ async function main() {
           overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
         };
       });
-      const entry = { viewport: vpName, url, status: resp.status(), banner: BANNER.test(snapshot.banner),
+      const startStatus = typeof resp.status() === "number" ? resp.status() : 0;
+      if (startStatus !== 200) report.hardFailures.push(`${url} [${vpName}] start page did not load (status ${resp.status()})`);
+      const entry = { viewport: vpName, url, finalUrl: page.url(), status: resp.status(), banner: BANNER.test(snapshot.banner),
         overflowX: snapshot.overflow, consoleErrors, links: [] };
       for (const l of snapshot.links) {
         if (l.href && (l.href.startsWith("#") || /^(mailto|tel):/i.test(l.href))) continue;
@@ -101,8 +117,10 @@ async function main() {
         if (!l.disabled && l.abs) {
           const t = new URL(l.abs); t.hash = "";
           link.target = t.origin + t.pathname + (t.pathname.startsWith("/api/auth/login") ? t.search : "");
+          if (!isProbeable(t.href)) { link.cls = "external"; entry.links.push(link); continue; } // never probe third parties
           const pr = await probe(t.href);
-          link.status = pr.status; link.cls = classify(t.href, pr.status, pr.location);
+          link.status = pr.status; link.hops = pr.hops; link.final = new URL(pr.url).origin + new URL(pr.url).pathname;
+          link.cls = classify(pr.url, pr.status, pr.location);
           if (link.cls === "redirect-foreign") report.hardFailures.push(`${url} [${vpName}] "${l.text}" redirects off-site`);
         }
         entry.links.push(link);

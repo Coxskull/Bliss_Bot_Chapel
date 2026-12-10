@@ -30,6 +30,19 @@ const ROLE_MATRIX = {
     "/api/creators/operator-review"] },
   staff: { allow: ["/api/internal/creative-readiness"], deny: [] },
 };
+// Exact role expected in /api/auth/session for each identity (a different or extra role is a failure).
+// Role claim values from BlissAuthenticationOptions. The identity must hold its lane role and no role of another lane.
+const LANE_ROLES = { advertiser: ["bliss.advertiser"], creator: ["bliss.creator"], staff: ["bliss.operator", "bliss.reviewer", "bliss.admin"] };
+const EXPECTED_ROLE = { advertiser: "advertiser", advertiser_b: "advertiser", creator: "creator", staff: "staff" };
+// Fixed, value-free failure categories: never echo exception text (it can contain URLs, selectors or input).
+function failureCategory(e) {
+  const m = String(e && e.message || "");
+  if (/challenge/i.test(m)) return "CHALLENGE_NOT_AS_EXPECTED";
+  if (/credential page/i.test(m)) return "CREDENTIAL_PAGE_NOT_TRUSTED";
+  if (/Timeout/i.test(m)) return "TIMEOUT";
+  if (/net::|ERR_/i.test(m)) return "NETWORK";
+  return "UNEXPECTED";
+}
 const LOGIN_PAGE = { advertiser: "/advertiser-login.html", advertiser_b: "/advertiser-login.html",
   creator: "/creator-login.html", staff: "/advertiser-login.html" };
 
@@ -49,12 +62,27 @@ function cookieFindings(cookies, appHost) {
     out.push(["session cookie host-only on app host", session.domain === appHost && session.path === "/"]);
   }
   const csrf = cookies.find(c => c.name === "__Host-Bliss-Csrf");
+  out.push(["csrf cookie present", !!csrf]);
   if (csrf) out.push(["csrf cookie Secure+HttpOnly+Strict+host-only",
-    csrf.secure && csrf.httpOnly && csrf.sameSite === "Strict" && csrf.domain === appHost]);
+    csrf.secure && csrf.httpOnly && csrf.sameSite === "Strict" && csrf.domain === appHost && csrf.path === "/"]);
   out.push(["no cookie scoped to a parent domain", !cookies.some(c => c.domain.startsWith("."))]);
   return out;
 }
-module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX };
+// Credentials may only be typed on the exact official login page carrying an authorization id.
+function trustedCredentialPage(href) {
+  try {
+    const u = new URL(href);
+    return u.protocol === "https:" && u.origin === APP && u.pathname === "/login.html"
+      && /^[A-Za-z0-9-]{8,128}$/.test(u.searchParams.get("authorization_id") ?? "") && !u.username && !u.password;
+  } catch { return false; }
+}
+function roleOk(roles, role) {
+  if (!Array.isArray(roles)) return false;
+  const lane = EXPECTED_ROLE[role];
+  const others = Object.entries(LANE_ROLES).filter(([k]) => k !== lane).flatMap(([, v]) => v);
+  return roles.some(r => LANE_ROLES[lane].includes(r)) && !roles.some(r => others.includes(r));
+}
+module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE };
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -86,9 +114,12 @@ async function main() {
       const idpRequest = page.waitForRequest(r => new URL(r.url()).host === IDP_HOST, { timeout: 20000 });
       await page.locator('a[href^="/api/auth/login"]').first().click();
       const authorize = new URL((await idpRequest).url());
-      rec(id.role, "challenge redirect_uri on app host + S256",
-        authorize.searchParams.get("redirect_uri") === APP + "/signin-oidc" && authorize.searchParams.get("code_challenge_method") === "S256");
-      await page.waitForURL(u => u.host === appHost && u.searchParams.has("authorization_id"), { timeout: 30000 });
+      const challengeOk = authorize.protocol === "https:" && authorize.host === IDP_HOST
+        && authorize.searchParams.get("redirect_uri") === APP + "/signin-oidc" && authorize.searchParams.get("code_challenge_method") === "S256";
+      rec(id.role, "challenge: exact IdP, app redirect_uri, S256", challengeOk);
+      if (!challengeOk) throw new Error("challenge not as expected; credentials not entered");
+      await page.waitForURL(u => u.origin === APP && u.pathname === "/login.html", { timeout: 30000 });
+      if (!trustedCredentialPage(page.url())) throw new Error("credential page not trusted; credentials not entered");
       const form = page.locator("form#login");
       await form.waitFor({ state: "visible", timeout: 30000 });
       await form.locator('[name="email"]').fill(id.email);
@@ -106,8 +137,8 @@ async function main() {
       }, [p, init]);
       // 2. Session and cookies.
       const s = await api("/api/auth/session");
-      rec(id.role, "session authenticated with access", s.status === 200 && s.body?.isAuthenticated === true && s.body?.accessAllowed === true,
-        `roles=${JSON.stringify(s.body?.roles ?? [])}`);
+      rec(id.role, "session authenticated with access", s.status === 200 && s.body?.isAuthenticated === true && s.body?.accessAllowed === true);
+      rec(id.role, `holds ${EXPECTED_ROLE[id.role]} role and no other lane's role`, roleOk(s.body?.roles, id.role), `roles=${JSON.stringify(s.body?.roles ?? [])}`);
       rec(id.role, "CSRF token issued to the signed-in session", typeof s.body?.csrfToken === "string" && s.body.csrfToken.length > 10);
       for (const [check, ok] of cookieFindings(await context.cookies(APP), appHost)) rec(id.role, check, ok);
       sessions[id.role] = s.body;
@@ -150,14 +181,18 @@ async function main() {
           await page.reload({ waitUntil: "networkidle" });
         } else rec(id.role, "fixture draft write", null, "writes disabled for this run");
         const list = await api("/api/advertisers/my-campaign-drafts");
-        const ids = Array.isArray(list.body) ? list.body.map(d => d.campaignId) : [];
+        const listOk = list.status === 200 && Array.isArray(list.body);
+        const ids = listOk ? list.body.map(d => d.campaignId) : null;
         draftKeys[id.role + "_list"] = ids;
-        if (writes) rec(id.role, "fixture draft persisted after reload", ids.includes(key));
-        else rec(id.role, "own drafts readable", list.status === 200 || list.status === 503, `got ${list.status}`);
+        if (list.status === 503) rec(id.role, "own drafts readable", null, "UNAVAILABLE (503): drafts release off; not a pass");
+        else rec(id.role, "own drafts readable (200, array)", listOk, `got ${list.status}`);
+        if (writes && listOk) rec(id.role, "fixture draft persisted after reload", ids.includes(key));
       }
       // 8. Tenant boundary: B cannot see or claim A's fixture key.
       if (id.role === "advertiser_b" && draftKeys.advertiser) {
-        rec(id.role, "cannot list advertiser A's fixture", !(draftKeys.advertiser_b_list ?? []).includes(draftKeys.advertiser));
+        if (!Array.isArray(draftKeys.advertiser_b_list) || !Array.isArray(draftKeys.advertiser_list))
+          rec(id.role, "tenant isolation (lists)", null, "UNAVAILABLE: both advertisers need a 200 array list; not a pass");
+        else rec(id.role, "cannot list advertiser A's fixture", !draftKeys.advertiser_b_list.includes(draftKeys.advertiser));
         if (writes) {
           const token = (await api("/api/auth/session")).body?.csrfToken;
           const steal = await api("/api/advertisers/my-campaign-drafts", { method: "POST",
@@ -173,7 +208,7 @@ async function main() {
       rec(id.role, "logout ends the session", after.body?.isAuthenticated === false);
       rec(id.role, "session cookie cleared after logout", !(await context.cookies(APP)).some(c => c.name === "__Host-Bliss-Session"));
     } catch (e) {
-      rec(id.role, "flow completed", false, String(e.message).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>").slice(0, 200));
+      rec(id.role, "flow completed", false, failureCategory(e));
     } finally { await context.close(); }
   }
   await browser.close();
@@ -184,4 +219,4 @@ async function main() {
   if (summary.pass === 0 && summary.fail === 0) console.log("NO IDENTITIES CONFIGURED — this run is not acceptance evidence.");
   process.exitCode = summary.fail > 0 ? 1 : 0;
 }
-if (require.main === module) main().catch(e => { console.error(String(e.message).slice(0, 300)); process.exitCode = 1; });
+if (require.main === module) main().catch(e => { console.error("FATAL " + failureCategory(e)); process.exitCode = 1; });
