@@ -33,8 +33,9 @@ export const PUBLIC_ASSETS = [
   ["/alpha-intake.css", /text\/css/], ["/oauth-consent.css", /text\/css/],
   ["/oauth-consent.bundle.js", /javascript/], ["/advertiser-registration.js", /javascript/],
   ["/advertiser-dashboard.js", /javascript/], ["/invitation-entry.js", /javascript/],
-  ["/favicon.ico", /image|octet-stream/],
+  ["/assets/bliss-chapel-hero.jpg", /image\/jpeg/],
 ];
+// /favicon.ico is allow-listed at the gate but has no source file (#861 manifest): it only must not leak content.
 // Never 2xx anonymously. 401 is the expected answer; 403/503 are also acceptable denials
 // (503 = route closed by the release gate because its feature flag is off).
 export const ANON_DENIED_APIS = ["/api/advertisers/me", "/api/advertisers/registration-status",
@@ -111,6 +112,20 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
     const r = await req(target.app, path);
     check(r.status === 200 && type.test(r.headers.get("content-type") ?? ""), `asset ${path}`, `got ${r.status} ${r.headers.get("content-type")}`);
   }
+  const favicon = await req(target.app, "/favicon.ico");
+  check([200, 401, 404].includes(favicon.status), "favicon served or absent", `got ${favicon.status}`);
+  noPrivate(favicon, "favicon");
+  const preview = await req(target.app, "/preview-status");
+  let pv = {}; try { pv = JSON.parse(preview.text); } catch { /* checked below */ }
+  check(preview.status === 200 && pv.restrictedPreview === true && pv.operational === false,
+    "preview-status restricted, non-operational", `got ${preview.status} ${preview.text.slice(0, 80)}`);
+  // The one deliberate CORS exception: credential-free wildcard on the public catalog projection.
+  const catalog = await req(target.app, "/api/public/advertising-real-estate/catalog", { headers: { origin: ATTACKER } });
+  check([200, 503].includes(catalog.status), "public catalog 200 or 503", `got ${catalog.status}`);
+  check(!catalog.headers.get("access-control-allow-credentials")
+    && [null, "*"].includes(catalog.headers.get("access-control-allow-origin")), "public catalog CORS credential-free wildcard only",
+    `ACAO=${catalog.headers.get("access-control-allow-origin")} ACAC=${catalog.headers.get("access-control-allow-credentials")}`);
+  noPrivate(catalog, "public catalog");
   const head = await req(target.app, "/advertiser-login.html", { method: "HEAD" });
   check(head.status === 200, "public HEAD /advertiser-login.html 200", `got ${head.status}`);
 

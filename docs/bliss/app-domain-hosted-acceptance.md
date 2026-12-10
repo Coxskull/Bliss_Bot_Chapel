@@ -8,7 +8,8 @@ Run `App domain hosted acceptance` from `main` with workflow_dispatch, or locall
 
 | Area | Checks |
 |---|---|
-| Public pages and assets | 13 shells return 200 `text/html` with `Cache-Control: no-store` and CSP `frame-ancestors 'none'`, and none redirects to Railway. 7 static assets return the correct content type. HEAD works. |
+| Public pages and assets | 13 shells return 200 `text/html` with `Cache-Control: no-store` and CSP `frame-ancestors 'none'`, and none redirects to Railway. 7 static assets return the correct content type. `/favicon.ico` has no source file (401/404 is fine). `/preview-status` reports restricted and non-operational. HEAD works. |
+| Public catalog CORS | `/api/public/advertising-real-estate/catalog` is the one deliberate CORS exception: a wildcard `*` with no `Access-Control-Allow-Credentials`. |
 | Health | GET/HEAD `/health/live` return 200; POST is refused. |
 | Anonymous session and config | `/api/auth/session` reports not authenticated, no access and no CSRF token. `/api/auth/supabase-config` exposes only the `sb_publishable_` key and no secret-looking fields. |
 | OIDC challenge | `/api/auth/login` returns a 302 to the IdP over https. `redirect_uri` is exactly `https://app.alphacreativecontent.com/signin-oidc`. The code flow uses PKCE S256, `state` and `nonce`. Correlation and nonce cookies are Secure, HttpOnly and host-only. The same holds when `X-Forwarded-Host`, `Forwarded` and `X-Original-Host` are spoofed. An off-site `returnUrl` never produces an off-site redirect. |

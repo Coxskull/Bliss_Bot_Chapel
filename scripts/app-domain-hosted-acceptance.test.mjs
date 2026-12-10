@@ -20,7 +20,11 @@ function fixture(appOrigin, faults = {}) {
     if (PUBLIC_PAGES.includes(p)) return faults.railwayRedirect && p === "/"
       ? send(303, "", { location: "https://bliss.up.railway.app/" }) : send(200, html, { "content-type": "text/html" });
     const asset = PUBLIC_ASSETS.find(([a]) => a === p);
-    if (asset) return send(200, "x", { "content-type": p.endsWith(".css") ? "text/css" : p.endsWith(".js") ? "text/javascript" : "image/x-icon" });
+    if (asset) return send(200, "x", { "content-type": p.endsWith(".css") ? "text/css" : p.endsWith(".js") ? "text/javascript" : "image/jpeg" });
+    if (p === "/favicon.ico") return send(401, "");
+    if (p === "/preview-status") return send(200, JSON.stringify({ restrictedPreview: true, operational: faults.operational === true }));
+    if (p === "/api/public/advertising-real-estate/catalog") { res.writeHead(200, { ...base, "access-control-allow-origin": "*",
+      ...(faults.catalogCredentials ? { "access-control-allow-credentials": "true" } : {}) }); return res.end("{\"items\":[]}"); }
     if (p === "/api/auth/session") return send(200, JSON.stringify({ authenticationEnabled: true, isAuthenticated: false,
       accessAllowed: faults.anonAccess === true, canWrite: false, canReview: false, csrfToken: null }), { "content-type": "application/json" });
     if (p === "/api/auth/supabase-config") return send(200, JSON.stringify({ url: "https://idp.example.test",
@@ -71,6 +75,7 @@ for (const [fault, expect] of [
   ["railwayCallback", /redirect_uri on app host/], ["trustForwardedHost", /login \(spoofed forwarding\) redirect_uri/],
   ["domainCookie", /host-only/], ["anonData", /anon \/api\/advertisers\/me denied/], ["anonWrite", /anon POST/],
   ["openOps", /internal \/operations closed/], ["railwayRedirect", /public \/ 200/],
+  ["operational", /preview-status restricted/], ["catalogCredentials", /public catalog CORS/],
 ]) {
   test(`fails closed on ${fault}`, async () => {
     const ids = failed(await run({ [fault]: true }));
