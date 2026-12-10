@@ -56,9 +56,10 @@ restricted-preview guards unchanged until their own acceptance requirements pass
 
 The backend Host is set to the configured value that matched, never to caller text. OIDC `redirect_uri` and the host-only `__Host-` cookies therefore stay on the requesting approved host. `X-Forwarded-Host` is still stripped and not trusted, and `KnownProxies` stays loopback-only.
 
-Activation (owner-applied after review; not done by an agent):
+Activation (owner-applied after separate merge and production approval; not done by an agent):
+- Follow [the exact activation and rollback runbook](app-domain-activation-runbook.md). Add and read back both Supabase callbacks before applying the Railway alias variable; variable changes can trigger a deployment.
 - `Runtime__LoopbackIngress__AdditionalPublicHosts__0=app.alphacreativecontent.com`
 - Keep `Runtime__LoopbackIngress__PublicOrigin` on the Railway domain.
 - Supabase OAuth client `0e7bd463-6778-4ac2-aa62-c8a2941b4451` (project `giujjtscdvtpyjpnceag`): add the redirect URLs `https://app.alphacreativecontent.com/signin-oidc` and `https://app.alphacreativecontent.com/signout-callback-oidc`. Keep the Railway callbacks for rollback. Change the Site URL only if the owner chooses. No secret changes.
 
-Rollback: remove the alias variable, or redeploy the previous deployment. The app domain then returns 400 again, and there is no data or schema change.
+Rollback (owner-authorized): remove only the alias variable, or redeploy `2729755b-2da3-4209-b247-4e6e012219b3`. Preserve Railway callbacks. The app domain then returns 400 again, and there is no data or schema change. Apex Vercel rollback `dpl_52YYBBiwwgJdiS2kzW7VDiKNvBvP` stays untouched.
