@@ -59,12 +59,17 @@ async function withServers(faults, fn) {
   });
   try {
     let appOrigin;
-    const app = await listen(origin => { appOrigin = origin; return fixture(origin, faults); });
+    const contained = (req, res) => {
+      if (req.url === "/health/live") { res.writeHead(200); return res.end("{}"); }
+      if (faults.leakPreAlias && req.url === "/") { res.writeHead(200, { "content-type": "text/html" }); return res.end("<html></html>"); }
+      res.writeHead(400); res.end();
+    };
+    const app = await listen(origin => { appOrigin = origin; return faults.preAlias ? contained : fixture(origin, faults); });
     const railway = await listen(origin => faults.railwayHostGated
       ? (req, res) => { if (req.url === "/health/live") { res.writeHead(200); return res.end("{}"); } res.writeHead(400); res.end(); }
       : fixture(origin, { mcpOnApp: faults.mcpOnApp, appOrigin, feedGated: faults.feedGated }));
     const apex = await listen(() => (req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html></html>"); });
-    return await fn({ app, railway, apex });
+    return await fn({ app, railway, apex, phase: faults.preAlias ? "pre-alias" : "post-alias" });
   } finally { servers.forEach(s => s.close()); }
 }
 
@@ -91,3 +96,20 @@ for (const [fault, expect] of [
     assert.ok(ids.some(id => expect.test(id)), `expected a failure matching ${expect}, got ${JSON.stringify(ids)}`);
   });
 }
+
+test("pre-alias phase: full suite on the Railway host, contained app domain passes", async () => {
+  const s = await run({ preAlias: true });
+  assert.deepEqual(failed(s), []);
+  assert.equal(s.phase, "pre-alias");
+  assert.ok(s.results.some(r => /app domain \/ contained/.test(r.id) && r.status === "PASS"));
+});
+
+test("pre-alias phase fails if the app domain serves content before the alias is approved", async () => {
+  const ids = failed(await run({ preAlias: true, leakPreAlias: true }));
+  assert.ok(ids.some(id => /app domain \/ contained/.test(id)), JSON.stringify(ids));
+});
+
+test("post-alias phase fails on a still-contained app domain", async () => {
+  const ids = await withServers({ preAlias: true }, target => runAcceptance({ ...target, phase: "post-alias" }, { log: () => {} }));
+  assert.ok(failed(ids).some(id => /^public \/ 200/.test(id)));
+});

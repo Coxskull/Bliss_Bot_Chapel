@@ -4,6 +4,12 @@ This acceptance runs after production is restored and **after** the owner has do
 
 ## Part 1: anonymous sweep (automated)
 
+Two phases, chosen at dispatch (`--phase`):
+- **`pre-alias`** (now: after the 2026-12-10 incident recovery, deployment `bd2356ca`, `main` `4d74b78`): the full suite below runs against the **Railway host**. The app domain must be contained: `/health/live` 200, and `/`, the login shell, session, login, an advertiser API and `/operations` each return an empty 400 with no redirect and no cookie. A pass here is recovery evidence, **not** app-domain launch acceptance.
+- **`post-alias`** (only after the owner adds the Supabase callbacks and sets `Runtime__LoopbackIngress__AdditionalPublicHosts__0`): the full suite runs against the app domain, and the Railway-host section still proves pages, feeds and MCP there. Expect the startup marker `LOOPBACK_INGRESS_PLATFORM_DOMAIN APPROVED`.
+
+`/favicon.ico` may be served, absent (401/404), or redirected to sign-in (302, observed on `bd2356ca`); it must never leak content or redirect to a foreign host.
+
 Run `App domain hosted acceptance` from `main` with workflow_dispatch, or locally: `node scripts/app-domain-hosted-acceptance.mjs --out report.json`. The run passes only when `fail=0`. Each `WARN` names a route that is closed by a feature flag, or a staff shell that is served; review each one.
 
 | Area | Checks |

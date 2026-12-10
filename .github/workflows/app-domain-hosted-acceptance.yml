@@ -12,6 +12,12 @@ on:
       - 'scripts/app-domain-hosted-acceptance.mjs'
       - 'scripts/app-domain-hosted-acceptance.test.mjs'
   workflow_dispatch:
+    inputs:
+      phase:
+        description: 'pre-alias: Railway host full suite + app domain contained. post-alias: app domain full suite after the owner-approved alias.'
+        type: choice
+        options: [pre-alias, post-alias]
+        default: pre-alias
 
 permissions:
   contents: read
@@ -43,17 +49,20 @@ jobs:
         with:
           node-version: '22'
       - name: Anonymous route, OIDC, cookie, CORS and exposure sweep (fixed official targets)
+        env:
+          PHASE: ${{ inputs.phase }}
         run: |
           node scripts/app-domain-hosted-acceptance.mjs \
             --app https://app.alphacreativecontent.com \
             --railway https://bliss-bot-production-5eb8.up.railway.app \
             --apex https://alphacreativecontent.com \
+            --phase "$PHASE" \
             --out "$RUNNER_TEMP/app-domain-acceptance.json"
       - name: Upload acceptance report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: app-domain-acceptance-${{ github.sha }}
+          name: app-domain-acceptance-${{ inputs.phase }}-${{ github.sha }}
           path: ${{ runner.temp }}/app-domain-acceptance.json
           if-no-files-found: warn
           retention-days: 30
