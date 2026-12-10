@@ -10,7 +10,8 @@ const build=read("scripts/build-vercel-portal.mjs");
 const businessAddress="dejesuserwin1@gmail.com";
 assert.ok(contact.includes(businessAddress),"Use existing owner-designated public business email");
 assert.ok(support.includes(businessAddress),"Manual support contact must match approved public contact");
-assert.ok(contact.includes('href="/support.html"'),"Contact page must link to support");
+// Relative on the apex, absolute when the same page is also served by app.alphacreativecontent.com (which does not serve support.html).
+assert.ok(contact.includes('href="/support.html"')||contact.includes('href="https://alphacreativecontent.com/support.html"'),"Contact page must link to support");
 assert.ok(home.includes('href="/support.html"'),"Primary navigation must link to support");
 assert.match(build,/'contact\.html', 'support\.html'/,"Support page must be included in Vercel's explicit allowlist");
 for(const required of [

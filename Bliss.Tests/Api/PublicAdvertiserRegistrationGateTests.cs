@@ -157,4 +157,48 @@ public sealed class PublicAdvertiserRegistrationGateTests
         Assert.False(continued);
         Assert.Equal("advertiser-registration-only", context.Response.Headers["X-Bliss-Mode"]);
     }
+
+    [Fact]
+    public void Open_pages_are_exactly_the_served_html_subset_of_the_gate()
+    {
+        var advertiserOnly = PublicAdvertiserRegistrationGate.OpenPages(creatorRegistrationEnabled: false);
+        foreach (var page in new[] { "/", "/index.html", "/advertiser-login.html", "/creator-login.html", "/login.html",
+                     "/advertiser-registration.html", "/advertiser-dashboard.html", "/services.html", "/contact.html" })
+            Assert.Contains(page, advertiserOnly);
+        foreach (var closed in new[] { "/production.html", "/brand-intake.html", "/ai-workspace.html", "/join-advertiser.html",
+                     "/operations", "/source-media/index.html", "/acquisition/index.html", "/creator-dashboard.html" })
+            Assert.DoesNotContain(closed, advertiserOnly);
+        Assert.All(advertiserOnly, page => Assert.True(page == "/" || page.EndsWith(".html", StringComparison.Ordinal)));
+        Assert.All(advertiserOnly, page => Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", page)));
+
+        var withCreators = PublicAdvertiserRegistrationGate.OpenPages(creatorRegistrationEnabled: true);
+        Assert.Contains("/creator-dashboard.html", withCreators);
+        Assert.Contains("/creator-registration.html", withCreators);
+        Assert.Contains("/join-creator.html", withCreators);
+        Assert.All(withCreators, page => Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", page, creatorRegistrationEnabled: true)));
+        Assert.DoesNotContain(withCreators, page => page.StartsWith("/api/", StringComparison.Ordinal) || page.EndsWith(".js", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(false, "advertiser-registration-only")]
+    [InlineData(true, "advertiser-and-creator-registration")]
+    public async Task Preview_status_publishes_release_mode_and_open_pages(bool creators, string mode)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = "GET";
+        context.Request.Path = "/preview-status";
+        context.Response.Body = new MemoryStream();
+        await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => Task.CompletedTask, creatorRegistrationEnabled: creators);
+        context.Response.Body.Position = 0;
+        using var json = await System.Text.Json.JsonDocument.ParseAsync(context.Response.Body);
+        var root = json.RootElement;
+        Assert.True(root.GetProperty("restrictedPreview").GetBoolean());
+        Assert.False(root.GetProperty("operational").GetBoolean());
+        Assert.True(root.GetProperty("advertiserRegistrationOpen").GetBoolean());
+        Assert.Equal(creators, root.GetProperty("creatorRegistrationOpen").GetBoolean());
+        Assert.Equal(mode, root.GetProperty("releaseMode").GetString());
+        var pages = root.GetProperty("openPages").EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.Equal(PublicAdvertiserRegistrationGate.OpenPages(creators), pages);
+        Assert.Equal(creators, pages.Contains("/creator-dashboard.html"));
+    }
 }

@@ -299,6 +299,15 @@ public static class PublicAdvertiserRegistrationGate
                 && PublicPostPaths.Contains(value);
     }
 
+    // Pages a visitor can open right now: exactly the HTML subset of this gate's own GET allow-lists,
+    // re-checked through IsAllowed. The client (preview-lock.js) uses it to keep real links live and to label
+    // only genuinely closed pages, so there is no second, drifting allow-list in the browser.
+    public static string[] OpenPages(bool creatorRegistrationEnabled) =>
+        PublicGetPaths.Concat(creatorRegistrationEnabled ? CreatorGetPaths : Enumerable.Empty<string>())
+            .Where(path => path == "/" || path.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            .Where(path => IsAllowed("GET", path, creatorRegistrationEnabled))
+            .Select(path => path.ToLowerInvariant()).Distinct().OrderBy(path => path, StringComparer.Ordinal).ToArray();
+
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
         bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null)
@@ -315,7 +324,9 @@ public static class PublicAdvertiserRegistrationGate
                 restrictedPreview = true,
                 operational = false,
                 advertiserRegistrationOpen = true,
-                creatorRegistrationOpen = creatorRegistrationEnabled
+                creatorRegistrationOpen = creatorRegistrationEnabled,
+                releaseMode,
+                openPages = OpenPages(creatorRegistrationEnabled)
             });
             return;
         }
