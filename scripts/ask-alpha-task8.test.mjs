@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import vm from "node:vm";
+import {createRequire} from "node:module";
+const navigation = createRequire(import.meta.url)("../frontend/public/launch-navigation.js");
 // AGM-019 Task 8: Ask Alpha order navigation (Starter vs matched creator placement), live read-only Advertising
 // Real Estate catalog retrieval and latent-demand assistance. Local and deterministic: no provider call, no order
 // read, no price, availability or booking claim.
@@ -10,8 +12,9 @@ const slice=(from,to)=>{const a=js.indexOf(from),b=js.indexOf(to,a);assert.ok(a>
 const source=slice("const askAlphaActions = Object.freeze({","// Explicit visual creation intent").replace("const askAlphaActions","var askAlphaActions")
   +slice("// Refunds, cancellations, disputes, complaints","// Commercial facts come from the existing published service catalog");
 
-function context({path="/index.html",meta=null,fetchImpl=null}={}){
-  const ctx=vm.createContext({location:{pathname:path},URL,AbortController,setTimeout,clearTimeout,JSON,
+function context({path="/index.html",meta=null,fetchImpl=null,launchNavigation=false}={}){
+  const ctx=vm.createContext({window:launchNavigation ? {alphaLaunchHref:href=>navigation.href(href,"https://alphacreativecontent.com",meta,true)} : {},
+    location:{pathname:path},URL,AbortController,setTimeout,clearTimeout,JSON,
     document:{querySelector:sel=>sel==='meta[name="alpha-application-origin"]'&&meta!==null?{getAttribute:()=>meta}:null},
     fetch:fetchImpl??(async()=>{throw Error("no network");})});
   vm.runInContext(source,ctx);
@@ -101,7 +104,7 @@ const respond=(body,{status=200,type="application/json"}={})=>async(url,init)=>{
   return {ok:status>=200&&status<300,status,headers:{get:()=>type},text:async()=>typeof body==="string"?body:JSON.stringify(body)};
 };
 {
-  const ctx=context({meta:"https://bliss-bot-production-5eb8.up.railway.app",fetchImpl:respond(catalog)});
+  const ctx=context({meta:"https://bliss-bot-production-5eb8.up.railway.app",fetchImpl:respond(catalog),launchNavigation:true});
   const r=await ctx.askAlphaRealEstateAnswer("What ad placement formats do you offer?");
   assert.equal(respond.last.url,"https://bliss-bot-production-5eb8.up.railway.app/api/public/advertising-real-estate/catalog");
   assert.equal(respond.last.init.credentials,"omit");

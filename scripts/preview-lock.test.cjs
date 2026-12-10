@@ -51,7 +51,7 @@ test('restricted mode banners and disables blocked links and business controls',
   const r = await run({ restrictedPreview: true, operational: false });
   assert.equal(r.banners.length, 1);
   assert.match(r.banners[0].textContent, /INTERFACE PREVIEW/);
-  assert.equal(r.online.textContent, 'Preview only · Offline');
+  assert.equal(r.online.textContent, 'Guided information available · No live AI');
   assert.equal(r.links[0].getAttribute('href'), '#about');
   assert.equal(r.links[1].getAttribute('href'), '/');
   for (const link of r.links.slice(2)) {
@@ -79,4 +79,25 @@ test('failed status response leaves ordinary site unchanged', async () => {
   const r = await run(null, false);
   assert.equal(r.banners.length, 0);
   assert.equal(r.links[3].getAttribute('href'), '/ai-workspace.html');
+});
+
+test('released onboarding retains real links and controls without a blanket preview banner', async () => {
+  for (const flags of [
+    {advertiserRegistrationOpen:true,creatorRegistrationOpen:false},
+    {advertiserRegistrationOpen:true,creatorRegistrationOpen:true},
+    {advertiserRegistrationOpen:false,creatorRegistrationOpen:true}
+  ]) {
+    const r = await run({ restrictedPreview: true, operational: false, ...flags });
+    assert.equal(r.banners.length, 0);
+    assert.equal(r.links[2].getAttribute('href'), '/source-media/index.html');
+    assert.ok(r.controls.every(c => !c.disabled));
+  }
+});
+
+test('truthy but unverified onboarding flags do not bypass true locked-preview behavior', async () => {
+  for (const value of ['true', 1, {}, false]) {
+    const r = await run({ restrictedPreview: true, operational: false, advertiserRegistrationOpen: value });
+    assert.equal(r.banners.length, 1);
+    assert.ok(r.controls.every(c => c.disabled));
+  }
 });

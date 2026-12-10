@@ -11,6 +11,18 @@ public sealed class PublicAdvertiserRegistrationGateTests
     [InlineData("GET", "/advertiser-account-privacy.html")]
     [InlineData("GET", "/advertiser-account-terms.html")]
     [InlineData("GET", "/alpha-intake.css")]
+    [InlineData("GET", "/launch-navigation.js")]
+    [InlineData("GET", "/launch-status.js")]
+    [InlineData("HEAD", "/launch-status.js")]
+    [InlineData("HEAD", "/launch-navigation.js")]
+    [InlineData("GET", "/source-media.html")]
+    [InlineData("HEAD", "/source-media.html")]
+    [InlineData("GET", "/acquisition.html")]
+    [InlineData("HEAD", "/acquisition.html")]
+    [InlineData("GET", "/workspace-access.html")]
+    [InlineData("HEAD", "/workspace-access.html")]
+    [InlineData("GET", "/creator-account.html")]
+    [InlineData("HEAD", "/creator-account.html")]
     [InlineData("GET", "/bliss-ui.css")]
     [InlineData("HEAD", "/bliss-ui.css")]
     [InlineData("GET", "/assets/alpha-global-media-logo.svg")]
@@ -55,6 +67,18 @@ public sealed class PublicAdvertiserRegistrationGateTests
 
     [Theory]
     [InlineData("POST", "/api/creators/register")]
+    [InlineData("POST", "/launch-navigation.js")]
+    [InlineData("POST", "/launch-status.js")]
+    [InlineData("GET", "/launch-status.js/other")]
+    [InlineData("GET", "/launch-navigation.js/other")]
+    [InlineData("POST", "/source-media.html")]
+    [InlineData("GET", "/source-media.html/other")]
+    [InlineData("POST", "/acquisition.html")]
+    [InlineData("POST", "/workspace-access.html")]
+    [InlineData("POST", "/creator-account.html")]
+    [InlineData("GET", "/source-media/index.html")]
+    [InlineData("GET", "/acquisition/index.html")]
+    [InlineData("POST", "/api/demonstrations/library")]
     [InlineData("POST", "/bliss-ui.css")]
     [InlineData("GET", "/bliss-ui.css/other")]
     [InlineData("POST", "/assets/alpha-global-media-logo.svg")]
@@ -131,10 +155,10 @@ public sealed class PublicAdvertiserRegistrationGateTests
     [Theory]
     [InlineData("GET")]
     [InlineData("HEAD")]
-    public void Staff_brand_stylesheet_requires_staff_preparation_release(string method)
+    public void Shared_brand_stylesheet_is_read_only_without_staff_release(string method)
     {
         var path = new PathString("/alpha-brand-system.css");
-        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, path));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, path));
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed(method, path, staffCreativePreparationEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", path, staffCreativePreparationEnabled: true));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString("/alpha-brand-system.css/other"), staffCreativePreparationEnabled: true));

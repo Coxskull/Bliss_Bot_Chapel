@@ -8,6 +8,21 @@ on:
       - 'frontend/public/account-setup*'
       - 'frontend/public/invitation-entry.js'
       - 'frontend/public/index.html'
+      - 'frontend/public/preview-lock.js'
+      - 'frontend/public/launch-navigation.js'
+      - 'frontend/public/launch-status.js'
+      - 'frontend/public/wedding-planner.js'
+      - 'frontend/public/source-media.html'
+      - 'frontend/public/acquisition.html'
+      - 'frontend/public/workspace-access.html'
+      - 'frontend/public/creator-account.html'
+      - 'frontend/public/global-media.html'
+      - 'frontend/public/advertiser-dashboard.html'
+      - 'frontend/public/advertiser-dashboard.js'
+      - 'scripts/ask-alpha-task8.test.mjs'
+      - 'scripts/preview-lock.test.cjs'
+      - 'scripts/launch-navigation.test.cjs'
+      - 'scripts/launch-status.test.cjs'
       - 'frontend/public/oauth-consent.bundle.js'
       - 'scripts/account-login.test.cjs'
       - 'scripts/account-setup.test.cjs'
@@ -24,6 +39,8 @@ jobs:
         with:
           node-version: '22'
       - run: node --test scripts/account-login.test.cjs scripts/account-setup.test.cjs
+      - run: node --test scripts/preview-lock.test.cjs scripts/launch-navigation.test.cjs scripts/launch-status.test.cjs
+      - run: node scripts/ask-alpha-task8.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: tools/supabase-login
       - run: npm run build

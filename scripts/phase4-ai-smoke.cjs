@@ -23,7 +23,11 @@ const assert = require("node:assert/strict");
     await api(`/api/wedding-planner/workspaces/${workspace.workspaceId}/production/briefs`, { brandDnaId: confirmed.revision.id, family: "pharmacy", headline: "Neighborhood care", cta: "Visit", idempotencyKey: crypto.randomUUID() });
     const aiPath = `/api/wedding-planner/workspaces/${workspace.workspaceId}/ai`;
     assert.equal((await api(aiPath + "/readiness")).provider, "LOCAL_HTTPS_FIXTURE", "Never point this test at a real provider");
-    await page.goto(base); await page.getByRole("link", { name: "Open AI planning workspace" }).click();
+    await page.goto(base);
+    await page.getByRole("link", { name: /Review AI workspace requirements/ }).click();
+    assert.equal(new URL(page.url()).pathname, "/workspace-access.html");
+    assert.equal(new URL(page.url()).hash, "#ai");
+    await page.goto(base + "/ai-workspace.html");
     async function open() {
       await page.waitForFunction(() => document.querySelector("#workspace").options.length > 0);
       await page.locator("#workspace").selectOption(workspace.workspaceId);
