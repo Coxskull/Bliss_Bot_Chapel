@@ -201,4 +201,57 @@ public sealed class PublicAdvertiserRegistrationGateTests
         Assert.Equal(PublicAdvertiserRegistrationGate.OpenPages(creators), pages);
         Assert.Equal(creators, pages.Contains("/creator-dashboard.html"));
     }
+
+    private static async Task<(int Status, string? Location, bool Continued)> Invoke(string method, string path, string query = "", bool creators = false)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Method = method;
+        context.Request.Path = path;
+        context.Request.QueryString = new QueryString(query);
+        context.Response.Body = new MemoryStream();
+        var continued = false;
+        await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => { continued = true; return Task.CompletedTask; },
+            creatorRegistrationEnabled: creators);
+        return (context.Response.StatusCode, context.Response.Headers.Location.ToString(), continued);
+    }
+
+    [Theory]
+    [InlineData("GET", "/join-advertiser.html", "?service=starter&market=MADRID")]
+    [InlineData("HEAD", "/support.html", "")]
+    [InlineData("GET", "/privacy-request.html", "")]
+    [InlineData("GET", "/creator-account.html", "")]
+    [InlineData("GET", "/advertising-medellin.html", "")]
+    public async Task Corporate_only_pages_redirect_to_the_fixed_corporate_origin(string method, string path, string query)
+    {
+        var (status, location, continued) = await Invoke(method, path, query);
+        Assert.Equal(StatusCodes.Status308PermanentRedirect, status);
+        Assert.Equal("https://alphacreativecontent.com" + path + query, location);
+        Assert.False(continued);
+    }
+
+    [Theory]
+    [InlineData("POST", "/join-advertiser.html")]
+    [InlineData("GET", "/join-advertiser.html/other")]
+    [InlineData("GET", "/JOIN-ADVERTISER.HTML")]
+    [InlineData("GET", "/production.html")]
+    [InlineData("GET", "/operations")]
+    public async Task Other_methods_paths_and_closed_pages_are_not_redirected(string method, string path)
+    {
+        var (status, location, continued) = await Invoke(method, path);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
+        Assert.True(string.IsNullOrEmpty(location));
+        Assert.False(continued);
+    }
+
+    [Fact]
+    public async Task App_served_pages_are_never_redirected()
+    {
+        var (status, location, continued) = await Invoke("GET", "/join-creator.html", "", creators: true);
+        Assert.True(continued);
+        Assert.True(string.IsNullOrEmpty(location));
+        Assert.All(PublicAdvertiserRegistrationGate.OpenPages(true), page => Assert.DoesNotContain(page, PublicAdvertiserRegistrationGate.CorporateOnlyPages.Where(c => c != "/join-creator.html")));
+        Assert.All(PublicAdvertiserRegistrationGate.CorporateOnlyPages, page => Assert.StartsWith("/", page));
+        Assert.Equal("https://alphacreativecontent.com", PublicAdvertiserRegistrationGate.CorporateOrigin);
+        _ = status;
+    }
 }

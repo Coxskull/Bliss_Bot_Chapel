@@ -299,6 +299,13 @@ public static class PublicAdvertiserRegistrationGate
                 && PublicPostPaths.Contains(value);
     }
 
+    public const string CorporateOrigin = "https://alphacreativecontent.com";
+    public static readonly IReadOnlySet<string> CorporateOnlyPages = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "/join-advertiser.html", "/join-creator.html", "/support.html", "/privacy-request.html",
+        "/advertising-bucharest.html", "/advertising-medellin.html", "/creator-account.html"
+    };
+
     // Pages a visitor can open right now: exactly the HTML subset of this gate's own GET allow-lists,
     // re-checked through IsAllowed. The client (preview-lock.js) uses it to keep real links live and to label
     // only genuinely closed pages, so there is no second, drifting allow-list in the browser.
@@ -362,6 +369,18 @@ public static class PublicAdvertiserRegistrationGate
             }
             context.Response.StatusCode = user.Identity?.IsAuthenticated == true ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized;
             await context.Response.WriteAsJsonAsync(new { error = "Internal Academy assessment requires an authorized staff or assigned reviewer identity." });
+            return;
+        }
+
+        // Public corporate pages that only the official corporate site publishes (inquiry, support, privacy request,
+        // market and account explainer pages). Shared pages link them relatively, which is correct on the apex; on the
+        // application host they would answer 503. Send the visitor to the same page on the fixed corporate origin:
+        // GET/HEAD only, exact paths, query preserved, never to the Railway host and never for an app-served page.
+        if ((HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+            && CorporateOnlyPages.Contains(context.Request.Path.Value ?? ""))
+        {
+            context.Response.StatusCode = StatusCodes.Status308PermanentRedirect;
+            context.Response.Headers.Location = CorporateOrigin + context.Request.Path.Value + context.Request.QueryString.Value;
             return;
         }
 

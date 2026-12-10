@@ -62,11 +62,6 @@ await copyFile(resolve(source, 'bliss-ui.css'), resolve(output, 'bliss-ui.css'))
 await copyFile(resolve(source, 'favicon.ico'), resolve(output, 'favicon.ico'));
 await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
-// Shared pages link apex-only public forms absolutely so they also work when served by the application host;
-// on the apex itself those links become relative again (same destination, no cross-host hop).
-// Anchors only: canonical <link> tags keep their absolute apex URL.
-const apexRelative = page => page.replace(/(<a\b[^>]*?\bhref=")https:\/\/alphacreativecontent\.com\//g, '$1/');
-
 // The two account-specific notices are READ-ONLY, effective-dated policy pages.
 // Publishing them NEVER publishes advertiser-registration.html, sign-in cookies,
 // private account-rights forms or protected API endpoints.
@@ -83,10 +78,9 @@ for (const filename of [
   'support-operator.html', 'support-operator.css', 'support-operator.js',
   'alpha-intake.css', 'alpha-intake.js'
 ]) {
-  if (filename.endsWith('.html')) await writeFile(resolve(output, filename), apexRelative(await readFile(resolve(source, filename), 'utf8')));
-  else await copyFile(resolve(source, filename), resolve(output, filename));
+  await copyFile(resolve(source, filename), resolve(output, filename));
 }
-let creatorAccount = apexRelative(await readFile(resolve(source, 'creator-account.html'), 'utf8'));
+let creatorAccount = await readFile(resolve(source, 'creator-account.html'), 'utf8');
 for (const route of [
   '/creator-dashboard.html',
   '/creator-registration.html',
@@ -109,7 +103,7 @@ for (const [filename, routes] of [
     '/advertiser-registration.html#account-recovery'
   ]]
 ]) {
-  let page = apexRelative(await readFile(resolve(source, filename), 'utf8'));
+  let page = await readFile(resolve(source, filename), 'utf8');
   for (const route of routes) {
     page = page.replaceAll(`href="${route}"`, `href="${new URL(route, origin).href}"`);
   }
