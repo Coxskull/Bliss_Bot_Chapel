@@ -1,0 +1,205 @@
+:root {
+  --agm-navy: #071c3c;
+  --agm-navy-mid: #15345c;
+  --agm-gold: #d5a333;
+  --agm-gold-deep: #79520a;
+  --agm-gold-light: #fff2d0;
+  --agm-paper: #f5f7fa;
+  --agm-white: #fff;
+  --agm-text: #132743;
+  --agm-muted: #52627a;
+  --agm-line: #dce3ed;
+  --agm-shadow: 0 10px 30px #071c3c0b;
+  --agm-font: Inter, "Segoe UI", Arial, sans-serif;
+  --agm-logo: url("/assets/alpha-global-media-logo.svg");
+}
+html { color-scheme: light; scroll-padding-top: 24px; }
+body.bliss-ui {
+  margin: 0;
+  min-height: 100vh;
+  background: linear-gradient(145deg, #fff, var(--agm-paper));
+  color: var(--agm-text);
+  font-family: var(--agm-font);
+  line-height: 1.6;
+}
+.bliss-ui *, .bliss-ui *::before, .bliss-ui *::after { box-sizing: border-box; }
+.bliss-ui :is(main, section, article, nav, fieldset, .panel, .intro) { min-width: 0; }
+.bliss-ui :is(p, li, dd, code, output) { overflow-wrap: anywhere; }
+.bliss-ui :is(img, video, canvas) { max-width: 100%; }
+.bliss-ui :is(input, select, textarea, button) { max-width: 100%; font: inherit; }
+.bliss-ui :is(input, select, textarea) { color-scheme: light; }
+.bliss-ui :is(button, .submit, .primary, .secondary, summary) { min-height: 44px; }
+.bliss-ui :is(button, .submit, .primary, .secondary) { transition: background-color .16s ease, border-color .16s ease; }
+.bliss-ui :focus-visible { outline: 3px solid var(--agm-gold-deep); outline-offset: 4px; }
+.bliss-ui [hidden] { display: none !important; }
+.bliss-ui .bliss-header {
+  max-width: 1180px;
+  margin: auto;
+  padding: 16px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  background: #fff;
+  border-bottom: 1px solid var(--agm-line);
+}
+.bliss-ui .bliss-header :is(a.brand, a.alpha-brand) {
+  display: block;
+  flex: 0 0 auto;
+  width: 230px;
+  max-width: 100%;
+  height: 66px;
+  padding: 6px;
+  background: #fff var(--agm-logo) center / contain no-repeat;
+  border-radius: 6px;
+  font-size: 0;
+  color: transparent;
+  text-decoration: none;
+}
+.bliss-ui .bliss-header :is(a.brand, a.alpha-brand) :is(span, strong, small) {
+  font-size: 0;
+  color: transparent;
+  background: none;
+  line-height: 0;
+  letter-spacing: 0;
+}
+.bliss-ui .bliss-header nav { display: flex; gap: 6px 18px; flex-wrap: wrap; align-items: center; }
+.bliss-ui .bliss-header nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 0;
+  color: var(--agm-navy);
+  font-size: 14px;
+  font-weight: 650;
+  text-decoration: none;
+}
+.bliss-ui .bliss-header nav a:hover { text-decoration: underline; text-underline-offset: 5px; }
+.bliss-ui :is(h1, h2, h3) { text-wrap: balance; }
+.bliss-ui .policy { max-width: 860px; }
+.bliss-ui .policy :is(p, li) { max-width: 72ch; }
+.bliss-ui .bliss-footer {
+  max-width: none;
+  margin: 0;
+  padding: 24px max(24px, calc((100vw - 1132px) / 2));
+  background: var(--agm-navy);
+  color: #e5ecf5;
+  border-top: 3px solid var(--agm-gold);
+  font-size: 13px;
+}
+.bliss-ui .bliss-footer a { color: #fff; }
+.bliss-ui .bliss-footer a:hover { color: #f7dc8d; }
+.bliss-ui .bliss-footer nav { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+.bliss-ui .bliss-footer nav a { display: inline-flex; align-items: center; min-height: 44px; }
+.bliss-ui .bliss-skip {
+  position: absolute;
+  top: -100px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 16px;
+  background: #fff;
+  color: var(--agm-navy);
+}
+.bliss-ui .bliss-skip:focus { top: 12px; }
+.bliss-ui .skip:focus, .bliss-ui .skip-link:focus { z-index: 100; }
+
+/* Account scripts own visibility and field state; the shell must not override them. */
+body.bliss-account { display: flex; flex-direction: column; align-items: stretch; }
+.bliss-account .bliss-header { width: 100%; margin: 0 auto; }
+.bliss-account main {
+  width: min(512px, calc(100% - 32px));
+  margin: 40px auto;
+  padding: clamp(24px, 5vw, 36px);
+  background: #fff;
+  border: 1px solid var(--agm-line);
+  border-radius: 16px;
+  box-shadow: var(--agm-shadow);
+}
+.bliss-account h1 { font-size: clamp(2rem, 5vw, 2.6rem); color: var(--agm-navy); }
+.bliss-account .brand { color: var(--agm-gold-deep); font-size: 12px; }
+.bliss-account .badge { color: var(--agm-navy); border-color: #b8c5d5; background: var(--agm-paper); }
+.bliss-account :is(.intro, .foot) { color: var(--agm-muted); }
+.bliss-account .intro { padding-top: 0; }
+.bliss-account .foot { border-color: var(--agm-line); }
+.bliss-account main a { color: var(--agm-navy-mid) !important; }
+.bliss-account input {
+  background: #fff;
+  color: var(--agm-text);
+  border-color: #b8c5d5;
+}
+.bliss-account button { background: var(--agm-navy); color: #fff; }
+.bliss-account button.secondary { background: var(--agm-paper); color: var(--agm-navy); border: 1px solid #b8c5d5; }
+.bliss-account #status { color: var(--agm-navy-mid); overflow-wrap: anywhere; }
+.bliss-account .bliss-footer { margin-top: auto; }
+
+.bliss-console main {
+  width: min(100%, 1000px);
+  margin: 32px auto 60px;
+  padding: 0 24px;
+  display: block;
+  font: inherit !important;
+}
+.bliss-console main > section + section { margin-top: 24px; }
+.bliss-console main > h1 { color: var(--agm-navy); font-size: clamp(2rem, 5vw, 3rem); line-height: 1.15; }
+.bliss-console :is(input:not([type=checkbox]):not([type=radio]), textarea, select) {
+  padding: 10px 12px;
+  border: 1px solid #b8c5d5;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--agm-text);
+}
+.bliss-console button {
+  padding: 10px 16px;
+  margin: 6px 4px 6px 0;
+  border: 1px solid var(--agm-navy);
+  border-radius: 8px;
+  background: var(--agm-navy);
+  color: #fff;
+  cursor: pointer;
+}
+.bliss-console button:disabled { opacity: .5; cursor: not-allowed; }
+.bliss-console fieldset { border: 1px solid var(--agm-line); border-radius: 12px; padding: 16px; }
+.bliss-console label { line-height: 2; }
+.bliss-console :is(table, pre) { max-width: 100%; overflow-x: auto; }
+.bliss-console .panel + .panel { margin-top: 24px; }
+
+.bliss-home .site-header { position: relative; height: auto; max-width: none; }
+.bliss-home .site-header nav { justify-content: center; flex: 1 1 600px; }
+.bliss-home .message time { color: var(--agm-muted); }
+.bliss-home .site-header nav a { opacity: 1; white-space: normal; }
+.bliss-home .header-cta { background: var(--agm-navy); color: #fff; border-color: var(--agm-navy); box-shadow: none; }
+.bliss-home .menu-button { color: var(--agm-navy); }
+.bliss-home footer > a { background: var(--agm-navy-mid); border-color: var(--agm-gold); box-shadow: none; }
+
+@media (max-width: 1000px) {
+  .bliss-home .site-header nav {
+    display: none;
+    order: 3;
+    position: static;
+    width: 100%;
+    padding: 12px 0 0;
+    background: #fff;
+    border-top: 1px solid var(--agm-line);
+  }
+  .bliss-home .site-header nav.open { display: flex; }
+  .bliss-home .site-header .menu-button { display: block; margin-left: auto; }
+}
+@media (max-width: 600px) {
+  .bliss-ui .bliss-header { padding: 12px 16px; gap: 8px 16px; }
+  .bliss-ui .bliss-header :is(a.brand, a.alpha-brand) { width: 205px; height: 59px; }
+  .bliss-ui .bliss-header nav { width: 100%; gap: 4px 16px; }
+  .bliss-ui main { padding-left: 16px; padding-right: 16px; }
+  .bliss-ui .bliss-footer { padding: 20px 16px; }
+  .bliss-console label { display: block; }
+  .bliss-console input:not([type=checkbox]):not([type=radio]), .bliss-console textarea { width: 100%; }
+  .bliss-console main > section { padding: 16px; border: 1px solid var(--agm-line); border-radius: 12px; background: #fff; }
+  .bliss-account main { padding: 24px; margin-top: 24px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html, .bliss-ui *, .bliss-ui *::before, .bliss-ui *::after {
+    scroll-behavior: auto !important;
+    animation: none !important;
+    transition: none !important;
+  }
+}
