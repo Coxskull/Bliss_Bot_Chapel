@@ -34,6 +34,12 @@ public sealed class AppDomainRouteTests
             Assert.Contains("<html", await response.Content.ReadAsStringAsync());
         }
         var session = await client.GetFromJsonAsync<SessionResponse>("/api/auth/session");
+        foreach (var path in new[] { "/bliss-ui.css", "/assets/alpha-global-media-logo.svg", "/favicon.ico" })
+        {
+            using var response = await client.GetAsync(path);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.NotEmpty(await response.Content.ReadAsByteArrayAsync());
+        }
         Assert.NotNull(session);
         Assert.True(session.AuthenticationEnabled);
         Assert.False(session.AccessAllowed);

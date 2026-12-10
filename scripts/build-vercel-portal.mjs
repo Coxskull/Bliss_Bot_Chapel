@@ -58,6 +58,8 @@ await writeFile(resolve(output, 'index.html'), html);
 await copyFile(resolve(source, 'global-media.css'), resolve(output, 'global-media.css'));
 for (const filename of ['robots.txt','sitemap.xml']) await copyFile(resolve(source, filename), resolve(output, filename));
 await copyFile(resolve(source, 'alpha-brand-system.css'), resolve(output, 'alpha-brand-system.css'));
+await copyFile(resolve(source, 'bliss-ui.css'), resolve(output, 'bliss-ui.css'));
+await copyFile(resolve(source, 'favicon.ico'), resolve(output, 'favicon.ico'));
 await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
 // The two account-specific notices are READ-ONLY, effective-dated policy pages.
@@ -137,6 +139,7 @@ await copyFile(resolve(source, 'assets/bliss-chapel-hero.jpg'), resolve(output, 
 // Fail Vercel builds if the public inquiry hero loses safe routes or disclosures.
 await import('./task19-public-cta-smoke.mjs');
 await import('./alpha-corporate-ui-smoke.mjs');
+await import('./bliss-open-page-ui.test.mjs');
 await import('./task21-public-manual-support-smoke.mjs');
 await import('./task21-production-operator-browser-safety.mjs');
 await import('./alpha-public-demo-safety.test.mjs');
