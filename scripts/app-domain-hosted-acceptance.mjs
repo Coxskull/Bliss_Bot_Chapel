@@ -50,10 +50,12 @@ export const ANON_DENIED_APIS = ["/api/advertisers/me", "/api/advertisers/regist
 // Owner/internal surfaces: must be closed (503 from the gate, or 404), never served.
 export const INTERNAL_CLOSED = ["/operations", "/operations/", "/swagger/index.html", "/swagger/v1/swagger.json",
   "/production.html", "/brand-intake.html", "/ai-workspace.html", "/api/wedding-planner/workspaces",
-  "/api/campaigns", "/health/ready", "/health/posture", "/internal-academy-assessment.html"];
+  "/api/campaigns", "/health/ready", "/health/posture"];
 // Staff static shells: closed (503) unless the staff flag is on, then a no-data shell (200).
+// The internal Academy console is a static shell when its workspace and both staff flags are set (manifest);
+// observed 200 on 68bf16d6. Its API still authorizes the exact workspace and identity.
 export const STAFF_SHELLS = ["/staff-creative-preparation.html", "/advertiser-operator-review.html",
-  "/creator-operator-review.html"];
+  "/creator-operator-review.html", "/internal-academy-assessment.html"];
 
 function parseArgs(argv) {
   const out = { ...DEFAULTS, out: null, phase: "post-alias" };
