@@ -9,6 +9,14 @@ const origin = new URL(input);
 if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
   throw new Error('BLISS_APPLICATION_ORIGIN must be an HTTPS origin without credentials, path, query or fragment.');
 }
+// Account entry paths redirect to the first-party application host in vercel.json.
+// A production build must link to that same host, so the two cannot diverge.
+const accountHost = new Set(JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8')).redirects
+  .map(rule => new URL(rule.destination).origin));
+if (accountHost.size !== 1) throw new Error('vercel.json account redirects must share one application origin.');
+if (process.env.VERCEL_ENV === 'production' && !accountHost.has(origin.origin)) {
+  throw new Error('Production BLISS_APPLICATION_ORIGIN must equal the vercel.json account redirect origin.');
+}
 const source = resolve(root, 'frontend/public');
 const output = resolve(root, '.vercel-portal');
 let html = await readFile(resolve(source, 'global-media.html'), 'utf8');
@@ -71,6 +79,8 @@ for (const filename of [
   'advertising-medellin.html', 'advertising-bucharest.html',
   'creator-account.html', 'creator-login.html', 'advertiser-login.html',
   'alpha-privacy.html', 'alpha-terms.html',
+  'creator-account-privacy.html', 'creator-account-terms.html',
+  'unavailable.html', 'restricted.html',
   'advertiser-account-privacy.html', 'advertiser-account-terms.html',
   'services.html', 'contact.html', 'support.html',
   'support-operator.html', 'support-operator.css', 'support-operator.js',

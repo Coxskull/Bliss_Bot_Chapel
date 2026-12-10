@@ -12,10 +12,13 @@ const pages = [
   "creator-login.html", "advertiser-login.html", "creator-account.html"
 ];
 const read = file => readFileSync(resolve(out, file), "utf8");
-// Account entry links may target only exact redirects to the application origin.
-const redirected = new Set(JSON.parse(readFileSync(resolve("vercel.json"), "utf8")).redirects
-  .filter(rule => rule.statusCode === 303 && rule.destination.startsWith("https://"))
-  .map(rule => rule.source));
+// Account entry links may target only exact redirects to the application host,
+// or exact in-deployment rewrites to a published status page.
+const routing = JSON.parse(readFileSync(resolve("vercel.json"), "utf8"));
+const redirected = new Set([
+  ...routing.redirects.filter(rule => rule.statusCode === 303 && rule.destination.startsWith("https://")),
+  ...(routing.rewrites || []).filter(rule => rule.destination.startsWith("/") && existsSync(resolve(out, rule.destination.slice(1))))
+].map(rule => rule.source));
 for (const file of pages) {
   assert.ok(existsSync(resolve(out, file)), "Missing public page: " + file);
   const html = read(file);

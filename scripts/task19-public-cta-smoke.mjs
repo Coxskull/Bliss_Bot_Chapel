@@ -64,7 +64,7 @@ for (const route of ["/api/auth/login?returnUrl=%2Fcreator-dashboard.html", "/cr
   assert.ok(creatorLogin.includes('href="' + route + '"'), "creator account entry uses official-domain redirect: " + route);
   const path = new URL(route, 'https://alphacreativecontent.com').pathname;
   const redirect = JSON.parse(read("vercel.json")).redirects.find(rule => rule.source === path);
-  assert.equal(redirect?.destination, 'https://bliss-bot-production-5eb8.up.railway.app' + path);
+  assert.equal(redirect?.destination, 'https://app.alphacreativecontent.com' + path);
   assert.equal(redirect?.statusCode, 303, "entry redirects never forward POST bodies");
 }
 assert.ok(!creatorLogin.includes('href="/creator-signin-preview.html"') && !creatorLogin.includes('/creator-signin-preview.html'), "obsolete preview is not the creator login entry");
