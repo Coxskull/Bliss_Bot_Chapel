@@ -57,6 +57,7 @@ jobs:
             --railway https://bliss-bot-production-5eb8.up.railway.app \
             --apex https://alphacreativecontent.com \
             --phase "$PHASE" \
+            --idp-host giujjtscdvtpyjpnceag.supabase.co \
             --out "$RUNNER_TEMP/app-domain-acceptance.json"
       - name: Upload acceptance report
         if: always()

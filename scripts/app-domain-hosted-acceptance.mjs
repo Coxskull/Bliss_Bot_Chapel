@@ -11,7 +11,8 @@
 //   node scripts/app-domain-hosted-acceptance.mjs \
 //     [--app https://app.alphacreativecontent.com] \
 //     [--railway https://bliss-bot-production-5eb8.up.railway.app] \
-//     [--apex https://alphacreativecontent.com] [--phase pre-alias|post-alias] [--out report.json]
+//     [--apex https://alphacreativecontent.com] [--phase pre-alias|post-alias]
+//     [--idp-host giujjtscdvtpyjpnceag.supabase.co] [--out report.json]
 // pre-alias: the full suite runs on the Railway host and the app domain must be contained (health only).
 // post-alias: the full suite runs on the app domain; the Railway host keeps pages, feeds and MCP.
 // Exit 0 only when no check fails. WARN lines are recorded for review and do not fail.
@@ -20,7 +21,11 @@ const DEFAULTS = {
   app: "https://app.alphacreativecontent.com",
   railway: "https://bliss-bot-production-5eb8.up.railway.app",
   apex: "https://alphacreativecontent.com",
+  idpHost: "giujjtscdvtpyjpnceag.supabase.co",
 };
+// Redact opaque values: cookie names keep only their fixed prefix; URLs keep only origin + path.
+const cookieLabel = c => c.split("=")[0].replace(/^(\.AspNetCore\.(?:Correlation|OpenIdConnect\.Nonce))\..*$/, "$1.*");
+const urlLabel = (u, base) => { try { const x = new URL(u, base); return x.origin + x.pathname; } catch { return "<unparseable>"; } };
 
 const ATTACKER = "https://attacker.example.test";
 // Text that must never appear in an anonymous response body.
@@ -60,11 +65,12 @@ export const STAFF_SHELLS = ["/staff-creative-preparation.html", "/advertiser-op
 function parseArgs(argv) {
   const out = { ...DEFAULTS, out: null, phase: "post-alias" };
   for (let i = 0; i < argv.length; i += 2) {
-    const key = argv[i]?.replace(/^--/, "");
+    const key = argv[i]?.replace(/^--/, "").replace(/-([a-z])/g, (_, c) => c.toUpperCase());
     if (!(key in out) || argv[i + 1] === undefined) throw new Error(`unknown or incomplete argument: ${argv[i]}`);
     out[key] = argv[i + 1];
   }
   if (!["pre-alias", "post-alias"].includes(out.phase)) throw new Error("phase must be pre-alias or post-alias");
+  if (!/^[a-z0-9.-]+$/.test(out.idpHost)) throw new Error("idpHost must be a bare lowercase hostname");
   for (const k of ["app", "railway", "apex"]) {
     const u = new URL(out[k]);
     if (u.protocol !== "https:" && !process.env.ACCEPTANCE_ALLOW_HTTP_FIXTURE) throw new Error(`${k} must be https`);
@@ -81,6 +87,7 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
   // pre-alias: the app domain is contained (empty 400) and the Railway host carries the full suite.
   const primary = phase === "pre-alias" ? target.railway : target.app;
   const appHost = new URL(primary).host;
+  const idpHost = target.idpHost ?? DEFAULTS.idpHost;
   record("INFO", `phase ${phase}, full suite on ${primary}`, "");
 
   async function req(base, path, init = {}) {
@@ -98,9 +105,9 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
     `${id} no CORS grant`, `ACAO=${r.headers.get("access-control-allow-origin")} ACAC=${r.headers.get("access-control-allow-credentials")}`);
   const safeCookies = (r, id) => {
     for (const c of r.cookies) {
-      const name = c.split("=")[0];
+      const name = cookieLabel(c);
       check(/;\s*secure/i.test(c) && /;\s*httponly/i.test(c) && !/;\s*domain=/i.test(c),
-        `${id} cookie ${name} Secure+HttpOnly+host-only`, c.replace(/=[^;]*/, "=<redacted>"));
+        `${id} cookie ${name} Secure+HttpOnly+host-only`, "attributes: " + c.split(";").slice(1).map(x => x.trim().split("=")[0]).join(","));
       if (name.startsWith("__Host-")) check(/;\s*path=\/(;|$)/i.test(c), `${id} cookie ${name} Path=/`, "missing Path=/");
     }
   };
@@ -123,9 +130,10 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
   }
   const favicon = await req(primary, "/favicon.ico");
   const favLoc = favicon.headers.get("location");
-  check([200, 401, 404].includes(favicon.status) || ([302, 303].includes(favicon.status) && !!favLoc
-    && (new URL(favLoc, primary).origin === primary || !/railway\.app$|alphacreativecontent\.com$/i.test(new URL(favLoc, primary).host))),
-    "favicon served, absent or sign-in redirect", `got ${favicon.status} ${favLoc ?? ""}`);
+  const favTarget = favLoc ? new URL(favLoc, primary) : null;
+  check([200, 401, 404].includes(favicon.status) || ([302, 303].includes(favicon.status) && !!favTarget
+    && (favTarget.origin === primary || (favTarget.protocol === "https:" && favTarget.host === idpHost))),
+    "favicon served, absent, or redirected only to this origin or the IdP", `got ${favicon.status} ${favLoc ? urlLabel(favLoc, primary) : ""}`);
   noPrivate(favicon, "favicon");
   const preview = await req(primary, "/preview-status");
   let pv = {}; try { pv = JSON.parse(preview.text); } catch { /* checked below */ }
@@ -171,19 +179,22 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
     const id = `login (${label})`;
     check(r.status === 302 || r.status === 303, `${id} redirects to IdP`, `got ${r.status}`);
     const location = r.headers.get("location");
+    check(!!location, `${id} has a Location`, "missing Location on OIDC challenge");
     if (!location) continue;
     const loc = new URL(location, primary);
-    check(loc.protocol === "https:" && loc.host !== appHost && !/railway\.app$/i.test(loc.host), `${id} target is the IdP over https`, loc.origin);
+    check(loc.protocol === "https:" && loc.host === idpHost, `${id} target is exactly the configured IdP over https`, urlLabel(location, primary));
     check(loc.searchParams.get("redirect_uri") === `${primary}/signin-oidc`, `${id} redirect_uri on app host`, loc.searchParams.get("redirect_uri"));
     check(loc.searchParams.get("code_challenge_method") === "S256" && !!loc.searchParams.get("code_challenge"), `${id} PKCE S256`, "");
     check(!!loc.searchParams.get("state") && !!loc.searchParams.get("nonce"), `${id} state+nonce`, "");
     check(loc.searchParams.get("response_type") === "code", `${id} code flow`, loc.searchParams.get("response_type"));
+    check(r.cookies.some(c => c.startsWith(".AspNetCore.Correlation.")) && r.cookies.some(c => c.startsWith(".AspNetCore.OpenIdConnect.Nonce.")),
+      `${id} sets correlation and nonce cookies`, `cookies: ${r.cookies.map(cookieLabel).join(",") || "none"}`);
     safeCookies(r, id);
   }
   const offsite = await req(primary, "/api/auth/login?returnUrl=https%3A%2F%2Fattacker.example.test%2F");
   check(offsite.status === 302 || offsite.status === 303, "login with off-site returnUrl still goes only to IdP", `got ${offsite.status}`);
   if (offsite.headers.get("location")) check(!new URL(offsite.headers.get("location"), primary).host.endsWith("attacker.example.test"),
-    "login never redirects off-site directly", offsite.headers.get("location"));
+    "login never redirects off-site directly", urlLabel(offsite.headers.get("location"), primary));
 
   // 5. Anonymous protected APIs: denied, no data, no CORS, spoofed identity headers ignored.
   for (const path of ANON_DENIED_APIS) {
@@ -258,7 +269,8 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
   const rl = railwayLogin.headers.get("location");
   check((railwayLogin.status === 302 || railwayLogin.status === 303) && !!rl
     && new URL(rl, target.railway).searchParams.get("redirect_uri") === `${target.railway}/signin-oidc`,
-    "railway login redirect_uri stays on Railway host", `got ${railwayLogin.status} ${rl ? new URL(rl, target.railway).searchParams.get("redirect_uri") : ""}`);
+    "railway login redirect_uri stays on Railway host", `got ${railwayLogin.status} ${rl ? new URL(rl, target.railway).searchParams.get("redirect_uri") : "missing Location"}`);
+  if (rl) check(new URL(rl, target.railway).host === idpHost, "railway login target is exactly the configured IdP", urlLabel(rl, target.railway));
   safeCookies(railwayLogin, "railway login");
   const apex = await req(target.apex, "/");
   check(apex.status === 200 || (apex.status >= 300 && apex.status < 400 && !/railway\.app/i.test(apex.headers.get("location") ?? "")),
