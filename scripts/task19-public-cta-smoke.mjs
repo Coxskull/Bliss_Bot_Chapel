@@ -60,9 +60,12 @@ assert.ok(!hero.includes("https://"), "public inquiry hero must use same-origin 
 console.log("TASK19_PUBLIC_CTA_STATIC_BUILD_PASS — both forms, consent, mobile, accessibility and restricted routing validated");
 
 const creatorLogin = read(".vercel-portal/creator-login.html");
-const applicationOrigin = new URL(process.env.BLISS_APPLICATION_ORIGIN);
 for (const route of ["/api/auth/login?returnUrl=%2Fcreator-dashboard.html", "/creator-registration.html"]) {
-  assert.ok(creatorLogin.includes('href="' + new URL(route, applicationOrigin).href + '"'), "creator account entry stays on application origin: " + route);
+  assert.ok(creatorLogin.includes('href="' + route + '"'), "creator account entry uses official-domain redirect: " + route);
+  const path = new URL(route, 'https://alphacreativecontent.com').pathname;
+  const redirect = JSON.parse(read("vercel.json")).redirects.find(rule => rule.source === path);
+  assert.equal(redirect?.destination, 'https://bliss-bot-production-5eb8.up.railway.app' + path);
+  assert.equal(redirect?.statusCode, 303, "entry redirects never forward POST bodies");
 }
 assert.ok(!creatorLogin.includes('href="/creator-signin-preview.html"') && !creatorLogin.includes('/creator-signin-preview.html'), "obsolete preview is not the creator login entry");
 assert.ok(!existsSync(resolve(root, ".vercel-portal/creator-registration.html")), "creator registration and its credentials remain on application origin");

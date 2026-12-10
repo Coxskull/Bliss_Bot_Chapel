@@ -24,6 +24,8 @@ jobs:
           node-version: '24'
       - name: Build public portal with existing safety checks
         run: node scripts/build-vercel-portal.mjs
+      - name: Verify account entry allow-list and private-file exclusion offline
+        run: node --test scripts/agm571-account-entry-routing.test.mjs
       - name: Use preinstalled Chrome and isolated Playwright client
         shell: bash
         run: |

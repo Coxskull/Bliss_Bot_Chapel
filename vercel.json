@@ -3,6 +3,33 @@
   "framework": null,
   "buildCommand": "node scripts/build-vercel-portal.mjs",
   "outputDirectory": ".vercel-portal",
+  "redirects": [
+    {
+      "source": "/advertiser-registration.html",
+      "destination": "https://bliss-bot-production-5eb8.up.railway.app/advertiser-registration.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/creator-registration.html",
+      "destination": "https://bliss-bot-production-5eb8.up.railway.app/creator-registration.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/advertiser-dashboard.html",
+      "destination": "https://bliss-bot-production-5eb8.up.railway.app/advertiser-dashboard.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/creator-dashboard.html",
+      "destination": "https://bliss-bot-production-5eb8.up.railway.app/creator-dashboard.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/api/auth/login",
+      "destination": "https://bliss-bot-production-5eb8.up.railway.app/api/auth/login",
+      "statusCode": 303
+    }
+  ],
   "headers": [
     {
       "source": "/support-operator.css",
