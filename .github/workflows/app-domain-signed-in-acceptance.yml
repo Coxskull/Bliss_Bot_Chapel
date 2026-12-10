@@ -1,0 +1,78 @@
+name: App domain signed-in acceptance (Task 13, owner test identities)
+
+# Real browser login on app.alphacreativecontent.com with OWNER-PROVIDED TEST identities stored as
+# repository secrets by the owner. Agents never see the values; the script never prints them.
+# Checks session, cookies, CSRF, CORS, role boundaries, reload persistence, tenant isolation and logout.
+# Optional idempotent fixture-draft write only when writes=true. No offer, payment, AI, outreach or dispatch.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/app-domain-signed-in-acceptance.yml'
+      - 'scripts/app-domain-signed-in-acceptance.cjs'
+      - 'scripts/app-domain-signed-in-acceptance.test.cjs'
+  workflow_dispatch:
+    inputs:
+      writes:
+        description: 'Allow one idempotent, labelled DRAFT campaign per test advertiser (persistence + tenant checks).'
+        type: choice
+        options: ['false', 'true']
+        default: 'false'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-domain-signed-in-acceptance
+  cancel-in-progress: false
+
+jobs:
+  offline-helper-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check scripts/app-domain-signed-in-acceptance.cjs && node --test scripts/app-domain-signed-in-acceptance.test.cjs
+
+  hosted-signed-in-acceptance:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Use the runner's Chrome with a pinned Playwright library
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV";
+          elif command -v chromium >/dev/null; then echo "CHROMIUM_PATH=$(command -v chromium)" >> "$GITHUB_ENV";
+          else echo "Chrome not installed" >&2; exit 1; fi
+          npm install --prefix "$RUNNER_TEMP/signed-in-playwright" --ignore-scripts --no-package-lock --no-audit --no-fund playwright@1.56.1
+          echo "NODE_PATH=$RUNNER_TEMP/signed-in-playwright/node_modules" >> "$GITHUB_ENV"
+      - name: Signed-in acceptance (fixed official host)
+        env:
+          WRITES: ${{ inputs.writes }}
+          BLISS_ACCEPT_ADVERTISER_EMAIL: ${{ secrets.BLISS_ACCEPT_ADVERTISER_EMAIL }}
+          BLISS_ACCEPT_ADVERTISER_PASSWORD: ${{ secrets.BLISS_ACCEPT_ADVERTISER_PASSWORD }}
+          BLISS_ACCEPT_ADVERTISER_B_EMAIL: ${{ secrets.BLISS_ACCEPT_ADVERTISER_B_EMAIL }}
+          BLISS_ACCEPT_ADVERTISER_B_PASSWORD: ${{ secrets.BLISS_ACCEPT_ADVERTISER_B_PASSWORD }}
+          BLISS_ACCEPT_CREATOR_EMAIL: ${{ secrets.BLISS_ACCEPT_CREATOR_EMAIL }}
+          BLISS_ACCEPT_CREATOR_PASSWORD: ${{ secrets.BLISS_ACCEPT_CREATOR_PASSWORD }}
+          BLISS_ACCEPT_STAFF_EMAIL: ${{ secrets.BLISS_ACCEPT_STAFF_EMAIL }}
+          BLISS_ACCEPT_STAFF_PASSWORD: ${{ secrets.BLISS_ACCEPT_STAFF_PASSWORD }}
+        run: node scripts/app-domain-signed-in-acceptance.cjs --writes "$WRITES" --out "$RUNNER_TEMP/signed-in"
+      - name: Upload sanitized report (statuses and booleans only; no screenshots)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-domain-signed-in-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/signed-in/signed-in-report.json
+          if-no-files-found: warn
+          retention-days: 30

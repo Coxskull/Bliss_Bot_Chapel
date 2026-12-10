@@ -1,0 +1,68 @@
+name: App domain browser navigation (Task 13, read-only)
+
+# Real-browser check of what visitors see and can click on the official hosts (desktop + mobile).
+# No forms submitted, no credentials, sign-in stops at the IdP. Owner launch directive #571.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/app-domain-browser-navigation.yml'
+      - 'scripts/app-domain-browser-navigation.cjs'
+      - 'scripts/app-domain-browser-navigation.test.cjs'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'report: baseline link matrix (fails only on hard exposure). launch: also require no preview banner, no disabled or dead visible links.'
+        type: choice
+        options: [report, launch]
+        default: report
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-domain-browser-navigation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  offline-classifier-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check scripts/app-domain-browser-navigation.cjs && node --test scripts/app-domain-browser-navigation.test.cjs
+
+  hosted-browser-navigation:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Use the runner's Chrome with a pinned Playwright library (same pattern as alpha-public-demo-browser)
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV";
+          elif command -v chromium >/dev/null; then echo "CHROMIUM_PATH=$(command -v chromium)" >> "$GITHUB_ENV";
+          else echo "Chrome not installed" >&2; exit 1; fi
+          npm install --prefix "$RUNNER_TEMP/nav-playwright" --ignore-scripts --no-package-lock --no-audit --no-fund playwright@1.56.1
+          echo "NODE_PATH=$RUNNER_TEMP/nav-playwright/node_modules" >> "$GITHUB_ENV"
+      - name: Browser navigation sweep (fixed official hosts)
+        env:
+          MODE: ${{ inputs.mode }}
+        run: node scripts/app-domain-browser-navigation.cjs --mode "$MODE" --out "$RUNNER_TEMP/navigation"
+      - name: Upload link matrix and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-domain-browser-navigation-${{ inputs.mode }}-${{ github.sha }}
+          path: ${{ runner.temp }}/navigation/
+          if-no-files-found: warn
+          retention-days: 30
