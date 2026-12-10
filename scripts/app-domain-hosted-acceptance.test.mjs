@@ -1,0 +1,79 @@
+// Offline proof that the hosted acceptance sweep passes a compliant deployment and fails closed
+// on each regression it exists to catch. Local fixture servers only; no network, no credentials.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { runAcceptance, PUBLIC_PAGES, PUBLIC_ASSETS, ANON_DENIED_APIS, INTERNAL_CLOSED, STAFF_SHELLS } from "./app-domain-hosted-acceptance.mjs";
+
+function fixture(appOrigin, faults = {}) {
+  const html = '<!doctype html><html><body>shell</body></html>';
+  const base = { "cache-control": "no-store", "content-security-policy": "default-src 'self'; frame-ancestors 'none'" };
+  return (req, res) => {
+    const url = new URL(req.url, "http://x");
+    const send = (status, body = "", headers = {}) => {
+      const h = { ...base, ...headers };
+      if (faults.cors) { h["access-control-allow-origin"] = req.headers.origin ?? "*"; h["access-control-allow-credentials"] = "true"; }
+      res.writeHead(status, h); res.end(req.method === "HEAD" ? undefined : body);
+    };
+    const p = url.pathname;
+    if (p === "/health/live") return req.method === "POST" ? send(503, "{}") : send(200, "{\"status\":\"Healthy\"}");
+    if (PUBLIC_PAGES.includes(p)) return faults.railwayRedirect && p === "/"
+      ? send(303, "", { location: "https://bliss.up.railway.app/" }) : send(200, html, { "content-type": "text/html" });
+    const asset = PUBLIC_ASSETS.find(([a]) => a === p);
+    if (asset) return send(200, "x", { "content-type": p.endsWith(".css") ? "text/css" : p.endsWith(".js") ? "text/javascript" : "image/x-icon" });
+    if (p === "/api/auth/session") return send(200, JSON.stringify({ authenticationEnabled: true, isAuthenticated: false,
+      accessAllowed: faults.anonAccess === true, canWrite: false, canReview: false, csrfToken: null }), { "content-type": "application/json" });
+    if (p === "/api/auth/supabase-config") return send(200, JSON.stringify({ url: "https://idp.example.test",
+      publishableKey: "sb_publishable_fixture", clientId: "fixture", ...(faults.secret ? { serviceRoleKey: "x" } : {}) }));
+    if (p === "/api/auth/login") {
+      const spoofed = faults.trustForwardedHost && req.headers["x-forwarded-host"];
+      const host = spoofed ? `https://${spoofed}` : faults.railwayCallback ? "https://bliss.up.railway.app" : appOrigin;
+      const q = new URLSearchParams({ client_id: "fixture", response_type: "code", redirect_uri: `${host}/signin-oidc`,
+        code_challenge: "abc", code_challenge_method: "S256", state: "s", nonce: "n" });
+      const cookie = `.AspNetCore.Correlation.x=v; path=/signin-oidc; secure; samesite=none; httponly${faults.domainCookie ? "; domain=.alphacreativecontent.com" : ""}`;
+      return send(302, "", { location: `https://idp.example.test/authorize?${q}`, "set-cookie": cookie });
+    }
+    if (p === "/api/auth/logout" || p === "/api/advertisers/register") return send(faults.anonWrite ? 200 : 401, "");
+    if (ANON_DENIED_APIS.includes(p)) return faults.anonData && p === "/api/advertisers/me"
+      ? send(200, "{\"email\":\"x\"}") : send(401, "");
+    if (INTERNAL_CLOSED.includes(p)) return faults.openOps && p === "/operations" ? send(200, html) : send(503, "{\"operational\":false}");
+    if (STAFF_SHELLS.includes(p)) return send(503, "{}");
+    if (req.method === "OPTIONS") return send(204, "");
+    send(503, "{}");
+  };
+}
+
+async function withServers(faults, fn) {
+  const servers = [];
+  const listen = handlerFactory => new Promise(resolve => {
+    const s = http.createServer((req, res) => s.handler(req, res)); servers.push(s);
+    s.listen(0, "127.0.0.1", () => { const origin = `http://127.0.0.1:${s.address().port}`; s.handler = handlerFactory(origin); resolve(origin); });
+  });
+  try {
+    const app = await listen(origin => fixture(origin, faults));
+    const railway = await listen(origin => fixture(origin));
+    const apex = await listen(() => (req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html></html>"); });
+    return await fn({ app, railway, apex });
+  } finally { servers.forEach(s => s.close()); }
+}
+
+const run = faults => withServers(faults, target => runAcceptance(target, { log: () => {} }));
+const failed = summary => summary.results.filter(r => r.status === "FAIL").map(r => r.id);
+
+test("compliant deployment passes with zero failures", async () => {
+  const s = await run({});
+  assert.deepEqual(failed(s), []);
+  assert.ok(s.pass > 100);
+});
+
+for (const [fault, expect] of [
+  ["cors", /no CORS grant/], ["anonAccess", /session anonymous/], ["secret", /supabase-config no secret fields/],
+  ["railwayCallback", /redirect_uri on app host/], ["trustForwardedHost", /login \(spoofed forwarding\) redirect_uri/],
+  ["domainCookie", /host-only/], ["anonData", /anon \/api\/advertisers\/me denied/], ["anonWrite", /anon POST/],
+  ["openOps", /internal \/operations closed/], ["railwayRedirect", /public \/ 200/],
+]) {
+  test(`fails closed on ${fault}`, async () => {
+    const ids = failed(await run({ [fault]: true }));
+    assert.ok(ids.some(id => expect.test(id)), `expected a failure matching ${expect}, got ${JSON.stringify(ids)}`);
+  });
+}

@@ -1,0 +1,42 @@
+# app.alphacreativecontent.com hosted acceptance (Task 13, #571)
+
+This acceptance runs **after** the owner has done three things: #861 is merged and deployed, `https://app.alphacreativecontent.com/signin-oidc` and `/signout-callback-oidc` are added to the Supabase OAuth client, and `Runtime__LoopbackIngress__AdditionalPublicHosts__0=app.alphacreativecontent.com` is set. Read-only unless a step says otherwise. Do not use real customer credentials, and never paste cookies, tokens or passwords into issues, logs or chat.
+
+## Part 1: anonymous sweep (automated)
+
+Run `App domain hosted acceptance` from `main` with workflow_dispatch, or locally: `node scripts/app-domain-hosted-acceptance.mjs --out report.json`. The run passes only when `fail=0`. Each `WARN` names a route that is closed by a feature flag, or a staff shell that is served; review each one.
+
+| Area | Checks |
+|---|---|
+| Public pages and assets | 13 shells return 200 `text/html` with `Cache-Control: no-store` and CSP `frame-ancestors 'none'`, and none redirects to Railway. 7 static assets return the correct content type. HEAD works. |
+| Health | GET/HEAD `/health/live` return 200; POST is refused. |
+| Anonymous session and config | `/api/auth/session` reports not authenticated, no access and no CSRF token. `/api/auth/supabase-config` exposes only the `sb_publishable_` key and no secret-looking fields. |
+| OIDC challenge | `/api/auth/login` returns a 302 to the IdP over https. `redirect_uri` is exactly `https://app.alphacreativecontent.com/signin-oidc`. The code flow uses PKCE S256, `state` and `nonce`. Correlation and nonce cookies are Secure, HttpOnly and host-only. The same holds when `X-Forwarded-Host`, `Forwarded` and `X-Original-Host` are spoofed. An off-site `returnUrl` never produces an off-site redirect. |
+| Anonymous APIs | 17 advertiser, creator, staff and workload APIs return 401, 403 or 503 even with spoofed `X-Forwarded-User`, `Authorization` and forwarding headers. Responses contain no private markers and no CORS grant. |
+| Unsafe methods | Anonymous `POST /api/auth/logout` and `POST /api/advertisers/register` are refused before any write. Preflight `OPTIONS` from a foreign Origin gets no CORS grant. |
+| Internal surfaces | `/operations`, Swagger, `/production.html`, `/brand-intake.html`, `/ai-workspace.html`, wedding-planner, campaigns, `/health/ready`, `/health/posture` and the Academy console all return 401, 403, 404 or 503. Staff shells return 503, or a data-free 200 when the staff flag is on. |
+| Other hosts | The Railway origin still serves `/` and health (the rollback path, with no redirect). The apex `alphacreativecontent.com` still serves and does not redirect to Railway. |
+
+## Part 2: signed-in acceptance (manual, owner-authorized test accounts only)
+
+Use only test identities the owner provides privately: one advertiser, one creator if creator registration is released, and one staff identity. Use a fresh browser profile. Record only PASS/FAIL, the HTTP status and the time, never cookie values or tokens.
+
+| # | Step | Expected |
+|---|---|---|
+| A1 | Open `https://app.alphacreativecontent.com/advertiser-login.html` and choose sign in | Redirect to Supabase, then back to `https://app.alphacreativecontent.com/signin-oidc` (never the Railway host), then land on `/advertiser-dashboard.html`. |
+| A2 | DevTools → Application → Cookies for `app.alphacreativecontent.com` | `__Host-Bliss-Session`: Secure, HttpOnly, SameSite=Lax, Path=/, no Domain. `__Host-Bliss-Csrf` (after the session call): Secure, HttpOnly, SameSite=Strict, Path=/. No cookie is scoped to `.alphacreativecontent.com`. |
+| A3 | `GET /api/auth/session` | `isAuthenticated=true` with the advertiser role only. A CSRF token is present. `canReview=false`. |
+| A4 | `GET /api/advertisers/me` | 200 with only this test account's own record. |
+| A5 | `GET /api/internal/creative-readiness`, `/api/creators/registration`, `/api/advertisers/operator-review` | 403 (or 503 if the flag is off). Never 200. |
+| A6 | DevTools console: `fetch('/api/auth/logout',{method:'POST'})` without the `X-CSRF-TOKEN` header | 400 "CSRF validation failed". The session remains active. |
+| A7 | Same request sent from another origin (for example an `about:blank` tab with a cross-origin fetch) | Blocked by SameSite and no CORS grant. The session remains active. |
+| A8 | Use the UI logout control (sends POST with the CSRF header) | Supabase end-session, then `https://app.alphacreativecontent.com/signout-callback-oidc`, then `/`. Both cookies are cleared, and `/api/auth/session` shows anonymous. |
+| A9 | Back button / reload `/advertiser-dashboard.html` | Shell only. The data APIs return 401, and no cached data is shown (`no-store`). |
+| A10 | Sign in on the Railway host as well, then visit the app host | The sessions are separate (host-only cookies). No session crosses hosts. |
+| C1–C5 | Repeat A1, A3, A5, A6 and A8 with the creator test account via `/creator-login.html` | The creator role only. Advertiser and staff APIs are denied. |
+| S1 | Staff account: `/staff-creative-preparation.html` and `/api/internal/creative-readiness` | 200 only for the issuer-bound staff identity. An advertiser or creator session gets 403. |
+| S2 | Staff account: `/operations`, Swagger, `/production.html` | Still 503. Staff does not open owner or internal surfaces. |
+
+## Rollback
+
+Unset `Runtime__LoopbackIngress__AdditionalPublicHosts__0`, or redeploy the previous Railway deployment. The app domain then returns the empty 400 again. The Railway host and its Supabase callbacks keep working. There is no data or schema change. Removing the app-domain redirect URLs from Supabase is optional; do it only after the variable is unset.

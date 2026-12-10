@@ -1,0 +1,59 @@
+name: App domain hosted acceptance (Task 13, read-only)
+
+# Anonymous, read-only sweep of app.alphacreativecontent.com after the #861 ingress alias is activated.
+# No secrets, no credentials, no cookies kept, no customer data. Signed-in acceptance is the manual
+# checklist in docs/bliss/app-domain-hosted-acceptance.md (owner-authorized test account only).
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/app-domain-hosted-acceptance.yml'
+      - 'scripts/app-domain-hosted-acceptance.mjs'
+      - 'scripts/app-domain-hosted-acceptance.test.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-domain-acceptance-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  offline-fixture-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prove the sweep passes a compliant fixture and fails closed on each regression (no network)
+        run: node --test scripts/app-domain-hosted-acceptance.test.mjs
+
+  hosted-anonymous-sweep:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Anonymous route, OIDC, cookie, CORS and exposure sweep (fixed official targets)
+        run: |
+          node scripts/app-domain-hosted-acceptance.mjs \
+            --app https://app.alphacreativecontent.com \
+            --railway https://bliss-bot-production-5eb8.up.railway.app \
+            --apex https://alphacreativecontent.com \
+            --out "$RUNNER_TEMP/app-domain-acceptance.json"
+      - name: Upload acceptance report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-domain-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/app-domain-acceptance.json
+          if-no-files-found: warn
+          retention-days: 30

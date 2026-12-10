@@ -1,0 +1,213 @@
+#!/usr/bin/env node
+// Task 13 (#571): anonymous hosted acceptance for app.alphacreativecontent.com.
+//
+// Read-only. No credentials, no stored cookies, no customer data. Every request is a
+// GET/HEAD/OPTIONS, apart from two unauthenticated POSTs that MUST be refused before
+// any write (logout without a session, registration without a session or CSRF token).
+// Signed-in checks (OIDC round trip, roles, CSRF, logout) are the manual checklist in
+// docs/bliss/app-domain-hosted-acceptance.md and need an owner-authorized test account.
+//
+// Usage:
+//   node scripts/app-domain-hosted-acceptance.mjs \
+//     [--app https://app.alphacreativecontent.com] \
+//     [--railway https://bliss-bot-production-5eb8.up.railway.app] \
+//     [--apex https://alphacreativecontent.com] [--out report.json]
+// Exit 0 only when no check fails. WARN lines are recorded for review and do not fail.
+
+const DEFAULTS = {
+  app: "https://app.alphacreativecontent.com",
+  railway: "https://bliss-bot-production-5eb8.up.railway.app",
+  apex: "https://alphacreativecontent.com",
+};
+
+const ATTACKER = "https://attacker.example.test";
+// Text that must never appear in an anonymous response body.
+const PRIVATE_MARKERS = [/service_role/i, /sb_secret_/i, /-----BEGIN [A-Z ]*PRIVATE KEY/, /"password"\s*:/i,
+  /connectionstring/i, /Host=.*;Password=/i, /"csrfToken"\s*:\s*"/];
+
+export const PUBLIC_PAGES = ["/", "/index.html", "/advertiser-login.html", "/creator-login.html", "/login.html",
+  "/oauth-consent.html", "/advertiser-registration.html", "/advertiser-dashboard.html",
+  "/advertiser-account-privacy.html", "/advertiser-account-terms.html", "/contact.html", "/services.html",
+  "/account-setup.html"];
+export const PUBLIC_ASSETS = [
+  ["/alpha-intake.css", /text\/css/], ["/oauth-consent.css", /text\/css/],
+  ["/oauth-consent.bundle.js", /javascript/], ["/advertiser-registration.js", /javascript/],
+  ["/advertiser-dashboard.js", /javascript/], ["/invitation-entry.js", /javascript/],
+  ["/favicon.ico", /image|octet-stream/],
+];
+// Never 2xx anonymously. 401 is the expected answer; 403/503 are also acceptable denials
+// (503 = route closed by the release gate because its feature flag is off).
+export const ANON_DENIED_APIS = ["/api/advertisers/me", "/api/advertisers/registration-status",
+  "/api/advertisers/my-campaign-drafts", "/api/advertisers/my-placement-offers",
+  "/api/advertisers/operator-review", "/api/advertisers/operator-review/starter-receipts",
+  "/api/creators/registration", "/api/creators/campaign-invitations", "/api/creators/allocation-history",
+  "/api/creators/operator-review", "/api/internal/creative-readiness", "/api/internal/creative-preparation/queue",
+  "/api/internal/commercial-opportunities", "/api/internal/commercial-opportunities/orders",
+  "/api/internal/factory-artwork", "/api/internal/commercial-orders/readback", "/api/internal/operations/inspection"];
+// Owner/internal surfaces: must be closed (503 from the gate, or 404), never served.
+export const INTERNAL_CLOSED = ["/operations", "/operations/", "/swagger/index.html", "/swagger/v1/swagger.json",
+  "/production.html", "/brand-intake.html", "/ai-workspace.html", "/api/wedding-planner/workspaces",
+  "/api/campaigns", "/health/ready", "/health/posture", "/internal-academy-assessment.html"];
+// Staff static shells: closed (503) unless the staff flag is on, then a no-data shell (200).
+export const STAFF_SHELLS = ["/staff-creative-preparation.html", "/advertiser-operator-review.html",
+  "/creator-operator-review.html"];
+
+function parseArgs(argv) {
+  const out = { ...DEFAULTS, out: null };
+  for (let i = 0; i < argv.length; i += 2) {
+    const key = argv[i]?.replace(/^--/, "");
+    if (!(key in out) || argv[i + 1] === undefined) throw new Error(`unknown or incomplete argument: ${argv[i]}`);
+    out[key] = argv[i + 1];
+  }
+  for (const k of ["app", "railway", "apex"]) {
+    const u = new URL(out[k]);
+    if (u.protocol !== "https:" && !process.env.ACCEPTANCE_ALLOW_HTTP_FIXTURE) throw new Error(`${k} must be https`);
+    out[k] = u.origin;
+  }
+  return out;
+}
+
+export async function runAcceptance(target, { fetchImpl = fetch, log = console.log } = {}) {
+  const results = [];
+  const record = (status, id, detail) => { results.push({ status, id, detail }); log(`${status.padEnd(4)} ${id}${detail ? ` — ${detail}` : ""}`); };
+  const check = (ok, id, detail) => record(ok ? "PASS" : "FAIL", id, ok ? "" : detail);
+  const appHost = new URL(target.app).host;
+
+  async function req(base, path, init = {}) {
+    const response = await fetchImpl(base + path, { redirect: "manual", ...init,
+      headers: { "user-agent": "agm-571-app-domain-acceptance/1", ...(init.headers ?? {}) } });
+    const text = init.method === "HEAD" ? "" : await response.text();
+    return { status: response.status, headers: response.headers, text,
+      cookies: typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : [] };
+  }
+  const noPrivate = (r, id) => {
+    const hit = PRIVATE_MARKERS.find(m => m.test(r.text));
+    check(!hit, `${id} no private markers`, hit ? `matched ${hit}` : "");
+  };
+  const noCors = (r, id) => check(!r.headers.get("access-control-allow-origin") && !r.headers.get("access-control-allow-credentials"),
+    `${id} no CORS grant`, `ACAO=${r.headers.get("access-control-allow-origin")} ACAC=${r.headers.get("access-control-allow-credentials")}`);
+  const safeCookies = (r, id) => {
+    for (const c of r.cookies) {
+      const name = c.split("=")[0];
+      check(/;\s*secure/i.test(c) && /;\s*httponly/i.test(c) && !/;\s*domain=/i.test(c),
+        `${id} cookie ${name} Secure+HttpOnly+host-only`, c.replace(/=[^;]*/, "=<redacted>"));
+      if (name.startsWith("__Host-")) check(/;\s*path=\/(;|$)/i.test(c), `${id} cookie ${name} Path=/`, "missing Path=/");
+    }
+  };
+
+  // 1. Public pages: 200 HTML, restricted-release headers, no private content, no CORS.
+  for (const path of PUBLIC_PAGES) {
+    const r = await req(target.app, path);
+    const id = `public ${path}`;
+    check(r.status === 200, `${id} 200`, `got ${r.status}`);
+    if (r.status !== 200) continue;
+    check(/text\/html/.test(r.headers.get("content-type") ?? "") && /<html/i.test(r.text), `${id} html`, r.headers.get("content-type"));
+    check(/no-store/.test(r.headers.get("cache-control") ?? ""), `${id} no-store`, r.headers.get("cache-control"));
+    check(/frame-ancestors 'none'/.test(r.headers.get("content-security-policy") ?? ""), `${id} CSP frame-ancestors`, "missing");
+    check(!/railway\.app/i.test(r.headers.get("location") ?? ""), `${id} no Railway redirect`, r.headers.get("location"));
+    noPrivate(r, id);
+  }
+  for (const [path, type] of PUBLIC_ASSETS) {
+    const r = await req(target.app, path);
+    check(r.status === 200 && type.test(r.headers.get("content-type") ?? ""), `asset ${path}`, `got ${r.status} ${r.headers.get("content-type")}`);
+  }
+  const head = await req(target.app, "/advertiser-login.html", { method: "HEAD" });
+  check(head.status === 200, "public HEAD /advertiser-login.html 200", `got ${head.status}`);
+
+  // 2. Health.
+  check((await req(target.app, "/health/live")).status === 200, "health GET 200", "");
+  check((await req(target.app, "/health/live", { method: "HEAD" })).status === 200, "health HEAD 200", "");
+  const healthPost = await req(target.app, "/health/live", { method: "POST" });
+  check(healthPost.status >= 400 && healthPost.status !== 500, "health POST refused", `got ${healthPost.status}`);
+
+  // 3. Anonymous session and public config.
+  const session = await req(target.app, "/api/auth/session", { headers: { origin: ATTACKER } });
+  check(session.status === 200, "session 200", `got ${session.status}`);
+  let s = {};
+  try { s = JSON.parse(session.text); } catch { check(false, "session JSON", session.text.slice(0, 80)); }
+  check(s.isAuthenticated === false && s.accessAllowed === false && s.canWrite !== true && s.canReview !== true,
+    "session anonymous, no access", JSON.stringify({ isAuthenticated: s.isAuthenticated, accessAllowed: s.accessAllowed }));
+  check(s.csrfToken == null, "session issues no anonymous CSRF token", "csrfToken present");
+  noCors(session, "session (foreign Origin)");
+  safeCookies(session, "session");
+  const config = await req(target.app, "/api/auth/supabase-config");
+  if (config.status === 200) {
+    let c = {}; try { c = JSON.parse(config.text); } catch { /* checked below */ }
+    check(typeof c.publishableKey === "string" && c.publishableKey.startsWith("sb_publishable_"), "supabase-config publishable key only", "unexpected key form");
+    check(!Object.keys(c).some(k => /secret|service|private|password/i.test(k)), "supabase-config no secret fields", Object.keys(c).join(","));
+  } else check(config.status === 503, "supabase-config 200 or 503", `got ${config.status}`);
+
+  // 4. OIDC challenge: redirect_uri on the app host, PKCE, safe correlation cookies; caller hosts ignored.
+  for (const [label, headers] of [["plain", {}], ["spoofed forwarding", { "x-forwarded-host": "attacker.example.test",
+    forwarded: "host=attacker.example.test;proto=http", "x-original-host": "attacker.example.test" }]]) {
+    const r = await req(target.app, "/api/auth/login?returnUrl=%2Fadvertiser-dashboard.html", { headers });
+    const id = `login (${label})`;
+    check(r.status === 302 || r.status === 303, `${id} redirects to IdP`, `got ${r.status}`);
+    const location = r.headers.get("location");
+    if (!location) continue;
+    const loc = new URL(location, target.app);
+    check(loc.protocol === "https:" && loc.host !== appHost && !/railway\.app$/i.test(loc.host), `${id} target is the IdP over https`, loc.origin);
+    check(loc.searchParams.get("redirect_uri") === `${target.app}/signin-oidc`, `${id} redirect_uri on app host`, loc.searchParams.get("redirect_uri"));
+    check(loc.searchParams.get("code_challenge_method") === "S256" && !!loc.searchParams.get("code_challenge"), `${id} PKCE S256`, "");
+    check(!!loc.searchParams.get("state") && !!loc.searchParams.get("nonce"), `${id} state+nonce`, "");
+    check(loc.searchParams.get("response_type") === "code", `${id} code flow`, loc.searchParams.get("response_type"));
+    safeCookies(r, id);
+  }
+  const offsite = await req(target.app, "/api/auth/login?returnUrl=https%3A%2F%2Fattacker.example.test%2F");
+  check(offsite.status === 302 || offsite.status === 303, "login with off-site returnUrl still goes only to IdP", `got ${offsite.status}`);
+  if (offsite.headers.get("location")) check(!new URL(offsite.headers.get("location"), target.app).host.endsWith("attacker.example.test"),
+    "login never redirects off-site directly", offsite.headers.get("location"));
+
+  // 5. Anonymous protected APIs: denied, no data, no CORS, spoofed identity headers ignored.
+  for (const path of ANON_DENIED_APIS) {
+    const r = await req(target.app, path, { headers: { origin: ATTACKER, "x-forwarded-user": "bliss.admin",
+      "x-forwarded-host": "attacker.example.test", authorization: "Bearer not-a-real-token" } });
+    const id = `anon ${path}`;
+    check([401, 403, 503].includes(r.status), `${id} denied`, `got ${r.status}`);
+    if (r.status === 503) record("WARN", `${id} closed by release gate (flag off)`, "");
+    noCors(r, id); noPrivate(r, id);
+  }
+  // 6. Unsafe methods without session/CSRF are refused before any write.
+  const logout = await req(target.app, "/api/auth/logout", { method: "POST", headers: { origin: ATTACKER } });
+  check([400, 401, 403].includes(logout.status), "anon POST logout refused", `got ${logout.status}`);
+  const register = await req(target.app, "/api/advertisers/register", { method: "POST", headers: { origin: ATTACKER,
+    "content-type": "application/json" }, body: "{}" });
+  check([400, 401, 403].includes(register.status), "anon POST register refused (no session/CSRF)", `got ${register.status}`);
+  noCors(register, "anon POST register");
+  const preflight = await req(target.app, "/api/advertisers/me", { method: "OPTIONS", headers: { origin: ATTACKER,
+    "access-control-request-method": "POST", "access-control-request-headers": "x-csrf-token,content-type" } });
+  noCors(preflight, "CORS preflight");
+
+  // 7. Internal and staff surfaces.
+  for (const path of INTERNAL_CLOSED) {
+    const r = await req(target.app, path);
+    check([401, 403, 404, 503].includes(r.status), `internal ${path} closed`, `got ${r.status}`);
+    noPrivate(r, `internal ${path}`);
+  }
+  for (const path of STAFF_SHELLS) {
+    const r = await req(target.app, path);
+    check([200, 503].includes(r.status), `staff shell ${path} closed or static`, `got ${r.status}`);
+    if (r.status === 200) { record("WARN", `staff shell ${path} served (staff flag on) — verify it is data-free`, ""); noPrivate(r, `staff shell ${path}`); }
+  }
+
+  // 8. Other hosts: Railway origin still serves (rollback path, no redirect); apex marketing unchanged.
+  const railway = await req(target.railway, "/");
+  check(railway.status === 200, "Railway origin / still 200 (rollback path)", `got ${railway.status}`);
+  check((await req(target.railway, "/health/live")).status === 200, "Railway origin health 200", "");
+  const apex = await req(target.apex, "/");
+  check(apex.status === 200 || (apex.status >= 300 && apex.status < 400 && !/railway\.app/i.test(apex.headers.get("location") ?? "")),
+    "apex / serves (no Railway redirect)", `got ${apex.status} ${apex.headers.get("location") ?? ""}`);
+
+  const summary = { target, at: new Date().toISOString(),
+    pass: results.filter(r => r.status === "PASS").length, fail: results.filter(r => r.status === "FAIL").length,
+    warn: results.filter(r => r.status === "WARN").length, results };
+  log(`\nSUMMARY pass=${summary.pass} fail=${summary.fail} warn=${summary.warn}`);
+  return summary;
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const target = parseArgs(process.argv.slice(2));
+  const summary = await runAcceptance(target);
+  if (target.out) (await import("node:fs")).writeFileSync(target.out, JSON.stringify(summary, null, 2));
+  process.exit(summary.fail === 0 ? 0 : 1);
+}
