@@ -1,0 +1,187 @@
+"use strict";
+// Task 13 (#571) signed-in hosted acceptance on https://app.alphacreativecontent.com.
+// Real browser login through the production flow (Supabase OAuth server -> /login.html consent ->
+// /signin-oidc), then session, cookie, CSRF, CORS, role-boundary, reload-persistence, tenant and
+// logout checks. Credentials come ONLY from GitHub Actions secrets for owner-provided TEST identities;
+// they are never printed, logged, screenshotted or written to the report.
+//
+// Identities (each optional; missing ones are SKIPPED, never counted as passing):
+//   BLISS_ACCEPT_ADVERTISER_EMAIL / _PASSWORD      approved test advertiser A
+//   BLISS_ACCEPT_ADVERTISER_B_EMAIL / _PASSWORD    second approved test advertiser (tenant boundary)
+//   BLISS_ACCEPT_CREATOR_EMAIL / _PASSWORD         test creator
+//   BLISS_ACCEPT_STAFF_EMAIL / _PASSWORD           issuer-bound staff test identity
+// Writes: only with --writes true. One idempotent DRAFT campaign per test advertiser, fixed request
+// key, clearly labelled; repeated runs reuse it. No offer, payment, AI, outreach or dispatch.
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const crypto = require("node:crypto");
+
+const APP = "https://app.alphacreativecontent.com";
+const APEX = "https://alphacreativecontent.com";
+const IDP_HOST = "giujjtscdvtpyjpnceag.supabase.co";
+const FIXTURE_NAME = "AGM-571 acceptance fixture - do not process";
+const FIXTURE_BRIEF = "Automated signed-in acceptance record for owner-provided test identity. Not a customer order.";
+
+// Expected status per role for read endpoints (GET). 503 = route closed by release flag (reported).
+const ROLE_MATRIX = {
+  advertiser: { allow: ["/api/advertisers/me"], deny: ["/api/creators/registration", "/api/internal/creative-readiness",
+    "/api/advertisers/operator-review", "/api/internal/commercial-opportunities"] },
+  creator: { allow: ["/api/creators/registration"], deny: ["/api/advertisers/me", "/api/internal/creative-readiness",
+    "/api/creators/operator-review"] },
+  staff: { allow: ["/api/internal/creative-readiness"], deny: [] },
+};
+const LOGIN_PAGE = { advertiser: "/advertiser-login.html", advertiser_b: "/advertiser-login.html",
+  creator: "/creator-login.html", staff: "/advertiser-login.html" };
+
+// Deterministic per-identity fixture key (UUID shape) so writes are idempotent and never collide.
+function fixtureKey(email) {
+  const h = crypto.createHash("sha256").update("agm-571-acceptance-fixture:" + email.trim().toLowerCase()).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+function cookieFindings(cookies, appHost) {
+  const out = [];
+  const session = cookies.find(c => c.name === "__Host-Bliss-Session");
+  out.push(["session cookie present", !!session]);
+  if (session) {
+    out.push(["session cookie Secure", session.secure === true]);
+    out.push(["session cookie HttpOnly", session.httpOnly === true]);
+    out.push(["session cookie SameSite=Lax", session.sameSite === "Lax"]);
+    out.push(["session cookie host-only on app host", session.domain === appHost && session.path === "/"]);
+  }
+  const csrf = cookies.find(c => c.name === "__Host-Bliss-Csrf");
+  if (csrf) out.push(["csrf cookie Secure+HttpOnly+Strict+host-only",
+    csrf.secure && csrf.httpOnly && csrf.sameSite === "Strict" && csrf.domain === appHost]);
+  out.push(["no cookie scoped to a parent domain", !cookies.some(c => c.domain.startsWith("."))]);
+  return out;
+}
+module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX };
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const opt = k => { const i = argv.indexOf("--" + k); return i >= 0 ? argv[i + 1] : undefined; };
+  const writes = opt("writes") === "true";
+  const out = path.resolve(opt("out") ?? "BrowserEvidence/signed-in");
+  await fs.mkdir(out, { recursive: true });
+  const identities = ["advertiser", "advertiser_b", "creator", "staff"].map(role => {
+    const p = "BLISS_ACCEPT_" + role.toUpperCase();
+    return { role, email: process.env[p + "_EMAIL"], password: process.env[p + "_PASSWORD"] };
+  });
+  const results = [];
+  const rec = (role, check, ok, detail = "") => { results.push({ role, check, status: ok === null ? "SKIP" : ok ? "PASS" : "FAIL", detail });
+    console.log(`${ok === null ? "SKIP" : ok ? "PASS" : "FAIL"} [${role}] ${check}${detail ? " — " + detail : ""}`); };
+  const { chromium } = require("playwright");
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  const appHost = new URL(APP).host;
+  const draftKeys = {};
+  const sessions = {};
+
+  for (const id of identities) {
+    if (!id.email || !id.password) { rec(id.role, "identity provided", null, "secret not configured"); continue; }
+    const role = id.role.startsWith("advertiser") ? "advertiser" : id.role;
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    try {
+      // 1. Real sign-in through the production flow.
+      await page.goto(APP + LOGIN_PAGE[id.role], { waitUntil: "networkidle" });
+      const idpRequest = page.waitForRequest(r => new URL(r.url()).host === IDP_HOST, { timeout: 20000 });
+      await page.locator('a[href^="/api/auth/login"]').first().click();
+      const authorize = new URL((await idpRequest).url());
+      rec(id.role, "challenge redirect_uri on app host + S256",
+        authorize.searchParams.get("redirect_uri") === APP + "/signin-oidc" && authorize.searchParams.get("code_challenge_method") === "S256");
+      await page.waitForURL(u => u.host === appHost && u.searchParams.has("authorization_id"), { timeout: 30000 });
+      const form = page.locator("form#login");
+      await form.waitFor({ state: "visible", timeout: 30000 });
+      await form.locator('[name="email"]').fill(id.email);
+      await form.locator('[name="password"]').fill(id.password);
+      await form.locator("button").first().click();
+      await page.locator("section#consent").waitFor({ state: "visible", timeout: 30000 });
+      await page.locator("#approve").click();
+      await page.waitForURL(u => u.host === appHost && !u.pathname.endsWith("/login.html") && !u.pathname.startsWith("/signin-oidc"), { timeout: 30000 });
+      rec(id.role, "completed OIDC login back on app host", true);
+
+      const api = (p, init = {}) => page.evaluate(async ([p, init]) => {
+        const r = await fetch(p, { credentials: "same-origin", cache: "no-store", ...init });
+        let body = null; try { body = await r.json(); } catch {}
+        return { status: r.status, body };
+      }, [p, init]);
+      // 2. Session and cookies.
+      const s = await api("/api/auth/session");
+      rec(id.role, "session authenticated with access", s.status === 200 && s.body?.isAuthenticated === true && s.body?.accessAllowed === true,
+        `roles=${JSON.stringify(s.body?.roles ?? [])}`);
+      rec(id.role, "CSRF token issued to the signed-in session", typeof s.body?.csrfToken === "string" && s.body.csrfToken.length > 10);
+      for (const [check, ok] of cookieFindings(await context.cookies(APP), appHost)) rec(id.role, check, ok);
+      sessions[id.role] = s.body;
+      // 3. Reload persistence of the session.
+      await page.reload({ waitUntil: "networkidle" });
+      rec(id.role, "session persists across reload", (await api("/api/auth/session")).body?.isAuthenticated === true);
+      // 4. Role boundaries (reads). Never 500; allow -> 200; deny -> 401/403 (503 = closed by flag, noted).
+      for (const p of ROLE_MATRIX[role].allow) { const r = await api(p);
+        rec(id.role, `allowed ${p}`, r.status === 200, `got ${r.status}`); }
+      for (const p of ROLE_MATRIX[role].deny) { const r = await api(p);
+        rec(id.role, `denied ${p}`, [401, 403, 503].includes(r.status), `got ${r.status}`); }
+      if (role === "staff") {
+        const r = await api("/api/internal/creative-readiness");
+        // Report only boolean readiness switches (payment eligibility evidence), never identifiers.
+        const flags = {}; const walk = (o, pre) => { for (const [k, v] of Object.entries(o ?? {})) {
+          if (typeof v === "boolean") flags[pre + k] = v; else if (v && typeof v === "object" && !Array.isArray(v)) walk(v, pre + k + "."); } };
+        walk(r.body, ""); rec(id.role, "readiness switches (booleans only)", r.status === 200, JSON.stringify(flags));
+      }
+      // 5. CSRF: an unsafe request without the token is refused and the session survives.
+      const noToken = await api("/api/auth/logout", { method: "POST" });
+      rec(id.role, "POST without CSRF token refused (400)", noToken.status === 400, `got ${noToken.status}`);
+      rec(id.role, "session intact after refused CSRF request", (await api("/api/auth/session")).body?.isAuthenticated === true);
+      // 6. Cross-origin read from the apex must not be granted (no CORS with credentials).
+      const cross = await context.newPage();
+      await cross.goto(APEX + "/", { waitUntil: "domcontentloaded" }).catch(() => {});
+      const crossResult = await cross.evaluate(async app => {
+        try { const r = await fetch(app + "/api/auth/session", { credentials: "include" }); return "readable:" + r.status; }
+        catch { return "blocked"; } }, APP);
+      rec(id.role, "cross-origin credentialed read blocked", crossResult === "blocked", crossResult);
+      await cross.close();
+      // 7. Opt-in write + reload persistence (advertisers only, idempotent fixture draft).
+      if (role === "advertiser") {
+        const key = fixtureKey(id.email); draftKeys[id.role] = key;
+        if (writes) {
+          const token = (await api("/api/auth/session")).body?.csrfToken;
+          const w = await api("/api/advertisers/my-campaign-drafts", { method: "POST",
+            headers: { "content-type": "application/json", "X-CSRF-TOKEN": token },
+            body: JSON.stringify({ requestKey: key, name: FIXTURE_NAME, brief: FIXTURE_BRIEF }) });
+          rec(id.role, "fixture draft write accepted (201 new / 200 idempotent)", [200, 201].includes(w.status), `got ${w.status}`);
+          await page.reload({ waitUntil: "networkidle" });
+        } else rec(id.role, "fixture draft write", null, "writes disabled for this run");
+        const list = await api("/api/advertisers/my-campaign-drafts");
+        const ids = Array.isArray(list.body) ? list.body.map(d => d.campaignId) : [];
+        draftKeys[id.role + "_list"] = ids;
+        if (writes) rec(id.role, "fixture draft persisted after reload", ids.includes(key));
+        else rec(id.role, "own drafts readable", list.status === 200 || list.status === 503, `got ${list.status}`);
+      }
+      // 8. Tenant boundary: B cannot see or claim A's fixture key.
+      if (id.role === "advertiser_b" && draftKeys.advertiser) {
+        rec(id.role, "cannot list advertiser A's fixture", !(draftKeys.advertiser_b_list ?? []).includes(draftKeys.advertiser));
+        if (writes) {
+          const token = (await api("/api/auth/session")).body?.csrfToken;
+          const steal = await api("/api/advertisers/my-campaign-drafts", { method: "POST",
+            headers: { "content-type": "application/json", "X-CSRF-TOKEN": token },
+            body: JSON.stringify({ requestKey: draftKeys.advertiser, name: FIXTURE_NAME, brief: FIXTURE_BRIEF }) });
+          rec(id.role, "cannot claim advertiser A's draft key (409, no data)", steal.status === 409 && !steal.body?.campaignId, `got ${steal.status}`);
+        }
+      }
+      // 9. Logout with the token ends the session and clears the cookie.
+      const token = (await api("/api/auth/session")).body?.csrfToken;
+      await api("/api/auth/logout", { method: "POST", headers: { "X-CSRF-TOKEN": token }, redirect: "manual" });
+      const after = await api("/api/auth/session");
+      rec(id.role, "logout ends the session", after.body?.isAuthenticated === false);
+      rec(id.role, "session cookie cleared after logout", !(await context.cookies(APP)).some(c => c.name === "__Host-Bliss-Session"));
+    } catch (e) {
+      rec(id.role, "flow completed", false, String(e.message).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "<email>").slice(0, 200));
+    } finally { await context.close(); }
+  }
+  await browser.close();
+  const summary = { at: new Date().toISOString(), writes, pass: results.filter(r => r.status === "PASS").length,
+    fail: results.filter(r => r.status === "FAIL").length, skip: results.filter(r => r.status === "SKIP").length, results };
+  await fs.writeFile(path.join(out, "signed-in-report.json"), JSON.stringify(summary, null, 2));
+  console.log(`SUMMARY pass=${summary.pass} fail=${summary.fail} skip=${summary.skip} writes=${writes}`);
+  if (summary.pass === 0 && summary.fail === 0) console.log("NO IDENTITIES CONFIGURED — this run is not acceptance evidence.");
+  process.exitCode = summary.fail > 0 ? 1 : 0;
+}
+if (require.main === module) main().catch(e => { console.error(String(e.message).slice(0, 300)); process.exitCode = 1; });
