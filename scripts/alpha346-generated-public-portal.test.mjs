@@ -66,13 +66,25 @@ test('generated contact provides the selected inquiry mailbox without claiming p
   assert.match(contact, /href="\/privacy-request.html"/);
 });
 
-test('public advertiser login does not expose a missing registration route before hosted release', async () => {
+test('public advertiser login keeps an actionable application-host availability entry before verified registration release', async () => {
   const login = await load('advertiser-login.html');
-  assert.match(login, /Account registration not yet available/);
-  assert.match(login, /aria-disabled="true"/);
+  if (process.env.ALPHA_ADVERTISER_REGISTRATION_PUBLIC_ENABLED === 'true')
+    assert.match(login, /Register advertiser account/);
+  else assert.match(login, /Check advertiser registration availability/);
+  assert.doesNotMatch(login, /<span[^>]*aria-disabled="true"/);
   assert.ok(!login.includes('href="/advertiser-registration.html"'));
   assert.match(login, /href="https:\/\/[^\/@?#"\s]+\/api\/auth\/login\?returnUrl=%2Fadvertiser-registration\.html"/); // Only the exact issuer-backed app route, never same-origin Vercel or userinfo.
   assert.ok(!login.includes('href="/api/auth/login?returnUrl='), 'Vercel must not receive sign-in credentials');
+});
+
+test('registration build switch covers every generated corporate entry', async () => {
+  for (const file of ['index.html', 'source-media.html', 'acquisition.html', 'workspace-access.html', 'creator-account.html']) {
+    const html = await load(file);
+    if (process.env.ALPHA_ADVERTISER_REGISTRATION_PUBLIC_ENABLED !== 'true')
+      assert.doesNotMatch(html, /href="[^"]*\/advertiser-registration\.html(?:[#?][^"]*)?"/, file);
+    else if (file !== 'index.html' || html.includes('Advertiser registration'))
+      assert.match(html, /href="https:\/\/[^"]+\/(?:advertiser|creator)-registration\.html/, file);
+  }
 });
 
 test('generated portal does not publish internal proposal tools or restricted operator routes', async () => {
