@@ -37,8 +37,11 @@ public sealed class GeminiInspectionTools
     public const string FactoryReceipt = "factory_mission_receipt";
     public const string MissionControl = "mission_control_status";
     public const string CommercialResearch = "commercial_research_summary";
+    public const string PullRequestChecks = "github_pull_request_checks";
+    public const string RuntimeCredentials = "runtime_read_credentials_status";
     public static readonly IReadOnlyList<string> Names = Array.AsReadOnly(new[]
-        { GitHubPullRequest, Supabase, Railway, Vercel, Stripe, FactoryReceipt, MissionControl, CommercialResearch });
+        { GitHubPullRequest, Supabase, Railway, Vercel, Stripe, FactoryReceipt, MissionControl, CommercialResearch,
+          PullRequestChecks, RuntimeCredentials });
 
     public static readonly IReadOnlyList<string> Repositories = Array.AsReadOnly(new[]
         { "Alpha-Galaxy/alpha-shipping-yard-test", "Coxskull/Bliss_Bot_Chapel" });
@@ -51,6 +54,8 @@ public sealed class GeminiInspectionTools
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? FactoryMissionReceipt { get; init; }
     public Func<CancellationToken, Task<GeminiInspectionObservation>>? MissionControlStatus { get; init; }
     public Func<string, CancellationToken, Task<GeminiInspectionObservation>>? CommercialResearchStatus { get; init; }
+    public Func<string, int, CancellationToken, Task<GeminiInspectionObservation>>? PullRequestCheckResults { get; init; }
+    public Func<CancellationToken, Task<GeminiInspectionObservation>>? RuntimeCredentialStatus { get; init; }
 
     // Binds the existing #764 deployment readers, the #768 Factory channel readers
     // and the #765 restricted Stripe merchant read; does not duplicate them.
@@ -65,6 +70,8 @@ public sealed class GeminiInspectionTools
             VercelStatus = async (project, ct) => FromDeployment(await reads.VercelAsync(project, ct)),
             StripeStatus = stripe is null ? null : async (_, ct) => FromMerchant(await stripe.ReadMerchantAsync(ct)),
             PullRequest = async (repo, pull, ct) => FromFactory(await factory.GitHubAsync(repo, pull, ct)),
+            PullRequestCheckResults = async (repo, pull, ct) => GeminiPullRequestChecks.Verify(await factory.GitHubAsync(repo, pull, ct), repo, pull),
+            RuntimeCredentialStatus = ct => Task.FromResult(GeminiRuntimeReadCredentials.Observe(config)),
             SupabaseStatus = async (alias, ct) => FromFactory(await factory.SupabaseAsync(alias, ct)),
             FactoryMissionReceipt = async (id, ct) => FromFactory(await factory.ReceiptAsync(id, ct)),
             CommercialResearchStatus = async (market, ct) => SummarizeResearch(await factory.ResearchLeadsAsync(market, ct), market, DateTimeOffset.UtcNow),
@@ -199,7 +206,13 @@ public sealed class GeminiInspectionTools
                 { ["receipt_id"] = Str("Receipt UUID in 8-4-4-4-12 hexadecimal form.") }),
             Fn(MissionControl, "Read-only Mission Control status summary."),
             Fn(CommercialResearch, "Read aggregate verified research leads by industry for one approved market. Not customer demand, consent, payment or outreach authority.", new JsonObject
-                { ["market"] = Str("Approved market code.", ResearchLeadMatching.Markets.OrderBy(m => m, StringComparer.Ordinal).ToArray()) }));
+                { ["market"] = Str("Approved market code.", ResearchLeadMatching.Markets.OrderBy(m => m, StringComparer.Ordinal).ToArray()) }),
+            Fn(PullRequestChecks, "Read-only CI check results for the current head commit of one pull request in an approved repository. overall is SUCCESS only when every check completed successfully.", new JsonObject
+            {
+                ["repo"] = Str("Approved repository.", Repositories.ToArray()),
+                ["pull_number"] = new JsonObject { ["type"] = "INTEGER", ["description"] = "Pull request number, 1-1000000." }
+            }),
+            Fn(RuntimeCredentials, "Which runtime read credentials this server has configured (presence only, never values) and the exact scope each one requires."));
     }
 
     // Shared by the Gemini API loop and the MCP endpoint: never null, never throws
@@ -225,6 +238,8 @@ public sealed class GeminiInspectionTools
         Stripe => "stripe",
         FactoryReceipt => "factory",
         CommercialResearch => "factory",
+        PullRequestChecks => "github",
+        RuntimeCredentials => "bliss-runtime",
         _ => "mission-control"
     };
 
@@ -249,7 +264,7 @@ public sealed class GeminiInspectionTools
             a.Count == keys.Length && keys.All(a.ContainsKey);
         switch (name)
         {
-            case GitHubPullRequest:
+            case GitHubPullRequest or PullRequestChecks:
             {
                 if (!Exactly(args, "repo", "pull_number")) return null;
                 var repo = Text(args, "repo");
@@ -258,6 +273,9 @@ public sealed class GeminiInspectionTools
                 // Accept only integral numbers in range (Gemini may encode integers as 12 or 12.0).
                 if (double.IsNaN(d) || d != Math.Floor(d) || d < 1 || d > 1_000_000) return null;
                 var number = (int)d;
+                if (name == PullRequestChecks)
+                    return PullRequestCheckResults is null ? NotBound("github", PullRequestChecks + "/" + repo + "/" + number)
+                        : await PullRequestCheckResults(repo, number, ct);
                 return PullRequest is null ? NotBound("github", repo + "#" + number) : await PullRequest(repo, number, ct);
             }
             case Supabase:
@@ -294,6 +312,11 @@ public sealed class GeminiInspectionTools
             {
                 if (!Exactly(args, "market") || Text(args, "market") is not { } market || !ResearchLeadMatching.Markets.Contains(market)) return null;
                 return CommercialResearchStatus is null ? NotBound("factory", CommercialResearch + "/" + market) : await CommercialResearchStatus(market, ct);
+            }
+            case RuntimeCredentials:
+            {
+                if (args.Count != 0) return null;
+                return RuntimeCredentialStatus is null ? NotBound("bliss-runtime", RuntimeCredentials) : await RuntimeCredentialStatus(ct);
             }
             case MissionControl:
             {
