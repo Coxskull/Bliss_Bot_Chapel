@@ -118,8 +118,8 @@ Local disposable `Program` pipeline with main prerequisite `3167ec6589179da7f09f
 | `/advertiser-operator-review.html` | 200 | 200 |
 | `/advertiser-registration.html` | 200 | 200 |
 | `/advertiser-signin-preview.html` | 503 | 503 |
-| `/advertising-bucharest.html` | 503 | 503 |
-| `/advertising-medellin.html` | 503 | 503 |
+| `/advertising-bucharest.html` | 308 → corporate site | 308 → corporate site |
+| `/advertising-medellin.html` | 308 → corporate site | 308 → corporate site |
 | `/ai-workspace.html` | 503 | 503 |
 | `/alpha-privacy.html` | 503 | 200 |
 | `/alpha-terms.html` | 503 | 200 |
@@ -142,19 +142,19 @@ Local disposable `Program` pipeline with main prerequisite `3167ec6589179da7f09f
 | `/global-media.html` | 503 | 503 |
 | `/index.html` | 200 | 200 |
 | `/internal-academy-assessment.html` | 503 | 503 |
-| `/join-advertiser.html` | 503 | 503 |
-| `/join-creator.html` | 503 | 200 |
+| `/join-advertiser.html` | 308 → corporate site | 308 → corporate site |
+| `/join-creator.html` | 308 → corporate site | 200 |
 | `/login.html` | 200 | 200 |
 | `/oauth-consent.html` | 200 | 200 |
 | `/operations/index.html` | 503 | 503 |
-| `/privacy-request.html` | 503 | 503 |
+| `/privacy-request.html` | 308 → corporate site | 308 → corporate site |
 | `/production.html` | 503 | 503 |
 | `/real-estate-showcase.html` | 503 | 503 |
 | `/services.html` | 200 | 200 |
 | `/source-media/index.html` | 503 | 503 |
 | `/staff-creative-preparation.html` | 503 | 200 |
 | `/support-operator.html` | 503 | 503 |
-| `/support.html` | 503 | 503 |
+| `/support.html` | 308 → corporate site | 308 → corporate site |
 | `/swagger/index.html` | 503 | 503 |
 
 ### Static assets and non-controller probes
