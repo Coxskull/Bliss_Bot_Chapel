@@ -38,8 +38,12 @@ function fixture(appOrigin, faults = {}) {
       return send(302, "", { location: `https://idp.example.test/authorize?${q}`, "set-cookie": cookie });
     }
     if (p === "/api/auth/logout" || p === "/api/advertisers/register") return send(faults.anonWrite ? 200 : 401, "");
+    if (faults.feedGated && p.startsWith("/api/internal/")) return send(400, "");
     if (ANON_DENIED_APIS.includes(p)) return faults.anonData && p === "/api/advertisers/me"
       ? send(200, "{\"email\":\"x\"}") : send(401, "");
+    if (p === "/.well-known/oauth-protected-resource/mcp") return send(200, JSON.stringify({
+      resource: `${faults.mcpOnApp ? faults.appOrigin : appOrigin}/mcp`, authorization_servers: [faults.mcpOnApp ? faults.appOrigin : appOrigin] }));
+    if (p === "/mcp") return send(405, "");
     if (INTERNAL_CLOSED.includes(p)) return faults.openOps && p === "/operations" ? send(200, html) : send(503, "{\"operational\":false}");
     if (STAFF_SHELLS.includes(p)) return send(503, "{}");
     if (req.method === "OPTIONS") return send(204, "");
@@ -54,8 +58,11 @@ async function withServers(faults, fn) {
     s.listen(0, "127.0.0.1", () => { const origin = `http://127.0.0.1:${s.address().port}`; s.handler = handlerFactory(origin); resolve(origin); });
   });
   try {
-    const app = await listen(origin => fixture(origin, faults));
-    const railway = await listen(origin => fixture(origin));
+    let appOrigin;
+    const app = await listen(origin => { appOrigin = origin; return fixture(origin, faults); });
+    const railway = await listen(origin => faults.railwayHostGated
+      ? (req, res) => { if (req.url === "/health/live") { res.writeHead(200); return res.end("{}"); } res.writeHead(400); res.end(); }
+      : fixture(origin, { mcpOnApp: faults.mcpOnApp, appOrigin, feedGated: faults.feedGated }));
     const apex = await listen(() => (req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html></html>"); });
     return await fn({ app, railway, apex });
   } finally { servers.forEach(s => s.close()); }
@@ -76,6 +83,8 @@ for (const [fault, expect] of [
   ["domainCookie", /host-only/], ["anonData", /anon \/api\/advertisers\/me denied/], ["anonWrite", /anon POST/],
   ["openOps", /internal \/operations closed/], ["railwayRedirect", /public \/ 200/],
   ["operational", /preview-status restricted/], ["catalogCredentials", /public catalog CORS/],
+  ["railwayHostGated", /railway \/ 200 \(not host-gated\)/], ["feedGated", /railway feed .* auth-refused/],
+  ["mcpOnApp", /MCP resource and authorization server on Railway origin/],
 ]) {
   test(`fails closed on ${fault}`, async () => {
     const ids = failed(await run({ [fault]: true }));

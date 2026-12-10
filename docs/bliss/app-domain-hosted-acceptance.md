@@ -1,6 +1,6 @@
 # app.alphacreativecontent.com hosted acceptance (Task 13, #571)
 
-This acceptance runs **after** the owner has done three things: #861 is merged and deployed, `https://app.alphacreativecontent.com/signin-oidc` and `/signout-callback-oidc` are added to the Supabase OAuth client, and `Runtime__LoopbackIngress__AdditionalPublicHosts__0=app.alphacreativecontent.com` is set. Read-only unless a step says otherwise. Do not use real customer credentials, and never paste cookies, tokens or passwords into issues, logs or chat.
+This acceptance runs after production is restored and **after** the owner has done three things: #861 is merged and deployed, `https://app.alphacreativecontent.com/signin-oidc` and `/signout-callback-oidc` are added to the Supabase OAuth client, and `Runtime__LoopbackIngress__AdditionalPublicHosts__0=app.alphacreativecontent.com` is set. Read-only unless a step says otherwise. Do not use real customer credentials, and never paste cookies, tokens or passwords into issues, logs or chat.
 
 ## Part 1: anonymous sweep (automated)
 
@@ -16,7 +16,8 @@ Run `App domain hosted acceptance` from `main` with workflow_dispatch, or locall
 | Anonymous APIs | 17 advertiser, creator, staff and workload APIs return 401, 403 or 503 even with spoofed `X-Forwarded-User`, `Authorization` and forwarding headers. Responses contain no private markers and no CORS grant. |
 | Unsafe methods | Anonymous `POST /api/auth/logout` and `POST /api/advertisers/register` are refused before any write. Preflight `OPTIONS` from a foreign Origin gets no CORS grant. |
 | Internal surfaces | `/operations`, Swagger, `/production.html`, `/brand-intake.html`, `/ai-workspace.html`, wedding-planner, campaigns, `/health/ready`, `/health/posture` and the Academy console all return 401, 403, 404 or 503. Staff shells return 503, or a data-free 200 when the staff flag is on. |
-| Other hosts | The Railway origin still serves `/` and health (the rollback path, with no redirect). The apex `alphacreativecontent.com` still serves and does not redirect to Railway. |
+| Canonical Railway host | `/`, both login shells and health return 200 there; an empty 400 is the host-gate regression behind the 2026-12-10 outage. The Factory feed endpoints `/api/internal/operations/inspection` and `/api/internal/commercial-orders/readback` are reachable and refused by auth (401/403), never 400 or 5xx. Gemini MCP metadata, if enabled, names only the Railway origin, and `GET /mcp` is refused. OIDC login there keeps `redirect_uri` on the Railway host. Cookies are host-only. |
+| Apex | `alphacreativecontent.com` still serves and does not redirect to Railway. |
 
 ## Part 2: signed-in acceptance (manual, owner-authorized test accounts only)
 

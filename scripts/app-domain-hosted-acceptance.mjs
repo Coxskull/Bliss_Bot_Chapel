@@ -205,10 +205,39 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
     if (r.status === 200) { record("WARN", `staff shell ${path} served (staff flag on) — verify it is data-free`, ""); noPrivate(r, `staff shell ${path}`); }
   }
 
-  // 8. Other hosts: Railway origin still serves (rollback path, no redirect); apex marketing unchanged.
-  const railway = await req(target.railway, "/");
-  check(railway.status === 200, "Railway origin / still 200 (rollback path)", `got ${railway.status}`);
-  check((await req(target.railway, "/health/live")).status === 200, "Railway origin health 200", "");
+  // 8. Canonical Railway host: must keep serving (feeds, MCP, rollback). An empty 400 here means the
+  // ingress host gate rejected the canonical host, the regression behind the 2026-12-10 outage.
+  const railwayHost = new URL(target.railway).host;
+  for (const path of ["/", "/advertiser-login.html", "/creator-login.html"]) {
+    const r = await req(target.railway, path);
+    check(r.status === 200, `railway ${path} 200 (not host-gated)`, `got ${r.status}${r.status === 400 && !r.text ? " (empty 400 = host gate)" : ""}`);
+    if (r.status === 200) check(!/alphacreativecontent\.com/i.test(r.headers.get("location") ?? ""), `railway ${path} no cross-host redirect`, r.headers.get("location"));
+  }
+  check((await req(target.railway, "/health/live")).status === 200, "railway health 200", "");
+  // Factory feed endpoints on the canonical host: anonymous must be refused by AUTH (401/403),
+  // not by the host gate (400) and not unreachable (5xx). Scheduled T10/T12 runs depend on this path.
+  for (const path of ["/api/internal/operations/inspection", "/api/internal/commercial-orders/readback"]) {
+    const r = await req(target.railway, path, { headers: { origin: ATTACKER } });
+    check([401, 403].includes(r.status), `railway feed ${path} reachable and auth-refused`, `got ${r.status}`);
+    noCors(r, `railway feed ${path}`); noPrivate(r, `railway feed ${path}`);
+  }
+  // Gemini MCP metadata stays bound to the canonical Railway origin.
+  const mcpMeta = await req(target.railway, "/.well-known/oauth-protected-resource/mcp");
+  check([200, 404, 503].includes(mcpMeta.status), "railway MCP metadata reachable (200, or 404/503 when disabled)", `got ${mcpMeta.status}`);
+  if (mcpMeta.status === 200) {
+    let m = {}; try { m = JSON.parse(mcpMeta.text); } catch { /* checked below */ }
+    check(typeof m.resource === "string" && new URL(m.resource).host === railwayHost
+      && Array.isArray(m.authorization_servers) && m.authorization_servers.every(o => new URL(o).host === railwayHost),
+      "railway MCP resource and authorization server on Railway origin", JSON.stringify({ resource: m.resource, as: m.authorization_servers }));
+  }
+  const mcpGet = await req(target.railway, "/mcp");
+  check([401, 404, 405, 503].includes(mcpGet.status), "railway GET /mcp refused (no stream)", `got ${mcpGet.status}`);
+  const railwayLogin = await req(target.railway, "/api/auth/login?returnUrl=%2Fadvertiser-dashboard.html");
+  const rl = railwayLogin.headers.get("location");
+  check((railwayLogin.status === 302 || railwayLogin.status === 303) && !!rl
+    && new URL(rl, target.railway).searchParams.get("redirect_uri") === `${target.railway}/signin-oidc`,
+    "railway login redirect_uri stays on Railway host", `got ${railwayLogin.status} ${rl ? new URL(rl, target.railway).searchParams.get("redirect_uri") : ""}`);
+  safeCookies(railwayLogin, "railway login");
   const apex = await req(target.apex, "/");
   check(apex.status === 200 || (apex.status >= 300 && apex.status < 400 && !/railway\.app/i.test(apex.headers.get("location") ?? "")),
     "apex / serves (no Railway redirect)", `got ${apex.status} ${apex.headers.get("location") ?? ""}`);
