@@ -35,3 +35,13 @@ Approved-account browser→API→DB writes, reload persistence, tenant boundarie
 The broader dynamic marketplace is **not complete**. Existing backend paths and concrete release/data/identity dependencies are recorded in [the service matrix](launch-route-service-matrix.md). The new Source Media, Acquisition and Workspace pages do not implement those private workflows.
 
 The full test suite was not rerun for this navigation-only change. Known local loopback transport flakiness remains unchanged; no test or security gate was weakened.
+
+## CI follow-up
+
+The initial published head passed the main restore/build/test, both container builds, PostgreSQL HTTP/privacy and migration checks. Three jobs failed on old navigation assertions:
+
+- COM public forms expected relative corporate login URLs; now it requires the configured HTTPS application origin for login/dashboard/registration and still refuses copied private clients, passwords, secrets and unapproved policies.
+- Hosted browser consent expected app-host inquiry links; now it requires the exact corporate inquiry destination on the app and the existing relative corporate-page link. Consent, price/disclosure, no-checkout and no-secret checks remain.
+- Fictional Brand Intake looked for a removed public workspace shortcut. The local-only Brand Intake, Academy and AI fixture journeys now click and assert the public requirements destination, then open the private workflow directly in their separately enabled Development fixtures. Original persistence, stale-tab, review, consent and provider assertions remain.
+
+Local public portal safety, in-flight retry and hosted consent validators pass. Browser script syntax checks pass. The PostgreSQL/Playwright fixture journeys require exact-head CI and are not claimed as locally run: this checkout has no Playwright dependency or supplied local database credentials. No production source, auth or gate changes are part of this follow-up.

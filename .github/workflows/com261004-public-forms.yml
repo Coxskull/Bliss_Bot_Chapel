@@ -21,6 +21,8 @@ jobs:
   publish-safety:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      BLISS_APPLICATION_ORIGIN: https://bliss-bot-production-5eb8.up.railway.app
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,8 +31,6 @@ jobs:
         with:
           node-version: '22'
       - name: Build public portal with reviewed Railway origin
-        env:
-          BLISS_APPLICATION_ORIGIN: https://bliss-bot-production-5eb8.up.railway.app
         run: node scripts/build-vercel-portal.mjs
       - name: Verify public forms, notice and private-file exclusion
         run: node scripts/com261004-public-forms-smoke.mjs

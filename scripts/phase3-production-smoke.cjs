@@ -21,7 +21,11 @@ const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
     const draft = await api(brandPath, { expectedVersion: version, idempotencyKey: crypto.randomUUID(), fields: {
       brandName: "TEST Phase 3 Pharmacy", niche: "pharmacy", market: "Taipei, Taiwan", language: "English", colors: "Gold", font: "Montserrat", goals: "Neighborhood awareness", restrictions: "No medical claims" } });
     await api(brandPath + "/confirm", { expectedVersion: draft.revision.version, idempotencyKey: crypto.randomUUID() });
-    await page.goto(base); await page.getByRole("link", { name: "Open Creative Academy workspace" }).click();
+    await page.goto(base);
+    await page.getByRole("link", { name: /Review Creative Academy access/ }).click();
+    assert.equal(new URL(page.url()).pathname, "/workspace-access.html");
+    assert.equal(new URL(page.url()).hash, "#academy");
+    await page.goto(base + "/production.html");
     async function open(target) {
       await target.waitForFunction(() => document.querySelector("#workspace").options.length > 0);
       await target.locator("#workspace").selectOption(workspace.workspaceId);

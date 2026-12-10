@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 const base = ".vercel-portal/";
 const read = name => readFileSync(base+name,"utf8");
+const application = new URL(process.env.BLISS_APPLICATION_ORIGIN);
+assert.equal(application.protocol, "https:");
+assert.equal(application.origin + "/", application.href, "application configuration must be an origin");
+const applicationHref = route => 'href="' + new URL(route, application).href + '"';
 const forms = [
   ["join-creator.html","creator"],
   ["join-advertiser.html","advertiser"],
@@ -23,8 +27,10 @@ const portal=read("index.html");
 assert.ok(portal.includes('href="/join-creator.html"'),"public creator home CTA");
 assert.ok(portal.includes('href="/join-advertiser.html"'),"public advertiser home CTA");
 assert.ok(portal.includes('href="/creator-account.html"'),"creator account entry point");
-assert.ok(portal.includes('href="/creator-login.html"'),"creator-specific home login");
-assert.ok(portal.includes('href="/advertiser-login.html"'),"advertiser-specific home login");
+assert.ok(portal.includes(applicationHref("/creator-login.html")),"creator-specific home login uses application origin");
+assert.ok(portal.includes(applicationHref("/advertiser-login.html")),"advertiser-specific home login uses application origin");
+assert.ok(!portal.includes('href="/creator-login.html"') && !portal.includes('href="/advertiser-login.html"'),
+  "corporate homepage does not split login onto Vercel");
 for(const file of ["services.html","contact.html"]){
   assert.ok(existsSync(base+file), file + " published");
   assert.ok(read(file).includes("ALPHA GLOBAL MEDIA LLC"), file + " identifies legal business");
@@ -46,9 +52,9 @@ for(const file of ["join-creator.html","join-advertiser.html"]){
 assert.ok(existsSync(base+"creator-account.html"),"creator account explainer published");
 const account=read("creator-account.html");
 assert.ok(account.includes("Secure registration is handled by the application server and remains subject to its access controls."),"creator registration access controls remain disclosed");
-assert.ok(account.includes('href="https://bliss-bot-production-5eb8.up.railway.app/creator-registration.html"'),"registration and API stay on Railway origin");
-assert.ok(account.includes('href="https://bliss-bot-production-5eb8.up.railway.app/creator-dashboard.html"'),"dashboard link stays on Railway origin");
-assert.ok(account.includes('href="https://bliss-bot-production-5eb8.up.railway.app/api/auth/login?returnUrl=%2Fcreator-dashboard.html"'),"login and OIDC callback stay on Railway origin");
+assert.ok(account.includes(applicationHref("/creator-registration.html")),"registration and API stay on application origin");
+assert.ok(account.includes(applicationHref("/creator-dashboard.html")),"dashboard link stays on application origin");
+assert.ok(account.includes(applicationHref("/api/auth/login?returnUrl=%2Fcreator-dashboard.html")),"login and OIDC callback stay on application origin");
 assert.ok(!existsSync(base+"creator-dashboard.html"),"authenticated dashboard is not split onto Vercel");
 assert.ok(!existsSync(base+"creator-dashboard.js"),"dashboard API script remains on Railway");
 assert.ok(!existsSync(base+"creator-registration.html"),"password registration page stays on Railway origin");
@@ -70,7 +76,7 @@ for (const [file, route] of [
 ]) {
   assert.ok(existsSync(base + file), file + " is publicly discoverable");
   const page = read(file);
-  const expected = "href=\"https://bliss-bot-production-5eb8.up.railway.app" + route + "\"";
+  const expected = applicationHref(route);
   assert.ok(page.includes(expected), file + " authenticates on protected Railway origin");
   assert.ok(!page.includes('href="/api/auth/login?returnUrl='), file + " must not submit auth on public Vercel origin");
   assert.ok(!page.includes('<input type="password"'), file + " does not solicit passwords on Vercel");
