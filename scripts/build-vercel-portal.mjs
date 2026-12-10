@@ -9,6 +9,14 @@ const origin = new URL(input);
 if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) {
   throw new Error('BLISS_APPLICATION_ORIGIN must be an HTTPS origin without credentials, path, query or fragment.');
 }
+// Account entry paths redirect to the first-party application host in vercel.json.
+// A production build must link to that same host, so the two cannot diverge.
+const accountHost = new Set(JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8')).redirects
+  .map(rule => new URL(rule.destination).origin));
+if (accountHost.size !== 1) throw new Error('vercel.json account redirects must share one application origin.');
+if (process.env.VERCEL_ENV === 'production' && !accountHost.has(origin.origin)) {
+  throw new Error('Production BLISS_APPLICATION_ORIGIN must equal the vercel.json account redirect origin.');
+}
 const source = resolve(root, 'frontend/public');
 const output = resolve(root, '.vercel-portal');
 let html = await readFile(resolve(source, 'global-media.html'), 'utf8');
@@ -73,6 +81,8 @@ for (const filename of [
   'advertising-medellin.html', 'advertising-bucharest.html',
   'creator-account.html', 'creator-login.html', 'advertiser-login.html',
   'alpha-privacy.html', 'alpha-terms.html',
+  'creator-account-privacy.html', 'creator-account-terms.html',
+  'unavailable.html', 'restricted.html',
   'advertiser-account-privacy.html', 'advertiser-account-terms.html',
   'services.html', 'contact.html', 'support.html',
   'support-operator.html', 'support-operator.css', 'support-operator.js',
@@ -80,47 +90,19 @@ for (const filename of [
 ]) {
   await copyFile(resolve(source, filename), resolve(output, filename));
 }
-let creatorAccount = await readFile(resolve(source, 'creator-account.html'), 'utf8');
-for (const route of [
-  '/creator-dashboard.html',
-  '/creator-registration.html',
-  '/api/auth/login?returnUrl=%2Fcreator-dashboard.html'
-]) {
-  creatorAccount = creatorAccount.replaceAll(
-    `href="${route}"`,
-    `href="${new URL(route, origin).href}"`
-  );
-}
-await writeFile(resolve(output, 'creator-account.html'), creatorAccount);
-
-// Only account login redirects leave Vercel: passwords and sessions remain
-// on Railway. Never publish protected dashboards or their API requests here.
-for (const [filename, routes] of [
-  ['creator-login.html', ['/api/auth/login?returnUrl=%2Fcreator-dashboard.html', '/creator-registration.html']],
-  ['advertiser-login.html', [
-    '/api/auth/login?returnUrl=%2Fadvertiser-registration.html',
-    '/advertiser-registration.html#account-recovery'
-  ]]
-]) {
+// Official-domain entry URLs redirect before any password page or auth endpoint
+// runs. Query strings and recovery fragments stay intact; Railway keeps its
+// own cookies, OIDC callback, CSRF and role checks. No protected files are copied.
+{
+  const filename = 'advertiser-login.html';
   let page = await readFile(resolve(source, filename), 'utf8');
-  for (const route of routes) {
-    page = page.replaceAll(`href="${route}"`, `href="${new URL(route, origin).href}"`);
-  }
-  if (filename === 'advertiser-login.html') {
-    // Account creation and auth cookies must remain on the application origin.
-    // Until a separately verified hosted-registration release, do not send
-    // Vercel visitors to an unbuilt registration page (a misleading 404).
-    const link = '<a class="submit secondary-action" href="/advertiser-registration.html">Register advertiser account</a>';
-    if (!page.includes(link)) throw new Error('Advertiser registration entry changed; fail closed');
-    if (process.env.ALPHA_ADVERTISER_REGISTRATION_PUBLIC_ENABLED === 'true') {
-      page = page.replace(link, link.replace(
-        'href="/advertiser-registration.html"',
-        `href="${new URL('/advertiser-registration.html', origin).href}"`
-      ));
-    } else {
-      page = page.replace(link,
-        '<span class="submit secondary-action" aria-disabled="true">Account registration not yet available</span>');
-    }
+  // The existing release flag controls discovery, not account authority.
+  // Keep the reviewed source link to the official-domain redirect when enabled.
+  const link = '<a class="submit secondary-action" href="/advertiser-registration.html">Register advertiser account</a>';
+  if (!page.includes(link)) throw new Error('Advertiser registration entry changed; fail closed');
+  if (process.env.ALPHA_ADVERTISER_REGISTRATION_PUBLIC_ENABLED !== 'true') {
+    page = page.replace(link,
+      '<span class="submit secondary-action" aria-disabled="true">Account registration not yet available</span>');
   }
   await writeFile(resolve(output, filename), page);
 }

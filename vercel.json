@@ -3,7 +3,123 @@
   "framework": null,
   "buildCommand": "node scripts/build-vercel-portal.mjs",
   "outputDirectory": ".vercel-portal",
+  "redirects": [
+    {
+      "source": "/advertiser-registration.html",
+      "destination": "https://app.alphacreativecontent.com/advertiser-registration.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/creator-registration.html",
+      "destination": "https://app.alphacreativecontent.com/creator-registration.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/advertiser-dashboard.html",
+      "destination": "https://app.alphacreativecontent.com/advertiser-dashboard.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/creator-dashboard.html",
+      "destination": "https://app.alphacreativecontent.com/creator-dashboard.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/api/auth/login",
+      "destination": "https://app.alphacreativecontent.com/api/auth/login",
+      "statusCode": 303
+    },
+    {
+      "source": "/account-setup.html",
+      "destination": "https://app.alphacreativecontent.com/account-setup.html",
+      "statusCode": 303
+    },
+    {
+      "source": "/oauth-consent.html",
+      "destination": "https://app.alphacreativecontent.com/oauth-consent.html",
+      "statusCode": 303
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/global-media.html",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/advertiser-account-rights.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/advertiser-signin-preview.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/ai-workspace.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/ask-alpha-consent-preview.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/brand-intake.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/campaign-handoff.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/campaign-measurement.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/creator-registration-preview.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/creator-signin-preview.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/login.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/production.html",
+      "destination": "/unavailable.html"
+    },
+    {
+      "source": "/advertiser-operator-review.html",
+      "destination": "/restricted.html"
+    },
+    {
+      "source": "/creator-operator-review.html",
+      "destination": "/restricted.html"
+    },
+    {
+      "source": "/internal-academy-assessment.html",
+      "destination": "/restricted.html"
+    },
+    {
+      "source": "/staff-creative-preparation.html",
+      "destination": "/restricted.html"
+    }
+  ],
   "headers": [
+    {
+      "source": "/(unavailable|restricted|advertiser-account-rights|advertiser-signin-preview|ai-workspace|ask-alpha-consent-preview|brand-intake|campaign-handoff|campaign-measurement|creator-registration-preview|creator-signin-preview|login|production|advertiser-operator-review|creator-operator-review|internal-academy-assessment|staff-creative-preparation)\\.html",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow, noarchive"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
+        }
+      ]
+    },
     {
       "source": "/support-operator.css",
       "headers": [

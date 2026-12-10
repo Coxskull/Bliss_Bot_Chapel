@@ -12,6 +12,13 @@ const pages = [
   "creator-login.html", "advertiser-login.html", "creator-account.html"
 ];
 const read = file => readFileSync(resolve(out, file), "utf8");
+// Account entry links may target only exact redirects to the application host,
+// or exact in-deployment rewrites to a published status page.
+const routing = JSON.parse(readFileSync(resolve("vercel.json"), "utf8"));
+const redirected = new Set([
+  ...routing.redirects.filter(rule => rule.statusCode === 303 && rule.destination.startsWith("https://")),
+  ...(routing.rewrites || []).filter(rule => rule.destination.startsWith("/") && existsSync(resolve(out, rule.destination.slice(1))))
+].map(rule => rule.source));
 for (const file of pages) {
   assert.ok(existsSync(resolve(out, file)), "Missing public page: " + file);
   const html = read(file);
@@ -29,6 +36,7 @@ for (const file of pages) {
     if (dest === "/") continue;
     const clean = dest.slice(1);
     assert.ok(clean && !clean.includes(".."), "Unsafe relative path " + href);
+    if (redirected.has(dest)) continue;
     assert.ok(existsSync(resolve(out, clean)), file + " links to missing " + dest);
   }
 }

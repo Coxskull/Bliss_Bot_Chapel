@@ -46,9 +46,9 @@ for(const file of ["join-creator.html","join-advertiser.html"]){
 assert.ok(existsSync(base+"creator-account.html"),"creator account explainer published");
 const account=read("creator-account.html");
 assert.ok(account.includes("Secure registration is handled by the application server and remains subject to its access controls."),"creator registration access controls remain disclosed");
-assert.ok(account.includes('href="https://bliss-bot-production-5eb8.up.railway.app/creator-registration.html"'),"registration and API stay on Railway origin");
-assert.ok(account.includes('href="https://bliss-bot-production-5eb8.up.railway.app/creator-dashboard.html"'),"dashboard link stays on Railway origin");
-assert.ok(account.includes('href="https://bliss-bot-production-5eb8.up.railway.app/api/auth/login?returnUrl=%2Fcreator-dashboard.html"'),"login and OIDC callback stay on Railway origin");
+assert.ok(account.includes('href="/creator-registration.html"'),"registration entry uses official-domain redirect");
+assert.ok(account.includes('href="/creator-dashboard.html"'),"dashboard entry uses official-domain redirect");
+assert.ok(account.includes('href="/api/auth/login?returnUrl=%2Fcreator-dashboard.html"'),"login entry uses official-domain redirect");
 assert.ok(!existsSync(base+"creator-dashboard.html"),"authenticated dashboard is not split onto Vercel");
 assert.ok(!existsSync(base+"creator-dashboard.js"),"dashboard API script remains on Railway");
 assert.ok(!existsSync(base+"creator-registration.html"),"password registration page stays on Railway origin");
@@ -70,9 +70,8 @@ for (const [file, route] of [
 ]) {
   assert.ok(existsSync(base + file), file + " is publicly discoverable");
   const page = read(file);
-  const expected = "href=\"https://bliss-bot-production-5eb8.up.railway.app" + route + "\"";
-  assert.ok(page.includes(expected), file + " authenticates on protected Railway origin");
-  assert.ok(!page.includes('href="/api/auth/login?returnUrl='), file + " must not submit auth on public Vercel origin");
+  const expected = "href=\"" + route + "\"";
+  assert.ok(page.includes(expected), file + " enters the exact official-domain redirect");
   assert.ok(!page.includes('<input type="password"'), file + " does not solicit passwords on Vercel");
   assert.ok(!page.includes("SUPABASE_SERVICE_ROLE_KEY"), file + " contains no service credential");
 }
