@@ -1,0 +1,47 @@
+name: Operator console shell (AGM-UI-360)
+
+# Loopback-only layout and behaviour check of the operator console shell. Serves frontend/public locally and
+# stubs only the session endpoint; no production, data, credentials or provider calls.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'frontend/public/operator-console.*'
+      - 'frontend/public/staff-creative-preparation.html'
+      - 'frontend/public/advertiser-operator-review.html'
+      - 'frontend/public/creator-operator-review.html'
+      - 'frontend/public/internal-academy-assessment.html'
+      - 'scripts/operator-console*.cjs'
+      - '.github/workflows/operator-console-shell.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  operator-console-shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Helper unit tests
+        run: node --test scripts/operator-console.test.cjs
+      - name: Use the runner's Chrome with a pinned Playwright library
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV";
+          elif command -v chromium >/dev/null; then echo "CHROMIUM_PATH=$(command -v chromium)" >> "$GITHUB_ENV";
+          else echo "Chrome not installed" >&2; exit 1; fi
+          npm install --prefix "$RUNNER_TEMP/console-playwright" --ignore-scripts --no-package-lock --no-audit --no-fund playwright@1.56.1
+          echo "NODE_PATH=$RUNNER_TEMP/console-playwright/node_modules" >> "$GITHUB_ENV"
+      - name: Desktop, tablet and mobile views (anonymous and signed-in operator fixtures)
+        run: node scripts/operator-console-screens.cjs "$RUNNER_TEMP/operator-console"
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-console-shell-${{ github.sha }}
+          path: ${{ runner.temp }}/operator-console/
+          retention-days: 14
