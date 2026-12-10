@@ -1,0 +1,154 @@
+"use strict";
+// Task 13 (#571) owner launch directive: verify what a visitor actually sees and can click on the
+// official hosts, in a real browser, desktop and mobile. Read-only: no forms are submitted, no
+// credentials are used, no cookies are kept between pages, and sign-in stops at the IdP page.
+//
+//   node scripts/app-domain-browser-navigation.cjs --mode report|launch [--out dir]
+//
+// report: record the link matrix, banner and disabled-link state, fail only on hard exposure checks.
+// launch: additionally require the owner's launch criteria (no blanket preview banner, no disabled
+//         navigation, every visible link reaching a public page or the sign-in flow).
+const assert = require("node:assert/strict");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+
+const APP = "https://app.alphacreativecontent.com";
+const APEX = "https://alphacreativecontent.com";
+const RAILWAY = "https://bliss-bot-production-5eb8.up.railway.app";
+const IDP_HOST = "giujjtscdvtpyjpnceag.supabase.co";
+const OFFICIAL_HOSTS = new Set([new URL(APP).host, new URL(APEX).host, "www.alphacreativecontent.com"]);
+const START_PAGES = [
+  [APP, "/"], [APP, "/advertiser-login.html"], [APP, "/creator-login.html"], [APP, "/services.html"],
+  [APP, "/contact.html"], [APP, "/advertiser-registration.html"], [APP, "/join-creator.html"], [APEX, "/"],
+];
+const VIEWPORTS = { desktop: { width: 1440, height: 1000 }, mobile: { width: 390, height: 844 } };
+const BANNER = /INTERFACE PREVIEW/i;
+
+// Pure classification, unit-tested offline.
+function classify(target, status, location) {
+  const u = new URL(target);
+  if (!OFFICIAL_HOSTS.has(u.host) && u.host !== new URL(RAILWAY).host) return "external";
+  if (u.host === new URL(RAILWAY).host) return "railway-host-link";
+  if (status === 200) return "public";
+  if ((status === 302 || status === 303) && location) {
+    const l = new URL(location, target);
+    if (l.host === IDP_HOST) return "sign-in";
+    if (OFFICIAL_HOSTS.has(l.host)) return "redirect-official";
+    return "redirect-foreign";
+  }
+  if (status === 401 || status === 403) return "protected";
+  if (status === 503) return "closed";
+  if (status === 404) return "missing";
+  return `status-${status}`;
+}
+function launchProblems(page) {
+  const problems = [];
+  if (page.banner) problems.push("blanket INTERFACE PREVIEW banner shown");
+  for (const l of page.links) {
+    if (l.disabled) problems.push(`disabled link: "${l.text}" -> ${l.href ?? "(href removed)"}`);
+    else if (["closed", "missing", "redirect-foreign", "railway-host-link"].includes(l.cls) || /^status-/.test(l.cls))
+      problems.push(`visible link leads to ${l.cls}: "${l.text}" -> ${l.target}`);
+  }
+  return problems;
+}
+module.exports = { classify, launchProblems, OFFICIAL_HOSTS };
+
+async function main() {
+  const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, all) => (i % 2 ? a : [...a, [v.replace(/^--/, ""), all[i + 1]]]), []));
+  const mode = args.mode ?? "report";
+  if (!["report", "launch"].includes(mode)) throw new Error("--mode report|launch");
+  const out = path.resolve(args.out ?? "BrowserEvidence/app-domain-navigation");
+  await fs.mkdir(out, { recursive: true });
+  const { chromium, request } = require("playwright");
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
+  const api = await request.newContext({ maxRedirects: 0, userAgent: "agm-571-browser-navigation/1" });
+  const statusCache = new Map();
+  async function probe(target) {
+    if (!statusCache.has(target)) {
+      const r = await api.get(target, { maxRedirects: 0, failOnStatusCode: false });
+      statusCache.set(target, { status: r.status(), location: r.headers()["location"] ?? null });
+    }
+    return statusCache.get(target);
+  }
+  const report = { mode, at: new Date().toISOString(), pages: [], signIn: [], hardFailures: [], launchFailures: [] };
+  for (const [vpName, viewport] of Object.entries(VIEWPORTS)) {
+    for (const [origin, p] of START_PAGES) {
+      const context = await browser.newContext({ viewport, userAgent: `agm-571-browser-navigation/1 (${vpName})` });
+      const page = await context.newPage();
+      const consoleErrors = [];
+      page.on("console", m => { if (m.type() === "error") consoleErrors.push(m.text().slice(0, 160)); });
+      const url = origin + p;
+      const resp = await page.goto(url, { waitUntil: "networkidle", timeout: 30000 }).catch(e => ({ status: () => `error ${e.message.slice(0, 80)}` }));
+      await page.waitForTimeout(600); // let preview-lock.js finish its fetch and DOM pass
+      const snapshot = await page.evaluate(() => {
+        const visible = el => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none"; };
+        return {
+          banner: document.body.innerText.slice(0, 4000),
+          links: [...document.querySelectorAll("a")].filter(visible).map(a => ({
+            text: (a.innerText || a.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 60),
+            href: a.getAttribute("href"), abs: a.href || null,
+            disabled: a.getAttribute("aria-disabled") === "true" || !a.hasAttribute("href"),
+          })).filter(l => l.text || l.href),
+          overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+        };
+      });
+      const entry = { viewport: vpName, url, status: resp.status(), banner: BANNER.test(snapshot.banner),
+        overflowX: snapshot.overflow, consoleErrors, links: [] };
+      for (const l of snapshot.links) {
+        if (l.href && (l.href.startsWith("#") || /^(mailto|tel):/i.test(l.href))) continue;
+        const link = { text: l.text, href: l.href, disabled: l.disabled };
+        if (!l.disabled && l.abs) {
+          const t = new URL(l.abs); t.hash = "";
+          link.target = t.origin + t.pathname + (t.pathname.startsWith("/api/auth/login") ? t.search : "");
+          const pr = await probe(t.href);
+          link.status = pr.status; link.cls = classify(t.href, pr.status, pr.location);
+          if (link.cls === "redirect-foreign") report.hardFailures.push(`${url} [${vpName}] "${l.text}" redirects off-site`);
+        }
+        entry.links.push(link);
+      }
+      await page.screenshot({ path: path.join(out, `${vpName}-${new URL(url).host}${p.replace(/[^a-z0-9]+/gi, "_")}.png`), fullPage: false });
+      report.pages.push(entry);
+      for (const pr of launchProblems(entry)) report.launchFailures.push(`${url} [${vpName}] ${pr}`);
+      if (entry.overflowX) report.launchFailures.push(`${url} [${vpName}] horizontal overflow`);
+      await context.close();
+    }
+  }
+  // Sign-in click-through: stop at the IdP; never type credentials.
+  for (const [p, label] of [["/advertiser-login.html", "advertiser"], ["/creator-login.html", "creator"]]) {
+    const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
+    const page = await context.newPage();
+    await page.goto(APP + p, { waitUntil: "networkidle" });
+    await page.waitForTimeout(600);
+    const signIn = page.locator('a[href^="/api/auth/login"]').first();
+    const result = { flow: label, found: await signIn.count() > 0 };
+    if (result.found) {
+      const [req] = await Promise.all([
+        page.waitForRequest(r => new URL(r.url()).host === IDP_HOST, { timeout: 15000 }).catch(() => null),
+        signIn.click(),
+      ]);
+      if (req) {
+        const u = new URL(req.url());
+        result.idpHost = u.host; result.idpPath = u.pathname;
+        result.redirectUri = u.searchParams.get("redirect_uri");
+        result.pkce = u.searchParams.get("code_challenge_method");
+      }
+      await page.goto("about:blank");
+    }
+    result.ok = result.found && result.idpHost === IDP_HOST && result.redirectUri === `${APP}/signin-oidc` && result.pkce === "S256";
+    if (!result.ok) report.hardFailures.push(`sign-in ${label}: ${JSON.stringify(result)}`);
+    report.signIn.push(result);
+    await context.close();
+  }
+  await browser.close(); await api.dispose();
+  await fs.writeFile(path.join(out, "navigation-report.json"), JSON.stringify(report, null, 2));
+  const links = report.pages.flatMap(pg => pg.links);
+  console.log(`pages=${report.pages.length} links=${links.length} disabled=${links.filter(l => l.disabled).length} ` +
+    `banner_pages=${report.pages.filter(pg => pg.banner).length} hard_failures=${report.hardFailures.length} launch_failures=${report.launchFailures.length}`);
+  for (const f of report.hardFailures) console.log(`HARD ${f}`);
+  for (const f of report.launchFailures) console.log(`${mode === "launch" ? "FAIL" : "NOTE"} ${f}`);
+  for (const s of report.signIn) console.log(`SIGNIN ${s.flow} ok=${s.ok} idp=${s.idpHost ?? "-"} redirect_uri=${s.redirectUri ?? "-"} pkce=${s.pkce ?? "-"}`);
+  const failed = report.hardFailures.length > 0 || (mode === "launch" && report.launchFailures.length > 0);
+  process.exitCode = failed ? 1 : 0;
+}
+if (require.main === module) main().catch(e => { console.error(e); process.exitCode = 1; });
