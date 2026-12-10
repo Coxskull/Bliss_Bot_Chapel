@@ -43,3 +43,22 @@ headers, incorrect hosts, unauthorized access, request-body/CSRF preservation an
 nonloopback backend rejection. Hosted acceptance remains required after deployment.
 Keep authentication, VerifyFull database TLS, backup/recovery declarations and
 restricted-preview guards unchanged until their own acceptance requirements pass.
+
+## Custom-domain alias (app.alphacreativecontent.com)
+
+`Runtime:LoopbackIngress:AdditionalPublicHosts` is an optional array of at most three exact hostnames. At startup it refuses:
+- wildcards, IP literals, `localhost`/`*.localhost`, ports, schemes and paths;
+- uppercase, trailing dots and underscores;
+- duplicates, including a duplicate of the deployment origin;
+- any `*.up.railway.app` host.
+
+`PublicOrigin` must still equal `RAILWAY_PUBLIC_DOMAIN`. The gate accepts `{PublicOrigin host} ∪ aliases` on port null/443, compared case-insensitively. Everything else gets an empty 400, and the `/health/live` GET/HEAD exception is unchanged.
+
+The backend Host is set to the configured value that matched, never to caller text. OIDC `redirect_uri` and the host-only `__Host-` cookies therefore stay on the requesting approved host. `X-Forwarded-Host` is still stripped and not trusted, and `KnownProxies` stays loopback-only.
+
+Activation (owner-applied after review; not done by an agent):
+- `Runtime__LoopbackIngress__AdditionalPublicHosts__0=app.alphacreativecontent.com`
+- Keep `Runtime__LoopbackIngress__PublicOrigin` on the Railway domain.
+- Supabase OAuth client `0e7bd463-6778-4ac2-aa62-c8a2941b4451` (project `giujjtscdvtpyjpnceag`): add the redirect URLs `https://app.alphacreativecontent.com/signin-oidc` and `https://app.alphacreativecontent.com/signout-callback-oidc`. Keep the Railway callbacks for rollback. Change the Site URL only if the owner chooses. No secret changes.
+
+Rollback: remove the alias variable, or redeploy the previous deployment. The app domain then returns 400 again, and there is no data or schema change.

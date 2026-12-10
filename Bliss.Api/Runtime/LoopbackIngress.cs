@@ -9,6 +9,7 @@ public sealed class LoopbackIngressOptions
 {
     public bool Enabled { get; set; }
     public string PublicOrigin { get; set; } = string.Empty;
+    public string[] AdditionalPublicHosts { get; set; } = [];
     public int PublicPort { get; set; } = 8080;
     public int BackendPort { get; set; } = 8081;
 }
@@ -27,6 +28,11 @@ public static class LoopbackIngress
         if (!Uri.TryCreate(policy.PublicOrigin, UriKind.Absolute, out var origin)
             || origin.Scheme != "https" || !origin.IsDefaultPort || origin.IsLoopback
             || origin.UserInfo.Length != 0 || origin.AbsolutePath != "/" || origin.Query.Length != 0 || origin.Fragment.Length != 0
+            || policy.AdditionalPublicHosts is null || policy.AdditionalPublicHosts.Length > 3
+            || policy.AdditionalPublicHosts.Any(host => !IsAdditionalHost(host)
+                || host.EndsWith(".up.railway.app", StringComparison.Ordinal))
+            || policy.AdditionalPublicHosts.Append(origin.Host).Distinct(StringComparer.OrdinalIgnoreCase).Count()
+                != policy.AdditionalPublicHosts.Length + 1
             || configuration is null
             || configuration.GetValue<bool>("ASPNETCORE_FORWARDEDHEADERS_ENABLED")
             || configuration.GetSection("Kestrel:Endpoints").GetChildren().Any()
@@ -39,6 +45,18 @@ public static class LoopbackIngress
         return true;
     }
 
+    private static bool IsAdditionalHost(string host)
+    {
+        if (string.IsNullOrEmpty(host) || host.Length > 253
+            || Uri.CheckHostName(host) != UriHostNameType.Dns
+            || host.EndsWith(".localhost", StringComparison.Ordinal)) return false;
+        var labels = host.Split('.');
+        static bool LetterOrDigit(char c) => c is >= 'a' and <= 'z' or >= '0' and <= '9';
+        return labels.Length > 1 && labels.All(label => label.Length is > 0 and <= 63
+            && LetterOrDigit(label[0]) && LetterOrDigit(label[^1])
+            && label.All(c => LetterOrDigit(c) || c == '-'));
+    }
+
     public static void ConfigureBackend(Microsoft.AspNetCore.Server.Kestrel.Core.KestrelServerOptions options,
         LoopbackIngressOptions policy) => options.Listen(IPAddress.Loopback, policy.BackendPort);
 
@@ -48,6 +66,7 @@ public static class LoopbackIngress
             throw new InvalidOperationException("Loopback ingress is not enabled.");
         var policy = runtime.LoopbackIngress;
         var origin = new Uri(policy.PublicOrigin);
+        var approvedHosts = new[] { origin.Host }.Concat(policy.AdditionalPublicHosts).ToArray();
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
         builder.WebHost.ConfigureKestrel(options => options.ListenAnyIP(policy.PublicPort));
         // The public loopback proxy is a separate ASP.NET application within
@@ -91,7 +110,12 @@ public static class LoopbackIngress
                     request.ProxyRequest.Headers.Remove(name);
                 // Scheme comes from the approved HTTPS deployment, never a caller header.
                 // Client identity remains the actual transport peer, NOT unprovable X-Real-IP.
-                request.ProxyRequest.Headers.Host = origin.Authority;
+                // Match only configured hosts, never X-Forwarded-Host. Preserve the
+                // approved custom domain for OIDC callbacks and host-only cookies.
+                // Unknown-host platform liveness probes use the deployment origin.
+                request.ProxyRequest.Headers.Host = approvedHosts.FirstOrDefault(approved =>
+                    string.Equals(request.HttpContext.Request.Host.Host, approved, StringComparison.OrdinalIgnoreCase))
+                    ?? origin.Authority;
                 request.ProxyRequest.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "https");
                 request.ProxyRequest.Headers.TryAddWithoutValidation("X-Forwarded-For", peer.ToString());
                 return ValueTask.CompletedTask;
@@ -101,7 +125,7 @@ public static class LoopbackIngress
         {
             var healthProbe = (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
                 && context.Request.Path == "/health/live";
-            if (!healthProbe && (!string.Equals(context.Request.Host.Host, origin.Host, StringComparison.OrdinalIgnoreCase)
+            if (!healthProbe && (!approvedHosts.Contains(context.Request.Host.Host, StringComparer.OrdinalIgnoreCase)
                 || context.Request.Host.Port is not (null or 443)))
             {
                 context.Response.StatusCode = StatusCodes.Status400BadRequest;

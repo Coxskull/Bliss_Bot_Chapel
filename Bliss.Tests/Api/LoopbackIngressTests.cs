@@ -9,6 +9,7 @@ using System.Text.Json;
 using Bliss.Api.Runtime;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -18,6 +19,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace Bliss.Tests.Api;
 
@@ -29,6 +32,68 @@ public sealed class LoopbackIngressTests
     private static IConfiguration Deployment(int publicPort = 18080) => new ConfigurationBuilder()
         .AddInMemoryCollection(new Dictionary<string, string?> { ["RAILWAY_PUBLIC_DOMAIN"] = "bliss.example.test",
             ["PORT"] = publicPort.ToString() }).Build();
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("localhost")]
+    [InlineData("app.localhost")]
+    [InlineData("127.0.0.1")]
+    [InlineData("192.0.2.1")]
+    [InlineData("::1")]
+    [InlineData("app.example.test:443")]
+    [InlineData("app.example.test:8443")]
+    [InlineData("APP.EXAMPLE.TEST")]
+    [InlineData("app.example.test.")]
+    [InlineData("*.example.test")]
+    [InlineData("app_other.example.test")]
+    [InlineData("-app.example.test")]
+    [InlineData("foreign.up.railway.app")]
+    [InlineData("http://app.example.test")]
+    [InlineData("https://*.example.test")]
+    [InlineData("https://localhost")]
+    [InlineData("https://192.0.2.1")]
+    [InlineData("https://app.example.test:8443")]
+    [InlineData("https://user:fixture@app.example.test")]
+    [InlineData("https://app.example.test/path")]
+    [InlineData("https://app.example.test/?query=fixture")]
+    [InlineData("https://app.example.test/#fragment")]
+    public void Invalid_additional_host_refuses_startup(string host)
+    {
+        var runtime = Policy();
+        runtime.LoopbackIngress.AdditionalPublicHosts = [host];
+        Assert.Throws<InvalidOperationException>(() => LoopbackIngress.IsConfigured(runtime, Deployment()));
+    }
+
+    [Fact]
+    public void Custom_host_is_explicit_and_does_not_replace_the_Railway_deployment_check()
+    {
+        var runtime = Policy();
+        var config = new ConfigurationBuilder().AddConfiguration(Deployment())
+            .AddInMemoryCollection(new Dictionary<string, string?> {
+                ["Runtime:LoopbackIngress:AdditionalPublicHosts:0"] = "app.alphacreativecontent.com"
+            }).Build();
+        config.GetSection("Runtime:LoopbackIngress").Bind(runtime.LoopbackIngress);
+        Assert.True(LoopbackIngress.IsConfigured(runtime, config));
+        runtime.LoopbackIngress.PublicOrigin = "https://app.alphacreativecontent.com";
+        Assert.Throws<InvalidOperationException>(() => LoopbackIngress.IsConfigured(runtime, config));
+    }
+
+    [Theory]
+    [InlineData("duplicate")]
+    [InlineData("deployment-duplicate")]
+    [InlineData("too-many")]
+    [InlineData("null")]
+    public void Ambiguous_or_unbounded_alias_lists_refuse_startup(string problem)
+    {
+        var runtime = Policy();
+        runtime.LoopbackIngress.AdditionalPublicHosts = problem switch {
+            "duplicate" => ["app.example.test", "app.example.test"],
+            "deployment-duplicate" => ["bliss.example.test"],
+            "too-many" => ["one.example.test", "two.example.test", "three.example.test", "four.example.test"],
+            _ => null!
+        };
+        Assert.Throws<InvalidOperationException>(() => LoopbackIngress.IsConfigured(runtime, Deployment()));
+    }
 
     [Fact]
     public void Only_actual_local_proxy_is_trusted_and_no_network_is_trusted()
@@ -118,21 +183,42 @@ public sealed class LoopbackIngressTests
         Assert.Equal("http", context.Request.Scheme);
     }
 
-    [Fact]
-    public async Task Real_proxy_discards_spoofs_preserves_body_and_rejects_unauthorized_access()
+    [Theory]
+    [InlineData("bliss.example.test", false)]
+    [InlineData("app.alphacreativecontent.com", true)]
+    [InlineData("APP.ALPHACREATIVECONTENT.COM:443", true)]
+    public async Task Real_proxy_discards_spoofs_preserves_body_and_rejects_unauthorized_access(string host, bool custom)
     {
         var (publicPort, backendPort) = FreePorts();
         var runtime = Policy(publicPort, backendPort); var config = Deployment(publicPort);
+        if (custom) runtime.LoopbackIngress.AdditionalPublicHosts = ["app.alphacreativecontent.com"];
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(o => LoopbackIngress.ConfigureBackend(o, runtime.LoopbackIngress));
         builder.Services.Configure<ForwardedHeadersOptions>(o => TrustedForwarding.Configure(o, runtime, config));
         builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme).AddCookie(o => {
+            o.Cookie.Name = "__Host-Bliss-Session";
             o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
-            o.Events.OnRedirectToLogin = c => { c.Response.StatusCode = 401; return Task.CompletedTask; }; });
+            o.Events.OnRedirectToLogin = c => { c.Response.StatusCode = 401; return Task.CompletedTask; }; })
+            .AddOpenIdConnect(o => {
+                o.ClientId = "local-fixture";
+                o.ResponseType = "code";
+                o.Configuration = new OpenIdConnectConfiguration {
+                    Issuer = "https://identity.example.test",
+                    AuthorizationEndpoint = "https://identity.example.test/authorize",
+                    TokenEndpoint = "https://identity.example.test/token"
+                };
+            });
         builder.Services.AddAuthorization();
         await using var backend = builder.Build();
-        backend.UseForwardedHeaders(); backend.UseAuthentication(); backend.UseAuthorization();
+        backend.UseForwardedHeaders();
+        var frontend = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../frontend/public"));
+        backend.Use((context, next) => CreatorRegistrationPreviewIsolation.InvokeAsync(context, next));
+        backend.Use((context, next) => context.Request.Path == "/inspect" || context.Request.Path == "/protected"
+            ? next() : PublicAdvertiserRegistrationGate.InvokeAsync(context, next,
+                creatorRegistrationEnabled: true, staffCreativeReadinessEnabled: true, staffCreativePreparationEnabled: true));
+        backend.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(frontend) });
+        backend.UseAuthentication(); backend.UseAuthorization();
         backend.MapPost("/inspect", async (HttpRequest request) => {
             var c = request.HttpContext;
             return Results.Json(new {
@@ -145,7 +231,13 @@ public sealed class LoopbackIngressTests
             body = await new StreamReader(c.Request.Body).ReadToEndAsync() });
         }).AllowAnonymous();
         backend.MapGet("/protected", () => Results.Ok()).RequireAuthorization();
-        backend.MapGet("/health/live", () => Results.Ok()).AllowAnonymous();
+        backend.MapMethods("/health/live", ["GET", "HEAD"], () => Results.Ok()).AllowAnonymous();
+        backend.MapGet("/", () => Results.File(Path.Combine(frontend, "index.html"), "text/html")).AllowAnonymous();
+        backend.MapGet("/api/auth/login", () => Results.Challenge(
+            new AuthenticationProperties { RedirectUri = "/advertiser-dashboard.html" },
+            [OpenIdConnectDefaults.AuthenticationScheme])).AllowAnonymous();
+        foreach (var path in new[] { "/api/advertisers/me", "/api/creators/registration", "/api/internal/creative-readiness" })
+            backend.MapGet(path, () => Results.Ok()).RequireAuthorization();
         await backend.StartAsync();
         await using var proxy = LoopbackIngress.BuildProxy(runtime, config);
         await proxy.StartAsync();
@@ -154,7 +246,7 @@ public sealed class LoopbackIngressTests
             using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
                 { BaseAddress = new Uri($"http://127.0.0.1:{publicPort}"), Timeout = TimeSpan.FromSeconds(5) };
             using var request = new HttpRequestMessage(HttpMethod.Post, "/inspect") { Content = new StringContent("synthetic body") };
-            request.Headers.Host = "bliss.example.test";
+            request.Headers.Host = host;
             foreach (var name in new[] { "X-Forwarded-For", "X-Real-IP", "X-Original-For" })
                 request.Headers.TryAddWithoutValidation(name, "198.51.100.99");
             foreach (var name in new[] { "X-Forwarded-Host", "X-Original-Host" })
@@ -166,7 +258,8 @@ public sealed class LoopbackIngressTests
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var json = await response.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("https", json.GetProperty("scheme").GetString());
-            Assert.Equal("bliss.example.test", json.GetProperty("host").GetString());
+            var expectedHost = custom ? "app.alphacreativecontent.com" : "bliss.example.test";
+            Assert.Equal(expectedHost, json.GetProperty("host").GetString());
             Assert.DoesNotContain("198.51.100.99", json.GetRawText());
             Assert.DoesNotContain("attacker.example.test", json.GetRawText());
             Assert.Equal("", json.GetProperty("forwardedHost").GetString());
@@ -174,12 +267,69 @@ public sealed class LoopbackIngressTests
             Assert.Equal("synthetic body", json.GetProperty("body").GetString());
             Assert.Equal("synthetic-csrf", json.GetProperty("csrf").GetString());
             using var denied = new HttpRequestMessage(HttpMethod.Get, "/protected");
-            denied.Headers.Host = "bliss.example.test";
+            denied.Headers.Host = host;
             denied.Headers.Add("X-Forwarded-User", "admin");
             Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(denied)).StatusCode);
             using var wrongHost = new HttpRequestMessage(HttpMethod.Get, "/protected"); wrongHost.Headers.Host = "attacker.example.test";
             Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(wrongHost)).StatusCode);
+            foreach (var rejectedHost in new[] { "app.alphacreativecontent.com.attacker.test", "alphacreativecontent.com",
+                "app.alphacreativecontent.com:8443", "app.alphacreativecontent.com.", "attacker.example.test" })
+            {
+                using var rejected = new HttpRequestMessage(HttpMethod.Get, "/index.html");
+                rejected.Headers.Host = rejectedHost;
+                rejected.Headers.TryAddWithoutValidation("X-Forwarded-Host", expectedHost);
+                using var result = await client.SendAsync(rejected);
+                Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+                Assert.Equal("", await result.Content.ReadAsStringAsync());
+            }
+            if (!custom)
+            {
+                using var unconfigured = new HttpRequestMessage(HttpMethod.Get, "/index.html");
+                unconfigured.Headers.Host = "app.alphacreativecontent.com";
+                Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(unconfigured)).StatusCode);
+            }
+            foreach (var path in new[] { "/", "/index.html", "/advertiser-login.html", "/creator-login.html", "/login.html",
+                "/oauth-consent.html", "/advertiser-dashboard.html", "/creator-dashboard.html" })
+            {
+                using var page = new HttpRequestMessage(HttpMethod.Get, path);
+                page.Headers.Host = host;
+                using var result = await client.SendAsync(page);
+                Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+                Assert.Equal("text/html", result.Content.Headers.ContentType?.MediaType);
+                Assert.Contains("<html", await result.Content.ReadAsStringAsync());
+            }
+            foreach (var path in new[] { "/api/advertisers/me", "/api/creators/registration", "/api/internal/creative-readiness" })
+            {
+                using var anonymous = new HttpRequestMessage(HttpMethod.Get, path);
+                anonymous.Headers.Host = host;
+                anonymous.Headers.TryAddWithoutValidation("X-Forwarded-User", "bliss.admin");
+                Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(anonymous)).StatusCode);
+            }
+            foreach (var path in new[] { "/operations/", "/api/wedding-planner/workspaces", "/production.html" })
+            {
+                using var locked = new HttpRequestMessage(HttpMethod.Get, path);
+                locked.Headers.Host = host;
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.SendAsync(locked)).StatusCode);
+            }
+            using var login = new HttpRequestMessage(HttpMethod.Get, "/api/auth/login");
+            login.Headers.Host = host;
+            login.Headers.TryAddWithoutValidation("X-Forwarded-Host", "attacker.example.test");
+            using var challenge = await client.SendAsync(login);
+            Assert.Equal(HttpStatusCode.Redirect, challenge.StatusCode);
+            var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(challenge.Headers.Location!.Query);
+            Assert.Equal($"https://{expectedHost}/signin-oidc", query["redirect_uri"].ToString());
+            Assert.Equal("S256", query["code_challenge_method"].ToString());
+            foreach (var cookie in challenge.Headers.GetValues("Set-Cookie"))
+            {
+                Assert.Contains("secure", cookie, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("httponly", cookie, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("domain=", cookie, StringComparison.OrdinalIgnoreCase);
+            }
             Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/live")).StatusCode);
+            using var headProbe = new HttpRequestMessage(HttpMethod.Head, "/health/live");
+            Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(headProbe)).StatusCode);
+            using var postProbe = new HttpRequestMessage(HttpMethod.Post, "/health/live");
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(postProbe)).StatusCode);
             // The authenticated backend must not be reachable through a container's network address.
             var address = NetworkInterface.GetAllNetworkInterfaces().SelectMany(n => n.GetIPProperties().UnicastAddresses)
                 .Select(a => a.Address).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));

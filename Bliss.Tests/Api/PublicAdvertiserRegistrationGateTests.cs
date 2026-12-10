@@ -12,6 +12,10 @@ public sealed class PublicAdvertiserRegistrationGateTests
     [InlineData("GET", "/advertiser-account-terms.html")]
     [InlineData("GET", "/alpha-intake.css")]
     [InlineData("GET", "/advertiser-login.html")]
+    [InlineData("GET", "/creator-login.html")]
+    [InlineData("HEAD", "/creator-login.html")]
+    [InlineData("GET", "/login.html")]
+    [InlineData("HEAD", "/login.html")]
     [InlineData("GET", "/advertiser-dashboard.html")]
     [InlineData("GET", "/advertiser-dashboard.js")]
     [InlineData("GET", "/creator-dashboard.css")]
@@ -75,7 +79,9 @@ public sealed class PublicAdvertiserRegistrationGateTests
     [InlineData("POST", "/account-setup.html")]
     [InlineData("GET", "/account-setup.js")]
     [InlineData("GET", "/account-setup.html/other")]
-    [InlineData("GET", "/login.html")]
+    [InlineData("POST", "/login.html")]
+    [InlineData("POST", "/creator-login.html")]
+    [InlineData("GET", "/creator-login.html/other")]
     [InlineData("POST", "/invitation-entry.js")]
     public void Other_business_and_wrong_method_routes_remain_denied(string method, string path) =>
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed(method, new PathString(path)));
