@@ -18,7 +18,7 @@ public static class PublicAdvertiserRegistrationGate
         "/assets/bliss-chapel-hero.jpg", "/favicon.ico",
         "/advertiser-registration.html", "/advertiser-registration.js",
         "/advertiser-account-privacy.html", "/advertiser-account-terms.html",
-        "/advertiser-login.html", "/alpha-intake.css", "/contact.html",
+        "/advertiser-login.html", "/creator-login.html", "/login.html", "/alpha-intake.css", "/contact.html",
         // AGM-019 Task 8: Ask Alpha's authoritative published service catalog (static) and the read-only
         // Advertising Real Estate catalog projection (no price, availability, identity or asset).
         "/services.html", "/api/public/advertising-real-estate/catalog",
