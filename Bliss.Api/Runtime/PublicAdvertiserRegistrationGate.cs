@@ -17,7 +17,7 @@ public static class PublicAdvertiserRegistrationGate
         "/wedding-planner.css", "/wedding-planner.js", "/preview-lock.js",
         "/assets/bliss-chapel-hero.jpg", "/favicon.ico",
         "/bliss-ui.css", "/alpha-brand-system.css", "/assets/alpha-global-media-logo.svg",
-        "/launch-navigation.js", "/launch-status.js", "/creator-account.html",
+        "/launch-navigation.js", "/launch-status.js", "/operator-console.js", "/operator-console.css", "/creator-account.html",
         "/source-media.html", "/acquisition.html", "/workspace-access.html",
         "/advertiser-registration.html", "/advertiser-registration.js",
         "/advertiser-account-privacy.html", "/advertiser-account-terms.html",
