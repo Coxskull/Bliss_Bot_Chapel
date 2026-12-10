@@ -43,3 +43,27 @@ headers, incorrect hosts, unauthorized access, request-body/CSRF preservation an
 nonloopback backend rejection. Hosted acceptance remains required after deployment.
 Keep authentication, VerifyFull database TLS, backup/recovery declarations and
 restricted-preview guards unchanged until their own acceptance requirements pass.
+
+## Custom-domain alias (app.alphacreativecontent.com)
+
+`Runtime:LoopbackIngress:AdditionalPublicHosts` is an optional array of at most three exact hostnames. At startup it refuses:
+- wildcards, IP literals, `localhost`/`*.localhost`, ports, schemes and paths;
+- uppercase, trailing dots and underscores;
+- duplicates, including a duplicate of the deployment origin;
+- any `*.up.railway.app` host.
+
+The canonical origin is the explicit `Runtime:LoopbackIngress:PublicOrigin` setting. It must be an exact HTTPS DNS origin (no IP, `localhost`, port, path, query or credentials). When `RAILWAY_SERVICE_ID` is present it must also be the service's `*.up.railway.app` domain, so feeds and Gemini MCP keep the Railway host and custom domains can only be aliases.
+
+`RAILWAY_PUBLIC_DOMAIN` is **not** a startup input. Railway reports "the public service or customer domain" there, so attaching a custom domain can change it without any deployment or variable edit. The former equality check therefore refused every new container after `app.alphacreativecontent.com` was attached (outage from 2026-12-10 05:17Z, deployment `b5e2c2b9`). Startup now prints only the value-free marker `LOOPBACK_INGRESS_PLATFORM_DOMAIN APPROVED|NOT_APPROVED|ABSENT`. Startup refusals use fixed category messages (origin, Railway service origin, alias list, listener/forwarding policy, ports) and never print values.
+
+The gate accepts `{PublicOrigin host} ∪ aliases` on port null/443, compared case-insensitively. Everything else gets an empty 400, and the `/health/live` GET/HEAD exception is unchanged.
+
+The backend Host is set to the configured value that matched, never to caller text. OIDC `redirect_uri` and the host-only `__Host-` cookies therefore stay on the requesting approved host. `X-Forwarded-Host` is still stripped and not trusted, and `KnownProxies` stays loopback-only.
+
+Activation (owner-applied after separate merge and production approval; not done by an agent):
+- Follow [the exact activation and rollback runbook](app-domain-activation-runbook.md). Add and read back both Supabase callbacks before applying the Railway alias variable; variable changes can trigger a deployment.
+- `Runtime__LoopbackIngress__AdditionalPublicHosts__0=app.alphacreativecontent.com`
+- Keep `Runtime__LoopbackIngress__PublicOrigin` on the Railway domain.
+- Supabase OAuth client `0e7bd463-6778-4ac2-aa62-c8a2941b4451` (project `giujjtscdvtpyjpnceag`): add the redirect URLs `https://app.alphacreativecontent.com/signin-oidc` and `https://app.alphacreativecontent.com/signout-callback-oidc`. Keep the Railway callbacks for rollback. Change the Site URL only if the owner chooses. No secret changes.
+
+Rollback (owner-authorized): remove only the alias variable. The app domain then returns 400 again; the Railway host keeps working. Preserve Railway callbacks. There is no data or schema change. **Redeploying `2729755b-2da3-4209-b247-4e6e012219b3` or any source before this fix is not a safe rollback while the custom domain is attached**: that code still compares `RAILWAY_PUBLIC_DOMAIN` and will refuse to start. Use it only after detaching the custom domain. Apex Vercel rollback `dpl_52YYBBiwwgJdiS2kzW7VDiKNvBvP` stays untouched.
