@@ -21,7 +21,8 @@ function fixture(appOrigin, faults = {}) {
       ? send(303, "", { location: "https://bliss.up.railway.app/" }) : send(200, html, { "content-type": "text/html" });
     const asset = PUBLIC_ASSETS.find(([a]) => a === p);
     if (asset) return send(200, "x", { "content-type": p.endsWith(".css") ? "text/css" : p.endsWith(".js") ? "text/javascript" : "image/jpeg" });
-    if (p === "/favicon.ico") return send(401, "");
+    if (p === "/favicon.ico") return faults.faviconForeign ? send(302, "", { location: "https://evil.example.test/x" })
+      : send(302, "", { location: "/api/auth/login?returnUrl=%2Ffavicon.ico" });
     if (p === "/preview-status") return send(200, JSON.stringify({ restrictedPreview: true, operational: faults.operational === true }));
     if (p === "/api/public/advertising-real-estate/catalog") { res.writeHead(200, { ...base, "access-control-allow-origin": "*",
       ...(faults.catalogCredentials ? { "access-control-allow-credentials": "true" } : {}) }); return res.end("{\"items\":[]}"); }
@@ -34,8 +35,12 @@ function fixture(appOrigin, faults = {}) {
       const host = spoofed ? `https://${spoofed}` : faults.railwayCallback ? "https://bliss.up.railway.app" : appOrigin;
       const q = new URLSearchParams({ client_id: "fixture", response_type: "code", redirect_uri: `${host}/signin-oidc`,
         code_challenge: "abc", code_challenge_method: "S256", state: "s", nonce: "n" });
-      const cookie = `.AspNetCore.Correlation.x=v; path=/signin-oidc; secure; samesite=none; httponly${faults.domainCookie ? "; domain=.alphacreativecontent.com" : ""}`;
-      return send(302, "", { location: `https://idp.example.test/authorize?${q}`, "set-cookie": cookie });
+      const attrs = `; path=/signin-oidc; secure; samesite=none; httponly${faults.domainCookie ? "; domain=.alphacreativecontent.com" : ""}`;
+      const cookies = [`.AspNetCore.Correlation.opaqueStateHash=v${attrs}`];
+      if (!faults.noNonce) cookies.push(`.AspNetCore.OpenIdConnect.Nonce.opaqueProtectedPayload=N${attrs}`);
+      if (faults.noLocation) return send(302, "", { "set-cookie": cookies });
+      const idp = faults.wrongIdp ? "https://other-idp.example.test" : "https://idp.example.test";
+      return send(302, "", { location: `${idp}/authorize?${q}`, "set-cookie": cookies });
     }
     if (p === "/api/auth/logout" || p === "/api/advertisers/register") return send(faults.anonWrite ? 200 : 401, "");
     if (faults.feedGated && p.startsWith("/api/internal/")) return send(400, "");
@@ -69,7 +74,7 @@ async function withServers(faults, fn) {
       ? (req, res) => { if (req.url === "/health/live") { res.writeHead(200); return res.end("{}"); } res.writeHead(400); res.end(); }
       : fixture(origin, { mcpOnApp: faults.mcpOnApp, appOrigin, feedGated: faults.feedGated }));
     const apex = await listen(() => (req, res) => { res.writeHead(200, { "content-type": "text/html" }); res.end("<html></html>"); });
-    return await fn({ app, railway, apex, phase: faults.preAlias ? "pre-alias" : "post-alias" });
+    return await fn({ app, railway, apex, idpHost: "idp.example.test", phase: faults.preAlias ? "pre-alias" : "post-alias" });
   } finally { servers.forEach(s => s.close()); }
 }
 
@@ -90,6 +95,8 @@ for (const [fault, expect] of [
   ["operational", /preview-status restricted/], ["catalogCredentials", /public catalog CORS/],
   ["railwayHostGated", /railway \/ 200 \(not host-gated\)/], ["feedGated", /railway feed .* auth-refused/],
   ["mcpOnApp", /MCP resource and authorization server on Railway origin/],
+  ["wrongIdp", /exactly the configured IdP/], ["noLocation", /has a Location/], ["noNonce", /correlation and nonce cookies/],
+  ["faviconForeign", /favicon served, absent, or redirected only/],
 ]) {
   test(`fails closed on ${fault}`, async () => {
     const ids = failed(await run({ [fault]: true }));
@@ -112,4 +119,13 @@ test("pre-alias phase fails if the app domain serves content before the alias is
 test("post-alias phase fails on a still-contained app domain", async () => {
   const ids = await withServers({ preAlias: true }, target => runAcceptance({ ...target, phase: "post-alias" }, { log: () => {} }));
   assert.ok(failed(ids).some(id => /^public \/ 200/.test(id)));
+});
+
+test("report output never contains opaque cookie or redirect values", async () => {
+  const lines = [];
+  await withServers({ wrongIdp: true }, target => runAcceptance(target, { log: l => lines.push(l) }));
+  const text = lines.join("\n");
+  assert.ok(!/opaqueStateHash|opaqueProtectedPayload/.test(text), "cookie payload leaked");
+  assert.ok(!/code_challenge=|state=s|nonce=n/.test(text), "redirect query leaked");
+  assert.ok(/\.AspNetCore\.OpenIdConnect\.Nonce\.\*/.test(text));
 });
