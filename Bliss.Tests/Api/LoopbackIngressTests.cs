@@ -29,9 +29,12 @@ public sealed class LoopbackIngressTests
     private static BlissRuntimeOptions Policy(int publicPort = 18080, int backendPort = 18081) => new() {
         LoopbackIngress = new() { Enabled = true, PublicOrigin = "https://bliss.example.test/",
             PublicPort = publicPort, BackendPort = backendPort } };
-    private static IConfiguration Deployment(int publicPort = 18080) => new ConfigurationBuilder()
-        .AddInMemoryCollection(new Dictionary<string, string?> { ["RAILWAY_PUBLIC_DOMAIN"] = "bliss.example.test",
-            ["PORT"] = publicPort.ToString() }).Build();
+    private static IConfiguration Deployment(int publicPort = 18080, string? platformDomain = "bliss.example.test",
+        string? railwayServiceId = null) => new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["RAILWAY_PUBLIC_DOMAIN"] = platformDomain,
+            ["RAILWAY_SERVICE_ID"] = railwayServiceId, ["PORT"] = publicPort.ToString() }).Build();
+    private const string RailwayOrigin = "https://bliss-bot-production-5eb8.up.railway.app";
+    private const string FixtureServiceId = "00000000-0000-4000-8000-000000000001";
 
     [Theory]
     [InlineData("")]
@@ -65,17 +68,54 @@ public sealed class LoopbackIngressTests
     }
 
     [Fact]
-    public void Custom_host_is_explicit_and_does_not_replace_the_Railway_deployment_check()
+    public void Custom_host_is_explicit_and_cannot_replace_the_Railway_service_origin()
     {
         var runtime = Policy();
-        var config = new ConfigurationBuilder().AddConfiguration(Deployment())
+        runtime.LoopbackIngress.PublicOrigin = RailwayOrigin;
+        var config = new ConfigurationBuilder()
+            .AddConfiguration(Deployment(platformDomain: "app.alphacreativecontent.com", railwayServiceId: FixtureServiceId))
             .AddInMemoryCollection(new Dictionary<string, string?> {
                 ["Runtime:LoopbackIngress:AdditionalPublicHosts:0"] = "app.alphacreativecontent.com"
             }).Build();
         config.GetSection("Runtime:LoopbackIngress").Bind(runtime.LoopbackIngress);
         Assert.True(LoopbackIngress.IsConfigured(runtime, config));
         runtime.LoopbackIngress.PublicOrigin = "https://app.alphacreativecontent.com";
-        Assert.Throws<InvalidOperationException>(() => LoopbackIngress.IsConfigured(runtime, config));
+        runtime.LoopbackIngress.AdditionalPublicHosts = [];
+        var refused = Assert.Throws<InvalidOperationException>(() => LoopbackIngress.IsConfigured(runtime, config));
+        Assert.Contains("*.up.railway.app domain", refused.Message);
+        Assert.DoesNotContain("alphacreativecontent", refused.Message);
+    }
+
+    // Railway sets RAILWAY_PUBLIC_DOMAIN to an attached custom domain. That platform
+    // change alone previously refused every new container (2026-12-10 outage).
+    [Theory]
+    [InlineData("app.alphacreativecontent.com", true, "APPROVED")]
+    [InlineData("app.alphacreativecontent.com", false, "NOT_APPROVED")]
+    [InlineData("bliss-bot-production-5eb8.up.railway.app", false, "APPROVED")]
+    [InlineData("bliss-bot-production-5eb8.up.railway.app", true, "APPROVED")]
+    [InlineData("unrelated.example.test", true, "NOT_APPROVED")]
+    [InlineData(null, true, "ABSENT")]
+    [InlineData("", false, "ABSENT")]
+    public void Mutable_platform_domain_never_decides_startup(string? platformDomain, bool alias, string marker)
+    {
+        var runtime = Policy();
+        runtime.LoopbackIngress.PublicOrigin = RailwayOrigin;
+        if (alias) runtime.LoopbackIngress.AdditionalPublicHosts = ["app.alphacreativecontent.com"];
+        var config = Deployment(platformDomain: platformDomain, railwayServiceId: FixtureServiceId);
+        Assert.True(LoopbackIngress.IsConfigured(runtime, config));
+        Assert.Equal($"LOOPBACK_INGRESS_PLATFORM_DOMAIN {marker}", LoopbackIngress.PlatformDomainMarker(runtime, config));
+    }
+
+    [Theory]
+    [InlineData("https://app.alphacreativecontent.com")]
+    [InlineData("https://bliss.example.test")]
+    public void On_Railway_a_non_service_origin_refuses_startup_even_if_the_platform_domain_matches(string origin)
+    {
+        var runtime = Policy();
+        runtime.LoopbackIngress.PublicOrigin = origin;
+        var host = new Uri(origin).Host;
+        Assert.Throws<InvalidOperationException>(() => LoopbackIngress.IsConfigured(runtime,
+            Deployment(platformDomain: host, railwayServiceId: FixtureServiceId)));
     }
 
     [Theory]
@@ -108,7 +148,9 @@ public sealed class LoopbackIngressTests
 
     [Theory]
     [InlineData("http-origin")]
-    [InlineData("foreign-origin")]
+    [InlineData("ip-origin")]
+    [InlineData("localhost-origin")]
+    [InlineData("origin-port")]
     [InlineData("origin-credentials")]
     [InlineData("origin-path")]
     [InlineData("same-ports")]
@@ -122,7 +164,9 @@ public sealed class LoopbackIngressTests
         switch (problem)
         {
             case "http-origin": runtime.LoopbackIngress.PublicOrigin = "http://bliss.example.test"; break;
-            case "foreign-origin": runtime.LoopbackIngress.PublicOrigin = "https://unapproved.example.test"; break;
+            case "ip-origin": runtime.LoopbackIngress.PublicOrigin = "https://192.0.2.1"; break;
+            case "localhost-origin": runtime.LoopbackIngress.PublicOrigin = "https://app.localhost"; break;
+            case "origin-port": runtime.LoopbackIngress.PublicOrigin = "https://bliss.example.test:8443"; break;
             case "origin-credentials": runtime.LoopbackIngress.PublicOrigin = "https://user:synthetic@bliss.example.test"; break;
             case "origin-path": runtime.LoopbackIngress.PublicOrigin = "https://bliss.example.test/path"; break;
             case "same-ports": runtime.LoopbackIngress.BackendPort = runtime.LoopbackIngress.PublicPort; break;
@@ -190,7 +234,9 @@ public sealed class LoopbackIngressTests
     public async Task Real_proxy_discards_spoofs_preserves_body_and_rejects_unauthorized_access(string host, bool custom)
     {
         var (publicPort, backendPort) = FreePorts();
-        var runtime = Policy(publicPort, backendPort); var config = Deployment(publicPort);
+        // With the alias, reproduce production: Railway reports the custom domain.
+        var runtime = Policy(publicPort, backendPort);
+        var config = Deployment(publicPort, custom ? "app.alphacreativecontent.com" : "bliss.example.test");
         if (custom) runtime.LoopbackIngress.AdditionalPublicHosts = ["app.alphacreativecontent.com"];
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
         builder.Logging.ClearProviders();
@@ -231,6 +277,9 @@ public sealed class LoopbackIngressTests
             body = await new StreamReader(c.Request.Body).ReadToEndAsync() });
         }).AllowAnonymous();
         backend.MapGet("/protected", () => Results.Ok()).RequireAuthorization();
+        foreach (var feed in new[] { "/api/internal/operations/inspection", "/api/internal/commercial-orders/readback" })
+            backend.MapGet(feed, (HttpRequest request) => Results.Json(new { host = request.Host.Value }))
+                .RequireAuthorization();
         backend.MapMethods("/health/live", ["GET", "HEAD"], () => Results.Ok()).AllowAnonymous();
         backend.MapGet("/", () => Results.File(Path.Combine(frontend, "index.html"), "text/html")).AllowAnonymous();
         backend.MapGet("/api/auth/login", () => Results.Challenge(
@@ -282,6 +331,22 @@ public sealed class LoopbackIngressTests
                 Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
                 Assert.Equal("", await result.Content.ReadAsStringAsync());
             }
+            // The canonical deployment origin keeps serving feeds and callers with the
+            // Railway Host even while the platform reports the custom domain.
+            using var canonical = new HttpRequestMessage(HttpMethod.Post, "/inspect") { Content = new StringContent("canonical") };
+            canonical.Headers.Host = "bliss.example.test";
+            canonical.Headers.TryAddWithoutValidation("X-Forwarded-Host", "app.alphacreativecontent.com");
+            using var canonicalResponse = await client.SendAsync(canonical);
+            Assert.Equal(HttpStatusCode.OK, canonicalResponse.StatusCode);
+            Assert.Equal("bliss.example.test",
+                (await canonicalResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("host").GetString());
+            foreach (var feed in new[] { "/api/internal/operations/inspection", "/api/internal/commercial-orders/readback" })
+                foreach (var feedHost in new[] { "bliss.example.test", host })
+                {
+                    using var feedRequest = new HttpRequestMessage(HttpMethod.Get, feed);
+                    feedRequest.Headers.Host = feedHost;
+                    Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(feedRequest)).StatusCode);
+                }
             if (!custom)
             {
                 using var unconfigured = new HttpRequestMessage(HttpMethod.Get, "/index.html");

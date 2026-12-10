@@ -123,7 +123,11 @@ if (runtime.WriteRateLimitPermitLimit <= 0
 }
 
 if (LoopbackIngress.IsConfigured(runtime, builder.Configuration))
+{
     builder.WebHost.ConfigureKestrel(options => LoopbackIngress.ConfigureBackend(options, runtime.LoopbackIngress));
+    if (!builder.Environment.IsDevelopment())
+        Console.WriteLine(LoopbackIngress.PlatformDomainMarker(runtime, builder.Configuration));
+}
 
 var posture = ProductionPostureEvaluator.Evaluate(
     ProductionPostureEvaluator.CreateInput(builder.Environment, builder.Configuration, authentication, runtime));

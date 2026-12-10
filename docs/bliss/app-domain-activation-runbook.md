@@ -6,8 +6,23 @@ Prepared 2026-12-10. Instructions only. No production configuration, deployment,
 1. Prerequisite #860 is merged at `3167ec6589179da7f09ff5f90847dd260c4291c3`, after independent review of `07fa6a9a4fa4c4a53a4c4efb5fe4aeae537a1062`. Its merge does not authorize #861 merge or production activation.
 2. Update #861 against the resulting main without changing its exact-host allowlist, Host selection, header stripping, loopback trust or auth/role boundaries. Run every attached CI workflow on the new exact SHA. Obtain Claude's independent approval of that SHA and explicit owner merge approval. An authorized maintainer merges it.
 3. Obtain separate explicit owner authorization for a production release and the configuration changes below. Keep source merge approval separate from production activation approval.
-4. Record the approved release SHA, current Railway deployment and non-secret alias setting. Preserve Railway rollback deployment `2729755b-2da3-4209-b247-4e6e012219b3` and Vercel `dpl_52YYBBiwwgJdiS2kzW7VDiKNvBvP`. Do not change Vercel, DNS, infrastructure, release flags or Global STOP.
+4. Record the approved release SHA, current Railway deployment and non-secret alias setting. Preserve Vercel `dpl_52YYBBiwwgJdiS2kzW7VDiKNvBvP`. Railway `2729755b-2da3-4209-b247-4e6e012219b3` predates the platform-domain fix and is only a valid rollback with the custom domain detached (see section 5). Do not change Vercel, DNS, infrastructure, release flags or Global STOP.
 5. The reviewed alias code must be present in the deployed artifact before expecting the new setting to work. An owner may need to coordinate the approved release with variable application; Railway variable changes can trigger a deployment. Do not assume setting a variable is deployment-free.
+
+## 0. Incident recovery (production down since 2026-12-10 05:17Z)
+
+Current state: deployment `b5e2c2b9` (main `3167ec6`) crash-loops at the old `PublicOrigin == RAILWAY_PUBLIC_DOMAIN` startup check, and Railway did not restart the stopped `2729755b` container (single replica plus volume). Both domains remain attached. Railway's documentation states that `RAILWAY_PUBLIC_DOMAIN` holds "the public service or customer domain", which explains the mismatch once the custom domain was attached. The exact values have not been read by Factory AI.
+
+**Path A, restore without detaching the domain (this PR):**
+1. Independent exact-SHA review, then explicit owner merge approval and maintainer merge. A merge to `main` auto-deploys on Railway. No variable change is needed to restore the Railway host.
+2. Confirm in the deployment log: no `Loopback ingress refused:` line, the marker `LOOPBACK_INGRESS_PLATFORM_DOMAIN NOT_APPROVED` (expected until the alias is set, and harmless), and `/health/live` 200 on both hosts.
+3. Confirm the Railway host serves feeds and MCP again, then wait for the next genuine scheduled T10/T12 runs. Manual runs are not schedule evidence.
+4. The app domain returns the prior empty 400 until sections 1 and 2 are performed separately.
+5. If startup is still refused, the fixed message identifies the category without values. For example, `on Railway, PublicOrigin must be the service's *.up.railway.app domain` means `Runtime__LoopbackIngress__PublicOrigin` was changed away from the Railway host. The owner restores that existing setting; do not widen the policy.
+
+**Path B, fastest restore before any merge (owner decision, no code):** detach `app.alphacreativecontent.com` from the service so `RAILWAY_PUBLIC_DOMAIN` reverts, then redeploy current `main` `3167ec6`. Re-attach the domain only after this fix is live.
+
+Caution for any path: with a volume and one replica, Railway stops the healthy container before the new one passes its healthcheck, so any startup refusal becomes an outage. Watch the first deployment log lines and keep a recovery option ready.
 
 ## 1. Owner adds Supabase callbacks first
 Project: `giujjtscdvtpyjpnceag`.
@@ -29,7 +44,7 @@ On the existing Bliss production service, add:
 Runtime__LoopbackIngress__AdditionalPublicHosts__0=app.alphacreativecontent.com
 ```
 
-Keep `Runtime__LoopbackIngress__PublicOrigin` on the existing Railway origin, matching `RAILWAY_PUBLIC_DOMAIN`. Do not set it to the app domain. Do not alter LoopbackIngress enablement, known proxies, ports, trusted forwarding, authentication, creator/staff/workspace flags, MCP origin, database settings, secrets or Global STOP. Verify the value is one exact lowercase hostname, not a URL or hostname with a port. Do not add unrelated aliases or overwrite existing user settings.
+Keep `Runtime__LoopbackIngress__PublicOrigin` on the existing Railway service origin (`https://bliss-bot-production-5eb8.up.railway.app`). It no longer needs to match `RAILWAY_PUBLIC_DOMAIN`, which may now name the custom domain. Do not set it to the app domain; startup refuses that on Railway. After the alias is applied, the startup marker should read `LOOPBACK_INGRESS_PLATFORM_DOMAIN APPROVED`. Do not alter LoopbackIngress enablement, known proxies, ports, trusted forwarding, authentication, creator/staff/workspace flags, MCP origin, database settings, secrets or Global STOP. Verify the value is one exact lowercase hostname, not a URL or hostname with a port. Do not add unrelated aliases or overwrite existing user settings.
 
 Record the resulting deployment ID and source SHA after the separately approved release completes. If startup refuses the setting, stop and inspect only the fixed validation error, not full environment dumps.
 
@@ -60,7 +75,7 @@ Obtain owner-provided approved test identities privately, with separate advertis
 ## 5. Rollback
 If alias startup, routing or authentication fails:
 1. Stop acceptance. Do not change forwarding/auth/role policies to force a pass.
-2. With explicit owner rollback authority, remove only `Runtime__LoopbackIngress__AdditionalPublicHosts__0`, or redeploy known Railway deployment `2729755b-2da3-4209-b247-4e6e012219b3`. Variable removal can trigger a deployment; record it.
+2. With explicit owner rollback authority, remove only `Runtime__LoopbackIngress__AdditionalPublicHosts__0`. Variable removal can trigger a deployment; record it. Do **not** redeploy `2729755b-2da3-4209-b247-4e6e012219b3` or other pre-fix source while the custom domain is attached: it still compares `RAILWAY_PUBLIC_DOMAIN` and will refuse to start. A source rollback requires detaching the custom domain first (Path B in section 0).
 3. Keep the custom domain attached and all existing Railway callbacks. The previous behavior is app-domain health 200 and ordinary routes empty 400; that is containment, not restored app-domain launch success.
 4. Do not remove Supabase callbacks as an automatic rollback step. Additive app callbacks can remain; any later removal needs owner authorization. Keep Railway callbacks usable for rollback.
 5. Confirm Railway health, expected prior routing and unchanged apex behavior. No database/schema rollback is needed. Do not touch Vercel unless a separately authorized Vercel change occurred; its preserved rollback ID is above.
