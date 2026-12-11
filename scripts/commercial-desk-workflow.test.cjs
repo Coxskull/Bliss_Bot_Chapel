@@ -5,6 +5,7 @@ const {webcrypto} = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const desk = require("../frontend/public/commercial-desk-model.js");
+const compiledTerms = require("./fixtures/commercial-desk-b482-terms.json");
 const quoteId = "12345678-1234-1234-1234-123456789abc", key = "abcdefab-1234-1234-1234-abcdefabcdef";
 const input = {quoteId, marginBasisPoints: 500, taxJurisdiction: "ES", taxBasisPoints: 2100,
   taxSourceReference: "review:tax-1", taxVerified: true, validDays: 2};
@@ -29,6 +30,20 @@ const submit = async (s, p = null) => s.submit({input, preview: p || await previ
 test("valid exact original server terms match their digest and preview", async () => {
   assert.deepEqual(await desk.reviewTerms(await preview(), input, webcrypto), terms);
 });
+for (const {input: compiledInput, preview: compiledPreview} of compiledTerms.cases) {
+  test("compiled backend original bytes verify across JSON transport: " + compiledPreview.scope, async () => {
+    const received = JSON.parse(JSON.stringify(compiledPreview));
+    assert.equal(await desk.sha256(received.termsJson, webcrypto), received.termsSha256);
+    assert.deepEqual(await desk.reviewTerms(received, compiledInput, webcrypto), received.terms);
+    assert.match(received.terms.lines[0].description, /café <review> & "terms"/);
+    const serializedObject = JSON.stringify(received.terms);
+    assert.notEqual(serializedObject, received.termsJson);
+    assert.notEqual(await desk.sha256(serializedObject, webcrypto), received.termsSha256);
+    await assert.rejects(desk.reviewTerms({...received, termsJson: serializedObject}, compiledInput, webcrypto), /matching terms SHA-256/);
+    await assert.rejects(desk.reviewTerms({...received, termsJson: undefined}, compiledInput, webcrypto), /matching terms SHA-256/);
+    await assert.rejects(desk.reviewTerms({...received, issuable: false}, compiledInput, webcrypto), /not authorized/);
+  });
+}
 test("extended services bind exact kinds and descriptions with immutable evidence-only issuance input", async () => {
   const extraCosts = [{kind: "PRODUCTION", description: "Approved production", benchmarkObservationId: quoteId, quantity: 2}];
   const termsJson = JSON.stringify({...terms, scope: "PLACEMENT_AND_SERVICES", lines: [...terms.lines, {kind: "PRODUCTION", description: "Approved production"}]});

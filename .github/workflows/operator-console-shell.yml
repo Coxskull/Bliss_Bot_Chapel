@@ -19,6 +19,7 @@ on:
       - 'frontend/public/wedding-planner.js'
       - 'scripts/operator-console*.cjs'
       - 'scripts/commercial-*.test.cjs'
+      - 'scripts/fixtures/commercial-desk-b482-terms.json'
       - 'scripts/commercial-dashboard-fixture.cjs'
       - 'scripts/commercial-dashboard-screens.cjs'
       - 'scripts/launch-navigation.test.cjs'
