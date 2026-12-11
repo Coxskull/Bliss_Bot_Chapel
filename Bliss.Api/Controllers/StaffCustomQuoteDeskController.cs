@@ -1,3 +1,4 @@
+using System.Data;
 using Bliss.Api.Operations;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
@@ -7,6 +8,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Bliss.Api.Controllers;
@@ -66,7 +68,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 currency = snapshot.VersionCurrency, subtotalMinor = c?.SubtotalMinor, marginMinor = c?.MarginMinor, taxMinor = c?.TaxMinor,
                 totalMinor = c?.TotalMinor,
                 totalFormatted = c?.TotalMinor is long t && Iso4217.TryExponent(snapshot.VersionCurrency, out _) ? Iso4217.Format(t, snapshot.VersionCurrency) : null,
-                previewSha256 = composition.PreviewSha256,
+                previewSha256 = composition.PreviewSha256, scope = Scope, customerBudget = "NOT_EVALUATED",
                 offered = false, shownToCustomer = false, paymentInitiated = false
             });
         }
@@ -90,33 +92,42 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
         if (key is null) return StatusCode(503, new { error = "CUSTOM_QUOTE_BINDING_KEY_NOT_CONFIGURED", offered = false });
         try
         {
-            var now = DateTime.UtcNow;
-            var snapshot = await CustomQuoteDesk.LoadAsync(db, request.QuoteId, now, ct);
-            if (snapshot is null) return NotFound();
-            await using (var probe = new NpgsqlConnection(ConnectionString()))
-            {
-                await probe.OpenAsync(ct);
-                var blockers = IssuanceBlockers(await CustomQuoteOfferStore.SchemaPresentAsync(probe, ct), snapshot);
-                if (string.Equals(snapshot.VersionAuthor, subject, StringComparison.Ordinal)) blockers.Add("ISSUER_MUST_DIFFER_FROM_PLAN_AUTHOR");
-                if (blockers.Count > 0) return Conflict(new { error = "CUSTOM_QUOTE_ISSUANCE_BLOCKED", issuanceBlockers = blockers, offered = false });
-            }
             var input = new CustomQuoteDesk.DeskInput(request.MarginBasisPoints, request.TaxJurisdiction, request.TaxBasisPoints,
                 request.TaxSourceReference, request.TaxVerified, request.ValidDays);
-            var result = await CustomQuoteOfferStore.IssueAsync(ConnectionString()!, request.QuoteId,
-                version => CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now)),
-                key, subject, snapshot.ApprovalDecisionId ?? Guid.Empty, request.IdempotencyKey.ToString("D"), request.PreviewSha256, ct);
+            // One READ COMMITTED transaction for the whole issuance: the quote lock, the source-row lock, the re-read of
+            // the approved source and its evidence, and the insert share this connection and transaction.
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            var connection = (NpgsqlConnection)db.Database.GetDbConnection();
+            var transaction = (NpgsqlTransaction)tx.GetDbTransaction();
+            if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct))
+                return Conflict(new { error = "CUSTOM_QUOTE_ISSUANCE_BLOCKED", issuanceBlockers = new[] { "CUSTOM_QUOTE_SCHEMA_ABSENT" }, offered = false });
+            var result = await CustomQuoteOfferStore.IssueAsync(connection, transaction, request.QuoteId, async version =>
+            {
+                if (!await CustomQuoteOfferStore.LockSourceQuoteAsync(connection, transaction, request.QuoteId, ct)) return null;
+                var now = DateTime.UtcNow;
+                var snapshot = await CustomQuoteDesk.LoadAsync(db, request.QuoteId, now, ct);
+                return snapshot is null ? null : new CustomQuoteOfferStore.IssueSource(
+                    CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now)), snapshot.ApprovalDecisionId ?? Guid.Empty,
+                    snapshot.VersionAuthor);
+            }, key, subject, request.IdempotencyKey.ToString("D"), request.PreviewSha256, ct);
             if (result.Offer is not { } o)
-                return Conflict(new { error = result.RefusalCode, offered = false, paymentInitiated = false });
+                return result.RefusalCode == "QUOTE_NOT_FOUND" ? NotFound()
+                    : Conflict(new { error = result.RefusalCode, offered = false, paymentInitiated = false });
             return Ok(new
             {
                 offerId = o.Id, quoteId = o.QuoteId, offerVersion = o.VersionNumber, orderReference = o.OrderReference,
                 amountMinor = o.AmountMinor, currency = o.CurrencyCode, amountFormatted = Iso4217.Format(o.AmountMinor, o.CurrencyCode),
-                issuedAt = o.IssuedAt, expiresAt = o.ExpiresAt, replay = result.Replay,
+                issuedAt = o.IssuedAt, expiresAt = o.ExpiresAt, replay = result.Replay, scope = Scope, customerBudget = "NOT_EVALUATED",
                 shownToCustomer = false, paymentInitiated = false
             });
         }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
+
+    // Explicit scope of this stage: one approved creator placement. It is not a complete creative production quote;
+    // production, coordination and other cost kinds, and a currency-matched customer budget, need their own
+    // server-owned evidence and arrive in a follow-up. No cost is invented.
+    public const string Scope = "SINGLE_PLACEMENT_ONLY";
 
     private static List<string> IssuanceBlockers(bool schemaPresent, CustomQuoteDesk.DeskSnapshot snapshot)
     {

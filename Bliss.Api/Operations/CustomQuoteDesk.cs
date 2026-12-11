@@ -194,25 +194,48 @@ public static class CustomQuoteOfferStore
             new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(8), DateTimeKind.Utc)), r.GetString(9).Trim(), r.GetString(10), r.GetString(11));
     }
 
-    // Issues the next version of the quote from a composition, in one READ COMMITTED transaction holding the quote
-    // lock. A replay of the same issuer and idempotency key returns the stored offer and never writes again.
-    public static async Task<IssueResult> IssueAsync(string connectionString, Guid quoteId, Func<int, CustomQuoteDesk.DeskComposition> compose,
-        byte[] bindingKey, string issuedBySubject, Guid approvalDecisionId, string idempotencyKey,
+    // What the caller re-reads from server records INSIDE the issuing transaction, after the quote lock and the
+    // source-row lock, for the version being issued.
+    public sealed record IssueSource(CustomQuoteDesk.DeskComposition Composition, Guid ApprovalDecisionId, string PlanAuthor);
+
+    public static async Task<string?> StoredPreviewAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, Guid offerId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT e->>'previewSha256' FROM commercial.custom_quote_offers o, jsonb_array_elements(o.cost_evidence) e
+            WHERE o.id=@id AND e->>'kind'='PROVENANCE'
+            """, connection, tx);
+        command.Parameters.AddWithValue("id", offerId);
+        return (await command.ExecuteScalarAsync(ct)) as string;
+    }
+
+    // Issues the next version of one quote in the caller's READ COMMITTED transaction (committed here on success):
+    // 1. take commercial.lock_quote, so concurrent issuances, retries and acceptances of this quote serialize;
+    // 2. replay check under that lock: the same issuer and key return the stored offer ONLY when the stored reviewed
+    //    preview digest equals this request's, otherwise refuse (no second write, no silent term change);
+    // 3. the caller locks and re-reads the server-owned source (approval, current version, market, evidence) and
+    //    composes for the next version; the issuer must not be the plan author; missing information or a preview
+    //    that no longer matches the recomputed one refuses;
+    // 4. insert; database refusals (QUOTE_*) are returned as codes.
+    public static async Task<IssueResult> IssueAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Guid quoteId,
+        Func<int, Task<IssueSource?>> loadSource, byte[] bindingKey, string issuedBySubject, string idempotencyKey,
         string expectedPreviewSha256, CancellationToken ct)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(ct);
-        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        var prior = await FindByIdempotencyAsync(connection, tx, issuedBySubject, idempotencyKey, ct);
-        if (prior is not null)
-            return prior.QuoteId == quoteId ? new IssueResult(prior, true, null) : new IssueResult(null, false, "IDEMPOTENCY_KEY_REUSED");
         await using (var lockQuote = new NpgsqlCommand("SELECT commercial.lock_quote(@q)", connection, tx))
         {
             lockQuote.Parameters.AddWithValue("q", quoteId);
             await lockQuote.ExecuteNonQueryAsync(ct);
         }
+        var prior = await FindByIdempotencyAsync(connection, tx, issuedBySubject, idempotencyKey, ct);
+        if (prior is not null)
+            return prior.QuoteId == quoteId
+                && string.Equals(await StoredPreviewAsync(connection, tx, prior.Id, ct), expectedPreviewSha256, StringComparison.Ordinal)
+                ? new IssueResult(prior, true, null) : new IssueResult(null, false, "IDEMPOTENCY_KEY_REUSED");
         var version = await NextVersionAsync(connection, tx, quoteId, ct);
-        var composition = compose(version);
+        var source = await loadSource(version);
+        if (source is null) return new IssueResult(null, false, "QUOTE_NOT_FOUND");
+        if (string.Equals(source.PlanAuthor, issuedBySubject, StringComparison.Ordinal))
+            return new IssueResult(null, false, "ISSUER_MUST_DIFFER_FROM_PLAN_AUTHOR");
+        var composition = source.Composition;
         if (composition.Request is null) return new IssueResult(null, false, "INFORMATION_REQUIRED");
         if (!string.Equals(composition.PreviewSha256, expectedPreviewSha256, StringComparison.Ordinal))
             return new IssueResult(null, false, "PREVIEW_CHANGED");
@@ -250,7 +273,7 @@ public static class CustomQuoteOfferStore
             insert.Parameters.AddWithValue("exp", offer.ExpiresAt.UtcDateTime);
             insert.Parameters.AddWithValue("dig", digest);
             insert.Parameters.AddWithValue("by", issuedBySubject);
-            insert.Parameters.AddWithValue("appr", approvalDecisionId);
+            insert.Parameters.AddWithValue("appr", source.ApprovalDecisionId);
             insert.Parameters.AddWithValue("key", idempotencyKey);
             await insert.ExecuteNonQueryAsync(ct);
             await tx.CommitAsync(ct);
@@ -265,5 +288,14 @@ public static class CustomQuoteOfferStore
         }
         return new IssueResult(new StoredOffer(id, offer.QuoteId, offer.VersionNumber, offer.AdvertiserId, offer.OrderReference, offer.AmountMinor,
             offer.CurrencyCode, offer.IssuedAt, offer.ExpiresAt, digest, issuedBySubject, idempotencyKey), false, null);
+    }
+
+    // Shared lock on the source placement quote row: every QuoteService change to it (revision, approval decision,
+    // outcome) updates that row, so none can commit while an issuance that read it is open.
+    public static async Task<bool> LockSourceQuoteAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Guid quoteId, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT 1 FROM public.\"Quotes\" WHERE \"Id\"=@q FOR SHARE", connection, tx);
+        command.Parameters.AddWithValue("q", quoteId);
+        return await command.ExecuteScalarAsync(ct) is not null;
     }
 }

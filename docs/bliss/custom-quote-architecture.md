@@ -58,7 +58,17 @@ reporting rules.
      - the stage 2 schema;
      - `TermsReviewed`, an idempotency key, and the exact `previewSha256`, recomputed at issuance;
      - an issuer other than the plan author.
-     It inserts one offer in a READ COMMITTED transaction holding `commercial.lock_quote`. Replays return the stored offer; database refusals such as `QUOTE_ALREADY_ACCEPTED` are returned as conflicts. The customer sees nothing and no payment exists until stages 3–4 below.
+     **One READ COMMITTED transaction** runs, in this order:
+     1. Take `commercial.lock_quote`.
+     2. Check for a replay under that lock. The same issuer and key return the stored offer **only if the stored reviewed `previewSha256` equals the request's**; anything else is refused with `IDEMPOTENCY_KEY_REUSED`.
+     3. Take a `FOR SHARE` lock on the source `Quotes` row. Every `QuoteService` revision, approval decision and outcome updates that row, so none can commit during the issuance.
+     4. **Re-read** the approved version, the approval decision, the market, the market profile and the rate evidence, then recompose for the next version.
+     5. Refuse if the issuer is the plan author, if information is missing, or if the recomputed preview differs (`PREVIEW_CHANGED`).
+     6. Insert the offer. Database refusals such as `QUOTE_ALREADY_ACCEPTED` are returned as conflicts.
+
+     The customer sees nothing and no payment exists until stages 3–4 below.
+   - **Scope: `SINGLE_PLACEMENT_ONLY`.** Every response says so. This is one approved creator placement, not a complete creative production quote. Responses also report `customerBudget: NOT_EVALUATED`; a currency-matched budget from a server-owned record comes in the follow-up.
+   - The new paths are not on the restricted-preview edge allowlist (`PublicAdvertiserRegistrationGate`), so production does not expose them even before the switches are checked. Adding them is part of a reviewed enablement. HTTP tests confirm that a request without the CSRF token is refused (400), and that with it neither a customer nor an operator reaches preview or issue while the desk is off (403).
    - Both switches are off by default: `Runtime:CustomQuoteDesk:Enabled` and `Runtime:CustomQuoteDesk:IssuanceEnabled`.
    - Additional cost kinds (production, coordination, media, third party) need their own server-owned evidence records before they can be composed. They are not typed in by hand.
 3. **Customer acceptance.** The advertiser dashboard shows the issued offer (amount formatted in its own currency) and
