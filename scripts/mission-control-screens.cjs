@@ -14,7 +14,7 @@ const out = path.resolve(process.argv[2] || "BrowserEvidence/mission-control");
 const VIEWPORTS = { desktop: [1440, 1000], tablet: [768, 1024], mobile: [390, 844] };
 const SHOTS = new Set(["overview", "creators", "matches", "economics", "catalog", "academy"]);
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".ico": "image/x-icon",
-  ".png": "image/png", ".jpg": "image/jpeg", ".json": "application/json", ".webp": "image/webp" };
+  ".png": "image/png", ".jpg": "image/jpeg", ".json": "application/json", ".webp": "image/webp", ".avif": "image/avif" };
 
 function send(res, file) {
   if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end(); }
@@ -61,6 +61,25 @@ const watchdog = setTimeout(() => { console.error(`WATCHDOG: no completion after
     assert.ok(views.length >= 20, `found ${views.length} Mission Control views`);
     const brandVars = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--agm-navy").trim());
     assert.equal(brandVars.toLowerCase(), "#071c3c", "shared brand tokens resolve inside Mission Control");
+    // AGM-UI-360-004 hero artwork: decorative, decoded, and never on top of the overview actions.
+    last = `${vp} hero-art`;
+    const hero = await page.evaluate(async () => {
+      const img = document.querySelector(".welcome-row .mc-hero-art img"); if (!img) return { present: false };
+      let decoded = true; try { await img.decode(); } catch { decoded = false; }
+      const pic = img.closest("picture");
+      const clear = [...document.querySelectorAll(".welcome-row .quick-actions button, .welcome-row h2")].every(b => {
+        b.scrollIntoView({ block: "center", behavior: "instant" });
+        const r = b.getBoundingClientRect(); const t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!t && (t === b || b.contains(t)); });
+      return { present: true, decoded: decoded && img.naturalWidth > 0, decorative: img.alt === "" && pic.getAttribute("aria-hidden") === "true", clear };
+    });
+    assert.ok(hero.present && hero.decoded, `${vp}: Mission Control hero artwork decodes`);
+    assert.ok(hero.decorative, `${vp}: hero artwork is decorative (empty alt, aria-hidden)`);
+    assert.ok(hero.clear, `${vp}: hero artwork never covers the overview heading or actions`);
+    console.log(`HERO ${vp} decoded=${hero.decoded} decorative=${hero.decorative} actionsClear=${hero.clear}`);
+    // The check scrolls the inner layout; reload so view screenshots start from the top.
+    await page.goto(base + "/operations", { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(800);
     for (const view of views) {
       last = `${vp} ${view}`;
       await page.evaluate(v => { location.hash = "#/" + v; }, view);
