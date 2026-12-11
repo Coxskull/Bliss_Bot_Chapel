@@ -123,6 +123,8 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
                 if(prior is not null && (prior.ActorLabel!=subject || prior.Detail!=sha || prior.Action!=StarterServiceOffer.AcceptAction
                     || prior.AdvertiserId!=advertiserId || prior.WorkspaceId!=offer.WorkspaceId || prior.Outcome!="ACCEPTED"))return Conflict();
                 if(prior is null){
+                    // #891: no NEW acceptance of a fixed-price offer (an identical prior acceptance still replays).
+                    if(auth.LegacyStarterIssuanceRetired)return StatusCode(StatusCodes.Status410Gone,LegacyStarterIssuance.Refusal);
                     db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=advertiserId,WorkspaceId=offer.WorkspaceId,
                         Action=StarterServiceOffer.AcceptAction,ActorType="ADVERTISER",ActorLabel=subject,Outcome="ACCEPTED",Detail=sha,OccurredAt=DateTime.UtcNow});
                     await db.SaveChangesAsync(ct);

@@ -81,6 +81,9 @@ public sealed class BlissAuthenticationOptions
     public bool StarterPaymentReconciliationRequested { get; set; }
     public bool StarterArtworkDeliveryRequested { get; set; }
     public bool StarterServiceOfferRequested { get; set; }
+    // Issue #891: retired by default. Refuses only NEW fixed-price offers, acceptances and checkout instructions;
+    // historical records, replays, recovery, receipts and reconciliation are unchanged. Rollback: set false.
+    public bool LegacyStarterIssuanceRetired { get; set; } = true;
     public bool StarterCheckoutInstructionsRequested { get; set; }
     public string[] ApprovedRegistrationOperatorSubjects { get; set; } = [];
     // Separate fail-closed account privacy case switch. Never inferred from registration
