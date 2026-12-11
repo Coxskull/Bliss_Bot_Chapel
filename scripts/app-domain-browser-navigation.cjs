@@ -222,7 +222,7 @@ async function main() {
     await context.close();
   }
 
-  // Sign-in click-through: stop at the IdP; never type credentials.
+  // Sign-in click-through: follow to the credential page and stop there; never type credentials.
   for (const [p, label] of [["/advertiser-login.html", "advertiser"], ["/creator-login.html", "creator"]]) {
     const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
     const page = await context.newPage();
@@ -240,10 +240,16 @@ async function main() {
         result.idpHost = u.host; result.idpPath = u.pathname;
         result.redirectUri = u.searchParams.get("redirect_uri");
         result.pkce = u.searchParams.get("code_challenge_method");
+        // The IdP's next hop is the page where customers type their password. It must be the official
+        // app host, never a platform hostname. Record host + path only (never the query).
+        const cred = await page.waitForURL(x => x.searchParams.has("authorization_id"), { timeout: 20000 })
+          .then(() => new URL(page.url())).catch(() => null);
+        result.credentialPage = cred ? cred.host + cred.pathname : null;
       }
       await page.goto("about:blank");
     }
-    result.ok = result.found && result.idpHost === IDP_HOST && result.redirectUri === `${APP}/signin-oidc` && result.pkce === "S256";
+    result.ok = result.found && result.idpHost === IDP_HOST && result.redirectUri === `${APP}/signin-oidc` && result.pkce === "S256"
+      && result.credentialPage === `${new URL(APP).host}/login.html`;
     if (!result.ok) report.hardFailures.push(`sign-in ${label}: ${JSON.stringify(result)}`);
     report.signIn.push(result);
     await context.close();
@@ -256,7 +262,7 @@ async function main() {
   for (const f of report.hardFailures) console.log(`HARD ${f}`);
   for (const f of report.launchFailures) console.log(`${mode === "launch" ? "FAIL" : "NOTE"} ${f}`);
   for (const w of report.widget) console.log(`WIDGET ${w.url} ${w.viewport} ` + Object.entries(w).filter(([k]) => !["url", "viewport"].includes(k)).map(([k, v]) => `${k}=${v}`).join(" "));
-  for (const s of report.signIn) console.log(`SIGNIN ${s.flow} ok=${s.ok} idp=${s.idpHost ?? "-"} redirect_uri=${s.redirectUri ?? "-"} pkce=${s.pkce ?? "-"}`);
+  for (const s of report.signIn) console.log(`SIGNIN ${s.flow} ok=${s.ok} idp=${s.idpHost ?? "-"} redirect_uri=${s.redirectUri ?? "-"} pkce=${s.pkce ?? "-"} credential_page=${s.credentialPage ?? "-"}`);
   const failed = report.hardFailures.length > 0 || (mode === "launch" && report.launchFailures.length > 0);
   process.exitCode = failed ? 1 : 0;
 }
