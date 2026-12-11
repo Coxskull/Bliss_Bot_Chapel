@@ -25,6 +25,8 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
 {
     public const string EnabledKey = "Runtime:PlacementQuotes:Enabled";
     public const string Source = "BLISS_PLACEMENT_DESK";
+    // Source system of the placement desk's own independent approval decision (author != reviewer is enforced there).
+    public const string ReviewSource = "BLISS_PLACEMENT_REVIEW";
     // Explicit freshness policy: a quote may be drafted or approved only from a recommendation priced within the
     // last 7 days on a benchmark effective within the last 180 days. ENGINEERING DEFAULT (fail-closed staleness guard),
     // not an owner-approved commercial pricing policy; the owner may set different windows.
@@ -223,7 +225,7 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
             }
             var key = ControlledAiService.Hash(q.Id.ToString("D") + ":" + v.Id.ToString("D") + ":" + request.Decision + ":" + request.Rationale.Trim());
             var result = await quotes.DecideApprovalAsync(new DecideQuoteApprovalCommand(q.Id, v.Id, request.Decision, subject, request.Rationale.Trim(),
-                "BLISS_PLACEMENT_REVIEW", key), ct);
+                ReviewSource, key), ct);
             var decision = await db.QuoteApprovalDecisions.AsNoTracking().SingleOrDefaultAsync(x => x.Id == result.ActionId, ct);
             if (decision is null || decision.QuoteId != q.Id || decision.QuoteVersionId != v.Id || decision.Decision != request.Decision
                 || result.Quote.Status != request.Decision) return Conflict();

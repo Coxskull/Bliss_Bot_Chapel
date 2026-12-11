@@ -21,6 +21,10 @@ public sealed partial class CustomQuotePersistence:Migration
  // dropped), and the schema itself is dropped only if it is then empty, so unrelated objects in it are kept.
  public const string DownSql = """
 DO $$ BEGIN
+ -- Exclude every writer first (held to the end of the transaction), so no evidence can be committed between the
+ -- emptiness check and the drops. A concurrent uncommitted insert makes this wait, then the check sees its row.
+ LOCK TABLE commercial.custom_quote_offers, commercial.custom_quote_acceptances, commercial.custom_quote_receipt_outcomes
+  IN ACCESS EXCLUSIVE MODE;
  IF EXISTS(SELECT 1 FROM commercial.custom_quote_offers) OR EXISTS(SELECT 1 FROM commercial.custom_quote_acceptances)
     OR EXISTS(SELECT 1 FROM commercial.custom_quote_receipt_outcomes)
  THEN RAISE EXCEPTION 'commercial quote evidence exists; reviewed remediation is required'; END IF;
