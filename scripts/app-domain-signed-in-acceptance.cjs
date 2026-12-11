@@ -138,10 +138,13 @@ function cookieFindings(cookies, appHost) {
   return out;
 }
 // Credentials may only be typed on the exact official login page carrying an authorization id.
+// The issuer's authorization pages on the official host: /oauth-consent.html (configured authorization path)
+// and /login.html. Both serve the same reviewed form and oauth-consent.bundle.js. Nothing else is trusted.
+const CREDENTIAL_PAGES = new Set(["/oauth-consent.html", "/login.html"]);
 function trustedCredentialPage(href) {
   try {
     const u = new URL(href);
-    return u.protocol === "https:" && u.origin === APP && u.pathname === "/login.html"
+    return u.protocol === "https:" && u.origin === APP && CREDENTIAL_PAGES.has(u.pathname)
       && /^[A-Za-z0-9-]{8,128}$/.test(u.searchParams.get("authorization_id") ?? "") && !u.username && !u.password;
   } catch { return false; }
 }
@@ -214,7 +217,7 @@ async function main() {
       rec(id.role, "challenge: exact IdP, app redirect_uri, S256", challengeOk);
       if (!challengeOk) throw new Error("challenge not as expected; credentials not entered");
       step = "await-credential-page";
-      await page.waitForURL(u => u.origin === APP && u.pathname === "/login.html", { timeout: 30000 });
+      await page.waitForURL(u => u.origin === APP && CREDENTIAL_PAGES.has(u.pathname), { timeout: 30000 });
       if (!trustedCredentialPage(page.url())) throw new Error("credential page not trusted; credentials not entered");
       const form = page.locator("form#login");
       step = "await-login-form";
@@ -226,7 +229,7 @@ async function main() {
       await page.locator("section#consent").waitFor({ state: "visible", timeout: 30000 });
       await page.locator("#approve").click();
       step = "await-return-to-app";
-      await page.waitForURL(u => u.host === appHost && !u.pathname.endsWith("/login.html") && !u.pathname.startsWith("/signin-oidc"), { timeout: 30000 });
+      await page.waitForURL(u => u.host === appHost && !CREDENTIAL_PAGES.has(u.pathname) && !u.pathname.startsWith("/signin-oidc"), { timeout: 30000 });
       rec(id.role, "completed OIDC login back on app host", true);
       step = "signed-in-checks";
 

@@ -34,8 +34,11 @@ test("role matrix keeps advertiser, creator and staff surfaces disjoint", () => 
 
 test("credentials are typed only on the exact official login page with an authorization id", () => {
   assert.ok(trustedCredentialPage("https://app.alphacreativecontent.com/login.html?authorization_id=abc12345-def"));
+  assert.ok(trustedCredentialPage("https://app.alphacreativecontent.com/oauth-consent.html?authorization_id=abc12345-def"));
+  assert.equal(trustedCredentialPage("https://bliss-bot-production-5eb8.up.railway.app/oauth-consent.html?authorization_id=abc12345-def"), false);
+  assert.equal(trustedCredentialPage("https://app.alphacreativecontent.com/oauth-consent.html.evil?authorization_id=abc12345-def"), false);
+  assert.equal(trustedCredentialPage("https://app.alphacreativecontent.com/advertiser-login.html?authorization_id=abc12345-def"), false);
   for (const bad of ["http://app.alphacreativecontent.com/login.html?authorization_id=abc12345",
-    "https://app.alphacreativecontent.com/oauth-consent.html?authorization_id=abc12345",
     "https://app.alphacreativecontent.com.evil.test/login.html?authorization_id=abc12345",
     "https://bliss-bot-production-5eb8.up.railway.app/login.html?authorization_id=abc12345",
     "https://app.alphacreativecontent.com/login.html", "https://app.alphacreativecontent.com/login.html?authorization_id=<x>",
