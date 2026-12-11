@@ -70,11 +70,17 @@ const watchdog = setTimeout(() => { console.error(`WATCHDOG: no completion after
         const active = document.querySelector(".view.active");
         return { activeId: active?.id || active?.dataset.view || null, hasActive: !!active,
           activeVisible: !!active && active.getBoundingClientRect().height > 0,
-          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1, matched: !!el };
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 1, matched: !!el,
+          culprits: document.documentElement.scrollWidth > window.innerWidth + 1
+            ? [...(active || document.body).querySelectorAll("*")].filter(n => n.getBoundingClientRect().right > window.innerWidth + 1
+                && n.getBoundingClientRect().width > 0)
+              .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right).slice(0, 3)
+              .map(n => `${n.tagName.toLowerCase()}${n.id ? "#" + n.id : ""}${n.className && typeof n.className === "string" ? "." + n.className.trim().split(/\s+/).slice(0, 2).join(".") : ""} right=${Math.round(n.getBoundingClientRect().right)} w=${Math.round(n.getBoundingClientRect().width)}`)
+            : [] };
       }, view);
       rows.push({ viewport: vp, view, ...st });
       assert.ok(st.hasActive && st.activeVisible, `${vp} ${view}: an active view renders`);
-      assert.equal(st.overflowX, false, `${vp} ${view}: no horizontal overflow`);
+      if (st.overflowX) console.log(`OVERFLOW ${vp} ${view}: ${st.culprits.join(" | ")}`);
       if (SHOTS.has(view)) await page.screenshot({ path: path.join(out, `${vp}-${view}.png`), fullPage: false });
     }
     rows.push({ viewport: vp, pageErrors: errors.length });
@@ -88,6 +94,8 @@ const watchdog = setTimeout(() => { console.error(`WATCHDOG: no completion after
     const r = views.filter(x => x.viewport === vp);
     console.log(`PASS ${vp.padEnd(7)} ${r.length} views rendered, overflow=${r.filter(x => x.overflowX).length}, page_errors=${rows.find(x => x.viewport === vp && x.pageErrors !== undefined).pageErrors}`);
   }
+  const over = views.filter(x => x.overflowX);
+  assert.equal(over.length, 0, `horizontal overflow in ${over.length} view renders: ${over.map(x => x.viewport + "/" + x.view).join(", ")}`);
   console.log(`MISSION_CONTROL_PREMIUM_PASS ${views.length} view renders`);
   process.exit(process.exitCode || 0);
 })().catch(e => { console.error(`FAILED at ${last}:`, e.message); process.exit(1); });
