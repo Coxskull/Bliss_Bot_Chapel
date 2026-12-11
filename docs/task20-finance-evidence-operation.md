@@ -1,5 +1,7 @@
 # Task20 — Ask Alpha finance evidence operation
 
+**Policy scope update, December 11, 2026:** The availability limits below describe the legacy text policy, not current public chat. AGM-ASK-ALPHA-PUBLIC-001 removed text-chat $1/day and $9/month application caps, fixed visitor quotas, stale-meter and UNKNOWN availability holds. Do not restore them through monitoring or month-close operations. The existing image lane retains its separately approved controls. Current text monitoring, retention, reconciliation and known-usage handling are documented in [the app integration runbook](bliss/agm-ask-alpha-app-ai.md). The provider budget remains owner-controlled and is not established as a hard cutoff by these scripts.
+
 This is an internal operating contract, not approval to create an organization admin key, change limits or mark provider usage current. The existing public Ask Alpha gateway remains separate from finance administration.
 
 ## Execution environment
