@@ -26,16 +26,30 @@ public sealed class CustomQuoteCheckoutPostgresTests
         public Dictionary<string, CheckoutSessionState> Sessions { get; } = [];
         public Dictionary<string, string> SnapshotBySession { get; } = [];
 
-        public Task<CheckoutCreation> CreateSessionAsync(string requestSnapshot, CancellationToken ct)
+        // When set, a create call signals Entered and then waits for Release: the send is in flight.
+        public TaskCompletionSource? Entered { get; set; }
+        public TaskCompletionSource? Release { get; set; }
+
+        public async Task<CheckoutCreation> CreateSessionAsync(string requestSnapshot, CancellationToken ct)
         {
-            Requests.Add(requestSnapshot);
-            if (NextCreate != CheckoutCreationStatus.Created) return Task.FromResult(new CheckoutCreation(NextCreate, null, null, "fake"));
+            lock (Requests) Requests.Add(requestSnapshot);
+            if (Release is { } gate)
+            {
+                Entered?.TrySetResult();
+                await gate.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            }
+            lock (Requests) return Create(requestSnapshot);
+        }
+
+        private CheckoutCreation Create(string requestSnapshot)
+        {
+            if (NextCreate != CheckoutCreationStatus.Created) return new CheckoutCreation(NextCreate, null, null, "fake");
             // Like the provider: the same idempotency key returns the same session.
             using var json = JsonDocument.Parse(requestSnapshot);
             var session = "cs_test_" + json.RootElement.GetProperty("idempotency_key").GetString()!.Replace("-", "_");
             SnapshotBySession[session] = requestSnapshot;
             Sessions.TryAdd(session, Open(session));
-            return Task.FromResult(new CheckoutCreation(CheckoutCreationStatus.Created, session, "https://checkout.example/" + session, null));
+            return new CheckoutCreation(CheckoutCreationStatus.Created, session, "https://checkout.example/" + session, null);
         }
 
         public Task<CheckoutSessionState> ReadSessionAsync(string sessionId, CancellationToken ct) =>
@@ -64,7 +78,7 @@ public sealed class CustomQuoteCheckoutPostgresTests
     {
         var loopback = string.Equals(builder.Host, "localhost", StringComparison.OrdinalIgnoreCase)
             || IPAddress.TryParse(builder.Host, out var address) && IPAddress.IsLoopback(address);
-        if (!loopback || builder.Database is not ("campaign_test" or "bliss_ci"))
+        if (!loopback || builder.Database is not ("campaign_test" or "bliss_ci" or "task3b_disposable_ci"))
             throw new InvalidOperationException("Custom quote checkout tests require a loopback campaign_test or bliss_ci fixture.");
     }
 
@@ -198,6 +212,36 @@ public sealed class CustomQuoteCheckoutPostgresTests
             Assert.Contains("HELD_FOR_RECONCILIATION", (await service.ReconcileAsync(target, late.Id, Key, true, default)).Recorded);
             Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{late.Id}' AND outcome='MATCHED'"));
             Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{late.Id}' AND e.event='PAYMENT_LINKED'"));
+
+            // 10. Concurrency: while one request's provider send is in flight, a second checkout request and a reconciliation
+            //     for the same offer are refused CHECKOUT_IN_PROGRESS without touching the provider or the database, so no
+            //     second attempt, second session or racing outcome record can exist. A different offer is not blocked.
+            var e = await IssueAndAccept();
+            var other = await IssueAndAccept();
+            provider.Entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            provider.Release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var requestsBefore = provider.Requests.Count;
+            var inFlight = Start(e);
+            await provider.Entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal("CHECKOUT_IN_PROGRESS", (await Start(e)).Outcome);
+            Assert.Equal("CHECKOUT_IN_PROGRESS", (await service.ReconcileAsync(target, e.Id, Key, true, default)).Outcome);
+            Assert.Equal(requestsBefore + 1, provider.Requests.Count);
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_instructions WHERE offer_id='{e.Id}'"));
+            var otherStart = Start(other);   // independent offer: its own lease, enters the provider too
+            provider.Release.SetResult();
+            Assert.Equal(("CHECKOUT_READY", 1), ((await inFlight).Outcome, (await inFlight).Attempt));
+            Assert.Equal("CHECKOUT_READY", (await otherStart).Outcome);
+            provider.Entered = null;
+            provider.Release = null;
+            // After release the lease is free: the open session is reused, never duplicated.
+            Assert.Equal("OPEN_SESSION_REUSED", (await Start(e)).Outcome);
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_instructions WHERE offer_id='{e.Id}'"));
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_bindings b JOIN commercial.custom_quote_payment_instructions i ON i.id=b.instruction_id WHERE i.offer_id='{e.Id}'"));
+            // A misconfigured return origin is refused before any attempt exists.
+            var f = await IssueAndAccept();
+            Assert.Equal("RETURN_ORIGIN_NOT_AUTHORIZED", (await service.StartAsync(target, f.Id, f.AdvertiserId, "customer-a", Key, _ => Task.FromResult(true),
+                "https://attacker.example", default)).Outcome);
+            Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_instructions WHERE offer_id='{f.Id}'"));
 
             // 9. Unverified merchant: nothing is sent, the attempt is closed as not created.
             var d = await IssueAndAccept();

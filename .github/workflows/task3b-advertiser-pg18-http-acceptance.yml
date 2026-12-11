@@ -185,7 +185,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dotnet test Bliss.Tests/Bliss.Tests.csproj --configuration Release --no-restore             --filter 'FullyQualifiedName~CustomQuotePaymentsPostgresTests'             --logger 'trx;LogFileName=custom-quote-payments-pg18.trx'             --results-directory Task3bPg18Results
+          dotnet test Bliss.Tests/Bliss.Tests.csproj --configuration Release --no-restore             --filter 'FullyQualifiedName~CustomQuotePaymentsPostgresTests|FullyQualifiedName~CustomQuoteCheckoutPostgresTests'             --logger 'trx;LogFileName=custom-quote-payments-pg18.trx'             --results-directory Task3bPg18Results
           echo "CUSTOM_QUOTE_PAYMENTS_PG18_SCHEMA_AND_CATALOG_PASS"
       - name: Preserve exact-head test evidence
         if: always()

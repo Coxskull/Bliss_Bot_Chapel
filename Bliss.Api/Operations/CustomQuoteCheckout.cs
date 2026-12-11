@@ -159,6 +159,59 @@ public static class CustomQuoteCheckout
 
 }
 
+// Per-offer send lease: a session-level PostgreSQL advisory lock held from the attempt decision through the provider call
+// and the binding or outcome record, on its own connection. Without it, request B could decide to retry an attempt that
+// request A is about to record as never sent (or as rejected), send it, create a payable session and then find the attempt
+// closed, leaving an unbound payable session while a new attempt is allocated. Non-blocking: a concurrent request for the
+// same offer gets CHECKOUT_IN_PROGRESS. Released explicitly, and by the server if the connection or process dies; it
+// serializes across API replicas because the lock lives in the database.
+public sealed class CustomQuoteOfferLease : IAsyncDisposable
+{
+    public const string Namespace = "alpha.custom-quote-checkout";
+    private readonly NpgsqlConnection connection;
+    private readonly Guid offerId;
+    private CustomQuoteOfferLease(NpgsqlConnection connection, Guid offerId) { this.connection = connection; this.offerId = offerId; }
+
+    public static async Task<CustomQuoteOfferLease?> TryAcquireAsync(string connectionString, Guid offerId, CancellationToken ct)
+    {
+        var c = new NpgsqlConnection(connectionString);
+        try
+        {
+            await c.OpenAsync(ct);
+            await using var take = new NpgsqlCommand("SELECT pg_try_advisory_lock(hashtext(@ns), hashtext(@offer))", c) { CommandTimeout = 10 };
+            take.Parameters.AddWithValue("ns", Namespace);
+            take.Parameters.AddWithValue("offer", offerId.ToString("D"));
+            if ((bool)(await take.ExecuteScalarAsync(ct))!) return new CustomQuoteOfferLease(c, offerId);
+        }
+        catch
+        {
+            await c.DisposeAsync();
+            throw;
+        }
+        await c.DisposeAsync();
+        return null;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock(hashtext(@ns), hashtext(@offer))", connection) { CommandTimeout = 10 };
+            release.Parameters.AddWithValue("ns", Namespace);
+            release.Parameters.AddWithValue("offer", offerId.ToString("D"));
+            await release.ExecuteScalarAsync();
+        }
+        catch (Exception e) when (e is NpgsqlException or InvalidOperationException)
+        {
+            // The server releases a session lock when the connection closes; disposal below closes it.
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+}
+
 // Orchestration with an injected provider. Nothing here runs unless the caller has checked the default-off switch,
 // the provider configuration and the advertiser's ownership.
 public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider provider)
@@ -168,6 +221,16 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
         byte[] key, Func<CancellationToken, Task<bool>> merchantVerified, string returnBaseUrl, CancellationToken ct)
     {
         if (!provider.Configured) return new("PROVIDER_NOT_CONFIGURED");
+        // Refuse a misconfigured return origin before any attempt is allocated.
+        if (CustomQuotePayment.AuthorizedReturnOrigin(returnBaseUrl) is null) return new("RETURN_ORIGIN_NOT_AUTHORIZED");
+        await using var lease = await CustomQuoteOfferLease.TryAcquireAsync(connectionString, offerId, ct);
+        if (lease is null) return new("CHECKOUT_IN_PROGRESS");
+        return await StartLeasedAsync(connectionString, offerId, advertiserId, subject, key, merchantVerified, returnBaseUrl, ct);
+    }
+
+    private async Task<CustomQuoteCheckout.CheckoutResult> StartLeasedAsync(string connectionString, Guid offerId, Guid advertiserId, string subject,
+        byte[] key, Func<CancellationToken, Task<bool>> merchantVerified, string returnBaseUrl, CancellationToken ct)
+    {
         CustomQuoteCheckout.Instruction instruction;
         bool createdNow;
         await using (var c = new NpgsqlConnection(connectionString))
@@ -307,6 +370,15 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
     // the provider's own records name this offer (client reference and both metadata sets carry the offer id and the
     // server binding digest); the matcher then records exactly one append-only observation per provider state.
     public async Task<CustomQuoteCheckout.ReconcileResult> ReconcileAsync(string connectionString, Guid offerId, byte[] key, bool requireLiveMode,
+        CancellationToken ct)
+    {
+        // Same lease as checkout: reconciliation never observes or records against an attempt mid-send.
+        await using var lease = await CustomQuoteOfferLease.TryAcquireAsync(connectionString, offerId, ct);
+        if (lease is null) return new("CHECKOUT_IN_PROGRESS", []);
+        return await ReconcileLeasedAsync(connectionString, offerId, key, requireLiveMode, ct);
+    }
+
+    private async Task<CustomQuoteCheckout.ReconcileResult> ReconcileLeasedAsync(string connectionString, Guid offerId, byte[] key, bool requireLiveMode,
         CancellationToken ct)
     {
         IReadOnlyList<CustomQuoteCheckout.Instruction> attempts;

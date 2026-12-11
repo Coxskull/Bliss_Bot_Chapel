@@ -129,7 +129,7 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
             {
                 "CHECKOUT_READY" or "OPEN_SESSION_REUSED" => Ok(new { checkoutUrl = result.Url, attempt = result.Attempt, reused = result.Outcome == "OPEN_SESSION_REUSED" }),
                 "NOT_FOUND" => NotFound(),
-                "PROVIDER_OUTCOME_UNKNOWN" or "MERCHANT_NOT_VERIFIED" or "PROVIDER_NOT_CONFIGURED" => StatusCode(503, new { error = result.Outcome, paymentInitiated = false }),
+                "PROVIDER_OUTCOME_UNKNOWN" or "MERCHANT_NOT_VERIFIED" or "PROVIDER_NOT_CONFIGURED" or "RETURN_ORIGIN_NOT_AUTHORIZED" => StatusCode(503, new { error = result.Outcome, paymentInitiated = false }),
                 _ => Conflict(new { error = result.Outcome, paymentInitiated = false })
             };
         }
