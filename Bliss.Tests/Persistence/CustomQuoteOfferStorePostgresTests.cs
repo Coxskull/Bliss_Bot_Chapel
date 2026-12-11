@@ -95,7 +95,7 @@ public sealed class CustomQuoteOfferStorePostgresTests
             Assert.Equal("1", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
             Assert.Equal((1, 1_344_000L, "PHP", "AQ-" + snapshot.QuoteId.ToString("N")[..12].ToUpperInvariant() + "-V1"),
                 (o.VersionNumber, o.AmountMinor, o.CurrencyCode, o.OrderReference));
-            Assert.Equal(QuoteBinding.Digest(QuoteBinding.Issue(Compose(1).Request!), Key), o.BindingDigest);
+            Assert.Equal(QuoteBinding.Digest(QuoteBinding.Issue(Compose(1).Request!, Compose(1).TermsSha256), Key), o.BindingDigest);
             Assert.Equal("1344000|PHP|PH|1200|2000|1000000|200000|144000", await Scalar(
                 $"SELECT amount_minor||'|'||currency_code||'|'||market_country||'|'||tax_basis_points||'|'||margin_basis_points||'|'||subtotal_minor||'|'||margin_minor||'|'||tax_minor FROM commercial.custom_quote_offers WHERE id='{o.Id}'"));
             Assert.Equal(snapshot.ApprovalDecisionId.ToString(), await Scalar($"SELECT approval_decision_id FROM commercial.custom_quote_offers WHERE id='{o.Id}'"));
