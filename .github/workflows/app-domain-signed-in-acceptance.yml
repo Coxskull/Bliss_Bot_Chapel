@@ -12,6 +12,8 @@ on:
       - '.github/workflows/app-domain-signed-in-acceptance.yml'
       - 'scripts/app-domain-signed-in-acceptance.cjs'
       - 'scripts/app-domain-signed-in-acceptance.test.cjs'
+      - 'scripts/provision-acceptance-identities.mjs'
+      - 'scripts/provision-acceptance-identities.test.mjs'
   workflow_dispatch:
     inputs:
       writes:
@@ -37,7 +39,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check scripts/app-domain-signed-in-acceptance.cjs && node --test scripts/app-domain-signed-in-acceptance.test.cjs
+      - run: node --check scripts/app-domain-signed-in-acceptance.cjs && node --test scripts/app-domain-signed-in-acceptance.test.cjs && node --test scripts/provision-acceptance-identities.test.mjs
 
   hosted-signed-in-acceptance:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'

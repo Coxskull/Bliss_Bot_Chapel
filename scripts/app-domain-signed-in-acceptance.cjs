@@ -217,6 +217,15 @@ async function main() {
   await fs.writeFile(path.join(out, "signed-in-report.json"), JSON.stringify(summary, null, 2));
   console.log(`SUMMARY pass=${summary.pass} fail=${summary.fail} skip=${summary.skip} writes=${writes}`);
   if (summary.pass === 0 && summary.fail === 0) console.log("NO IDENTITIES CONFIGURED — this run is not acceptance evidence.");
-  process.exitCode = summary.fail > 0 ? 1 : 0;
+  // A skipped lane is never acceptance: the run must not finish green unless every lane was exercised.
+  const verdict = acceptanceVerdict(summary);
+  console.log(`VERDICT ${verdict}`);
+  process.exitCode = verdict === "ACCEPTED" ? 0 : verdict === "FAILED" ? 1 : 3;
 }
+function acceptanceVerdict(summary) {
+  if (summary.fail > 0) return "FAILED";
+  if (summary.skip > 0 || summary.pass === 0) return "NOT_ACCEPTANCE_LANES_MISSING";
+  return "ACCEPTED";
+}
+module.exports.acceptanceVerdict = acceptanceVerdict;
 if (require.main === module) main().catch(e => { console.error("FATAL " + failureCategory(e)); process.exitCode = 1; });

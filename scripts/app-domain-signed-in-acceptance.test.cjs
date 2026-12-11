@@ -59,3 +59,12 @@ test("failures are reported as fixed categories without exception text", () => {
   assert.equal(failureCategory(new Error("challenge not as expected; credentials not entered")), "CHALLENGE_NOT_AS_EXPECTED");
   assert.equal(failureCategory(new Error("credential page not trusted; credentials not entered")), "CREDENTIAL_PAGE_NOT_TRUSTED");
 });
+
+test("a run with any skipped or unavailable check is never green acceptance", () => {
+  const { acceptanceVerdict } = require("./app-domain-signed-in-acceptance.cjs");
+  assert.equal(acceptanceVerdict({ pass: 0, fail: 0, skip: 4 }), "NOT_ACCEPTANCE_LANES_MISSING");
+  assert.equal(acceptanceVerdict({ pass: 12, fail: 0, skip: 1 }), "NOT_ACCEPTANCE_LANES_MISSING");
+  assert.equal(acceptanceVerdict({ pass: 0, fail: 0, skip: 0 }), "NOT_ACCEPTANCE_LANES_MISSING");
+  assert.equal(acceptanceVerdict({ pass: 9, fail: 1, skip: 3 }), "FAILED");
+  assert.equal(acceptanceVerdict({ pass: 20, fail: 0, skip: 0 }), "ACCEPTED");
+});
