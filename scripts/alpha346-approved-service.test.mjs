@@ -67,13 +67,14 @@ test('launch planning URL prefills only fixed customer-visible service text',asy
 });
 
 
-test('Starter Package inquiry prefills only the selected fixed topic',async()=>{
+test('customized and legacy Starter inquiry links prefill only the customized-proposal topic',async()=>{
  const script=await get('../frontend/public/alpha-intake.js');
- assert.match(services,/Digital Advertising Starter Package — \$149 USD/);
- assert.ok(services.includes('href="/join-advertiser.html?service=starter"'));
+ assert.doesNotMatch(services,/\$149|149 USD|service=starter/);
+ assert.ok(services.includes('href="/join-advertiser.html?service=custom"'));
  assert.doesNotMatch(services,/buy\.stripe\.com/);
  for(const [kind,search,before,expected] of [
- ['advertiser','?service=starter','','Please send me a Digital Advertising Starter Package'],
+ ['advertiser','?service=custom','','Please send me a customized advertising proposal'],
+ ['advertiser','?service=starter','','Please send me a customized advertising proposal'],
  ['advertiser','?service=starter','Customer description','Customer description'],
  ['creator','?service=starter','',''],
  ['advertiser','?service=starter%3Cscript%3E','','']]){
@@ -81,9 +82,9 @@ test('Starter Package inquiry prefills only the selected fixed topic',async()=>{
  const form={dataset:{kind},elements:{namedItem(n){return ({description,contact_consent:consent,marketing_opt_in:marketing})[n]??null;}},addEventListener(n){events.push(n);}};
  const document={querySelector(s){return s==='#alpha-intake-form'?form:s==='#form-status'?{}:s==='#submit-button'?{}:null;}};
  runInNewContext(script,{document,window:{location:{search}},URLSearchParams});
- if(expected.startsWith('Please')){assert.ok(description.value.startsWith(expected));assert.ok(description.value.includes('creates no order or payment obligation'));assert.ok(description.value.includes('customized advertising artwork'));}else assert.equal(description.value,expected);
+ if(expected.startsWith('Please')){assert.ok(description.value.startsWith(expected));assert.ok(description.value.includes('creates no order or payment obligation'));assert.ok(description.value.includes('no universal price'));assert.doesNotMatch(description.value,/149/);}else assert.equal(description.value,expected);
  assert.equal(consent.checked,false);assert.equal(marketing.checked,false);assert.deepEqual(events,['input','submit']);
  }
 });
 
-test('Starter creative scope matches verified merchant description',()=>{const section=services.slice(services.indexOf('Digital Advertising Starter Package —'));for(const x of ['customized advertising artwork','promotional content design','digital marketing materials'])assert.ok(section.includes(x));assert.doesNotMatch(section,/Start with the five planning deliverables/);});
+test('customized creative scope matches verified merchant description',()=>{const start=services.indexOf('Customized advertising creative services.');assert.ok(start>0);const section=services.slice(start);for(const x of ['advertising artwork','promotional content','marketing materials'])assert.ok(section.includes(x));assert.doesNotMatch(section,/Start with the five planning deliverables/);});

@@ -16,13 +16,13 @@
   const requestedService = form.dataset.kind === "advertiser"
     ? new URLSearchParams(window.location.search).get("service") : null;
   if (form.dataset.kind === "advertiser" &&
-      (requestedService === "planning" || requestedService === "starter" || requestedService === "illustration")) {
+      (requestedService === "planning" || requestedService === "starter" || requestedService === "custom" || requestedService === "illustration")) {
     const description = form.elements.namedItem("description");
     if (description && !description.value) {
       description.value = requestedService === "illustration"
         ? "Please review my illustration request. Creative subject, style and format: [paste or describe your brief here]. This is an inquiry only, not a paid image-generation order."
-        : requestedService === "starter"
-        ? "Please send me a Digital Advertising Starter Package creative-service proposal (proposed service price $149 USD) for customized advertising artwork, promotional content design and digital marketing materials. I understand this inquiry is free and creates no order or payment obligation."
+        : requestedService === "starter" || requestedService === "custom"
+        ? "Please send me a customized advertising proposal for my country, preferred currency, customer budget and objectives. Scope and country-specific market evidence must be reviewed; no universal price or minimum or automatic currency conversion applies. I understand this inquiry is free and creates no order or payment obligation."
         : "Please send me a Campaign Planning & Coordination planning-only proposal. I understand that this inquiry is free and creates no order or payment obligation.";
     }
   }

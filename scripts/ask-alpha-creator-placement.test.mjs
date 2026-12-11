@@ -30,7 +30,7 @@ const dispatch=js.indexOf("} else if (isAskAlphaCreatorPlacementQuestion(cleaned
 const creatorDispatch=js.indexOf("} else if (askAlphaCreatorTopic(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {");
 assert.ok(dispatch>0&&creatorDispatch>dispatch);
 const routing=vm.createContext({askAlphaLive:true,askAlphaAiConsent:{checked:true},askAlphaSessionId:"fixture",askAlphaCreatorTopic:ctx.askAlphaCreatorTopic});
-vm.runInContext(slice("function isAskAlphaAuthoritativeQuestion(","async function sendAskAlpha("),routing);
+vm.runInContext(slice("function askAlphaCommercialIntent(","async function askAlphaCatalogAnswer(")+slice("function isAskAlphaAuthoritativeQuestion(","async function sendAskAlpha("),routing);
 assert.equal(routing.askAlphaCanExplainWithAi(yes[0]),true);
 assert.equal(routing.askAlphaCanExplainWithAi("What is the price for a creator placement?"),false);
 assert.equal(routing.askAlphaCanExplainWithAi("Can I book a creator now?"),false);

@@ -303,7 +303,7 @@
         finally{if(current===generation){artButton.disabled=false;checkAsset.disabled=false;}}
       }
       artButton.addEventListener("click",()=>artwork("STATUS"));
-      const offerButton=document.createElement("button");offerButton.type="button";offerButton.textContent="Review $149 service offer";card.appendChild(offerButton);
+      const offerButton=document.createElement("button");offerButton.type="button";offerButton.textContent="Review existing accepted order";card.appendChild(offerButton);
       const orderSummary=document.createElement("p");orderSummary.textContent="Order progress: not checked.";card.appendChild(orderSummary);
       const offerPanel=document.createElement("section");card.appendChild(offerPanel);
       let packageEpoch=0, packageUrls=[];
@@ -314,12 +314,12 @@
         previewUrls=previewUrls.filter(url=>!packageUrls.includes(url));packageUrls=[];
       }
       async function serviceOffer(action,prior){
+        if(action==="ACCEPT"){status.textContent="New legacy fixed-price offers are retired. Request a customized proposal.";return;}
         if(!csrf || offerButton.disabled || panel.hidden || !card.isConnected)return;
         const current=generation;offerButton.disabled=true;resetPackageMedia();
         for(const button of offerPanel.querySelectorAll("button"))button.disabled=true;
         try{
           const payload={campaignId:row.campaignId,action};
-          if(action==="ACCEPT")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,acceptedExactTerms:true});
           if(action==="APPROVE_PACKAGE")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,packageEvidenceId:prior.packageEvidence.evidenceId,packageManifestSha256:prior.packageEvidence.manifestSha256,packageReceiptId:prior.packageReceipt.receiptId,confirmedFinalApproval:true});
           if(action==="ACK_PACKAGE")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,packageEvidenceId:prior.packageEvidence.evidenceId,packageManifestSha256:prior.packageEvidence.manifestSha256,confirmedPackageReceipt:true});
           if(action==="REQUEST_PACKAGE_REVISION")Object.assign(payload,{offerId:prior.offerId,offerSha256:prior.offerSha256,packageEvidenceId:prior.packageEvidence.evidenceId,packageManifestSha256:prior.packageEvidence.manifestSha256,revisionFeedback:prior.revisionFeedback});
@@ -331,6 +331,8 @@
             ||!uuid.test(result.offerId)||typeof result.scope!=="string"||!result.scope.trim()||result.scope.length>2000
             ||typeof result.terms!=="string"||!result.terms.trim()||result.terms.length>2000
             ||!/^[0-9a-f]{64}$/.test(result.offerSha256)||!["OFFERED","ACCEPTED"].includes(result.status)||result.paymentAuthorized!==false||result.release!=="HELD")throw Error("Unexpected offer receipt.");
+          if(result.status==="OFFERED"){offerPanel.replaceChildren();orderSummary.textContent="No accepted order. New legacy fixed-price offers are retired; request a customized proposal.";return;}
+          const acceptedPrice=new Intl.NumberFormat("en-US",{style:"currency",currency:result.currency.toUpperCase()}).format(result.amountCents/100);
           const progressLabels = {
             AWAITING_ACCEPTANCE: "Waiting for your acceptance.",
             AWAITING_PAYMENT_INSTRUCTIONS: "Order accepted. Waiting for ALPHA to issue payment instructions.",
@@ -360,7 +362,7 @@
           orderSummary.textContent="Order progress: "+(progressLabels[result.orderProgress]??"not confirmed.");
           filterCampaigns();
           offerPanel.replaceChildren();
-          for(const [tag,value] of [["h4","Service offer — USD 149 — "+result.status],["p",result.scope],["p",result.terms]]){
+          for(const [tag,value] of [["h4","Existing accepted order — "+acceptedPrice+" — "+result.status],["p",result.scope],["p",result.terms]]){
             const node=document.createElement(tag);node.textContent=value;offerPanel.appendChild(node);
           }
           const creative = document.createElement("p");creative.textContent=creativeLabels[result.creativeProgress] || "Creative progress unavailable.";
@@ -375,10 +377,7 @@
             const list=document.createElement("ul");for(const output of pack.outputs){const item=document.createElement("li");item.textContent=output.label;list.appendChild(item);}offerPanel.appendChild(list);
             const note=document.createElement("p");note.textContent="This list describes the agreed scope, not completed files. An individual artwork approval or receipt does not confirm delivery of the entire package.";offerPanel.appendChild(note);
           }
-          if(result.status==="OFFERED"){
-            const accept=document.createElement("button");accept.type="button";accept.textContent="Accept exact service scope and terms ($149)";
-            accept.addEventListener("click",()=>{if(window.confirm("Accept the displayed service scope and terms for USD 149? No payment will be taken by this action."))serviceOffer("ACCEPT",result);});offerPanel.appendChild(accept);
-          }else{
+          {
             const info=document.createElement("p");info.textContent="Accepted order reference: "+result.offerId;offerPanel.appendChild(info);
             const progress=document.createElement("p");progress.setAttribute("role","status");
             progress.textContent=progressLabels[result.orderProgress] || "Order progress unavailable. Contact ALPHA before making any payment.";
@@ -411,7 +410,7 @@
               }else if(typeof result.paymentUrl==="string"&&/^https:\/\/buy\.stripe\.com\/[A-Za-z0-9]+\?client_reference_id=[0-9a-f-]{36}$/.test(result.paymentUrl)
                 &&result.paymentUrl.endsWith("="+result.offerId)){
                 const link=document.createElement("a");link.href=result.paymentUrl;link.rel="noopener noreferrer";link.target="_blank";
-                link.className="submit";link.textContent="Pay USD 149 securely with Stripe";
+                link.className="submit";link.textContent="Open existing order payment instructions";
                 pay.append(link," This link is bound to order "+result.offerId+". Pay once only; ALPHA confirms the payment before production starts.");
               }else{
                 pay.textContent="Payment is not open yet for this order. Do not pay through any other link; ALPHA will show the secure payment link here when payment can be verified.";
@@ -540,7 +539,7 @@
                 "Campaign reference: "+row.campaignId,
                 "Campaign name: "+row.name,
                 "Offer fingerprint (SHA-256): "+result.offerSha256,
-                "Accepted service price: USD 149.00",
+                "Historically accepted service price: "+acceptedPrice,
                 "Order status: ACCEPTED",
                 "Readback saved (UTC): "+new Date().toISOString(),
                 "",

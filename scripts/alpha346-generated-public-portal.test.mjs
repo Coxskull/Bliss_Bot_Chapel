@@ -120,10 +120,11 @@ test('consolidated homepage directly exposes consented public forms with accessi
 });
 
 
-test('generated Starter Package inquiry remains non-transactional',async()=>{
+test('generated customized-proposal inquiry remains non-transactional',async()=>{
  const services=await load('services.html');
- assert.match(services,/Digital Advertising Starter Package — \$149 USD/);
- assert.ok(services.includes('href="/join-advertiser.html?service=starter"'));
+ assert.match(services,/data-pricing-policy="country-native-custom"/);
+ assert.doesNotMatch(services,/\$149|149 USD|service=starter/);
+ assert.ok(services.includes('href="/join-advertiser.html?service=custom"'));
  assert.match(services,/free inquiry, not a purchase or a request for payment/);
  assert.doesNotMatch(services,/buy\.stripe\.com/);
 });
@@ -133,8 +134,8 @@ test('localized acquisition pages remain nontransactional and route to existing 
  for(const [file,language,market,currency] of [['advertising-medellin.html','es','MEDELLIN','COP'],['advertising-bucharest.html','ro','BUCHAREST','RON']]){
   const page=await load(file);
   assert.ok(page.includes('<html lang="'+language+'">'));
-  assert.ok(page.includes('149 USD')&&page.includes(currency)&&page.includes('48–72'));
-  assert.ok(page.includes('href="/join-advertiser.html?service=starter&amp;market='+market+'"'));
+  assert.ok(page.includes(currency)&&!page.includes('149 USD'));
+  assert.ok(page.includes('href="/join-advertiser.html?service=custom&amp;market='+market+'"'));
   assert.ok(page.includes('href="/alpha-privacy.html"'));
   assert.doesNotMatch(page,/<form\b|<script\b|buy\.stripe\.com|<input\b/i);
   assert.ok(advertiser.includes('href="/'+file+'"'));
@@ -143,9 +144,9 @@ test('localized acquisition pages remain nontransactional and route to existing 
  assert.match(advertiser,/name="contact_consent" required/);
 });
 
-test('starter service details and local budget validation align with acquisition pages',async()=>{
+test('customized service details and local budget validation align with acquisition pages',async()=>{
  const services=await load('services.html'),js=await load('alpha-intake.js');
- for(const item of ["two static or carousel","one short social advertising video","three advertising copy sets","one revision","48–72 hours","Paid media, ongoing management"])assert.ok(services.includes(item));
+ for(const item of ["country, preferred currency, customer budget, objectives","market evidence","no universal price, minimum or fixed tier","not an invented price or automatic currency conversion"])assert.ok(services.includes(item),item);
  for(const path of ["advertising-medellin.html","advertising-bucharest.html"])assert.ok(services.includes('href="/'+path+'"'));
  const {INTAKE_MARKET_CURRENCIES}=await import('../supabase/functions/alpha-public-intake/marketplace-intake.mjs');
  const {runInNewContext}=await import('node:vm');

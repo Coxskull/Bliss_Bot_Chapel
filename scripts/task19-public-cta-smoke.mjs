@@ -75,21 +75,21 @@ console.log("TASK4_CREATOR_PUBLIC_ENTRY_BUILD_PASS");
  const intake = read(".vercel-portal/join-advertiser.html");
  const script = read(".vercel-portal/alpha-intake.js");
  for (const [market,currency] of Object.entries({MANILA:"PHP",KUALA_LUMPUR:"MYR",MEDELLIN:"COP",SANTO_DOMINGO:"DOP",BUCHAREST:"RON",MADRID:"EUR",LISBON:"EUR",VILNIUS:"EUR"})) {
-   assert.ok(services.includes('href="/join-advertiser.html?service=starter&amp;market='+market+'"'),market+" direct Starter inquiry link");
+   assert.ok(services.includes('href="/join-advertiser.html?service=custom&amp;market='+market+'"'),market+" direct Starter inquiry link");
    assert.ok(intake.includes('<option value="'+market+'">'),market+" supported intake option");
    assert.ok(intake.includes('<option value="'+currency+'">'),market+" local budget currency option");
    assert.ok(script.includes(market+': ["'+currency+'",'),market+" allowlisted market suggestion");
  }
- assert.ok(services.includes("proposed service price remains $149 USD"));
+ assert.ok(services.includes("no universal price or currency conversion is applied"));
  assert.ok(intake.includes('name="contact_consent" required'));
  assert.ok(!/name="contact_consent"[^>]*\bchecked\b/.test(intake),"contact consent never prechecked");
  console.log("EIGHT_MARKET_STARTER_INQUIRY_BUILD_PASS");
 const starter = page.match(/<section class="journey" id="starter-package"[\s\S]*?<\/section>/)?.[0];
 assert.ok(starter, "Starter offer visible on generated commercial homepage");
-for (const phrase of ["Digital Advertising Starter Package", "$149 USD", "proposed one-time service price", "Two static or carousel advertising creatives", "One short social advertising video", "Three advertising copy sets", "One agreed language and one revision", "48–72 hours after confirmed payment and a complete approved brief", "This is a free inquiry, not a purchase or a request for payment."]) {
+for (const phrase of ["Customized advertising creative services", "Request a customized proposal", "country-native pricing, no universal price or minimum", "Your country and campaign market", "Your preferred currency and customer budget", "Your advertising objectives and creative scope", "Evidence-based costs, rights, revisions and delivery", "This is a free inquiry, not a purchase or a request for payment."]) {
   assert.ok(starter.includes(phrase), "Starter homepage scope: " + phrase);
 }
-assert.ok(starter.includes('href="/join-advertiser.html?service=starter"'), "Direct same-origin Starter inquiry");
+assert.ok(starter.includes('href="/join-advertiser.html?service=custom"'), "Direct same-origin Starter inquiry");
 assert.ok(starter.includes('href="/services.html"'), "Existing detailed offer and market selection");
 assert.ok(starter.includes("Paid media, ongoing management, booked creators and campaign publication are excluded."), "Starter exclusions");
 assert.ok(!/https?:\/\/|<form\b|checkout\.stripe|buy\.stripe/i.test(starter), "No payment or data submission from featured offer");

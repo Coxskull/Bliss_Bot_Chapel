@@ -34,8 +34,8 @@ function widget({ enabled = true, consent = true, provider = null } = {}) {
   return { calls, nodes, send: question => context.sendAskAlpha(question) };
 }
 
-test("ordinary consented Starter, creator, placement and service questions use AI", async () => {
-  for (const question of ["What is the Starter Package?", "How do creators join Alpha?",
+test("ordinary consented creative, creator, placement and service questions use AI", async () => {
+  for (const question of ["Explain advertising creative services", "How do creators join Alpha?",
     "Explain advertising real estate", "What placements can I use?", "Explain campaign planning and coordination",
     "¿Cómo me registro como creador?", "Cum mă înscriu ca creator?"]) {
     const { calls, nodes, send } = widget();
@@ -76,7 +76,7 @@ test("AI reply rendering keeps HTML inert and preserves ordinary plain text", as
 });
 
 test("prices, own-account/order facts, human help and refunds stay authoritative", async () => {
-  for (const question of ["What is the Starter Package price?", "What is my creator account status?",
+  for (const question of ["What is the Starter Package?", "How do I request a customized proposal?", "What is the Starter Package price?", "What is my creator account status?",
     "Where is the creator login?", "As a creator, how much can I earn?", "What placements are available?",
     "Where is my order?", "Refund my Starter package", "Can I talk to a human?", "What is my account status?",
     "How is my chat history used?", "How do I change AI consent?", "estado de mi cuenta de creador"]) {
@@ -89,7 +89,7 @@ test("prices, own-account/order facts, human help and refunds stay authoritative
 test("source-off and no-consent modes remain local for explanatory questions", async () => {
   for (const options of [{ enabled: false }, { consent: false }]) {
     const { calls, send } = widget(options);
-    await send("What is the Starter Package?");
+    await send("Explain advertising creative services");
     assert.equal(calls.length, 0);
   }
 });
@@ -103,7 +103,7 @@ test("withheld and busy replies show truthful fallback without automatic retries
   ]) {
     const { calls, nodes, send } = widget({provider: () =>
       new Response(JSON.stringify(body),{status:503})});
-    await send("Explain the Starter Package");
+    await send("Explain advertising creative services");
     assert.equal(calls.length,1);
     assert.match(nodes["#ask-alpha-ai-status"].textContent,expected);
     assert.equal(nodes["#ask-alpha-send"].disabled,false);
@@ -115,7 +115,7 @@ test("withheld and busy replies show truthful fallback without automatic retries
 
 test("more than 12 turns per session and 100 turns total remain usable, with bounded history", async () => {
   const { calls, nodes, send } = widget();
-  for (let i = 0; i < 101; i++) await send("Explain the Starter Package");
+  for (let i = 0; i < 101; i++) await send("Explain advertising creative services");
   assert.equal(calls.length, 101);
   assert.ok(calls.every(c => c.history.length <= 4));
   assert.equal(nodes["#ask-alpha-input"].disabled, false);
@@ -125,7 +125,7 @@ test("more than 12 turns per session and 100 turns total remain usable, with bou
 test("pending sends do not overlap; withdrawing consent suppresses late AI output", async () => {
   let resolve;
   const { calls, nodes, send } = widget({ provider: () => new Promise(r => { resolve = r; }) });
-  const pending = send("Explain the Starter Package");
+  const pending = send("Explain advertising creative services");
   await send("Explain creators");
   assert.equal(calls.length, 1);
   nodes["#ask-alpha-ai-consent"].checked = false;

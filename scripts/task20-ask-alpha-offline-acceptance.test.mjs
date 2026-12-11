@@ -189,15 +189,16 @@ test("in-flight backpressure and duplicate reservation never call the provider",
   }
 });
 
-test("explanations use server-owned canonical Starter, creator and placement facts",async()=>{
+test("explanations use country-native pricing, creator and placement facts",async()=>{
   const published=readFileSync(new URL("../frontend/public/services.html",import.meta.url),"utf8");
-  const amount=Number(published.match(/data-amount-cents="(\d+)"/)?.[1])/100;
+  assert.match(published,/data-pricing-policy="country-native-custom"/);
   const client=makeClient();
   const result=await handleAskAlpha(context(client,async(_url,options)=>{
     const request=JSON.parse(options.body);
-    assert.ok(request.instructions.includes("$"+amount+" USD"));
-    assert.match(request.instructions,/two static or carousel creatives/);
-    assert.match(request.instructions,/three copy sets, one language and one revision/);
+    assert.doesNotMatch(request.instructions,/\$149|149 USD/);
+    assert.match(request.instructions,/country, market evidence, preferred currency, customer budget, objectives and scope/);
+    assert.match(request.instructions,/Missing evidence requires more information, not an invented price/);
+    assert.match(request.instructions,/There is no universal price, minimum, fixed tier or automatic currency conversion/);
     assert.match(request.instructions,/Creator review is manual/);
     assert.match(request.instructions,/two bottom panels; two top plus two bottom/);
     assert.match(request.instructions,/Catalog facts and human-reviewed written terms are authoritative/);
@@ -207,7 +208,7 @@ test("explanations use server-owned canonical Starter, creator and placement fac
 });
 
 test("unpublished model prices never become verified explanatory replies",async()=>{
-  for(const answer of ["Starter costs $150.","Creator earnings are 200 USD.","The price is €149."]){
+  for(const answer of ["Starter costs $149.","Starter costs $150.","Creator earnings are 200 USD.","The price is €149.","Costs RON 100.","Costs 200 COP.","Costs ₹100.","Costs 100 EUR."]){
     const client=makeClient();
     const result=await handleAskAlpha(context(client,async()=>response({output:[{type:"message",content:[{type:"output_text",text:answer}]}]})));
     assert.equal(result.status,503);

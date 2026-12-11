@@ -25,7 +25,7 @@ const cases=[
 for(const [q,market] of cases){
   assert.equal(ctx.askAlphaStarterMarket(q),market,q);
   const action=ctx.askAlphaStarterAction(q);
-  if(market){assert.equal(action,ctx.askAlphaStarterMarketActions[market]);assert.equal(action.href,"/join-advertiser.html?service=starter&market="+market);}
+  if(market){assert.equal(action,ctx.askAlphaStarterMarketActions[market]);assert.equal(action.href,"/join-advertiser.html?service=custom&market="+market);}
   else assert.equal(action,ctx.askAlphaActions.starter,q);
 }
 // Every suggested market must be one the intake form accepts for prefill; links carry nothing else.
