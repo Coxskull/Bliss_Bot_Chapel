@@ -1,4 +1,4 @@
-name: Operator console shell (AGM-UI-360)
+name: Operator console and Mission Control shell (AGM-UI-360)
 
 # Loopback-only layout and behaviour check of the operator console shell. Serves frontend/public locally and
 # stubs only the session endpoint; no production, data, credentials or provider calls.
@@ -12,6 +12,9 @@ on:
       - 'frontend/public/creator-operator-review.html'
       - 'frontend/public/internal-academy-assessment.html'
       - 'scripts/operator-console*.cjs'
+      - 'scripts/mission-control-screens.cjs'
+      - 'frontend/operations/index.html'
+      - 'frontend/operations/app.css'
       - '.github/workflows/operator-console-shell.yml'
 
 permissions:
@@ -20,7 +23,7 @@ permissions:
 jobs:
   operator-console-shell:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v4
@@ -38,6 +41,8 @@ jobs:
           echo "NODE_PATH=$RUNNER_TEMP/console-playwright/node_modules" >> "$GITHUB_ENV"
       - name: Desktop, tablet and mobile views (anonymous and signed-in operator fixtures)
         run: node scripts/operator-console-screens.cjs "$RUNNER_TEMP/operator-console"
+      - name: Mission Control, every view at 1440/768/390 (signed-in admin fixture)
+        run: node scripts/mission-control-screens.cjs "$RUNNER_TEMP/operator-console/mission-control"
       - name: Upload screenshots and report
         if: always()
         uses: actions/upload-artifact@v4
