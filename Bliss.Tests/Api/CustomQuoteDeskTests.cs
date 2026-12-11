@@ -274,4 +274,88 @@ public sealed class CustomQuoteDeskTests
         Assert.NotEqual(c.TermsSha256, otherTerms.TermsSha256);
         Assert.NotEqual(c.PreviewSha256, otherTerms.PreviewSha256);                                         // preview binds the terms
     }
+
+    // ---- Commission policy mode (illustrative test bounds, not business configuration) ----
+
+    private static readonly CommissionPolicy TestPolicy = new(1800, 2700);
+
+    private static CustomQuoteDesk.DeskInput Commissioned(int? rate = 2200, int margin = 0) =>
+        Input(margin) with { CommissionBasisPoints = rate };
+
+    [Fact]
+    public void Commission_policy_is_read_only_from_configuration_and_must_be_valid()
+    {
+        IConfiguration Config(params (string, string)[] values) =>
+            new ConfigurationBuilder().AddInMemoryCollection(values.Select(v => new KeyValuePair<string, string?>(v.Item1, v.Item2))).Build();
+        Assert.Null(CustomQuoteDesk.Commission(Config()));
+        Assert.Null(CustomQuoteDesk.Commission(Config((CustomQuoteDesk.CommissionMinimumKey, "1800"))));
+        Assert.Null(CustomQuoteDesk.Commission(Config((CustomQuoteDesk.CommissionMinimumKey, "2700"), (CustomQuoteDesk.CommissionMaximumKey, "1800"))));
+        Assert.Null(CustomQuoteDesk.Commission(Config((CustomQuoteDesk.CommissionMinimumKey, "1800"), (CustomQuoteDesk.CommissionMaximumKey, "10000"))));
+        Assert.Equal(TestPolicy, CustomQuoteDesk.Commission(Config((CustomQuoteDesk.CommissionMinimumKey, "1800"), (CustomQuoteDesk.CommissionMaximumKey, "2700"))));
+    }
+
+    [Fact]
+    public void Commission_mode_prices_each_placement_at_the_minimum_exact_split_that_pays_the_creator_floor()
+    {
+        var c = CustomQuoteDesk.Compose(Snapshot(), Commissioned(), 1, Now, TestPolicy);
+        Assert.Empty(c.Missing);
+        var split = Assert.Single(c.CommissionSplits!);
+        const long floor = 1_000_000;                                                     // the approved creator rate, 10,000.00 PHP
+        Assert.True(split.CreatorMinor >= floor);
+        Assert.Equal(split.PlacementMinor, split.AlphaMinor + split.CreatorMinor);
+        Assert.InRange(10_000 * split.AlphaMinor, 1800 * split.PlacementMinor, 2700 * split.PlacementMinor);
+        Assert.False(PlacementSettlement.Settle(split.PlacementMinor - 1, 2200, floor, TestPolicy).Feasible);   // minimal
+        Assert.Equal(split.PlacementMinor, c.Computation!.SubtotalMinor);               // the price is the placement amount
+        Assert.Equal(0, c.Computation.MarginMinor);                                       // no cost-plus markup
+        Assert.Contains("\"creatorFloorMinor\":1000000", c.CostEvidenceJson);
+        Assert.Contains("\"alphaMinor\":" + split.AlphaMinor, c.CostEvidenceJson);
+    }
+
+    [Fact]
+    public void Commission_mode_passes_extra_costs_through_at_evidence_cost_without_markup()
+    {
+        var snapshot = Snapshot() with { Benchmarks = [Evidence()] };
+        var c = CustomQuoteDesk.Compose(snapshot, WithExtras() with { MarginBasisPoints = 0, CommissionBasisPoints = 2200 }, 1, Now, TestPolicy);
+        Assert.Empty(c.Missing);
+        var split = Assert.Single(c.CommissionSplits!);
+        Assert.Equal(split.PlacementMinor + 2 * 500_000, c.Computation!.SubtotalMinor);  // production 2 x 5,000.00 at cost
+        Assert.Equal(0, c.Computation.MarginMinor);
+    }
+
+    [Theory]
+    [InlineData(null, 0, "COMMISSION_RATE_REQUIRED")]
+    [InlineData(1799, 0, "COMMISSION_RATE_REQUIRED")]
+    [InlineData(2701, 0, "COMMISSION_RATE_REQUIRED")]
+    [InlineData(2200, 2000, "MARGIN_NOT_PERMITTED_UNDER_COMMISSION_POLICY")]
+    public void Commission_mode_refuses_rates_outside_the_policy_and_any_cost_plus_margin(int? rate, int margin, string code)
+    {
+        var c = CustomQuoteDesk.Compose(Snapshot(), Commissioned(rate, margin), 1, Now, TestPolicy);
+        Assert.Contains(code, c.Missing);
+        Assert.Null(c.Request);
+        if (code == "COMMISSION_RATE_REQUIRED") Assert.Null(c.Computation!.TotalMinor);   // never a partial, unpriced-placement total
+    }
+
+    [Fact]
+    public void Without_a_policy_the_legacy_composition_and_digests_are_unchanged_and_a_rate_is_refused()
+    {
+        var legacy = CustomQuoteDesk.Compose(Snapshot(), Input(), 1, Now);
+        var explicitNull = CustomQuoteDesk.Compose(Snapshot(), Input(), 1, Now, null);
+        Assert.Equal(legacy.PreviewSha256, explicitNull.PreviewSha256);
+        Assert.Null(legacy.CommissionSplits);
+        Assert.Equal(CustomQuoteDesk.InputSha256(Snapshot().QuoteId, Input()), CustomQuoteDesk.InputSha256(Snapshot().QuoteId, Input() with { CommissionBasisPoints = null }));
+        Assert.Contains("COMMISSION_POLICY_NOT_CONFIGURED", CustomQuoteDesk.Compose(Snapshot(), Input() with { CommissionBasisPoints = 2200 }, 1, Now).Missing);
+    }
+
+    [Fact]
+    public void The_commission_rate_policy_and_exact_splits_are_bound_to_the_preview_and_input_digests()
+    {
+        var a = CustomQuoteDesk.Compose(Snapshot(), Commissioned(2200), 1, Now, TestPolicy);
+        var b = CustomQuoteDesk.Compose(Snapshot(), Commissioned(2400), 1, Now, TestPolicy);
+        Assert.NotEqual(a.PreviewSha256, b.PreviewSha256);
+        Assert.NotEqual(a.Computation!.TotalMinor, b.Computation!.TotalMinor);
+        Assert.NotEqual(CustomQuoteDesk.InputSha256(Snapshot().QuoteId, Commissioned(2200)), CustomQuoteDesk.InputSha256(Snapshot().QuoteId, Commissioned(2400)));
+        Assert.NotEqual(CustomQuoteDesk.Compose(Snapshot(), Input(0), 1, Now).PreviewSha256, a.PreviewSha256);
+        var otherPolicy = CustomQuoteDesk.Compose(Snapshot(), Commissioned(2200), 1, Now, new CommissionPolicy(1800, 2600));
+        Assert.NotEqual(a.PreviewSha256, otherPolicy.PreviewSha256);                       // the policy itself is bound
+    }
 }

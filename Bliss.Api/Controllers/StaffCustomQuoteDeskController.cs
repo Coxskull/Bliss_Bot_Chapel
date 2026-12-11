@@ -24,11 +24,13 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
 {
     // ExtraCosts is optional and additive (stage 3b): each line names a kind, description, cited verified market benchmark
     // observation and quantity. No amount, currency or budget comes from the request.
+    // CommissionBasisPoints: the staff-chosen commission rate (basis points), validated against the configured policy.
     public sealed record PreviewRequest(Guid QuoteId, int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints,
-        string? TaxSourceReference, bool TaxVerified, int ValidDays, IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null);
+        string? TaxSourceReference, bool TaxVerified, int ValidDays, IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null,
+        int? CommissionBasisPoints = null);
     public sealed record IssueRequest(Guid QuoteId, int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints,
         string? TaxSourceReference, bool TaxVerified, int ValidDays, string? PreviewSha256, Guid IdempotencyKey, bool TermsReviewed,
-        IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null);
+        IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null, int? CommissionBasisPoints = null);
 
     private static List<Guid> BenchmarkIds(IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? extras) =>
         (extras ?? []).Select(x => x.BenchmarkObservationId).Where(x => x != Guid.Empty).Distinct().ToList();
@@ -61,9 +63,11 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
             var schema = await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct);
             var version = schema ? await CustomQuoteOfferStore.NextVersionAsync(connection, null, request.QuoteId, ct) : 1;
             var input = new CustomQuoteDesk.DeskInput(request.MarginBasisPoints, request.TaxJurisdiction, request.TaxBasisPoints,
-                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts);
-            var composition = CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now));
+                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts, request.CommissionBasisPoints);
+            var policy = CustomQuoteDesk.Commission(config);
+            var composition = CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now), policy);
             var blockers = IssuanceBlockers(schema, snapshot);
+            if (policy is null) blockers.Add("COMMISSION_POLICY_NOT_CONFIGURED");
             if (!CustomQuoteDesk.IssuanceEnabled(config)) blockers.Add("CUSTOM_QUOTE_ISSUANCE_DISABLED");
             if (CustomQuoteDesk.BindingKey(config) is null) blockers.Add("CUSTOM_QUOTE_BINDING_KEY_NOT_CONFIGURED");
             var c = composition.Computation;
@@ -79,6 +83,13 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 scope = composition.Request?.Costs.Any(x => x.Kind != "CREATOR_PLACEMENT") == true ? CustomQuoteDesk.ScopeWithServices : Scope,
                 costs = composition.Request?.Costs.Select(x => new { kind = x.Kind, description = x.Description, amountMinor = x.AmountMinor, evidence = x.EvidenceReference }),
                 customerBudget = CustomQuoteDesk.BudgetFitCode(composition, snapshot),
+                // Staff-only exact split per placement line (commission mode); never part of the customer terms.
+                commission = composition.CommissionSplits is { } splits ? new
+                {
+                    requestedBasisPoints = input.CommissionBasisPoints,
+                    alphaMinor = splits.Sum(x => x.AlphaMinor), creatorMinor = splits.Sum(x => x.CreatorMinor),
+                    placements = splits.Select(x => new { placementMinor = x.PlacementMinor, alphaMinor = x.AlphaMinor, creatorMinor = x.CreatorMinor })
+                } : null,
                 // The exact customer terms document the server will store and bind, for staff review before termsReviewed.
                 // Only for a READY composition; termsSha256 is inside previewSha256, so issuance binds what was reviewed.
                 terms = composition.Missing.Count == 0 ? System.Text.Json.JsonDocument.Parse(composition.TermsJson).RootElement.Clone() : (object?)null,
@@ -107,11 +118,14 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
             || !request.TermsReviewed || request.PreviewSha256 is not { Length: 64 }) return BadRequest();
         var key = CustomQuoteDesk.BindingKey(config);
         if (key is null) return StatusCode(503, new { error = "CUSTOM_QUOTE_BINDING_KEY_NOT_CONFIGURED", offered = false });
+        // Fail-closed: no offer is ever issued outside a configured commission policy.
+        var policy = CustomQuoteDesk.Commission(config);
+        if (policy is null) return StatusCode(503, new { error = "COMMISSION_POLICY_NOT_CONFIGURED", offered = false });
         try
         {
             if ((request.ExtraCosts?.Count ?? 0) > CustomQuoteDesk.MaximumExtraCosts) return BadRequest();
             var input = new CustomQuoteDesk.DeskInput(request.MarginBasisPoints, request.TaxJurisdiction, request.TaxBasisPoints,
-                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts);
+                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts, request.CommissionBasisPoints);
             var benchmarkIds = BenchmarkIds(request.ExtraCosts);
             // One READ COMMITTED transaction for the whole issuance: the quote lock, the source-row lock, the re-read of
             // the approved source and its evidence, and the insert share this connection and transaction.
@@ -126,7 +140,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 var now = DateTime.UtcNow;
                 var snapshot = await CustomQuoteDesk.LoadAsync(db, request.QuoteId, now, ct, benchmarkIds);
                 return snapshot is null ? null : new CustomQuoteOfferStore.IssueSource(
-                    CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now)), snapshot.ApprovalDecisionId ?? Guid.Empty,
+                    CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now), policy), snapshot.ApprovalDecisionId ?? Guid.Empty,
                     snapshot.VersionAuthor);
             }, key, subject, request.IdempotencyKey.ToString("D"), request.PreviewSha256, CustomQuoteDesk.InputSha256(request.QuoteId, input), ct);
             if (result.Offer is not { } o)

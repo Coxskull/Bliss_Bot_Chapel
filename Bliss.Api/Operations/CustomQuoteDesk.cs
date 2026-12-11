@@ -23,6 +23,17 @@ public static class CustomQuoteDesk
     public const string BindingKeySetting = "CustomQuotes:BindingKey";
     public const int MaximumValidDays = 30;
 
+    // Commission policy bounds (basis points) come from private configuration, never from code or a request. Without a
+    // valid policy the desk previews for information only and refuses issuance (fail-closed).
+    public const string CommissionMinimumKey = "Runtime:CustomQuoteDesk:CommissionPolicy:MinimumBasisPoints";
+    public const string CommissionMaximumKey = "Runtime:CustomQuoteDesk:CommissionPolicy:MaximumBasisPoints";
+
+    public static CommissionPolicy? Commission(IConfiguration config)
+    {
+        var policy = new CommissionPolicy(config.GetValue<int?>(CommissionMinimumKey) ?? 0, config.GetValue<int?>(CommissionMaximumKey) ?? 0);
+        return policy.Valid ? policy : null;
+    }
+
     public static bool DeskEnabled(IConfiguration config) => config.GetValue<bool>(EnabledKey);
     public static bool IssuanceEnabled(IConfiguration config) => DeskEnabled(config) && config.GetValue<bool>(IssuanceEnabledKey);
 
@@ -65,8 +76,10 @@ public static class CustomQuoteDesk
 
     // Staff decisions only: no amount, currency, timestamp or identity.
     // ExtraCosts are optional; absent, every digest is byte-identical to before.
+    // CommissionBasisPoints: the staff-chosen commission rate, used only when a commission policy is configured (it
+    // must lie within the policy, and MarginBasisPoints must then be 0).
     public sealed record DeskInput(int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints, string? TaxSourceReference,
-        bool TaxVerified, int ValidDays, IReadOnlyList<ExtraCostInput>? ExtraCosts = null)
+        bool TaxVerified, int ValidDays, IReadOnlyList<ExtraCostInput>? ExtraCosts = null, int? CommissionBasisPoints = null)
     {
         public bool HasExtras => ExtraCosts is { Count: > 0 };
     }
@@ -80,7 +93,8 @@ public static class CustomQuoteDesk
     // TermsJson: the immutable customer terms document, built only from server records (scope, line descriptions,
     // amounts, tax basis, validity). Its exact text is stored with the offer and its SHA-256 is part of the binding.
     public sealed record DeskComposition(IReadOnlyList<string> Missing, CustomQuoteRequest? Request, QuoteComputation? Computation,
-        string PreviewSha256, string CostEvidenceJson, string TermsJson, string TermsSha256);
+        string PreviewSha256, string CostEvidenceJson, string TermsJson, string TermsSha256,
+        IReadOnlyList<PlacementSplit>? CommissionSplits = null);
 
     // NOT_EVALUATED (no budget given), WITHIN_BUDGET or EXCEEDS_BUDGET; staff-only, never part of the customer terms.
     public static string BudgetFitCode(DeskComposition c, DeskSnapshot s) =>
@@ -109,15 +123,17 @@ public static class CustomQuoteDesk
             taxBasisPoints = input.TaxBasisPoints, taxSource = input.TaxSourceReference?.Trim(), taxVerified = input.TaxVerified,
             validDays = input.ValidDays
         }));
-        if (!input.HasExtras) return v1;   // unchanged for every offer issued without extras
-        return ControlledAiService.Hash(JsonSerializer.Serialize(new
-        {
-            schema = "alpha.custom-quote-input/v2", v1,
-            extraCosts = (input.ExtraCosts ?? []).Select(x => new
+        var v2 = !input.HasExtras ? v1   // unchanged for every offer issued without extras
+            : ControlledAiService.Hash(JsonSerializer.Serialize(new
             {
-                kind = x.Kind, description = x.Description?.Trim(), benchmark = x.BenchmarkObservationId, quantity = x.Quantity
-            })
-        }));
+                schema = "alpha.custom-quote-input/v2", v1,
+                extraCosts = (input.ExtraCosts ?? []).Select(x => new
+                {
+                    kind = x.Kind, description = x.Description?.Trim(), benchmark = x.BenchmarkObservationId, quantity = x.Quantity
+                })
+            }));
+        return input.CommissionBasisPoints is not int rate ? v2
+            : ControlledAiService.Hash(JsonSerializer.Serialize(new { schema = "alpha.custom-quote-input/commission-v1", v2, commissionBasisPoints = rate }));
     }
 
     public static string OrderReference(Guid quoteId, int offerVersion) =>
@@ -135,11 +151,23 @@ public static class CustomQuoteDesk
         return true;
     }
 
-    public static DeskComposition Compose(DeskSnapshot s, DeskInput input, int offerVersion, DateTimeOffset now)
+    // With a commission policy, each approved placement line's creator rate is the creator's floor F and the line is priced
+    // at the smallest placement P whose exact split pays the creator at least F with ALPHA's commission at the requested
+    // rate inside the policy (settled per line, so every line and therefore the whole is within the policy). Extra costs
+    // pass through at their evidence-backed cost with no markup, and the cost-plus margin must be 0. Without a policy the
+    // legacy composition is unchanged (digests included); the controller then refuses issuance.
+    public static DeskComposition Compose(DeskSnapshot s, DeskInput input, int offerVersion, DateTimeOffset now, CommissionPolicy? policy = null)
     {
         ArgumentNullException.ThrowIfNull(s);
         ArgumentNullException.ThrowIfNull(input);
         var missing = new List<string>();
+        var splits = policy is null ? null : new List<PlacementSplit>();
+        if (policy is not null)
+        {
+            if (input.MarginBasisPoints != 0) missing.Add("MARGIN_NOT_PERMITTED_UNDER_COMMISSION_POLICY");
+            if (input.CommissionBasisPoints is not int requested || !policy.Allows(requested)) missing.Add("COMMISSION_RATE_REQUIRED");
+        }
+        else if (input.CommissionBasisPoints is not null) missing.Add("COMMISSION_POLICY_NOT_CONFIGURED");
         if (s.QuoteSource != StaffPlacementQuoteController.Source || s.QuoteStatus != "APPROVED" || s.VersionId is null
             || s.ApprovalDecision != "APPROVED" || s.ApprovalVersionId != s.VersionId || s.ApprovalDecisionId is null)
             missing.Add("APPROVED_PLACEMENT_QUOTE_REQUIRED");
@@ -162,6 +190,21 @@ public static class CustomQuoteDesk
         {
             var line = s.Lines[i];
             if (!TryMinorUnits(line.LineAmount, line.CurrencyCode, out var minor)) { missing.Add($"COST_AMOUNT_NOT_EXACT_MINOR_UNITS:{i}"); continue; }
+            if (policy is not null)
+            {
+                if (input.CommissionBasisPoints is not int rate || !policy.Allows(rate)) continue;   // reported above
+                var split = PlacementSettlement.MinimumPlacement(minor, rate, policy);
+                if (!split.Feasible) { missing.Add($"PLACEMENT_COMMISSION_INFEASIBLE:{i}:{split.Refusal}"); continue; }
+                splits!.Add(split);
+                costs.Add(new CostLine("CREATOR_PLACEMENT", line.Description, split.PlacementMinor, line.CurrencyCode,
+                    "rate-recommendation:" + line.RateRecommendationId.ToString("D"), line.EvidenceCurrent));
+                evidence.Add(new { kind = "CREATOR_PLACEMENT", lineItemId = line.LineItemId, rateRecommendationId = line.RateRecommendationId,
+                    creatorFloorMinor = minor, placementMinor = split.PlacementMinor, alphaMinor = split.AlphaMinor,
+                    creatorMinor = split.CreatorMinor, requestedBasisPoints = split.RequestedBasisPoints,
+                    policyMinimumBasisPoints = policy.MinimumBasisPoints, policyMaximumBasisPoints = policy.MaximumBasisPoints,
+                    currency = line.CurrencyCode, evidenceCurrent = line.EvidenceCurrent, planSha256 = line.PlanSha256 });
+                continue;
+            }
             costs.Add(new CostLine("CREATOR_PLACEMENT", line.Description, minor, line.CurrencyCode,
                 "rate-recommendation:" + line.RateRecommendationId.ToString("D"), line.EvidenceCurrent));
             evidence.Add(new { kind = "CREATOR_PLACEMENT", lineItemId = line.LineItemId, rateRecommendationId = line.RateRecommendationId,
@@ -199,6 +242,8 @@ public static class CustomQuoteDesk
                 retrievedAt = DateTime.SpecifyKind(b.RetrievedAt, DateTimeKind.Utc) });
         }
         extraRefused |= missing.Count > before;
+        if (policy is not null && missing.Any(m => m.StartsWith("PLACEMENT_COMMISSION_INFEASIBLE:", StringComparison.Ordinal)
+            || m == "COMMISSION_RATE_REQUIRED")) extraRefused = true;
         long? budgetMinor = null;
         if (s.Budget is { } stated)
         {
@@ -242,6 +287,14 @@ public static class CustomQuoteDesk
             taxSource = tax.SourceReference, taxVerified = tax.Verified, validDays = input.ValidDays,
             total = computation.TotalMinor, termsSha256 = termsSha
         }));
+        // Commission mode: the policy, requested rate and every exact split are bound to the preview (v1 unchanged otherwise).
+        if (policy is not null)
+            preview = ControlledAiService.Hash(JsonSerializer.Serialize(new
+            {
+                schema = "alpha.custom-quote-preview/commission-v1", v1 = preview, policyMinimum = policy.MinimumBasisPoints,
+                policyMaximum = policy.MaximumBasisPoints, requested = input.CommissionBasisPoints,
+                splits = (splits ?? []).Select(x => new { x.PlacementMinor, x.AlphaMinor, x.CreatorMinor })
+            }));
         // The customer's stated budget changes no amount; bound to the preview only when given (v1 unchanged otherwise).
         if (s.Budget is { } budgetRecord)
             preview = ControlledAiService.Hash(JsonSerializer.Serialize(new
@@ -259,7 +312,7 @@ public static class CustomQuoteDesk
             marketProfileId = s.MarketProfileId, marketProfileVersion = s.MarketProfileVersion, previewSha256 = preview,
             inputSha256 = InputSha256(s.QuoteId, input)
         }).Concat(BudgetEvidence(budgetMinor, s, computation)));
-        return new DeskComposition(missing, missing.Count == 0 ? request : null, computation, preview, costEvidence, terms, termsSha);
+        return new DeskComposition(missing, missing.Count == 0 ? request : null, computation, preview, costEvidence, terms, termsSha, splits);
     }
 
     private static IEnumerable<object> BudgetEvidence(long? budgetMinor, DeskSnapshot s, QuoteComputation computation)
