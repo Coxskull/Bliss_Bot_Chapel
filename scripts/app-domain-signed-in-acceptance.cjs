@@ -24,6 +24,32 @@ const FIXTURE_BRIEF = "Automated signed-in acceptance record for owner-provided 
 // Labelled test businesses created ONLY through the real registration API by the dedicated test identities.
 // Staff approval refuses any queue row whose business name does not carry this exact prefix.
 const TEST_BUSINESS_PREFIX = "ALPHA ACCEPTANCE TEST - not a customer - ";
+// Fixed, dedicated acceptance identities provisioned under the owner's authority.
+// These public account identifiers are not passwords or authentication tokens.
+const TEST_EMAILS = Object.freeze({
+  advertiser: "bliss-accept-advertiser-a@alphacreativecontent.com",
+  advertiser_b: "bliss-accept-advertiser-b@alphacreativecontent.com",
+  creator: "bliss-accept-creator@alphacreativecontent.com",
+  staff: "bliss-accept-staff@alphacreativecontent.com"
+});
+const TEST_ADVERTISER_SUBJECTS = Object.freeze({
+  advertiser: "aa872cdf-aef1-4e3f-9e2a-e8bc68777707",
+  advertiser_b: "b54df20b-fdd1-4c39-98d4-c79bca6767c1"
+});
+function dedicatedIdentitySet(ids) {
+  return ids.length === 4 && new Set(ids.map(x => x.role)).size === 4 &&
+    ids.every(x => Object.hasOwn(TEST_EMAILS, x.role) && x.email === TEST_EMAILS[x.role] &&
+      typeof x.password === "string" && x.password.length > 0);
+}
+function authenticatedTestSession(s, id) {
+  return s?.status === 200 && s.body?.isAuthenticated === true && s.body?.accessAllowed === true &&
+    s.body?.email === TEST_EMAILS[id.role] && id.email === TEST_EMAILS[id.role] &&
+    roleOk(s.body.roles, id.role) && typeof s.body.csrfToken === "string" && s.body.csrfToken.length > 10;
+}
+function writePermitted(s, id, results) {
+  return authenticatedTestSession(s, id) &&
+    !results.some(r => r.status === "FAIL" || r.status === "SKIP");
+}
 const ADVERTISER_PRIVACY_NOTICE = "advertiser-privacy-2026-11-20-v2";
 const ADVERTISER_TERMS = "advertiser-terms-2026-11-20-v2";
 function registrationBody(lane, email) {
@@ -34,9 +60,10 @@ function registrationBody(lane, email) {
 // Staff may approve a queue row only if it is one of the receipts this run's test identities created AND it is
 // labelled as a test business. Returns the exact approval body or null. Real applicants are never matched.
 function approvalFor(row, ownReceipts) {
-  if (!row || !ownReceipts.has(row.receiptId) || typeof row.businessName !== "string"
-    || !row.businessName.startsWith(TEST_BUSINESS_PREFIX) || row.status !== "PENDING_REVIEW"
-    || row.processingConsent !== true || row.termsAccepted !== true
+  const expected = row && ownReceipts.get(row.receiptId);
+  if (!expected || row.advertiserId !== expected.advertiserId || row.subject !== expected.subject
+    || row.businessName !== expected.businessName || row.status !== "PENDING_REVIEW"
+    || row.processingConsent !== true || row.termsAccepted !== true || row.marketingOptIn !== false
     || row.privacyNoticeVersion !== ADVERTISER_PRIVACY_NOTICE || row.termsVersion !== ADVERTISER_TERMS) return null;
   return { receiptId: row.receiptId, advertiserId: row.advertiserId, subject: row.subject,
     businessIdentityReviewed: true, consentReviewed: true };
@@ -119,7 +146,7 @@ function advertiserState(statusResponse) {
   if (statusResponse.status === 200 && typeof statusResponse.body?.status === "string") return statusResponse.body.status;
   return null;
 }
-module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES, ownBusinessId, registrationBody, approvalFor, TEST_BUSINESS_PREFIX };
+module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES, ownBusinessId, registrationBody, approvalFor, TEST_BUSINESS_PREFIX, TEST_EMAILS, dedicatedIdentitySet, authenticatedTestSession, writePermitted };
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -137,11 +164,18 @@ async function main() {
   const statusOf = ok => ok === "INTENTIONAL" || ok === "PENDING_APPROVAL" ? ok : ok === null ? "SKIP" : ok ? "PASS" : "FAIL";
   const rec = (role, check, ok, detail = "") => { const status = statusOf(ok); results.push({ role, check, status, detail });
     console.log(`${status} [${role}] ${check}${detail ? " — " + detail : ""}`); };
+  // A misconfigured or missing identity must stop the write run before any login or mutation.
+  if (!dedicatedIdentitySet(identities)) {
+    for (const id of identities) rec(id.role, "dedicated acceptance identity configured", false);
+    await fs.writeFile(path.join(out, "signed-in-report.json"), JSON.stringify({ writes, pass: 0, fail: 4, skip: 0, results }, null, 2));
+    process.exitCode = 1;
+    return;
+  }
   const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   const appHost = new URL(APP).host;
   const draftKeys = {};
-  const pendingReceipts = new Set();
+  const pendingReceipts = new Map();
   const sessions = {};
 
   for (const id of identities) {
@@ -182,7 +216,16 @@ async function main() {
       rec(id.role, `holds exactly ${JSON.stringify(EXACT_ROLES[role])} (least privilege)`, roleOk(s.body?.roles, id.role), `roles=${JSON.stringify(s.body?.roles ?? [])}`);
       rec(id.role, "CSRF token issued to the signed-in session", typeof s.body?.csrfToken === "string" && s.body.csrfToken.length > 10);
       for (const [check, ok] of cookieFindings(await context.cookies(APP), appHost)) rec(id.role, check, ok);
+      const sessionOk = authenticatedTestSession(s, id);
+      rec(id.role, "session belongs to the exact dedicated test identity", sessionOk);
+      if (!sessionOk) throw new Error("dedicated session prerequisite failed");
       sessions[id.role] = s.body;
+      const requireWriteToken = async () => {
+        const current = await api("/api/auth/session");
+        if (!writes || !writePermitted(current, id, results))
+          throw new Error("test write prerequisite failed");
+        return current.body.csrfToken;
+      };
       // 3. Reload persistence of the session.
       await page.reload({ waitUntil: "networkidle" });
       rec(id.role, "session persists across reload", (await api("/api/auth/session")).body?.isAuthenticated === true);
@@ -191,13 +234,26 @@ async function main() {
         rec(id.role, `allowed ${p}`, r.status === 200, `got ${r.status}`); }
       for (const p of ROLE_MATRIX[role].deny) { const r = await api(p);
         rec(id.role, `denied ${p}`, [401, 403, 503].includes(r.status), `got ${r.status}`); }
+      // 5. CSRF: an unsafe request without the token is refused and the session survives.
+      const noToken = await api("/api/auth/logout", { method: "POST" });
+      rec(id.role, "POST without CSRF token refused (400)", noToken.status === 400, `got ${noToken.status}`);
+      rec(id.role, "session intact after refused CSRF request", (await api("/api/auth/session")).body?.isAuthenticated === true);
+      // 6. Cross-origin read from the apex must not be granted (no CORS with credentials).
+      const cross = await context.newPage();
+      await cross.goto(APEX + "/", { waitUntil: "domcontentloaded" }).catch(() => {});
+      const crossResult = await cross.evaluate(async app => {
+        try { const r = await fetch(app + "/api/auth/session", { credentials: "include" }); return "readable:" + r.status; }
+        catch { return "blocked"; } }, APP);
+      rec(id.role, "cross-origin credentialed read blocked", crossResult === "blocked", crossResult);
+      await cross.close();
       if (role === "advertiser") {
         const st = await api("/api/advertisers/registration-status");
         let state = advertiserState(st);
         rec(id.role, "registration status readable on the role-free lane (200/404)", state !== null, `got ${st.status}`);
         // Journey step 1 (writes only): register the labelled test business through the real API, once.
-        if (writes && state === "NOT_REGISTERED") {
-          const token = (await api("/api/auth/session")).body?.csrfToken;
+        if (writes && ["NOT_REGISTERED", "PENDING_REVIEW"].includes(state)) {
+          // Replay the same request key on a pending fixture to bind the actual advertiserId.
+          const token = await requireWriteToken();
           const reg = await api("/api/advertisers/register", { method: "POST",
             headers: { "content-type": "application/json", "X-CSRF-TOKEN": token },
             body: JSON.stringify(registrationBody(id.role, id.email)) });
@@ -206,8 +262,16 @@ async function main() {
           state = advertiserState(after);
           rec(id.role, "registration is PENDING_REVIEW with consents recorded", state === "PENDING_REVIEW"
             && after.body?.processingConsent === true && after.body?.termsAccepted === true && after.body?.marketingOptIn === false, `state=${state}`);
-          if (typeof after.body?.receiptId === "string") pendingReceipts.add(after.body.receiptId);
-        } else if (state === "PENDING_REVIEW" && typeof st.body?.receiptId === "string") pendingReceipts.add(st.body.receiptId);
+          const receiptBound = [200, 201].includes(reg.status) && state === "PENDING_REVIEW" &&
+            after.body?.receiptId === reg.body?.receiptId && UUID_RE.test(reg.body?.receiptId ?? "") &&
+            UUID_RE.test(reg.body?.advertiserId ?? "") &&
+            after.body.processingConsent === true && after.body.termsAccepted === true && after.body.marketingOptIn === false &&
+            after.body.privacyNoticeVersion === ADVERTISER_PRIVACY_NOTICE && after.body.termsVersion === ADVERTISER_TERMS;
+          rec(id.role, "bind exact test receipt and advertiser identity", receiptBound);
+          if (!receiptBound) throw new Error("test registration receipt binding failed");
+          pendingReceipts.set(reg.body.receiptId, { advertiserId: reg.body.advertiserId,
+            subject: TEST_ADVERTISER_SUBJECTS[id.role], businessName: registrationBody(id.role, id.email).businessName });
+        }
         draftKeys[id.role + "_state"] = state;
         const me = await api("/api/advertisers/me");
         if (state === "ACTIVE") {
@@ -221,17 +285,17 @@ async function main() {
       }
       if (role === "creator") {
         const r = await api("/api/creators/registration");
-        rec(id.role, "creator registration lane readable (200 registered / 404 not yet)", [200, 404].includes(r.status), `got ${r.status}`);
+        rec(id.role, "creator registration endpoint available (200 existing / 404 not registered; not creator registration completion)", [200, 404].includes(r.status), `got ${r.status}`);
       }
       if (role === "staff" && writes) {
         // Journey step 2: approve ONLY this run's labelled test receipts through the real operator review.
         const q = await api("/api/advertisers/operator-review");
         const rows = Array.isArray(q.body) ? q.body : [];
         let approved = 0;
-        for (const receiptId of pendingReceipts) {
+        for (const receiptId of pendingReceipts.keys()) {
           const body = approvalFor(rows.find(r => r.receiptId === receiptId), pendingReceipts);
           if (!body) { rec(id.role, "test receipt found in the operator queue with exact consents", false, "receipt not matched"); continue; }
-          const token = (await api("/api/auth/session")).body?.csrfToken;
+          const token = await requireWriteToken();
           const a = await api("/api/advertisers/operator-review", { method: "POST",
             headers: { "content-type": "application/json", "X-CSRF-TOKEN": token }, body: JSON.stringify(body) });
           rec(id.role, "operator approved a test advertiser membership (200)", a.status === 200, `got ${a.status}`);
@@ -248,25 +312,13 @@ async function main() {
           if (typeof v === "boolean") flags[pre + k] = v; else if (v && typeof v === "object" && !Array.isArray(v)) walk(v, pre + k + "."); } };
         walk(r.body, ""); rec(id.role, "readiness switches (booleans only)", r.status === 200, JSON.stringify(flags));
       }
-      // 5. CSRF: an unsafe request without the token is refused and the session survives.
-      const noToken = await api("/api/auth/logout", { method: "POST" });
-      rec(id.role, "POST without CSRF token refused (400)", noToken.status === 400, `got ${noToken.status}`);
-      rec(id.role, "session intact after refused CSRF request", (await api("/api/auth/session")).body?.isAuthenticated === true);
-      // 6. Cross-origin read from the apex must not be granted (no CORS with credentials).
-      const cross = await context.newPage();
-      await cross.goto(APEX + "/", { waitUntil: "domcontentloaded" }).catch(() => {});
-      const crossResult = await cross.evaluate(async app => {
-        try { const r = await fetch(app + "/api/auth/session", { credentials: "include" }); return "readable:" + r.status; }
-        catch { return "blocked"; } }, APP);
-      rec(id.role, "cross-origin credentialed read blocked", crossResult === "blocked", crossResult);
-      await cross.close();
       // 7. Opt-in write + reload persistence (advertisers only, idempotent fixture draft).
       if (role === "advertiser" && draftKeys[id.role + "_state"] !== "ACTIVE") {
         rec(id.role, "own campaign drafts", "PENDING_APPROVAL", "requires an ACTIVE approved membership");
       } else if (role === "advertiser") {
         const key = fixtureKey(id.email); draftKeys[id.role] = key;
         if (writes) {
-          const token = (await api("/api/auth/session")).body?.csrfToken;
+          const token = await requireWriteToken();
           const w = await api("/api/advertisers/my-campaign-drafts", { method: "POST",
             headers: { "content-type": "application/json", "X-CSRF-TOKEN": token },
             body: JSON.stringify({ requestKey: key, name: FIXTURE_NAME, brief: FIXTURE_BRIEF }) });
@@ -289,7 +341,7 @@ async function main() {
           rec(id.role, "tenant isolation (lists)", null, "UNAVAILABLE: both advertisers need a 200 array list; not a pass");
         else rec(id.role, "cannot list advertiser A's fixture", !draftKeys.advertiser_b_list.includes(draftKeys.advertiser));
         if (writes) {
-          const token = (await api("/api/auth/session")).body?.csrfToken;
+          const token = await requireWriteToken();
           const steal = await api("/api/advertisers/my-campaign-drafts", { method: "POST",
             headers: { "content-type": "application/json", "X-CSRF-TOKEN": token },
             body: JSON.stringify({ requestKey: draftKeys.advertiser, name: FIXTURE_NAME, brief: FIXTURE_BRIEF }) });
@@ -318,7 +370,7 @@ async function main() {
   const verdict = acceptanceVerdict(summary);
   console.log(`VERDICT ${verdict}`);
   process.exitCode = verdict === "ACCEPTED" || verdict === "ACCEPTED_READ_ONLY" ? 0 : verdict === "FAILED" ? 1 : 3;
-  console.log("SCOPE creator lane = role-free pending registration only; verified creator capability " +
+  console.log("SCOPE creator lane = role-free registration endpoint availability only; completed registration and verified creator capability " +
     "(bliss.creator + verified profile /api/creators/me) is NOT exercised and is not part of this verdict.");
 }
 // FAILED > lanes missing/unavailable > approval pending > read-only accepted > fully accepted.
