@@ -226,6 +226,8 @@ public sealed class StaffCreativePreparationController(
                     paymentUrl=CheckoutInstructions(request.OfferId),amountCents=14900,currency="usd",
                     status="INSTRUCTIONS_RECOVERED",replay=true,paymentInitiated=false,fulfillmentAuthorized=false,release="HELD"});
             }
+            // #891: no NEW fixed-price payment instructions (recovery of an already issued one returned above).
+            if(auth.LegacyStarterIssuanceRetired)return StatusCode(StatusCodes.Status410Gone,LegacyStarterIssuance.Refusal);
             db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=accepted.AdvertiserId,WorkspaceId=accepted.WorkspaceId,
                 Action=StarterCheckoutIssued,ActorType="OPERATOR",ActorLabel=subject,Outcome="ISSUED",Detail=detail,OccurredAt=DateTime.UtcNow});
             await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
@@ -739,6 +741,8 @@ public sealed class StaffCreativePreparationController(
                 detail=existing.Detail!;
             }
             if(existing is null){
+                // #891: never create a NEW fixed-price offer (existing offers above still replay unchanged).
+                if(auth.LegacyStarterIssuanceRetired)return StatusCode(StatusCodes.Status410Gone,LegacyStarterIssuance.Refusal);
                 db.WeddingPlannerAuditEvents.Add(new WeddingPlannerAuditEvent{Id=id,AdvertiserId=campaign.AdvertiserId,WorkspaceId=request.WorkspaceId,
                     Action=StarterServiceOffer.OfferAction,ActorType="OPERATOR",ActorLabel=subject,Outcome="OFFERED",Detail=detail,OccurredAt=DateTime.UtcNow});
                 await db.SaveChangesAsync(ct);
