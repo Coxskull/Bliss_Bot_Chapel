@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       writes:
-        description: 'Allow one idempotent, labelled DRAFT campaign per test advertiser (persistence + tenant checks).'
+        description: 'Bounded labelled test writes: register test advertisers A/B via the real API, staff approves ONLY those test receipts, then one idempotent DRAFT per ACTIVE test advertiser (persistence + tenant checks). No payment.'
         type: choice
         options: ['false', 'true']
         default: 'false'

@@ -93,3 +93,29 @@ test("approved business check uses the real AdvertiserSelfSummaryDto field (adve
   assert.equal(ownBusinessId({ status: 200, body: { ...dto, authorityStatus: "PENDING" } }), null);
   assert.equal(ownBusinessId({ status: 403, body: dto }), null);
 });
+
+test("registration body is labelled, consented, non-marketing and idempotent per identity", () => {
+  const { registrationBody, TEST_BUSINESS_PREFIX } = require("./app-domain-signed-in-acceptance.cjs");
+  const a = registrationBody("advertiser", "bliss-accept-advertiser-a@x.test");
+  assert.ok(a.businessName.startsWith(TEST_BUSINESS_PREFIX));
+  assert.equal(a.processingConsent, true); assert.equal(a.termsAccepted, true); assert.equal(a.marketingOptIn, false);
+  assert.equal(a.privacyNoticeVersion, "advertiser-privacy-2026-11-20-v2"); assert.equal(a.termsVersion, "advertiser-terms-2026-11-20-v2");
+  assert.equal(a.requestKey, registrationBody("advertiser", "BLISS-ACCEPT-ADVERTISER-A@x.test").requestKey, "stable key per identity");
+  assert.notEqual(a.requestKey, registrationBody("advertiser_b", "bliss-accept-advertiser-b@x.test").requestKey);
+});
+
+test("staff approval only ever matches this run's labelled test receipts", () => {
+  const { approvalFor, TEST_BUSINESS_PREFIX } = require("./app-domain-signed-in-acceptance.cjs");
+  const own = new Set(["r-test"]);
+  const ok = { receiptId: "r-test", advertiserId: "a-1", subject: "s-1", businessName: TEST_BUSINESS_PREFIX + "Advertiser A",
+    status: "PENDING_REVIEW", processingConsent: true, termsAccepted: true,
+    privacyNoticeVersion: "advertiser-privacy-2026-11-20-v2", termsVersion: "advertiser-terms-2026-11-20-v2" };
+  assert.deepEqual(approvalFor(ok, own), { receiptId: "r-test", advertiserId: "a-1", subject: "s-1",
+    businessIdentityReviewed: true, consentReviewed: true });
+  assert.equal(approvalFor({ ...ok, receiptId: "r-real-customer" }, own), null, "never a receipt this run did not create");
+  assert.equal(approvalFor({ ...ok, businessName: "Real Customer LLC" }, own), null, "never an unlabelled business");
+  assert.equal(approvalFor({ ...ok, status: "ACTIVE" }, own), null);
+  assert.equal(approvalFor({ ...ok, processingConsent: false }, own), null);
+  assert.equal(approvalFor({ ...ok, termsVersion: "old" }, own), null);
+  assert.equal(approvalFor(undefined, own), null);
+});

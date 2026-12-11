@@ -21,6 +21,26 @@ const APEX = "https://alphacreativecontent.com";
 const IDP_HOST = "giujjtscdvtpyjpnceag.supabase.co";
 const FIXTURE_NAME = "AGM-571 acceptance fixture - do not process";
 const FIXTURE_BRIEF = "Automated signed-in acceptance record for owner-provided test identity. Not a customer order.";
+// Labelled test businesses created ONLY through the real registration API by the dedicated test identities.
+// Staff approval refuses any queue row whose business name does not carry this exact prefix.
+const TEST_BUSINESS_PREFIX = "ALPHA ACCEPTANCE TEST - not a customer - ";
+const ADVERTISER_PRIVACY_NOTICE = "advertiser-privacy-2026-11-20-v2";
+const ADVERTISER_TERMS = "advertiser-terms-2026-11-20-v2";
+function registrationBody(lane, email) {
+  return { requestKey: fixtureKey(email + ":registration"), businessName: TEST_BUSINESS_PREFIX + (lane === "advertiser" ? "Advertiser A" : "Advertiser B"),
+    countryCode: "US", website: null, processingConsent: true, termsAccepted: true, marketingOptIn: false,
+    privacyNoticeVersion: ADVERTISER_PRIVACY_NOTICE, termsVersion: ADVERTISER_TERMS };
+}
+// Staff may approve a queue row only if it is one of the receipts this run's test identities created AND it is
+// labelled as a test business. Returns the exact approval body or null. Real applicants are never matched.
+function approvalFor(row, ownReceipts) {
+  if (!row || !ownReceipts.has(row.receiptId) || typeof row.businessName !== "string"
+    || !row.businessName.startsWith(TEST_BUSINESS_PREFIX) || row.status !== "PENDING_REVIEW"
+    || row.processingConsent !== true || row.termsAccepted !== true
+    || row.privacyNoticeVersion !== ADVERTISER_PRIVACY_NOTICE || row.termsVersion !== ADVERTISER_TERMS) return null;
+  return { receiptId: row.receiptId, advertiserId: row.advertiserId, subject: row.subject,
+    businessIdentityReviewed: true, consentReviewed: true };
+}
 
 // Expected status per role for read endpoints (GET). 503 = route closed by release flag (reported).
 // Supported acceptance-identity model (#882): advertisers and the creator are ROLE-FREE registrants approved
@@ -99,7 +119,7 @@ function advertiserState(statusResponse) {
   if (statusResponse.status === 200 && typeof statusResponse.body?.status === "string") return statusResponse.body.status;
   return null;
 }
-module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES, ownBusinessId };
+module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES, ownBusinessId, registrationBody, approvalFor, TEST_BUSINESS_PREFIX };
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -121,6 +141,7 @@ async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   const appHost = new URL(APP).host;
   const draftKeys = {};
+  const pendingReceipts = new Set();
   const sessions = {};
 
   for (const id of identities) {
@@ -172,8 +193,21 @@ async function main() {
         rec(id.role, `denied ${p}`, [401, 403, 503].includes(r.status), `got ${r.status}`); }
       if (role === "advertiser") {
         const st = await api("/api/advertisers/registration-status");
-        const state = advertiserState(st);
+        let state = advertiserState(st);
         rec(id.role, "registration status readable on the role-free lane (200/404)", state !== null, `got ${st.status}`);
+        // Journey step 1 (writes only): register the labelled test business through the real API, once.
+        if (writes && state === "NOT_REGISTERED") {
+          const token = (await api("/api/auth/session")).body?.csrfToken;
+          const reg = await api("/api/advertisers/register", { method: "POST",
+            headers: { "content-type": "application/json", "X-CSRF-TOKEN": token },
+            body: JSON.stringify(registrationBody(id.role, id.email)) });
+          rec(id.role, "labelled test business registered via the real API (201/200)", [200, 201].includes(reg.status), `got ${reg.status}`);
+          const after = await api("/api/advertisers/registration-status");
+          state = advertiserState(after);
+          rec(id.role, "registration is PENDING_REVIEW with consents recorded", state === "PENDING_REVIEW"
+            && after.body?.processingConsent === true && after.body?.termsAccepted === true && after.body?.marketingOptIn === false, `state=${state}`);
+          if (typeof after.body?.receiptId === "string") pendingReceipts.add(after.body.receiptId);
+        } else if (state === "PENDING_REVIEW" && typeof st.body?.receiptId === "string") pendingReceipts.add(st.body.receiptId);
         draftKeys[id.role + "_state"] = state;
         const me = await api("/api/advertisers/me");
         if (state === "ACTIVE") {
@@ -188,6 +222,23 @@ async function main() {
       if (role === "creator") {
         const r = await api("/api/creators/registration");
         rec(id.role, "creator registration lane readable (200 registered / 404 not yet)", [200, 404].includes(r.status), `got ${r.status}`);
+      }
+      if (role === "staff" && writes) {
+        // Journey step 2: approve ONLY this run's labelled test receipts through the real operator review.
+        const q = await api("/api/advertisers/operator-review");
+        const rows = Array.isArray(q.body) ? q.body : [];
+        let approved = 0;
+        for (const receiptId of pendingReceipts) {
+          const body = approvalFor(rows.find(r => r.receiptId === receiptId), pendingReceipts);
+          if (!body) { rec(id.role, "test receipt found in the operator queue with exact consents", false, "receipt not matched"); continue; }
+          const token = (await api("/api/auth/session")).body?.csrfToken;
+          const a = await api("/api/advertisers/operator-review", { method: "POST",
+            headers: { "content-type": "application/json", "X-CSRF-TOKEN": token }, body: JSON.stringify(body) });
+          rec(id.role, "operator approved a test advertiser membership (200)", a.status === 200, `got ${a.status}`);
+          if (a.status === 200) approved++;
+        }
+        if (pendingReceipts.size === 0) rec(id.role, "operator approval", "INTENTIONAL", "no pending test receipts in this run");
+        else rec(id.role, "approved exactly this run's test receipts", approved === pendingReceipts.size, `${approved}/${pendingReceipts.size}`);
       }
       if (role === "staff") {
         const r = await api("/api/internal/creative-readiness");
