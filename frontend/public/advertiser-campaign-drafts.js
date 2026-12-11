@@ -623,7 +623,12 @@
       const result = await response.json();
       if (current !== generation || !retry) return;
       if (result.campaignId !== retry.requestKey || result.status !== "DRAFT") throw new Error("Unexpected receipt");
-      retry = null; form.reset(); status.textContent = "Draft saved. No campaign launched and no charges incurred.";
+      const unchanged = name.value.trim() === n && brief.value.trim() === b;
+      retry = null;
+      if (unchanged) form.reset();
+      status.textContent = unchanged
+        ? "Draft saved. No campaign launched and no charges incurred."
+        : "Submitted draft saved. Your newer edits are still in the form and are not saved. No campaign launched and no charges incurred.";
       await load();
     } catch { if (current === generation) status.textContent = "Unable to confirm save. Retry the unchanged draft."; }
     finally { if (current === generation) {busy = false; save.disabled = !csrf; refresh.disabled = false;} }

@@ -78,6 +78,8 @@ No new business API/method is opened. Existing creator/staff/workspace checks, p
 
 ## Acceptance boundaries and next coherent release
 
+Advertiser draft-save fixtures now exercise the actual browser script during delayed confirmation: edits made while the request is pending remain in the form, with an explicit unsaved-edits message. An unchanged confirmed draft clears the form; a later save of newer edits uses a new request key. The runtime checks also cover unchanged transport retries, overlapping-submit refusal, account-clear invalidation and failed-readback write suspension. Run `node --test scripts/advertiser-campaign-save-runtime.test.mjs scripts/advertiser-campaign-workspace-contract.test.mjs`. Local desktop/mobile browser checks use fictional API responses, not hosted authentication, persisted tenant acceptance or paid actions.
+
 Local checks cover release-mode JS fixtures, generated corporate portal in both registration flag states, exact GET/HEAD/wrong-method gates, anonymous session, denied internal/private APIs and CORS. Browser checks cover visible navigation and anonymous login entry. These do not prove approved-account persistence, payment or full service integration.
 
 Next: independent navigation/role review, owner test identities for browser→API→DB reload and tenant acceptance, staff readiness readback of Starter eligibility, then a reviewed first-order release. Wider modules follow as separate exact-route changes after their dependencies are satisfied. Do not delay navigation release for unrelated modules or claim a static access page fulfills them.
