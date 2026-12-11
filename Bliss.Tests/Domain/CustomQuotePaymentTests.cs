@@ -147,6 +147,9 @@ public sealed class CustomQuotePaymentTests
         Assert.Equal("PREVIOUS_ATTEMPT_PAYMENT_PENDING", CustomQuotePayment.NextAttempt([H(1, true, AttemptEvent.PaymentPending)], Now).RefusalCode);
         Assert.Equal("PAYMENT_LINKED_OR_SETTLED", CustomQuotePayment.NextAttempt([H(1, true, AttemptEvent.PaymentLinked)], Now).RefusalCode);
         Assert.Equal("HELD_FOR_RECONCILIATION", CustomQuotePayment.NextAttempt([H(1, false, AttemptEvent.HeldForReconciliation)], Now).RefusalCode);
+        // A late payment held on an earlier, closed attempt still blocks a new attempt after the latest one closed.
+        Assert.Equal("HELD_FOR_RECONCILIATION", CustomQuotePayment.NextAttempt(
+            [H(1, true, AttemptEvent.SessionExpiredUnpaid, AttemptEvent.HeldForReconciliation), H(2, true, AttemptEvent.SessionExpiredUnpaid)], Now).RefusalCode);
         Assert.Equal((AttemptAction.CreateNew, 2), Pair(CustomQuotePayment.NextAttempt([H(1, true, AttemptEvent.SessionExpiredUnpaid)], Now)));
         Assert.Equal((AttemptAction.CreateNew, 2), Pair(CustomQuotePayment.NextAttempt([H(1, false, AttemptEvent.CreationFailedConfirmed)], Now)));
         Assert.Equal("MAXIMUM_ATTEMPTS", CustomQuotePayment.NextAttempt([H(5, true, AttemptEvent.SessionExpiredUnpaid)], Now).RefusalCode);
