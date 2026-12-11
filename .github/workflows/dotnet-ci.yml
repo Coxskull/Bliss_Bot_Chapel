@@ -328,8 +328,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Validate signed container package sources
+        run: python3 -m unittest discover -s scripts -p 'test_container_apt_sources.py' -v
+
       - name: Build Docker image
-        run: docker build --file "${{ matrix.dockerfile }}" --build-arg UBUNTU_APT_SOURCE=princeton-ci --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --tag bliss-bot-chapel:ci .
+        run: docker build --file "${{ matrix.dockerfile }}" --build-arg UBUNTU_APT_SOURCE=canonical --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" --tag bliss-bot-chapel:ci .
 
       - name: Test container evidence guardrails
         run: python3 -m unittest discover -s scripts -p 'test_container_runtime.py' -v
