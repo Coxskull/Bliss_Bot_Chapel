@@ -733,7 +733,8 @@ internal sealed class AdvertiserPrivacyHttpFactory(bool privacyEnabled = true,
     string? postgresConnectionString = null, int? writePermitLimit = null,
     bool registrationEnabled = true, bool operatorReviewEnabled = false,
     bool membershipProfileEnabled = false, bool campaignDraftsEnabled = false,
-    bool creativeHandoffPreviewEnabled = false) : WebApplicationFactory<Program>
+    bool creativeHandoffPreviewEnabled = false,
+    IReadOnlyDictionary<string, string>? extraSettings = null) : WebApplicationFactory<Program>
 {
     private const string Issuer = "https://identity.example.test";
     private readonly string dbName = "task3b_http_" + Guid.NewGuid().ToString("N");
@@ -757,6 +758,8 @@ internal sealed class AdvertiserPrivacyHttpFactory(bool privacyEnabled = true,
         builder.UseSetting("Authentication:ApprovedRegistrationOperatorSubjects:0", "fixture-operator");
         if (operatorReviewEnabled)
             builder.UseSetting("Authentication:ApprovedTestSubjects:0", "fixture-operator");
+        foreach (var setting in extraSettings ?? new Dictionary<string, string>())
+            builder.UseSetting(setting.Key, setting.Value);
         if (writePermitLimit.HasValue)
         {
             builder.UseSetting("Runtime:WriteRateLimitPermitLimit", writePermitLimit.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
