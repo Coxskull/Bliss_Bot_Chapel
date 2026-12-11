@@ -32,7 +32,8 @@ public sealed class LogoutWithoutEndSessionTests
         var redirect = Assert.IsType<LocalRedirectResult>(result);
         Assert.Equal("/", redirect.Url);
         Assert.Equal([CookieAuthenticationDefaults.AuthenticationScheme], auth.SignedOutSchemes);
-        Assert.Equal("\"cookies\", \"storage\"", http.Response.Headers["Clear-Site-Data"].ToString());
+        // Origin-scoped storage only: "cookies" would reach the whole registrable domain (apex and www).
+        Assert.Equal("\"storage\"", http.Response.Headers["Clear-Site-Data"].ToString());
         Assert.Equal("no-store", http.Response.Headers.CacheControl.ToString());
     }
 

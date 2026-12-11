@@ -74,12 +74,13 @@ public sealed class AuthenticationController(
     {
         // The Supabase OAuth server publishes no OIDC end_session_endpoint, so an OIDC sign-out throws
         // ("Cannot redirect to the end session endpoint") and returned HTTP 500 with the session cookie
-        // still set: users could not sign out. End the local session, then clear this origin's cookies
-        // and storage so the sign-in page's browser-held IdP session cannot silently resume for the next
-        // person on a shared device.
+        // still set: users could not sign out. End the local session (deletes the host-only session cookie),
+        // then clear this ORIGIN's storage so the sign-in page's browser-held IdP session cannot silently
+        // resume for the next person on a shared device. "cookies" is deliberately not used: it applies to the
+        // whole registrable domain and would also clear the apex/www sites' cookies.
         await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
         Response.Headers.CacheControl = "no-store";
-        Response.Headers["Clear-Site-Data"] = "\"cookies\", \"storage\"";
+        Response.Headers["Clear-Site-Data"] = "\"storage\"";
         return LocalRedirect("/");
     }
 
