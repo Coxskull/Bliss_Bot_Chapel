@@ -82,6 +82,11 @@ var industryIncrementalInstall = MigrationCommand.CreatorIndustryIncrementalRequ
 if (args.Contains(MigrationCommand.CreatorIndustryIncrementalArgument, StringComparer.Ordinal)
     && !industryIncrementalInstall)
     throw new InvalidOperationException("Invalid guarded creator-industry invocation.");
+var customQuoteIncremental = MigrationCommand.CustomQuoteIncrementalRequested(args);
+var customQuoteRollback = MigrationCommand.CustomQuoteRollbackRequested(args);
+if ((args.Contains(MigrationCommand.CustomQuoteIncrementalArgument, StringComparer.Ordinal) && !customQuoteIncremental)
+    || (args.Contains(MigrationCommand.CustomQuoteRollbackArgument, StringComparer.Ordinal) && !customQuoteRollback))
+    throw new InvalidOperationException("Invalid guarded custom-quote invocation.");
 var applyMigrations = MigrationCommand.Requested(args);
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 var authentication = builder.Configuration
@@ -150,7 +155,8 @@ if (!runtime.RestrictedPreview || runtime.PublicAdvertiserRegistrationOnly)
 // Restricted preview refuses ordinary migrations. Only the existing guarded
 // empty-catalog initial install or a ONE-MIGRATION creator-only path with a
 // current off-host/isolated recovery receipt can execute as one-shot processes.
-if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall)
+if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall
+    && !customQuoteIncremental && !customQuoteRollback)
     throw new InvalidOperationException("Migrations are unavailable in restricted preview.");
 
 builder.Services.AddControllers()
@@ -525,6 +531,31 @@ if (applyMigrations)
         catch
         {
             Console.WriteLine("CREATOR_INDUSTRY_SCHEMA=REFUSED_OR_NOT_VERIFIED");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
+    if (customQuoteIncremental || customQuoteRollback)
+    {
+        var prefix = customQuoteIncremental ? "CUSTOM_QUOTE_SCHEMA" : "CUSTOM_QUOTE_SCHEMA_ROLLBACK";
+        try
+        {
+            var connectionString = app.Configuration.GetConnectionString("DefaultConnection");
+            var before = await HostedDatabaseDiagnostic.RunAsync(connectionString);
+            // The existing populated-production target, VerifyFull TLS and recovery-receipt check; own receipt variable.
+            MigrationCommand.ValidateGeminiIncrementalHostedInstall(
+                app.Environment.IsProduction(), connectionString, before,
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
+                Environment.GetEnvironmentVariable("BLISS_CUSTOM_QUOTE_RECOVERY_MANIFEST_SHA256"));
+            var changed = customQuoteIncremental
+                ? await CustomQuoteIncrementalMigration.ApplyOnceAsync(migrateDb, connectionString!)
+                : await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(migrateDb, connectionString!);
+            Console.WriteLine(prefix + (changed ? "=PASS" : customQuoteIncremental ? "=ALREADY_PRESENT_VERIFIED" : "=ALREADY_ABSENT_VERIFIED"));
+        }
+        catch
+        {
+            Console.WriteLine(prefix + "=REFUSED_OR_NOT_VERIFIED");
             Environment.ExitCode = 2;
         }
         return;

@@ -19,6 +19,17 @@ public static class MigrationCommand
         args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
         && args.Contains(CreatorIndustryIncrementalArgument, StringComparer.Ordinal);
 
+    // Issue #891: exactly one migration (20261211060000_CustomQuotePersistence), applied or rolled back while empty,
+    // without the EF migrator, so an unrelated pending migration is never applied by it.
+    public const string CustomQuoteIncrementalArgument = "--custom-quote-incremental";
+    public const string CustomQuoteRollbackArgument = "--custom-quote-incremental-rollback";
+    public static bool CustomQuoteIncrementalRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(CustomQuoteIncrementalArgument, StringComparer.Ordinal);
+    public static bool CustomQuoteRollbackRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(CustomQuoteRollbackArgument, StringComparer.Ordinal);
+
     public const string GeminiIncrementalArgument = "--gemini-engineering-incremental";
     public const string GeminiMigrationId = "20261203180000_GeminiEngineeringEvidence";
     public const string GeminiFailureCodeMigrationId = "20261204120000_GeminiFailureCode";
