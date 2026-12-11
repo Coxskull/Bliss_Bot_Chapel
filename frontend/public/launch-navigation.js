@@ -15,6 +15,7 @@
     "/advertiser-dashboard.html", "/creator-dashboard.html",
     "/advertiser-operator-review.html", "/creator-operator-review.html",
     "/staff-creative-preparation.html", "/internal-academy-assessment.html",
+    "/commercial-desk.html",
     "/api/auth/login", "/api/public/advertising-real-estate/catalog"
   ]);
   function applicationOrigin(value) {

@@ -61,6 +61,7 @@ const askAlphaActions = Object.freeze({
   privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"}),
   // Authorized order status lives only in the signed-in advertiser dashboard; Ask Alpha never reads or states it.
   orderStatus: Object.freeze({label:"Open my campaign drafts and existing orders",href:"/advertiser-dashboard.html#draft-panel"}),
+  customQuotes: Object.freeze({label:"Open my customized quotations",href:"/advertiser-dashboard.html#custom-quotes"}),
   // Matched creator placement orders (offer, acceptance, hold) have their own dashboard panel.
   placementOffers: Object.freeze({label:"Open my creator placement offers",href:"/advertiser-dashboard.html#placement-offers"}),
   advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"}),
@@ -214,6 +215,7 @@ function askAlphaHumanHelpAnswer(question) {
 // panel (Starter orders vs matched creator placement orders) and never reads, changes or confirms an order.
 function isAskAlphaOrderStatusQuestion(question) {
   if (/\b(?:as a|i am a|i'm a|como|ca)\s+(?:creator|creador|podcaster|streamer|youtuber|influencer)/i.test(question)) return false;
+  if (/\b(?:my quotation|my quote|our quote|custom quote status|quotation status|mi cotizaci[oó]n|mi cotizacion|oferta mea personalizat[aă])\b/i.test(question)) return true;
   // Unambiguous advertiser order, payment or delivery nouns only; account/review status belongs elsewhere.
   return /\b(?:my|our)\s+(?:order|payment|purchase|invoice|receipt|delivery|ad|ads|advert|video|package|artwork|placement|offer|booking|reservation)s?\b|\b(?:order|payment|delivery)\s+status\b|status of (?:my|our) (?:order|payment|delivery|purchase|placement|offer)|did (?:my|our|the) payment|have you received (?:my|our) payment|when will (?:i|we) (?:get|receive) (?:my|our|the) (?:ad|ads|video|package|artwork|order|delivery)|track (?:my|our) (?:order|delivery)|accepted (?:an? |the |my )?(?:offer|placement)|is (?:my|our) (?:placement|offer|slot) (?:held|reserved|booked|confirmed)|estado de mi (?:pedido|pago|oferta)|mi pedido|mi oferta|mi reserva|starea comenzii|comanda mea|plata mea|oferta mea|rezervarea mea|plasarea mea/i.test(question);
 }
@@ -233,23 +235,23 @@ const askAlphaPlacementStates = Object.freeze({
 });
 const askAlphaOrderText = Object.freeze({
   en: {
-    starter: "Starter package and campaign orders are under Your campaign drafts: open the campaign's service offer and use Refresh order progress. It shows acceptance, payment instructions, whether Stripe's payment notification was received, reconciliation and your private deliverables.",
+    starter: "Existing accepted historical orders are under Your campaign drafts: open the campaign's existing order and use Refresh order progress. It shows recorded acceptance, payment instructions, payment notifications, reconciliation and your private deliverables. New fixed-price offers are retired; request a customized proposal.",
     placement: "Matched creator placement orders are under Creator placement offers on the same dashboard. Accepting there records your order for the exact terms shown; no payment is taken on that page, and the placement is not reserved until ALPHA confirms it.",
-    both: "Your orders are on the signed-in advertiser dashboard: Starter package and campaign orders under Your campaign drafts, and matched creator placement orders under Creator placement offers.",
+    both: "Your existing accepted orders are on the signed-in advertiser dashboard under Your campaign drafts, and matched creator placement orders under Creator placement offers. New commercial proposals are individualized; no fixed-price package is offered.",
     signedOut: "Order, payment and delivery status is shown only to the signed-in customer in the advertiser dashboard; sign in first if you are not signed in.",
     limits: "Ask Alpha cannot see, change or confirm any order or payment. Pay only through the secure link shown for your own order, and never twice. For a delivery problem, refund or dispute, use the Contact page for human support."
   },
   es: {
-    starter: "Los pedidos del paquete Starter y de campañas están en Sus borradores de campaña: abra la oferta de servicio de la campaña y use Actualizar progreso del pedido. Muestra la aceptación, las instrucciones de pago, si se recibió la notificación de pago de Stripe, la conciliación y sus entregables privados.",
+    starter: "Los pedidos históricos ya aceptados están en Sus borradores de campaña: abra el pedido existente y use Actualizar progreso del pedido. Muestra la aceptación registrada, las instrucciones de pago, las notificaciones de pago, la conciliación y sus entregables privados. Las nuevas ofertas de precio fijo están retiradas; solicite una propuesta personalizada.",
     placement: "Los pedidos de espacios con creadores están en Ofertas de espacios con creadores, en el mismo panel. Aceptar allí registra su pedido con los términos exactos mostrados; en esa página no se cobra nada y el espacio no queda reservado hasta que ALPHA lo confirme.",
-    both: "Sus pedidos están en el panel del anunciante con sesión iniciada: los del paquete Starter y de campañas en Sus borradores de campaña, y los de espacios con creadores en Ofertas de espacios con creadores.",
+    both: "Sus pedidos ya aceptados están en el panel del anunciante con sesión iniciada, en Sus borradores de campaña, y los de espacios con creadores en Ofertas de espacios con creadores. Las nuevas propuestas comerciales son personalizadas; no se ofrece un paquete de precio fijo.",
     signedOut: "El estado de pedidos, pagos y entregas solo se muestra al cliente con sesión iniciada en el panel del anunciante; inicie sesión primero si aún no lo ha hecho.",
     limits: "Ask Alpha no puede ver, cambiar ni confirmar ningún pedido o pago. Pague solo mediante el enlace seguro de su propio pedido, y nunca dos veces. Para un problema de entrega, reembolso o disputa, use la página de Contacto para recibir ayuda humana."
   },
   ro: {
-    starter: "Comenzile pentru pachetul Starter și campanii sunt la Ciornele campaniilor dvs.: deschideți oferta de serviciu a campaniei și folosiți Actualizează progresul comenzii. Arată acceptarea, instrucțiunile de plată, dacă notificarea de plată Stripe a fost primită, reconcilierea și livrabilele private.",
+    starter: "Comenzile istorice deja acceptate sunt la Ciornele campaniilor dvs.: deschideți comanda existentă și folosiți Actualizează progresul comenzii. Arată acceptarea înregistrată, instrucțiunile de plată, notificările de plată, reconcilierea și livrabilele private. Ofertele noi cu preț fix sunt retrase; solicitați o ofertă personalizată.",
     placement: "Comenzile pentru plasări cu creatori sunt la Oferte de plasare cu creatori, în același panou. Acceptarea acolo înregistrează comanda pentru termenii exacți afișați; pe acea pagină nu se încasează nimic, iar plasarea nu este rezervată până când ALPHA nu o confirmă.",
-    both: "Comenzile dvs. sunt în panoul advertiserului autentificat: cele pentru pachetul Starter și campanii la Ciornele campaniilor dvs., iar cele pentru plasări cu creatori la Oferte de plasare cu creatori.",
+    both: "Comenzile dvs. deja acceptate sunt în panoul advertiserului autentificat, la Ciornele campaniilor dvs., iar cele pentru plasări cu creatori la Oferte de plasare cu creatori. Propunerile comerciale noi sunt personalizate; nu se oferă un pachet cu preț fix.",
     signedOut: "Starea comenzilor, plăților și livrărilor este afișată doar clientului autentificat, în panoul advertiserului; autentificați-vă mai întâi dacă nu sunteți autentificat.",
     limits: "Ask Alpha nu poate vedea, modifica sau confirma nicio comandă sau plată. Plătiți doar prin linkul securizat afișat pentru propria comandă și niciodată de două ori. Pentru o problemă de livrare, rambursare sau dispută, folosiți pagina de Contact pentru asistență umană."
   }
@@ -264,6 +266,12 @@ function askAlphaOrderLanguage(question) {
 // Ask Alpha does not know whether the visitor is signed in (a page path is not authentication), so the guidance is
 // conditional and the sign-in action is always offered; the dashboard itself enforces the session.
 function askAlphaOrderStatusAnswer(question = "") {
+  if (/\b(?:quotation|custom quote|customized quote|my quote|cotizaci[oó]n|cotizacion|oferta personalizat[aă])\b/i.test(question)) {
+    return {
+      answer: "Review customized quotations only in your signed-in advertiser dashboard. It shows the exact issued service terms, taxes, original currency, total and validity. Acceptance and payment remain unavailable until separately enabled. Ask Alpha cannot read, accept or confirm your quotation or payment. Do not share private commercial details in this public chat.",
+      actions: [askAlphaActions.advertiserSignIn, askAlphaActions.customQuotes, askAlphaActions.contact]
+    };
+  }
   const language = askAlphaOrderLanguage(question), kind = askAlphaOrderKind(question);
   const t = askAlphaOrderText[language] || askAlphaOrderText.en;
   const where = kind === "placement" ? t.placement + " " + (askAlphaPlacementStates[language] || askAlphaPlacementStates.en)

@@ -31,7 +31,7 @@ test("section titles come from the heading, label or summary and are bounded", (
   assert.equal(sectionTitle(fake(null, null)), "");
 });
 
-test("console switcher lists exactly the four authorized consoles", () => {
-  assert.deepEqual(CONSOLES.map(c => c[0]), ["/staff-creative-preparation.html", "/advertiser-operator-review.html",
+test("console switcher includes the Commercial Desk and preserves the four existing consoles", () => {
+  assert.deepEqual(CONSOLES.map(c => c[0]), ["/commercial-desk.html", "/staff-creative-preparation.html", "/advertiser-operator-review.html",
     "/creator-operator-review.html", "/internal-academy-assessment.html"]);
 });

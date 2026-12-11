@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><title>Commercial Desk | ALPHA GLOBAL MEDIA</title>
+<link rel="icon" href="/favicon.ico" sizes="any"><link rel="stylesheet" href="/creator-dashboard.css"><link rel="stylesheet" href="/bliss-ui.css"><link rel="stylesheet" href="/operator-console.css"><link rel="stylesheet" href="/commercial-quotes.css">
+<script src="/launch-navigation.js" defer></script><script src="/operator-console.js" defer></script><script src="/commercial-quotes.js" defer></script><script src="/commercial-desk.js" defer></script></head>
+<body class="bliss-ui bliss-console"><a class="skip" href="#commercial-desk">Skip to Commercial Desk</a>
+<header class="topbar bliss-header"><a class="brand" href="/">ALPHA <span>GLOBAL MEDIA</span></a><nav aria-label="Commercial navigation"><a href="/staff-creative-preparation.html">Campaign preparation</a><a href="/operations#/economics">Economics</a><a href="/operations#/wedding-planner">Wedding Planner</a><a href="/operations#/status">Mission Control</a></nav></header>
+<main id="commercial-desk"><section class="welcome"><p class="eyebrow">ALPHA GLOBAL MEDIA · STAFF COMMERCIAL OPERATIONS</p><h1>Commercial Desk</h1><p>Prepare evidence-backed, country-native quotations. Preview creates no offer, acceptance, payment or fulfillment commitment.</p></section>
+<section class="panel commercial-panel"><h2>Authorized staff access</h2><p id="desk-access-status" class="status" role="status">Checking your secure staff session…</p><a class="secondary" href="/api/auth/login?returnUrl=%2Fcommercial-desk.html">Staff sign-in</a><button id="desk-access-refresh" type="button">Refresh staff access</button></section>
+<div id="desk-workspace" hidden>
+<section class="panel commercial-panel"><p class="kicker">01 · PREPARATION AND REVIEW</p><h2>Preview an approved placement quotation</h2>
+<p>Use the approved quote reference from the placement review desk. Currency, creator rate and costs come from server evidence, never a price entered here.</p>
+<p><a href="/staff-creative-preparation.html#placement-quote-panel">Prepare, revise and independently review the source quotation</a></p>
+<form id="commercial-preview-form"><div class="commercial-grid">
+<label class="commercial-wide">Approved quote ID<input id="desk-quote-id" maxlength="36" required autocomplete="off"></label>
+<label>Margin basis points<input id="desk-margin" type="number" min="0" max="10000" step="1" value="500" required></label>
+<label>Validity days<input id="desk-valid-days" type="number" min="1" max="30" step="1" value="2" required></label>
+<label>Tax jurisdiction<input id="desk-tax-jurisdiction" maxlength="40" required></label>
+<label>Tax basis points<input id="desk-tax-basis" type="number" min="0" max="10000" step="1" required></label>
+<label class="commercial-wide">Tax evidence reference<input id="desk-tax-source" maxlength="200" required></label></div>
+<label class="commercial-consent"><input id="desk-tax-verified" type="checkbox">I verified the tax basis against the referenced evidence.</label>
+<button id="desk-preview" type="submit">Preview quotation</button></form>
+<p id="desk-preview-status" class="status" role="status" aria-live="polite">No preview requested.</p><div id="desk-preview-result"></div>
+<button id="desk-issue" type="button" disabled>Issuance disabled</button><p class="muted">Issuance remains disabled until separately authorized and exact customer terms are available for staff review. Changing inputs invalidates the preview.</p></section>
+<section class="panel commercial-panel"><p class="kicker">02 · EVIDENCE AND ECONOMICS</p><h2>Country-specific commercial evidence</h2>
+<p>The preview reports sourced placement cost, margin and tax. Economic profiles, creator recommendations and review history remain in the authorized Economics workspace.</p>
+<nav class="commercial-links" aria-label="Evidence workspaces"><a href="/operations#/economics">Economic profiles and recommendations</a><a href="/staff-creative-preparation.html#placement-quote-panel">Creator rates and placement review</a></nav>
+<p class="commercial-boundary">Production and coordination costs are not included in the current single-placement contract. No unsupported costs, currency conversions or economic claims are inferred.</p></section>
+<section class="panel commercial-panel"><p class="kicker">03 · COMMERCIAL READBACK</p><h2>Quotation and delivery progress</h2>
+<div class="commercial-grid"><article><h3>Outstanding quotations and acceptances</h3><p>No authorized staff custom-quotation list API is available yet. A preview is not an issued quotation or customer acceptance.</p></article>
+<article><h3>Payments and fulfillment</h3><p>Custom-quotation payment instructions and verified fulfillment readback are not available. No payment or delivery is implied.</p></article></div>
+<p><a href="/staff-creative-preparation.html">Read existing historical order, payment and delivery records</a>. Historical accepted orders remain intact; do not pay twice.</p></section>
+</div><p class="footnote">Each request remains subject to backend role, evidence and runtime gates. No provider calls, charges, outreach or Global STOP changes occur here.</p></main><footer class="bliss-footer">© 2026 ALPHA GLOBAL MEDIA LLC.</footer></body></html>
