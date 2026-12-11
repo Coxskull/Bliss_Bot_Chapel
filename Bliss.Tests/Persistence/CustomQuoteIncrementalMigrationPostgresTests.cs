@@ -21,6 +21,15 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
             throw new InvalidOperationException("Custom quote runner tests require a loopback campaign_test or bliss_ci fixture.");
     }
 
+    private const string OfferInsert = """
+        INSERT INTO commercial.custom_quote_offers(id,quote_id,version_number,advertiser_id,order_reference,market_country,market_profile_id,
+         currency_code,subtotal_minor,margin_basis_points,margin_minor,tax_jurisdiction,tax_basis_points,tax_source_reference,tax_minor,amount_minor,
+         cost_evidence,issued_at,expires_at,binding_digest,issued_by_subject,approval_decision_id,idempotency_key)
+        VALUES (gen_random_uuid(),gen_random_uuid(),1,gen_random_uuid(),'ORD-TEST','PH',gen_random_uuid(),'PHP',100,0,0,'PH',0,'synthetic',0,100,
+         '[{}]',date_trunc('second',now()),date_trunc('second',now())+interval '1 day',md5(random()::text)||md5(random()::text),'staff-test',
+         gen_random_uuid(),gen_random_uuid()::text)
+        """;
+
     [CampaignAuthorityPostgresFact]
     public async Task Applies_only_the_custom_quote_migration_and_rolls_back_while_empty()
     {
@@ -58,7 +67,7 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
             }
             var industryTable = "SELECT to_regclass('public.\"CreatorIndustryEvidence\"') IS NULL";
 
-            Assert.True(await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
             Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId], Pending());
             Assert.Equal("True", await Scalar(industryTable));   // the unrelated migration was not applied
             Assert.True(await CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: true));
@@ -66,13 +75,13 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
                 $"SELECT \"ProductVersion\" FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='{CustomQuoteIncrementalMigration.MigrationId}'"));
 
             // Idempotent: a second run verifies and changes nothing.
-            Assert.False(await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.AlreadyPresentVerified, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
 
             // Rollback while empty removes the objects and the single history row; the unrelated one stays pending.
-            Assert.True(await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
             Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId, CustomQuoteIncrementalMigration.MigrationId], Pending());
             Assert.Equal("0", await Scalar("SELECT count(*) FROM pg_namespace WHERE nspname='commercial'"));
-            Assert.False(await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.AlreadyPresentVerified, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
 
             // Catalog/history mismatch: a pre-existing "commercial" schema without the history row is refused untouched.
             await Scalar("CREATE SCHEMA commercial");
@@ -82,17 +91,125 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
             await Scalar("DROP SCHEMA commercial");
 
             // Re-applied, then an evidence row exists: rollback refuses and keeps both the row and the history entry.
-            Assert.True(await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
-            await Scalar("""
-                INSERT INTO commercial.custom_quote_offers(id,quote_id,version_number,advertiser_id,order_reference,market_country,market_profile_id,
-                 currency_code,subtotal_minor,margin_basis_points,margin_minor,tax_jurisdiction,tax_basis_points,tax_source_reference,tax_minor,amount_minor,
-                 cost_evidence,issued_at,expires_at,binding_digest,issued_by_subject,approval_decision_id,idempotency_key)
-                VALUES (gen_random_uuid(),gen_random_uuid(),1,gen_random_uuid(),'ORD-TEST','PH',gen_random_uuid(),'PHP',100,0,0,'PH',0,'synthetic',0,100,
-                 '[{}]',date_trunc('second',now()),date_trunc('second',now())+interval '1 day',repeat('a',64),'staff-test',gen_random_uuid(),'k1')
-                """);
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+            await Scalar(OfferInsert);
+
             await Assert.ThrowsAsync<PostgresException>(() => CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
             Assert.Equal("1", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
             Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId], Pending());
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var admin = new NpgsqlConnection(connection);
+            await admin.OpenAsync();
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    // Factory finding on #896: rollback must exclude writers before its emptiness check. Two orders are exercised:
+    // (1) an uncommitted insert makes rollback wait, then refuse, keeping the row; (2) a reader holding the view makes
+    // rollback wait; an insert queued behind it can never commit evidence that rollback then drops.
+    [CampaignAuthorityPostgresFact]
+    public async Task Rollback_excludes_concurrent_writers_before_checking_emptiness()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var builder = new NpgsqlConnectionStringBuilder(connection);
+        RequireDisposableFixture(builder);
+        var database = "custom_quote_race_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        builder.Database = database;
+        var target = builder.ConnectionString;
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(target).Options;
+            await using var db = new BlissDbContext(options);
+            var known = db.Database.GetMigrations().ToList();
+            await db.GetService<IMigrator>().MigrateAsync(known[known.IndexOf(CustomQuoteIncrementalMigration.ToleratedPendingId) - 1]);
+            async Task<string?> Scalar(string sql)
+            {
+                await using var c = new NpgsqlConnection(target);
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand(sql, c);
+                return (await cmd.ExecuteScalarAsync())?.ToString();
+            }
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+
+            // (1) Uncommitted insert, then rollback: rollback waits for the writer, then sees its committed row and refuses.
+            await using (var writer = new NpgsqlConnection(target))
+            {
+                await writer.OpenAsync();
+                await using var tx = await writer.BeginTransactionAsync();
+                await using (var insert = new NpgsqlCommand(OfferInsert, writer, tx)) await insert.ExecuteNonQueryAsync();
+                var rollback = CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target);
+                await Task.Delay(1000);
+                Assert.False(rollback.IsCompleted, "rollback must wait for the open writer");
+                await tx.CommitAsync();
+                Assert.Contains("evidence exists", (await Assert.ThrowsAsync<PostgresException>(() => rollback)).MessageText);
+            }
+            Assert.Equal("1", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.AlreadyPresentVerified, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var admin = new NpgsqlConnection(connection);
+            await admin.OpenAsync();
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+
+        // (2) Fresh database: a reader holds the view; rollback queues for ACCESS EXCLUSIVE; an insert queues behind it.
+        database = "custom_quote_race2_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        builder.Database = database;
+        target = builder.ConnectionString;
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(target).Options;
+            await using var db = new BlissDbContext(options);
+            var known = db.Database.GetMigrations().ToList();
+            await db.GetService<IMigrator>().MigrateAsync(known[known.IndexOf(CustomQuoteIncrementalMigration.ToleratedPendingId) - 1]);
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+
+            await using var reader = new NpgsqlConnection(target);
+            await reader.OpenAsync();
+            await using var readTx = await reader.BeginTransactionAsync();
+            await using (var read = new NpgsqlCommand("SELECT count(*) FROM commercial.custom_quote_settled_by_currency", reader, readTx))
+                await read.ExecuteScalarAsync();
+            var rollback = CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target);
+            await Task.Delay(750);
+            Assert.False(rollback.IsCompleted, "rollback must wait for the reader");
+            async Task<int> Insert()
+            {
+                await using var w = new NpgsqlConnection(target);
+                await w.OpenAsync();
+                await using var cmd = new NpgsqlCommand(OfferInsert, w);
+                return await cmd.ExecuteNonQueryAsync();
+            }
+            var insert = Insert();
+            await Task.Delay(750);
+            Assert.False(insert.IsCompleted, "the insert must queue behind the rollback's exclusive lock");
+            await readTx.CommitAsync();
+            // Rollback runs on an empty schema and completes; the queued insert can then only fail: no evidence was
+            // committed before the drop, so none was lost.
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await rollback);
+            await Assert.ThrowsAsync<PostgresException>(() => insert);
+            await using var check = new NpgsqlConnection(target);
+            await check.OpenAsync();
+            await using var cmd = new NpgsqlCommand("SELECT count(*) FROM pg_namespace WHERE nspname='commercial'", check);
+            Assert.Equal(0L, (long)(await cmd.ExecuteScalarAsync())!);
         }
         finally
         {

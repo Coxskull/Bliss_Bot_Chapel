@@ -49,6 +49,19 @@ public sealed class CustomQuoteIncrementalMigrationTests
     }
 
     [Fact]
+    public void Postcondition_requires_exactly_this_id_added_or_removed()
+    {
+        string[] known = ["p1", "p2", U, Q];
+        string[] before = ["p1", "p2"];
+        Assert.True(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", "p2", Q], applied: true));
+        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", "p2", U, Q], applied: true));   // unrelated one applied
+        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", "p2"], applied: true));
+        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", Q], applied: true));
+        Assert.True(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q], ["p1", "p2"], applied: false));
+        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q], ["p1", "p2", Q], applied: false));
+    }
+
+    [Fact]
     public void Product_version_has_no_build_metadata()
     {
         var version = CustomQuoteIncrementalMigration.EfProductVersion();

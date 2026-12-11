@@ -548,10 +548,17 @@ if (applyMigrations)
                 Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
                 Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
                 Environment.GetEnvironmentVariable("BLISS_CUSTOM_QUOTE_RECOVERY_MANIFEST_SHA256"));
-            var changed = customQuoteIncremental
+            var outcome = customQuoteIncremental
                 ? await CustomQuoteIncrementalMigration.ApplyOnceAsync(migrateDb, connectionString!)
                 : await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(migrateDb, connectionString!);
-            Console.WriteLine(prefix + (changed ? "=PASS" : customQuoteIncremental ? "=ALREADY_PRESENT_VERIFIED" : "=ALREADY_ABSENT_VERIFIED"));
+            Console.WriteLine(prefix + outcome switch
+            {
+                CustomQuoteIncrementalMigration.Outcome.Applied => "=PASS",
+                CustomQuoteIncrementalMigration.Outcome.AlreadyPresentVerified => customQuoteIncremental ? "=ALREADY_PRESENT_VERIFIED" : "=ALREADY_ABSENT_VERIFIED",
+                // Verified before COMMIT and committed; only the independent read-back failed. Not a refusal: re-run to verify.
+                _ => "=COMMITTED_READBACK_UNAVAILABLE",
+            });
+            if (outcome == CustomQuoteIncrementalMigration.Outcome.CommittedReadbackUnavailable) Environment.ExitCode = 3;
         }
         catch
         {
