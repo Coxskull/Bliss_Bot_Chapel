@@ -70,12 +70,17 @@ public sealed class AuthenticationController(
     [Authorize]
     [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
     [HttpPost("logout")]
-    public IActionResult Logout()
+    public async Task<IActionResult> Logout()
     {
-        return SignOut(
-            new AuthenticationProperties { RedirectUri = "/" },
-            CookieAuthenticationDefaults.AuthenticationScheme,
-            OpenIdConnectDefaults.AuthenticationScheme);
+        // The Supabase OAuth server publishes no OIDC end_session_endpoint, so an OIDC sign-out throws
+        // ("Cannot redirect to the end session endpoint") and returned HTTP 500 with the session cookie
+        // still set: users could not sign out. End the local session, then clear this origin's cookies
+        // and storage so the sign-in page's browser-held IdP session cannot silently resume for the next
+        // person on a shared device.
+        await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers["Clear-Site-Data"] = "\"cookies\", \"storage\"";
+        return LocalRedirect("/");
     }
 
     private string? ResolveDisplayName(ClaimsPrincipal user) =>
