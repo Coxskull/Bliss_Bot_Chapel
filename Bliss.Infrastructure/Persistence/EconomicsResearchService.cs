@@ -249,9 +249,31 @@ public sealed class EconomicsResearchService
         return new(await LoadRunAsync(run.Id, cancellationToken), candidate.Id, false);
     }
 
+    private bool IsPostgres => _db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL";
+
+    // The research source is keyed by URL without a unique index (existing schema), so two first promotions of one URL
+    // could otherwise create duplicate sources and split their approval. On PostgreSQL each review runs in a transaction
+    // holding an advisory lock per source URL; reviews of different sources stay concurrent.
     public async Task<EconomicsResearchRunResult> ReviewCandidateAsync(
         ReviewEconomicsResearchCandidateCommand command,
         CancellationToken cancellationToken = default)
+    {
+        if (!IsPostgres || _db.Database.CurrentTransaction is not null)
+            return await ReviewCoreAsync(command, cancellationToken);
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var result = await ReviewCoreAsync(command, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    // The canonical source for a URL: the earliest, so pre-existing duplicates resolve deterministically.
+    private Task<ResearchSource?> CanonicalSourceAsync(string url, CancellationToken cancellationToken) =>
+        _db.ResearchSources.Where(x => x.SourceUrl == url).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private async Task<EconomicsResearchRunResult> ReviewCoreAsync(
+        ReviewEconomicsResearchCandidateCommand command,
+        CancellationToken cancellationToken)
     {
         var source = Required(command.SourceSystem, nameof(command.SourceSystem), 64)
             .ToUpperInvariant();
@@ -301,6 +323,9 @@ public sealed class EconomicsResearchService
         // evidence is complete for this run's market, and a reviewer independent of whoever requested the research.
         // Source approval is never implied by complete metadata: ACCEPT_VERIFIED requires an already approved source, and
         // VERIFY_AND_APPROVE_SOURCE is the reviewer's explicit, audited decision to approve it in the same review.
+        if (IsPostgres && decisionCode is not EconomicsResearchReviewDecisions.Reject)
+            await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))",
+                ["bliss:research-source:" + candidate.SourceUrl], cancellationToken);
         var approveSource = decisionCode == EconomicsResearchReviewDecisions.VerifyAndApproveSource;
         var verify = approveSource || decisionCode == EconomicsResearchReviewDecisions.AcceptVerified;
         if (verify)
@@ -317,8 +342,7 @@ public sealed class EconomicsResearchService
                 : profile.MissingForVerified(marketCountry, candidate.NumericValue, candidate.RangeLow, candidate.RangeHigh);
             if (missing.Count > 0)
                 throw new InvalidOperationException("EVIDENCE_PROFILE_INCOMPLETE: " + string.Join(", ", missing));
-            if (!approveSource && !await _db.ResearchSources.AsNoTracking()
-                    .AnyAsync(x => x.SourceUrl == candidate.SourceUrl && x.IsApproved, cancellationToken))
+            if (!approveSource && (await CanonicalSourceAsync(candidate.SourceUrl, cancellationToken))?.IsApproved != true)
                 throw new InvalidOperationException("SOURCE_NOT_APPROVED: use VERIFY_AND_APPROVE_SOURCE to approve it explicitly.");
         }
 
@@ -326,10 +350,7 @@ public sealed class EconomicsResearchService
         if (decisionCode is EconomicsResearchReviewDecisions.Accept or EconomicsResearchReviewDecisions.AcceptVerified
             or EconomicsResearchReviewDecisions.VerifyAndApproveSource)
         {
-            var researchSource = await _db.ResearchSources
-                .SingleOrDefaultAsync(
-                    x => x.SourceUrl == candidate.SourceUrl,
-                    cancellationToken);
+            var researchSource = await CanonicalSourceAsync(candidate.SourceUrl, cancellationToken);
             if (researchSource is null)
             {
                 researchSource = new ResearchSource

@@ -130,60 +130,27 @@ public sealed class EconomicsController : ControllerBase
     // AGM-015 section 05: benchmark observations with their Supplier Research evidence profile (from the canonical document
     // of the candidate that promoted them) and whether that profile is complete. Read-only; bounded; for downstream
     // pricing, matchmaking and Mission Control. An observation without a canonical document reports evidenceComplete=false.
-    // Promoted benchmarks with their Supplier Research evidence, for pricing, matchmaking and Mission Control. Stable keyset
-    // pages: each call scans at most PageScan observations in id order and returns the matching ones plus `nextAfter`
-    // whenever more remain, so a media filter never silently drops rows beyond a fixed cap.
-    private const int BenchmarkEvidencePageScan = 500;
-
+    // Promoted benchmarks with their Supplier Research evidence, for pricing, matchmaking and Mission Control
+    // (stable keyset pages; see BenchmarkEvidenceReadback).
     [HttpGet("benchmark-evidence")]
     public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, Guid? after, CancellationToken cancellationToken)
     {
-        var query = _db.MarketBenchmarkObservations.AsNoTracking().AsQueryable();
-        if (marketId.HasValue) query = query.Where(x => x.GeographicMarketId == marketId);
-        if (after.HasValue) query = query.Where(x => x.Id.CompareTo(after.Value) > 0);
-        var rows = await query.OrderBy(x => x.Id).Take(BenchmarkEvidencePageScan + 1)
-            .Select(x => new
-            {
-                Observation = x,
-                MarketCode = x.GeographicMarket == null ? null : x.GeographicMarket.MarketCode,
-                MarketCountry = x.GeographicMarket == null ? null : x.GeographicMarket.CountryCode,
-                SourceName = x.ResearchSource == null ? null : x.ResearchSource.Name,
-                SourceUrl = x.ResearchSource == null ? null : x.ResearchSource.SourceUrl,
-                SourceApproved = x.ResearchSource != null && x.ResearchSource.IsApproved,
-                Document = _db.EconomicsResearchCandidates.Where(c => c.PromotedObservationId == x.Id).Select(c => c.RawPayloadJson).FirstOrDefault()
-            })
-            .ToListAsync(cancellationToken);
-        var more = rows.Count > BenchmarkEvidencePageScan;
-        var scanned = rows.Take(BenchmarkEvidencePageScan).ToList();
-        var items = scanned.Select(r =>
+        var page = await BenchmarkEvidenceReadback.PageAsync(_db, marketId, mediaChannel, after, cancellationToken: cancellationToken);
+        var items = page.Items.Select(x => new
         {
-            var o = r.Observation;
-            var profile = BenchmarkEvidenceProfile.Declares(r.Document) ? BenchmarkEvidenceProfile.Parse(r.Document!).Profile : null;
-            var missing = profile?.MissingForVerified(r.MarketCountry, o.NumericValue, o.RangeLow, o.RangeHigh)
-                ?? ["NO_SUPPLIER_RESEARCH_DOCUMENT"];
-            return new
-            {
-                observationId = o.Id, marketId = o.GeographicMarketId, marketCode = r.MarketCode, metric = o.Metric,
-                value = o.NumericValue, rangeLow = o.RangeLow, rangeHigh = o.RangeHigh, currency = o.CurrencyCode,
-                currencyExponent = Bliss.Domain.Commercial.Iso4217.TryExponent(o.CurrencyCode, out var exponent) ? exponent : (int?)null,
-                publicationDate = o.PublicationDate, retrievedAt = o.RetrievedAt, confidenceLevel = o.ConfidenceLevel,
-                verificationStatus = o.VerificationStatus,
-                source = new { name = r.SourceName, url = r.SourceUrl, approved = r.SourceApproved },
-                evidenceProfile = profile,
-                evidenceComplete = missing.Count == 0, evidenceMissing = missing,
-                // Bliss checks the excerpt digest and that each price is quoted in it; it cannot re-fetch or authenticate the
-                // capture itself. A staff reviewer's independent check is the trust anchor.
-                sourceAuthenticity = profile is null ? null : "EXCERPT_DIGEST_AND_PRICE_BINDING_CHECKED_CAPTURE_NOT_AUTHENTICATED",
-                quoteAuthority = false
-            };
-        })
-        .Where(x => mediaChannel is null || x.evidenceProfile?.MediaChannel == mediaChannel)
-        .ToList();
-        return Ok(new
-        {
-            items, schema = BenchmarkEvidenceProfile.Schema, scanned = scanned.Count,
-            nextAfter = more ? scanned[^1].Observation.Id : (Guid?)null
-        });
+            observationId = x.ObservationId, marketId = x.GeographicMarketId, marketCode = x.MarketCode, metric = x.Metric,
+            value = x.Value, rangeLow = x.RangeLow, rangeHigh = x.RangeHigh, currency = x.Currency, currencyExponent = x.CurrencyExponent,
+            publicationDate = x.PublicationDate, retrievedAt = x.RetrievedAt, confidenceLevel = x.ConfidenceLevel,
+            verificationStatus = x.VerificationStatus,
+            source = new { name = x.SourceName, url = x.SourceUrl, approved = x.SourceApproved },
+            evidenceProfile = x.EvidenceProfile,
+            evidenceComplete = x.EvidenceComplete, evidenceMissing = x.EvidenceMissing,
+            // Bliss checks the excerpt digest and that each price is quoted in it; it cannot re-fetch or authenticate the
+            // capture itself. A staff reviewer's independent check is the trust anchor.
+            sourceAuthenticity = x.EvidenceProfile is null ? null : "EXCERPT_DIGEST_AND_PRICE_BINDING_CHECKED_CAPTURE_NOT_AUTHENTICATED",
+            quoteAuthority = false
+        }).ToList();
+        return Ok(new { items, schema = BenchmarkEvidenceProfile.Schema, scanned = page.Scanned, nextAfter = page.NextAfter });
     }
 
     [HttpGet("observations/{id:guid}")]

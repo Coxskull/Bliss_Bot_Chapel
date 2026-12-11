@@ -10,12 +10,12 @@ namespace Bliss.Tests.Persistence;
 // independent review. All values are HYPOTHETICAL test fixtures (example.test sources); none is a real price or benchmark.
 public sealed class BenchmarkEvidenceTests
 {
-    private const string Url = "https://example.test/podcast-rate-card";
+    internal const string Url = "https://example.test/podcast-rate-card";
     private const string Publisher = "Example Podcast Network (fixture)";
-    private const string Metric = "PODCAST_HOST_READ_30S_PER_1000_DOWNLOADS";
+    internal const string Metric = "PODCAST_HOST_READ_30S_PER_1000_DOWNLOADS";
     private const string Excerpt = "Fixture rate card. Host-read 30-second spots: $18 to $22 per 1,000 downloads in the first 30 days after release.";
     // Relative to the clock, so staging's "retrieved not in the future" rule holds on any runner.
-    private static readonly DateTime Retrieved = DateTime.UtcNow.AddMinutes(-1);
+    internal static readonly DateTime Retrieved = DateTime.UtcNow.AddMinutes(-1);
     private static readonly string Observed = Retrieved.AddDays(-1).ToString("yyyy-MM-dd");
     private const string Evidence = "Host-read 30-second spots: $18 to $22 per 1,000 downloads in the first 30 days after release.";
 
@@ -33,7 +33,7 @@ public sealed class BenchmarkEvidenceTests
         ["calibrationVersion"] = "test-calibration/1", ["limitations"] = "Fixture only.",
     };
 
-    private static string Json(Action<JsonObject>? change = null)
+    internal static string Json(Action<JsonObject>? change = null)
     {
         var d = Doc();
         change?.Invoke(d);
@@ -132,17 +132,17 @@ public sealed class BenchmarkEvidenceTests
         Assert.Contains("CALIBRATION_VERSION_REQUIRED", P(Json(d => d["calibrationVersion"] = null)).MissingForVerified("PH", null, 18, 22));
     }
 
-    private static QueueEconomicsResearchCommand Queue(string key, string metric = Metric) => new(
+    internal static QueueEconomicsResearchCommand Queue(string key, string metric = Metric) => new(
         EconomicsDataSeeder.ManilaId, metric, null, "PODCAST", null,
         "Collect podcast host-read benchmarks for this market.", "TEST_OPERATOR", "TEST", key);
 
-    private static StageEconomicsResearchCandidateCommand Stage(Guid runId, string key, string document, decimal low = 18, decimal high = 22,
+    internal static StageEconomicsResearchCandidateCommand Stage(Guid runId, string key, string document, decimal low = 18, decimal high = 22,
         DateTime? retrievedAt = null) => new(
         runId, null, low, high, "USD", Publisher, Url, "PUBLISHED_RATE_CARD", null, retrievedAt ?? Retrieved,
         EconomicsConfidenceLevels.Medium, ObservationVerificationStatuses.Estimated, "SUPPLIER_RESEARCH_NORMALIZER_V1", document,
         "SUPPLIER_RESEARCH", key);
 
-    private static ReviewEconomicsResearchCandidateCommand Review(Guid candidateId, string decision, string reviewer, string key) =>
+    internal static ReviewEconomicsResearchCandidateCommand Review(Guid candidateId, string decision, string reviewer, string key) =>
         new(candidateId, decision, reviewer, "Source, period, denominator and range checked against the cited page", "TEST", key);
 
     private static async Task<(BlissDbContext Db, EconomicsResearchService Service)> Setup()
