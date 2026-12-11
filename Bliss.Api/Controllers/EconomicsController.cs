@@ -132,6 +132,7 @@ public sealed class EconomicsController : ControllerBase
     // pricing, matchmaking and Mission Control. An observation without a canonical document reports evidenceComplete=false.
     // Promoted benchmarks with their Supplier Research evidence, for pricing, matchmaking and Mission Control
     // (stable keyset pages; see BenchmarkEvidenceReadback).
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("benchmark-evidence")]
     public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, Guid? after, CancellationToken cancellationToken)
     {
@@ -561,6 +562,7 @@ public sealed class EconomicsController : ControllerBase
         }
     }
 
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("research-runs")]
     public async Task<ActionResult<IReadOnlyList<EconomicsResearchRunDto>>>
         GetResearchRuns(string? status, CancellationToken cancellationToken)
@@ -575,6 +577,7 @@ public sealed class EconomicsController : ControllerBase
         return Ok(items.Select(x => ToDto(x, Guid.Empty, false)).ToList());
     }
 
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("research-runs/{id:guid}")]
     public async Task<ActionResult<EconomicsResearchRunDto>> GetResearchRun(
         Guid id, CancellationToken cancellationToken)

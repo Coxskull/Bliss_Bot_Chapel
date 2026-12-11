@@ -674,7 +674,10 @@ if (runtime.RestrictedPreview)
             // Same predicate as GeminiMcpController; disabled unless explicitly configured.
             Bliss.Api.Controllers.GeminiMcpController.IsEnabled(app.Configuration, authentication),
             // T02: the single owner-configured internal Academy assessment workspace (unset: nothing opens).
-            Bliss.Api.Operations.FactoryArtworkCustody.InternalWorkspace(app.Configuration)));
+            Bliss.Api.Operations.FactoryArtworkCustody.InternalWorkspace(app.Configuration),
+            // AGM-015 section 05: staff economics research and benchmark evidence (default-off; staff identity provider required).
+            authentication.Enabled && authentication.SupabaseEnabled
+                && app.Configuration.GetValue<bool>("Runtime:EconomicsResearch:StaffAccessEnabled")));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }
