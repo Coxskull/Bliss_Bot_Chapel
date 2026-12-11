@@ -711,11 +711,15 @@ async function sendAskAlpha(question) {
           const inProgress = response.status === 429 && result?.error === "AI_REQUEST_IN_PROGRESS";
           const busy = response.status === 503 && result?.error === "AI_PROVIDER_BUSY"
             && Number.isInteger(result.retry_after_seconds) && result.retry_after_seconds >= 1 && result.retry_after_seconds <= 60;
+          const withheld = response.status === 503 && result?.error === "AI_ANSWER_WITHHELD";
           askAlphaAiStatus.textContent = held
             ? "Live AI is temporarily unavailable. No AI provider request was sent. Guided help remains available."
             : inProgress ? "Another AI request is still in progress. No new provider request was made; guided help remains available."
+            : busy && result.provider_request_sent === false ? "Ask Alpha AI is busy. Suggested retry delay: " + result.retry_after_seconds
+              + " seconds. No AI provider request was sent; guided help remains available."
             : busy ? "The AI provider is busy. Suggested retry delay: " + result.retry_after_seconds
               + " seconds. The previous request may have been processed; no automatic retry was made."
+            : withheld ? "The AI reply did not pass ALPHA's accuracy and safety checks, so guided help is shown instead. No automatic retry was made."
             : "AI answer or receipt not confirmed. Guided help remains available; no automatic retry was made.";
         }
       }

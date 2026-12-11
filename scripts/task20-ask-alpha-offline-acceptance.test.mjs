@@ -38,6 +38,8 @@ const makeClient = (mode="ok") => {
     calls.push({name,params});
     if(name==="alpha_ask_alpha_reserve") {
       if(mode==="busy") return {error:{code:"P0001",message:"ASK_ALPHA_SESSION_BUSY"}};
+      if(mode==="ipBusy") return {error:{code:"P0001",message:"ASK_ALPHA_IP_BUSY"}};
+      if(mode==="capacityBusy") return {error:{code:"P0001",message:"ASK_ALPHA_CAPACITY_BUSY"}};
       if(mode==="replay") return {data:[{receipt_id:receipt,state:"RESERVED",is_replay:true}]};
       return {data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]};
     }
@@ -169,12 +171,19 @@ test("valid synthetic request reserves budget, settles exact usage, returns rece
 test("in-flight backpressure and duplicate reservation never call the provider",async()=>{
   for(const [mode,error,status] of [
     ["busy","AI_REQUEST_IN_PROGRESS",429],
+    ["ipBusy","AI_REQUEST_IN_PROGRESS",429],
+    ["capacityBusy","AI_PROVIDER_BUSY",503],
     ["replay","REQUEST_ALREADY_RESERVED",409]
   ]) {
     const client=makeClient(mode);let count=0;
     const actual=await handleAskAlpha(context(client,async()=>{count++;return response()}));
     assert.equal(actual.status,status,mode);
     assert.equal(actual.body.error,error,mode);
+    if(mode==="ipBusy") assert.equal(actual.body.retry_after_seconds,2);
+    if(mode==="capacityBusy") {
+      assert.equal(actual.body.retry_after_seconds,5);
+      assert.equal(actual.body.provider_request_sent,false);
+    }
     assert.equal(count,0,mode);
     assert.deepEqual(client.calls.map(c=>c.name),["alpha_ask_alpha_reserve"]);
   }
@@ -203,31 +212,66 @@ test("unpublished model prices never become verified explanatory replies",async(
     const result=await handleAskAlpha(context(client,async()=>response({output:[{type:"message",content:[{type:"output_text",text:answer}]}]})));
     assert.equal(result.status,503);
     assert.equal(result.body.answer,undefined);
-    assert.equal(client.calls[1].params.p_state,"UNKNOWN");
+    assert.equal(result.body.error,"AI_ANSWER_WITHHELD");
+    assert.equal(result.body.receipt_id,receipt);
+    assert.equal(client.calls[1].params.p_state,"SETTLED");
+    assert.equal(client.calls[1].params.p_actual_usd,0.00007);
+    assert.equal(client.calls[1].params.p_input_tokens,100);
+    assert.equal(client.calls[1].params.p_output_tokens,120);
+    assert.match(client.calls[1].params.p_output_hash,/^[0-9a-f]{64}$/);
   }
 });
 
 test("provider overload returns bounded upstream retry advice without automatic redispatch",async()=>{
-  for(const status of [429,503]){
+  for(const [status,id,state] of [[429,"req_busy_fixture","SETTLED"],[429,null,"UNKNOWN"],[429,"invalid id","UNKNOWN"],[503,"req_busy_fixture","UNKNOWN"]]){
     const client=makeClient();let calls=0;
     const result=await handleAskAlpha(context(client,async()=>{
-      calls++;return new Response("synthetic busy",{status,headers:{"retry-after":"2"}});
+      calls++;return new Response("synthetic busy",{status,headers:{"retry-after":"2",...(id===null?{}:{"x-request-id":id})}});
     }));
     assert.equal(result.status,503);
     assert.equal(result.body.error,"AI_PROVIDER_BUSY");
     assert.equal(result.body.retry_after_seconds,2);
-    assert.equal(client.calls[1].params.p_state,"UNKNOWN");
+    assert.equal(client.calls[1].params.p_state,state);
+    assert.equal(client.calls[1].params.p_actual_usd,state==="SETTLED"?0:null);
+    assert.equal(client.calls[1].params.p_provider_request_id,state==="SETTLED"?id:null);
+    assert.equal(client.calls[1].params.p_input_tokens,state==="SETTLED"?0:null);
+    assert.equal(client.calls[1].params.p_output_tokens,state==="SETTLED"?0:null);
+    if(state==="SETTLED") assert.equal(result.body.provider_request_sent,true);
     assert.equal(calls,1);
   }
 });
 
+test("verified usage settles even when output structure or safety checks withhold the answer",async()=>{
+  for(const output of [
+    [],
+    [{type:"function_call",name:"unapproved"}],
+    [{type:"message",content:[{type:"refusal",refusal:"No"}]}],
+    [{type:"message",content:[{type:"output_text",text:"Visit https://example.invalid"}]}],
+    [{type:"message",content:[{type:"output_text",text:"Reply to person@example.com"}]}]
+  ]) {
+    const client=makeClient();
+    const result=await handleAskAlpha(context(client,async()=>response({output})));
+    assert.equal(result.body.error,"AI_ANSWER_WITHHELD");
+    assert.equal(result.body.answer,undefined);
+    assert.equal(client.calls[1].params.p_state,"SETTLED");
+    assert.equal(client.calls[1].params.p_actual_usd,0.00007);
+    assert.equal(client.calls[1].params.p_provider_request_id,"resp_synthetic_success");
+    assert.match(client.calls[1].params.p_output_hash,/^[0-9a-f]{64}$/);
+  }
+  const client=makeClient("settleFailure");
+  const result=await handleAskAlpha(context(client,async()=>response({output:[]})));
+  assert.equal(result.body.error,"AI_RECEIPT_NOT_COMMITTED");
+});
+
 test("provider failure or unverified output settles UNKNOWN and never exposes answer",async()=>{
-  for(const kind of ["http-failure","bad-model","invalid-usage"]) {
+  for(const kind of ["http-failure","bad-model","invalid-usage","missing-id","bad-tier"]) {
     const client=makeClient();let providerCalls=0;
     const providerFetch=async()=>{
       providerCalls++;
       if(kind==="http-failure") return new Response("",{status:401});
       if(kind==="bad-model") return response({model:"unapproved-model"});
+      if(kind==="missing-id") return response({id:null});
+      if(kind==="bad-tier") return response({service_tier:"unapproved"});
       return response({usage:{input_tokens:100,output_tokens:401}});
     };
     const actual=await handleAskAlpha(context(client,providerFetch));

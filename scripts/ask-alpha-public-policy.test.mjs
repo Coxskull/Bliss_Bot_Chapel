@@ -20,8 +20,8 @@ const apply = (path, vars = {}) => execFileSync("psql", [...args,
 const run = promisify(execFile);
 const hash = value => createHash("sha256").update(value).digest("hex");
 const ip = "b".repeat(64), input = "c".repeat(64), session = "a".repeat(64);
-const rpc = (key = randomUUID(), sh = session, ih = input) =>
-  `public.alpha_ask_alpha_reserve('${key}','${sh}','${ip}','${ih}','general','AGM-ASK-ALPHA-AI-2026-11-08',false)`;
+const rpc = (key = randomUUID(), sh = session, ih = input, network = ip) =>
+  `public.alpha_ask_alpha_reserve('${key}','${sh}','${network}','${ih}','general','AGM-ASK-ALPHA-AI-2026-11-08',false)`;
 const reserve = (...params) => JSON.parse(sql(`set role service_role;select row_to_json(r) from ${rpc(...params)} r`));
 const deny = (statement, marker) => {
   assert.throws(() => sql(statement), error => String(error.stderr).includes(marker));
@@ -56,7 +56,9 @@ const definitions = () => sql(`select json_agg(json_build_object('name',p.pronam
  or p.proname in ('alpha_ask_alpha_shared_project_guard','alpha_ask_alpha_settle'))`);
 const unchangedFunctions = definitions();
 const migration = "supabase/migrations/20261211012000_alpha_ask_alpha_public_policy.sql";
+const hardening = "supabase/migrations/20261211020000_alpha_ask_alpha_inflight_hardening.sql";
 apply(migration);
+apply(hardening);
 assert.equal(sql("select row_to_json(s) from public.alpha_ask_alpha_settings s"), settings);
 assert.equal(definitions(), unchangedFunctions);
 pass("migration preserves finance evidence, image functions, shared guard and settle RPC");
@@ -81,7 +83,7 @@ assert.equal(Number(usage.externally_billed_usd), 50);
 pass("101 same-IP/session turns exceed all old quotas and dollar caps despite missing/stale evidence and UNKNOWN charge");
 
 const concurrent = await Promise.all(Array.from({ length: 8 }, (_, i) =>
-  run("psql", [...args, "-c", `set role service_role;select row_to_json(r) from ${rpc(randomUUID(), hash("concurrent" + i))} r`], { env, timeout: 15000 })));
+  run("psql", [...args, "-c", `set role service_role;select row_to_json(r) from ${rpc(randomUUID(), hash("concurrent" + i), input, hash("network" + i))} r`], { env, timeout: 15000 })));
 assert.ok(concurrent.every(r => JSON.parse(r.stdout).state === "RESERVED"));
 pass("eight simultaneous independent sessions exceed the old global five-reservation ceiling");
 const sameSession = hash("same-session"), sameKey = randomUUID();
@@ -104,6 +106,27 @@ assert.equal(sql(`select state from public.alpha_ask_alpha_turns where id='${aba
 assert.equal(Number(sql(`select reserved_usd from public.alpha_ask_alpha_turns where id='${abandoned.receipt_id}'`)), .01);
 settle(replacement.receipt_id);
 pass("abandoned dispatch is retained as conservative UNKNOWN while the session recovers");
+const idle = reserve(randomUUID(), hash("idle-session"), input);
+sql(`update public.alpha_ask_alpha_turns set created_at=now()-interval '3 minutes' where id='${idle.receipt_id}'`);
+assert.equal(Number(sql(`begin;insert into public.alpha_ask_alpha_turns(request_key,session_hash,ip_hash,input_hash,audience,notice_version,created_at)
+ values(gen_random_uuid(),'${hash("aged-view")}','${hash("aged-view-ip")}','${input}','general','AGM-ASK-ALPHA-AI-2026-11-08',now()-interval '5 minutes');
+ set local role service_role;select stale_in_flight_receipts from public.alpha_ask_alpha_usage_status;rollback;`)), 2);
+settle(reserve(randomUUID(), hash("unrelated-session"), input, hash("unrelated-ip")).receipt_id);
+assert.equal(sql(`select state from public.alpha_ask_alpha_turns where id='${idle.receipt_id}'`), "UNKNOWN");
+assert.equal(Number(sql("set role service_role;select stale_in_flight_receipts from public.alpha_ask_alpha_usage_status")), 0);
+pass("any session's abandoned dispatch is swept to UNKNOWN and stale in-flight work is reported");
+const shared = hash("shared-network"), held = [1, 2, 3].map(i => reserve(randomUUID(), hash("shared" + i), input, shared));
+deny(`set role service_role;select * from ${rpc(randomUUID(), hash("shared4"), input, shared)}`, "ASK_ALPHA_IP_BUSY");
+const other = reserve(randomUUID(), hash("other-network"), input, hash("other-network"));
+for (const r of [...held, other]) settle(r.receipt_id);
+settle(reserve(randomUUID(), hash("shared4"), input, shared).receipt_id);
+pass("per-network in-flight backpressure allows three simultaneous requests and recovers when they settle");
+deny(`begin;update public.alpha_ask_alpha_turns set state='SETTLED',actual_usd=0,input_tokens=0,output_tokens=0,provider_request_id='resp_fixture',output_hash='${input}' where state='RESERVED';
+ insert into public.alpha_ask_alpha_turns(request_key,session_hash,ip_hash,input_hash,audience,notice_version)
+ select gen_random_uuid(),md5('cap'||i)||md5('cap'||i),md5('capip'||i)||md5('capip'||i),'${input}','general','AGM-ASK-ALPHA-AI-2026-11-08' from generate_series(1,50) i;
+ set local role service_role;select * from ${rpc(randomUUID(), hash("capacity"), input, hash("capacity-ip"))}`, "ASK_ALPHA_CAPACITY_BUSY");
+assert.equal(Number(sql("select count(*) from public.alpha_ask_alpha_turns where session_hash like md5('cap1')||'%'")), 0);
+pass("global in-flight breaker returns capacity backpressure at 50 simultaneous dispatches");
 sql("update public.alpha_ask_alpha_settings set enabled=false");
 deny(`set role service_role;select * from ${rpc()}`, "ASK_ALPHA_DISABLED");
 sql("update public.alpha_ask_alpha_settings set enabled=true");
@@ -134,8 +157,13 @@ const alerts = JSON.parse(apply("scripts/ask-alpha-public-usage-status.sql", { p
 assert.equal(alerts.spend_alert, true);
 assert.equal(alerts.reconciliation_alert, true);
 assert.equal(alerts.evidence_alert, true);
+assert.equal(alerts.stale_in_flight_alert, false);
 pass("explicit reviewed reconciliation preserves real above-reservation cost and evidence, never replays");
 const ledger = sql("select json_agg(row_to_json(t) order by id) from public.alpha_ask_alpha_turns t");
+apply("supabase/review/ask-alpha-inflight-hardening-rollback.sql");
+assert.equal(sql("select count(*) from information_schema.columns where table_name='alpha_ask_alpha_usage_status' and column_name='stale_in_flight_receipts'"), "0");
+assert.equal(sql("select json_agg(row_to_json(t) order by id) from public.alpha_ask_alpha_turns t"), ledger);
+pass("hardening rollback restores the public-policy reserve and view without changing the ledger");
 apply("supabase/review/ask-alpha-public-policy-rollback.sql");
 assert.equal(sql("select json_agg(row_to_json(t) order by id) from public.alpha_ask_alpha_turns t"), ledger);
 assert.equal(sql("select row_to_json(s) from public.alpha_ask_alpha_settings s"), settings);
@@ -143,6 +171,7 @@ assert.equal(definitions(), unchangedFunctions);
 deny(`set role service_role;select * from ${rpc()}`, "ASK_ALPHA_METERING_NOT_VERIFIED");
 pass("rollback restores legacy availability policy without discarding ledger, evidence or image controls");
 apply(migration);
+apply(hardening);
 settle(reserve(randomUUID(), hash("reapplied")).receipt_id);
 pass("versioned migration re-applies after data-preserving rollback");
 console.log(`ASK_ALPHA_PUBLIC_POLICY_PASS checks=${checks}; provider_calls=0; database=${database}`);

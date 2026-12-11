@@ -4,6 +4,7 @@
 select row_to_json(report) from (
  select s.*,s.unknown_receipts>0 as reconciliation_alert,
  not s.external_evidence_current as evidence_alert,
+ s.stale_in_flight_receipts>0 as stale_in_flight_alert,
  (s.month_conservative_usd>=:'provider_budget_usd'::numeric
  or (s.external_evidence_current and s.externally_billed_usd>=:'provider_budget_usd'::numeric)) as spend_alert,
  false as application_spend_cutoff
