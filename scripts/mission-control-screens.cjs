@@ -39,6 +39,8 @@ const server = http.createServer((req, res) => {
   return f.startsWith(pub) ? send(res, f) : (res.writeHead(404), res.end());
 });
 
+let last = "start";
+const watchdog = setTimeout(() => { console.error(`WATCHDOG: no completion after 240s; last step: ${last}`); process.exit(2); }, 240000);
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   await new Promise(r => server.listen(0, "127.0.0.1", r));
@@ -48,14 +50,19 @@ const server = http.createServer((req, res) => {
   for (const [vp, [w, h]] of Object.entries(VIEWPORTS)) {
     const context = await browser.newContext({ viewport: { width: w, height: h } });
     const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    page.on("dialog", d => d.dismiss().catch(() => {}));
     const errors = [];
     page.on("pageerror", e => errors.push(String(e.message).slice(0, 120)));
-    await page.goto(base + "/operations", { waitUntil: "networkidle" });
+    last = `${vp} goto`; console.log(`… ${last}`);
+    await page.goto(base + "/operations", { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(1200); // the SPA may poll; never wait for network idle
     const views = await page.evaluate(() => [...document.querySelectorAll(".nav-item[data-view]")].map(a => a.dataset.view));
     assert.ok(views.length >= 20, `found ${views.length} Mission Control views`);
     const brandVars = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--agm-navy").trim());
     assert.equal(brandVars.toLowerCase(), "#071c3c", "shared brand tokens resolve inside Mission Control");
     for (const view of views) {
+      last = `${vp} ${view}`;
       await page.evaluate(v => { location.hash = "#/" + v; }, view);
       await page.waitForTimeout(250);
       const st = await page.evaluate(v => {
@@ -73,6 +80,7 @@ const server = http.createServer((req, res) => {
     rows.push({ viewport: vp, pageErrors: errors.length });
     await context.close();
   }
+  last = "close"; clearTimeout(watchdog);
   await browser.close(); server.close();
   fs.writeFileSync(path.join(out, "mission-control-report.json"), JSON.stringify(rows, null, 2));
   const views = rows.filter(r => r.view);
@@ -81,4 +89,5 @@ const server = http.createServer((req, res) => {
     console.log(`PASS ${vp.padEnd(7)} ${r.length} views rendered, overflow=${r.filter(x => x.overflowX).length}, page_errors=${rows.find(x => x.viewport === vp && x.pageErrors !== undefined).pageErrors}`);
   }
   console.log(`MISSION_CONTROL_PREMIUM_PASS ${views.length} view renders`);
-})().catch(e => { console.error(e); process.exitCode = 1; });
+  process.exit(process.exitCode || 0);
+})().catch(e => { console.error(`FAILED at ${last}:`, e.message); process.exit(1); });
