@@ -12,10 +12,12 @@ on:
       - '.github/workflows/app-domain-signed-in-acceptance.yml'
       - 'scripts/app-domain-signed-in-acceptance.cjs'
       - 'scripts/app-domain-signed-in-acceptance.test.cjs'
+      - 'scripts/provision-acceptance-identities.mjs'
+      - 'scripts/provision-acceptance-identities.test.mjs'
   workflow_dispatch:
     inputs:
       writes:
-        description: 'Allow one idempotent, labelled DRAFT campaign per test advertiser (persistence + tenant checks).'
+        description: 'Bounded labelled test writes: register test advertisers A/B via the real API, staff approves ONLY those test receipts, then one idempotent DRAFT per ACTIVE test advertiser (persistence + tenant checks). No payment.'
         type: choice
         options: ['false', 'true']
         default: 'false'
@@ -37,7 +39,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --check scripts/app-domain-signed-in-acceptance.cjs && node --test scripts/app-domain-signed-in-acceptance.test.cjs
+      - run: node --check scripts/app-domain-signed-in-acceptance.cjs && node --test scripts/app-domain-signed-in-acceptance.test.cjs && node --test scripts/provision-acceptance-identities.test.mjs
 
   hosted-signed-in-acceptance:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
