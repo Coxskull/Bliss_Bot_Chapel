@@ -106,9 +106,9 @@ test("registration body is labelled, consented, non-marketing and idempotent per
 
 test("staff approval only ever matches this run's labelled test receipts", () => {
   const { approvalFor, TEST_BUSINESS_PREFIX } = require("./app-domain-signed-in-acceptance.cjs");
-  const own = new Set(["r-test"]);
+  const own = new Map([["r-test", { advertiserId: "a-1", subject: "s-1", businessName: TEST_BUSINESS_PREFIX + "Advertiser A" }]]);
   const ok = { receiptId: "r-test", advertiserId: "a-1", subject: "s-1", businessName: TEST_BUSINESS_PREFIX + "Advertiser A",
-    status: "PENDING_REVIEW", processingConsent: true, termsAccepted: true,
+    status: "PENDING_REVIEW", processingConsent: true, termsAccepted: true, marketingOptIn: false,
     privacyNoticeVersion: "advertiser-privacy-2026-11-20-v2", termsVersion: "advertiser-terms-2026-11-20-v2" };
   assert.deepEqual(approvalFor(ok, own), { receiptId: "r-test", advertiserId: "a-1", subject: "s-1",
     businessIdentityReviewed: true, consentReviewed: true });
@@ -117,5 +117,27 @@ test("staff approval only ever matches this run's labelled test receipts", () =>
   assert.equal(approvalFor({ ...ok, status: "ACTIVE" }, own), null);
   assert.equal(approvalFor({ ...ok, processingConsent: false }, own), null);
   assert.equal(approvalFor({ ...ok, termsVersion: "old" }, own), null);
+  assert.equal(approvalFor({ ...ok, subject: "s-other" }, own), null);
+  assert.equal(approvalFor({ ...ok, advertiserId: "a-other" }, own), null);
+  assert.equal(approvalFor({ ...ok, businessName: TEST_BUSINESS_PREFIX + "Advertiser B" }, own), null);
+  assert.equal(approvalFor({ ...ok, marketingOptIn: true }, own), null);
   assert.equal(approvalFor(undefined, own), null);
+});
+
+test("dedicated identities and authenticated session prerequisites fail closed for writes", () => {
+  const { TEST_EMAILS, dedicatedIdentitySet, authenticatedTestSession, writePermitted } = require("./app-domain-signed-in-acceptance.cjs");
+  const ids = Object.entries(TEST_EMAILS).map(([role,email]) => ({role,email,password:"fixture-only"}));
+  assert.equal(dedicatedIdentitySet(ids), true);
+  assert.equal(dedicatedIdentitySet(ids.slice(0,3)), false);
+  assert.equal(dedicatedIdentitySet(ids.map((x,i)=>i===0 ? {...x,email:"unrelated@example.test"}:x)), false);
+  assert.equal(dedicatedIdentitySet(ids.map((x,i)=>i===0 ? {...x,password:""}:x)), false);
+  const id = ids.find(x=>x.role==="staff");
+  const s = {status:200,body:{isAuthenticated:true,accessAllowed:true,email:id.email,roles:["bliss.operator"],csrfToken:"fixture-csrf-token"}};
+  assert.equal(authenticatedTestSession(s,id),true);
+  assert.equal(writePermitted(s,id,[{status:"PENDING_APPROVAL"}]),true);
+  assert.equal(writePermitted(s,id,[{status:"FAIL"}]),false);
+  assert.equal(writePermitted(s,id,[{status:"SKIP"}]),false);
+  assert.equal(writePermitted({...s,body:{...s.body,email:"other@example.test"}},id,[]),false);
+  assert.equal(writePermitted({...s,body:{...s.body,roles:["bliss.admin"]}},id,[]),false);
+  assert.equal(writePermitted({...s,body:{...s.body,csrfToken:null}},id,[]),false);
 });
