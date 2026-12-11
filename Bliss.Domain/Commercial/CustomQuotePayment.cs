@@ -141,7 +141,8 @@ public static class CustomQuotePayment
         var events = last.Events;
         if (attempts.Any(a => a.Events.Contains(AttemptEvent.PaymentLinked))) return new(AttemptAction.Refuse, last.Attempt, "PAYMENT_LINKED_OR_SETTLED");
         if (events.Contains(AttemptEvent.PaymentPending)) return new(AttemptAction.Refuse, last.Attempt, "PREVIOUS_ATTEMPT_PAYMENT_PENDING");
-        if (events.Contains(AttemptEvent.HeldForReconciliation)) return new(AttemptAction.Refuse, last.Attempt, "HELD_FOR_RECONCILIATION");
+        // A hold on ANY attempt (for example a late payment on an earlier, closed attempt) blocks a new one, as the database does.
+        if (attempts.Any(a => a.Events.Contains(AttemptEvent.HeldForReconciliation))) return new(AttemptAction.Refuse, last.Attempt, "HELD_FOR_RECONCILIATION");
         var terminal = events.Contains(AttemptEvent.CreationFailedConfirmed) || events.Contains(AttemptEvent.SessionExpiredUnpaid);
         if (terminal)
             return last.Attempt >= MaximumAttempts ? new(AttemptAction.Refuse, last.Attempt, "MAXIMUM_ATTEMPTS")
