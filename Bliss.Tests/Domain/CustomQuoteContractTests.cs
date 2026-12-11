@@ -79,7 +79,7 @@ public sealed class CustomQuoteContractTests
         Assert.Contains("TAX_BASIS_REQUIRED", c.Missing);
         Assert.Null(c.TotalMinor);
         Assert.Null(c.ExpiresAt);
-        Assert.Throws<InvalidOperationException>(() => QuoteBinding.Issue(r, c));
+        Assert.Throws<InvalidOperationException>(() => QuoteBinding.Issue(r));
 
         var none = CustomQuoteCalculator.Compute(Request("CO", "COP", [], 2_000, new TaxBasis("CO", 1_900, "ref", true),
             market: EvidenceStatus.Missing));
@@ -148,29 +148,105 @@ public sealed class CustomQuoteContractTests
         var tampered = QuoteBinding.Digest(o with { AmountMinor = 1 }, Key);
         Assert.Equal(AcceptanceOutcome.Tampered, QuoteAcceptance.Evaluate(o, Key, 1, o.AdvertiserId, tampered, now, "k1", null));
         Assert.Equal(AcceptanceOutcome.Tampered, QuoteAcceptance.Evaluate(o, Key, 1, o.AdvertiserId, null, now, "k1", null));
+        Assert.Equal(AcceptanceOutcome.InvalidRequest, QuoteAcceptance.Evaluate(o, Key, 1, o.AdvertiserId, d, now, " ", null));
     }
 
+    [Fact]
+    public void Replays_are_checked_for_identity_and_integrity_first_and_survive_expiry_only_for_the_same_key()
+    {
+        var o = Offer(); var d = QuoteBinding.Digest(o, Key); var afterExpiry = o.ExpiresAt.AddDays(1);
+        // A foreign or tampered request never learns that an acceptance exists.
+        Assert.Equal(AcceptanceOutcome.WrongCustomer, QuoteAcceptance.Evaluate(o, Key, 1, Guid.NewGuid(), d, Issued, "k1", "k1"));
+        Assert.Equal(AcceptanceOutcome.Tampered, QuoteAcceptance.Evaluate(o, Key, 1, o.AdvertiserId,
+            QuoteBinding.Digest(o with { CurrencyCode = "USD" }, Key), Issued, "k1", "k1"));
+        Assert.Equal(AcceptanceOutcome.InvalidRequest, QuoteAcceptance.Evaluate(o, Key, 1, o.AdvertiserId, d, Issued, "", "k1"));
+        // The legitimate customer's same-key retry after expiry is still a replay; a new key is not.
+        Assert.Equal(AcceptanceOutcome.Replayed, QuoteAcceptance.Evaluate(o, Key, 1, o.AdvertiserId, d, afterExpiry, "k1", "k1"));
+        Assert.Equal(AcceptanceOutcome.AlreadyAccepted, QuoteAcceptance.Evaluate(o, Key, 1, o.AdvertiserId, d, afterExpiry, "k9", "k1"));
+    }
+
+    private const string PaymentRef = "cs_fictional_checkout_1";
+    private static readonly DateTimeOffset Accepted = Issued.AddDays(1);
+
     private static ProviderReceipt Receipt(QuoteOffer o, string? digest = null, long? amount = null, string currency = "jpy",
-        string status = "paid", bool live = true, int? version = null, string id = "rcpt_fictional_1", DateTimeOffset? at = null) =>
+        string status = "paid", bool live = true, int? version = null, string id = "rcpt_fictional_1",
+        string? paymentRef = PaymentRef, DateTimeOffset? paidAt = null, bool noPaidAt = false) =>
         new(id, status, live, amount ?? o.AmountMinor, currency, o.QuoteId.ToString("D"), version ?? o.VersionNumber,
-            digest ?? QuoteBinding.Digest(o, Key), at ?? Issued.AddDays(2));
+            digest ?? QuoteBinding.Digest(o, Key), paymentRef, noPaidAt ? null : paidAt ?? Issued.AddDays(2));
+
+    private static ReceiptOutcome M(QuoteOffer o, ProviderReceipt r, DateTimeOffset? accepted = null, string? expectedRef = PaymentRef,
+        IReadOnlySet<string>? processed = null, bool alreadyPaid = false) =>
+        QuoteReceiptMatcher.Match(o, Key, accepted ?? Accepted, expectedRef, r, processed ?? new HashSet<string>(), alreadyPaid, true);
 
     [Fact]
     public void Receipt_settles_only_an_exact_accepted_quote_once()
     {
-        var o = Offer(); var none = new HashSet<string>();
-        Assert.Equal(ReceiptOutcome.Matched, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o), none, false, true));
-        Assert.Equal(ReceiptOutcome.AmountMismatch, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o, amount: o.AmountMinor - 1), none, false, true));
-        Assert.Equal(ReceiptOutcome.CurrencyMismatch, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o, currency: "usd"), none, false, true));
-        Assert.Equal(ReceiptOutcome.DigestMismatch, QuoteReceiptMatcher.Match(o, Key, true,
-            Receipt(o, digest: QuoteBinding.Digest(o with { AmountMinor = 1 }, Key)), none, false, true));
-        Assert.Equal(ReceiptOutcome.QuoteMismatch, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o, version: 2), none, false, true));
-        Assert.Equal(ReceiptOutcome.NotAccepted, QuoteReceiptMatcher.Match(o, Key, false, Receipt(o), none, false, true));
-        Assert.Equal(ReceiptOutcome.NotPaid, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o, status: "unpaid"), none, false, true));
-        Assert.Equal(ReceiptOutcome.TestMode, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o, live: false), none, false, true));
-        Assert.Equal(ReceiptOutcome.PaidAfterExpiry, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o, at: o.ExpiresAt), none, false, true));
-        Assert.Equal(ReceiptOutcome.Duplicate, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o), new HashSet<string> { "rcpt_fictional_1" }, false, true));
-        Assert.Equal(ReceiptOutcome.Duplicate, QuoteReceiptMatcher.Match(o, Key, true, Receipt(o, id: "rcpt_fictional_2"), none, true, true));
+        var o = Offer();
+        Assert.Equal(ReceiptOutcome.Matched, M(o, Receipt(o)));
+        Assert.Equal(ReceiptOutcome.AmountMismatch, M(o, Receipt(o, amount: o.AmountMinor - 1)));
+        Assert.Equal(ReceiptOutcome.CurrencyMismatch, M(o, Receipt(o, currency: "usd")));
+        Assert.Equal(ReceiptOutcome.DigestMismatch, M(o, Receipt(o, digest: QuoteBinding.Digest(o with { AmountMinor = 1 }, Key))));
+        Assert.Equal(ReceiptOutcome.QuoteMismatch, M(o, Receipt(o, version: 2)));
+        Assert.Equal(ReceiptOutcome.NotAccepted, QuoteReceiptMatcher.Match(o, Key, null, PaymentRef, Receipt(o), new HashSet<string>(), false, true));
+        Assert.Equal(ReceiptOutcome.NotPaid, M(o, Receipt(o, status: "unpaid")));
+        Assert.Equal(ReceiptOutcome.TestMode, M(o, Receipt(o, live: false)));
+        Assert.Equal(ReceiptOutcome.Duplicate, M(o, Receipt(o), processed: new HashSet<string> { "rcpt_fictional_1" }));
+        Assert.Equal(ReceiptOutcome.Duplicate, M(o, Receipt(o, id: "rcpt_fictional_2"), alreadyPaid: true));
+    }
+
+    [Fact]
+    public void Settlement_time_and_provider_payment_identity_are_authoritative()
+    {
+        var o = Offer();
+        // Checkout opened before expiry but actually paid after it must not settle.
+        Assert.Equal(ReceiptOutcome.PaidAfterExpiry, M(o, Receipt(o, paidAt: o.ExpiresAt)));
+        Assert.Equal(ReceiptOutcome.PaidAfterExpiry, M(o, Receipt(o, paidAt: o.ExpiresAt.AddHours(3))));
+        Assert.Equal(ReceiptOutcome.PaidAtMissing, M(o, Receipt(o, noPaidAt: true)));
+        Assert.Equal(ReceiptOutcome.PaidBeforeAcceptance, M(o, Receipt(o, paidAt: Accepted.AddSeconds(-1))));
+        Assert.Equal(ReceiptOutcome.Matched, M(o, Receipt(o, paidAt: Accepted)));
+        Assert.Equal(ReceiptOutcome.PaymentReferenceMismatch, M(o, Receipt(o, paymentRef: "cs_other_checkout")));
+        Assert.Equal(ReceiptOutcome.PaymentReferenceMismatch, M(o, Receipt(o, paymentRef: null)));
+        Assert.Equal(ReceiptOutcome.PaymentReferenceMismatch, M(o, Receipt(o), expectedRef: null));
+    }
+
+    [Fact]
+    public void Binding_timestamps_are_normalized_to_whole_seconds_at_issuance_and_refused_otherwise()
+    {
+        var precise = new DateTimeOffset(2026, 12, 11, 8, 30, 15, 789, TimeSpan.FromHours(8));
+        var r = Request("PH", "PHP", [Cost("PRODUCTION", 100_000, "PHP")], 1_000, new TaxBasis("PH", 1_200, "ref", true))
+            with { IssuedAt = precise };
+        var offer = QuoteBinding.Issue(r);
+        Assert.Equal(precise.ToUnixTimeSeconds(), offer.IssuedAt.ToUnixTimeSeconds());
+        Assert.Equal(0, offer.IssuedAt.Millisecond);
+        Assert.Equal(offer.IssuedAt + TimeSpan.FromDays(14), offer.ExpiresAt);
+        Assert.Equal(64, QuoteBinding.Digest(offer, Key).Length);
+        Assert.Throws<ArgumentException>(() => QuoteBinding.Digest(offer with { IssuedAt = precise }, Key));
+        Assert.Equal(123_200, offer.AmountMinor); // 100,000 + 10% margin (10,000) + 12% tax on 110,000 (13,200)
+    }
+
+    [Fact]
+    public void All_seven_current_markets_have_iso_and_reviewed_provider_rules()
+    {
+        // PH, RO, ID, MY, CO, PA (USD), DO plus EUR for ES/PT/LT.
+        foreach (var currency in new[] { "PHP", "RON", "IDR", "MYR", "COP", "USD", "DOP", "EUR" })
+        {
+            Assert.True(Iso4217.TryExponent(currency, out var e), currency);
+            Assert.Equal(2, e);
+            Assert.Contains(currency, StripeCurrencyRules.ConfiguredCurrencies);
+            Assert.True(StripeCurrencyRules.TryProviderAmount(12_345, currency, out var amount, out var reason), currency + reason);
+            Assert.Equal(12_345, amount);
+        }
+        Assert.Equal("1234.56 DOP", Iso4217.Format(123_456, "DOP"));
+        // Provider maximum digits differ from ISO: IDR 12, COP 10, others 8.
+        Assert.True(StripeCurrencyRules.TryProviderAmount(999_999_999_999, "IDR", out _, out _));
+        Assert.False(StripeCurrencyRules.TryProviderAmount(9_999_999_999, "PHP", out _, out var phpReason));
+        Assert.Equal("PROVIDER_MAXIMUM_EXCEEDED", phpReason);
+        Assert.True(StripeCurrencyRules.TryProviderAmount(9_999_999_999, "COP", out _, out _));
+        // ISO-valid but not reviewed for the provider (ISK/UGX need provider-specific two-decimal handling).
+        Assert.False(StripeCurrencyRules.TryProviderAmount(500, "UGX", out _, out var ugx));
+        Assert.Equal("PROVIDER_CURRENCY_NOT_CONFIGURED", ugx);
+        Assert.False(StripeCurrencyRules.TryProviderAmount(500, "XXX", out _, out var unknown));
+        Assert.Equal("UNSUPPORTED_CURRENCY", unknown);
     }
 
     [Fact]
