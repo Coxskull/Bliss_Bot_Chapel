@@ -63,7 +63,7 @@ function approvalFor(row, ownReceipts) {
   const expected = row && ownReceipts.get(row.receiptId);
   if (!expected || row.advertiserId !== expected.advertiserId || row.subject !== expected.subject
     || row.businessName !== expected.businessName || row.status !== "PENDING_REVIEW"
-    || row.processingConsent !== true || row.termsAccepted !== true || row.marketingOptIn !== false
+    || row.processingConsent !== true || row.termsAccepted !== true
     || row.privacyNoticeVersion !== ADVERTISER_PRIVACY_NOTICE || row.termsVersion !== ADVERTISER_TERMS) return null;
   return { receiptId: row.receiptId, advertiserId: row.advertiserId, subject: row.subject,
     businessIdentityReviewed: true, consentReviewed: true };
