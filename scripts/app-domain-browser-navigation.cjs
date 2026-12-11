@@ -140,6 +140,26 @@ async function main() {
     await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
     await page.waitForTimeout(1200);
     const w = { url: origin + "/", viewport: vpName };
+    // AGM-UI-360-004 artwork: every homepage image under /assets/agx/ must load from this
+    // origin and actually decode (a 200 with a broken or wrong-type body fails here).
+    const art = await page.evaluate(async () => {
+      const imgs = [...document.querySelectorAll("img")].filter(i => /\/assets\/agx\//.test(i.currentSrc || i.src));
+      const rows = [];
+      for (const img of imgs) {
+        img.loading = "eager"; img.scrollIntoView({ block: "center", behavior: "instant" });
+        let decoded = false; try { await Promise.race([img.decode(), new Promise((_, r) => setTimeout(r, 8000))]); decoded = true; } catch { decoded = false; }
+        const u = new URL(img.currentSrc || img.src, location.href);
+        rows.push({ ok: decoded && img.naturalWidth > 0 && u.origin === location.origin, fmt: (u.pathname.match(/\.(avif|webp)$/) || [, "other"])[1], alt: (img.alt || "").trim().length > 0 });
+      }
+      window.scrollTo({ top: 0, behavior: "instant" });
+      return rows;
+    });
+    w.artwork = `${art.filter(r => r.ok).length}/${art.length}`;
+    w.artworkFormats = [...new Set(art.map(r => r.fmt))].join("+") || "none";
+    w.artworkAlt = art.every(r => r.alt);
+    if (art.length === 0) report.hardFailures.push(`artwork ${origin}/ [${vpName}] no /assets/agx/ images found`);
+    if (art.some(r => !r.ok)) report.hardFailures.push(`artwork ${origin}/ [${vpName}] ${art.length - art.filter(r => r.ok).length} image(s) failed to load or decode`);
+    if (!w.artworkAlt) report.hardFailures.push(`artwork ${origin}/ [${vpName}] image without alt text`);
     const launcher = page.locator("[data-ask-alpha-widget] .ask-alpha-launcher");
     w.present = await launcher.count() > 0 && await launcher.first().isVisible();
     if (w.present) {
@@ -188,11 +208,16 @@ async function main() {
     await page.waitForTimeout(800);
     const covered = await page.evaluate(() => {
       const a = document.querySelector('a[href*="/api/auth/login"]'); if (!a) return "no-signin";
-      a.scrollIntoView({ block: "center" });
-      const r = a.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      // Pages use CSS smooth scrolling; measure only after an instant scroll, and never
+      // report a point outside the viewport (elementFromPoint returns null) as "covered".
+      a.scrollIntoView({ block: "center", behavior: "instant" });
+      const r = a.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (r.width === 0 || r.height === 0) return "not-rendered";
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return "offscreen";
+      const top = document.elementFromPoint(x, y);
       return top && (top === a || a.contains(top)) ? "clear" : "covered";
     });
-    if (covered === "covered") report.hardFailures.push(`${APP}${p} [${vpName}] sign-in control is covered`);
+    if (covered !== "clear") report.hardFailures.push(`${APP}${p} [${vpName}] sign-in control is ${covered}`);
     report.widget.push({ url: APP + p, viewport: vpName, signInControl: covered });
     await context.close();
   }
