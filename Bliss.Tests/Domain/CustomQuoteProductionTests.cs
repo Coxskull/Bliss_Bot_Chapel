@@ -6,7 +6,7 @@ namespace Bliss.Tests.Domain;
 
 public sealed class CustomQuoteProductionTests
 {
-    private static readonly string Art = new('1', 64), Other = new('2', 64);
+    private static readonly string Art = new('a', 64), Other = new('b', 64);   // letters, so an uppercase variant really differs
 
     private static List<Recorded> H(params (string Event, string? Artifact)[] events) => events.Select(e => new Recorded(e.Event, e.Artifact)).ToList();
 
