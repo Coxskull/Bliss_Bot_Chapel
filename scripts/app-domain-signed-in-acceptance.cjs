@@ -23,16 +23,19 @@ const FIXTURE_NAME = "AGM-571 acceptance fixture - do not process";
 const FIXTURE_BRIEF = "Automated signed-in acceptance record for owner-provided test identity. Not a customer order.";
 
 // Expected status per role for read endpoints (GET). 503 = route closed by release flag (reported).
+// Supported acceptance-identity model (#882): advertisers and the creator are ROLE-FREE registrants approved
+// only through real staff operator review (membership-backed); staff holds exactly bliss.operator.
+// Lane-specific allow checks that depend on the lifecycle (registration/approval) are handled in main().
 const ROLE_MATRIX = {
-  advertiser: { allow: ["/api/advertisers/me"], deny: ["/api/creators/registration", "/api/internal/creative-readiness",
+  advertiser: { allow: [], deny: ["/api/creators/registration", "/api/internal/creative-readiness",
     "/api/advertisers/operator-review", "/api/internal/commercial-opportunities"] },
-  creator: { allow: ["/api/creators/registration"], deny: ["/api/advertisers/me", "/api/internal/creative-readiness",
-    "/api/creators/operator-review"] },
-  staff: { allow: ["/api/internal/creative-readiness"], deny: [] },
+  creator: { allow: [], deny: ["/api/advertisers/me", "/api/internal/creative-readiness",
+    "/api/creators/operator-review", "/api/advertisers/operator-review"] },
+  staff: { allow: ["/api/internal/creative-readiness", "/api/advertisers/operator-review"],
+    deny: ["/api/advertisers/me", "/api/creators/registration"] },
 };
-// Exact role expected in /api/auth/session for each identity (a different or extra role is a failure).
-// Role claim values from BlissAuthenticationOptions. The identity must hold its lane role and no role of another lane.
-const LANE_ROLES = { advertiser: ["bliss.advertiser"], creator: ["bliss.creator"], staff: ["bliss.operator", "bliss.reviewer", "bliss.admin"] };
+// Exact role SET expected in /api/auth/session (any extra role, including bliss.admin for staff, is a failure).
+const EXACT_ROLES = { advertiser: [], creator: [], staff: ["bliss.operator"] };
 const EXPECTED_ROLE = { advertiser: "advertiser", advertiser_b: "advertiser", creator: "creator", staff: "staff" };
 // Fixed, value-free failure categories: never echo exception text (it can contain URLs, selectors or input).
 function failureCategory(e) {
@@ -78,11 +81,17 @@ function trustedCredentialPage(href) {
 }
 function roleOk(roles, role) {
   if (!Array.isArray(roles)) return false;
-  const lane = EXPECTED_ROLE[role];
-  const others = Object.entries(LANE_ROLES).filter(([k]) => k !== lane).flatMap(([, v]) => v);
-  return roles.some(r => LANE_ROLES[lane].includes(r)) && !roles.some(r => others.includes(r));
+  const want = EXACT_ROLES[EXPECTED_ROLE[role]];
+  return roles.length === want.length && [...roles].sort().every((r, i) => r === [...want].sort()[i]);
 }
-module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE };
+// Advertiser lifecycle from the role-free registration lane. registration-status: 404 = not registered yet,
+// 200 = own receipt + membership status. Anything else is a contract failure.
+function advertiserState(statusResponse) {
+  if (statusResponse.status === 404) return "NOT_REGISTERED";
+  if (statusResponse.status === 200 && typeof statusResponse.body?.status === "string") return statusResponse.body.status;
+  return null;
+}
+module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES };
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -138,7 +147,7 @@ async function main() {
       // 2. Session and cookies.
       const s = await api("/api/auth/session");
       rec(id.role, "session authenticated with access", s.status === 200 && s.body?.isAuthenticated === true && s.body?.accessAllowed === true);
-      rec(id.role, `holds ${EXPECTED_ROLE[id.role]} role and no other lane's role`, roleOk(s.body?.roles, id.role), `roles=${JSON.stringify(s.body?.roles ?? [])}`);
+      rec(id.role, `holds exactly ${JSON.stringify(EXACT_ROLES[role])} (least privilege)`, roleOk(s.body?.roles, id.role), `roles=${JSON.stringify(s.body?.roles ?? [])}`);
       rec(id.role, "CSRF token issued to the signed-in session", typeof s.body?.csrfToken === "string" && s.body.csrfToken.length > 10);
       for (const [check, ok] of cookieFindings(await context.cookies(APP), appHost)) rec(id.role, check, ok);
       sessions[id.role] = s.body;
@@ -150,6 +159,24 @@ async function main() {
         rec(id.role, `allowed ${p}`, r.status === 200, `got ${r.status}`); }
       for (const p of ROLE_MATRIX[role].deny) { const r = await api(p);
         rec(id.role, `denied ${p}`, [401, 403, 503].includes(r.status), `got ${r.status}`); }
+      if (role === "advertiser") {
+        const st = await api("/api/advertisers/registration-status");
+        const state = advertiserState(st);
+        rec(id.role, "registration status readable on the role-free lane (200/404)", state !== null, `got ${st.status}`);
+        draftKeys[id.role + "_state"] = state;
+        const me = await api("/api/advertisers/me");
+        if (state === "ACTIVE") {
+          rec(id.role, "approved membership resolves own business (200)", me.status === 200 && typeof me.body?.id === "string", `got ${me.status}`);
+          draftKeys[id.role + "_business"] = me.body?.id ?? null;
+        } else {
+          rec(id.role, "no business profile before approval (403)", me.status === 403, `got ${me.status}`);
+          rec(id.role, "membership approved through operator review", null, `state=${state}: approval pending; not acceptance`);
+        }
+      }
+      if (role === "creator") {
+        const r = await api("/api/creators/registration");
+        rec(id.role, "creator registration lane readable (200 registered / 404 not yet)", [200, 404].includes(r.status), `got ${r.status}`);
+      }
       if (role === "staff") {
         const r = await api("/api/internal/creative-readiness");
         // Report only boolean readiness switches (payment eligibility evidence), never identifiers.
@@ -170,7 +197,9 @@ async function main() {
       rec(id.role, "cross-origin credentialed read blocked", crossResult === "blocked", crossResult);
       await cross.close();
       // 7. Opt-in write + reload persistence (advertisers only, idempotent fixture draft).
-      if (role === "advertiser") {
+      if (role === "advertiser" && draftKeys[id.role + "_state"] !== "ACTIVE") {
+        rec(id.role, "own campaign drafts", null, "requires an ACTIVE approved membership; not acceptance");
+      } else if (role === "advertiser") {
         const key = fixtureKey(id.email); draftKeys[id.role] = key;
         if (writes) {
           const token = (await api("/api/auth/session")).body?.csrfToken;
@@ -189,6 +218,8 @@ async function main() {
         if (writes && listOk) rec(id.role, "fixture draft persisted after reload", ids.includes(key));
       }
       // 8. Tenant boundary: B cannot see or claim A's fixture key.
+      if (id.role === "advertiser_b" && draftKeys.advertiser_business && draftKeys.advertiser_b_business)
+        rec(id.role, "A and B resolve to distinct businesses", draftKeys.advertiser_business !== draftKeys.advertiser_b_business);
       if (id.role === "advertiser_b" && draftKeys.advertiser) {
         if (!Array.isArray(draftKeys.advertiser_b_list) || !Array.isArray(draftKeys.advertiser_list))
           rec(id.role, "tenant isolation (lists)", null, "UNAVAILABLE: both advertisers need a 200 array list; not a pass");

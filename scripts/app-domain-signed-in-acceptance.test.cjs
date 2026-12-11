@@ -44,13 +44,23 @@ test("credentials are typed only on the exact official login page with an author
 });
 
 test("role check requires the lane role and rejects another lane's role", () => {
-  assert.ok(roleOk(["bliss.advertiser"], "advertiser"));
-  assert.ok(roleOk(["bliss.advertiser", "bliss.viewer"], "advertiser_b"));
+  // Least privilege: role-free advertisers and creator; staff exactly bliss.operator (never admin/reviewer extra).
+  assert.ok(roleOk([], "advertiser"));
+  assert.ok(roleOk([], "advertiser_b"));
+  assert.ok(roleOk([], "creator"));
   assert.ok(roleOk(["bliss.operator"], "staff"));
-  assert.equal(roleOk(["bliss.advertiser", "bliss.creator"], "advertiser"), false);
-  assert.equal(roleOk(["bliss.creator", "bliss.admin"], "creator"), false);
-  assert.equal(roleOk([], "advertiser"), false);
+  assert.equal(roleOk(["bliss.advertiser"], "advertiser"), false);
+  assert.equal(roleOk(["bliss.operator", "bliss.admin"], "staff"), false);
+  assert.equal(roleOk(["bliss.admin"], "staff"), false);
+  assert.equal(roleOk(["bliss.reviewer"], "staff"), false);
+  assert.equal(roleOk(["bliss.creator"], "creator"), false);
   assert.equal(roleOk(null, "staff"), false);
+  const { advertiserState } = require("./app-domain-signed-in-acceptance.cjs");
+  assert.equal(advertiserState({ status: 404 }), "NOT_REGISTERED");
+  assert.equal(advertiserState({ status: 200, body: { status: "PENDING_REVIEW" } }), "PENDING_REVIEW");
+  assert.equal(advertiserState({ status: 200, body: { status: "ACTIVE" } }), "ACTIVE");
+  assert.equal(advertiserState({ status: 403 }), null);
+  assert.equal(advertiserState({ status: 500 }), null);
 });
 
 test("failures are reported as fixed categories without exception text", () => {
