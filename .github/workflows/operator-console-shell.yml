@@ -7,11 +7,22 @@ on:
     branches: [main]
     paths:
       - 'frontend/public/operator-console.*'
+      - 'frontend/public/commercial-*'
+      - 'frontend/public/advertiser-custom-quotes.js'
+      - 'frontend/public/advertiser-dashboard.html'
+      - 'frontend/public/launch-navigation.js'
       - 'frontend/public/staff-creative-preparation.html'
       - 'frontend/public/advertiser-operator-review.html'
       - 'frontend/public/creator-operator-review.html'
       - 'frontend/public/internal-academy-assessment.html'
+      - 'frontend/public/internal-academy-assessment.js'
+      - 'frontend/public/wedding-planner.js'
       - 'scripts/operator-console*.cjs'
+      - 'scripts/commercial-*.test.cjs'
+      - 'scripts/fixtures/commercial-desk-b482-terms.json'
+      - 'scripts/commercial-dashboard-fixture.cjs'
+      - 'scripts/commercial-dashboard-screens.cjs'
+      - 'scripts/launch-navigation.test.cjs'
       - 'scripts/mission-control-screens.cjs'
       - 'frontend/operations/index.html'
       - 'frontend/operations/app.css'
@@ -30,7 +41,7 @@ jobs:
         with:
           node-version: '22'
       - name: Helper unit tests
-        run: node --test scripts/operator-console.test.cjs
+        run: node --test scripts/operator-console.test.cjs scripts/launch-navigation.test.cjs scripts/commercial-dashboard-integration.test.cjs scripts/commercial-checkout-workflow.test.cjs scripts/commercial-desk-workflow.test.cjs scripts/commercial-journey-guidance.test.cjs
       - name: Use the runner's Chrome with a pinned Playwright library
         run: |
           set -euo pipefail
@@ -43,6 +54,8 @@ jobs:
         run: node scripts/operator-console-screens.cjs "$RUNNER_TEMP/operator-console"
       - name: Mission Control, every view at 1440/768/390 (signed-in admin fixture)
         run: node scripts/mission-control-screens.cjs "$RUNNER_TEMP/operator-console/mission-control"
+      - name: Commercial consent, checkout recovery and staff workflow (synthetic loopback, no provider)
+        run: node scripts/commercial-dashboard-screens.cjs "$RUNNER_TEMP/operator-console/commercial"
       - name: Upload screenshots and report
         if: always()
         uses: actions/upload-artifact@v4
