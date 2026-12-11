@@ -296,7 +296,7 @@ public static class PublicAdvertiserRegistrationGate
         }
         return (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
-            ? PublicGetPaths.Contains(value)
+            ? PublicGetPaths.Contains(value) || PublicArtwork.Paths.Contains(value)
             : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
                 && PublicPostPaths.Contains(value);
     }

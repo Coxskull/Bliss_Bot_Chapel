@@ -157,6 +157,10 @@ await writeFile(resolve(output, 'real-estate-showcase.html'), demoHtml);
 
 await copyFile(resolve(source, 'wedding-planner.js'), resolve(output, 'wedding-planner.js'));
 await copyFile(resolve(source, 'assets/bliss-chapel-hero.jpg'), resolve(output, 'assets/bliss-chapel-hero.jpg'));
+await mkdir(resolve(output, 'assets/agx'), { recursive: true });
+for (const name of ['globe-560', 'globe-1120', 'chapel-480', 'chapel-800', 'askalpha-480', 'askalpha-800', 'academy-480', 'academy-800',
+  'matchmaking-480', 'matchmaking-800', 'fleet-480', 'fleet-800', 'realestate-480', 'realestate-800'])
+  for (const ext of ['webp', 'avif']) await copyFile(resolve(source, `assets/agx/${name}.${ext}`), resolve(output, `assets/agx/${name}.${ext}`));
 // Fail Vercel builds if the public inquiry hero loses safe routes or disclosures.
 await import('./task19-public-cta-smoke.mjs');
 await import('./alpha-corporate-ui-smoke.mjs');

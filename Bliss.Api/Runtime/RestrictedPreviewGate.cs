@@ -18,7 +18,7 @@ public static class RestrictedPreviewGate
     };
 
     public static bool IsInterfacePath(PathString path) =>
-        PublicInterfacePaths.Contains(path.Value ?? string.Empty);
+        PublicInterfacePaths.Contains(path.Value ?? string.Empty) || PublicArtwork.Paths.Contains(path.Value ?? string.Empty);
 
     public static async Task InvokeAsync(HttpContext context, Func<Task> next)
     {

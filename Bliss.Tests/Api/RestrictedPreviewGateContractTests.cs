@@ -49,6 +49,8 @@ public sealed class RestrictedPreviewGateContractTests
     [InlineData("/alpha-brand-system.css")]
     [InlineData("/assets/alpha-global-media-logo.svg")]
     [InlineData("/assets/bliss-chapel-hero.jpg")]
+    [InlineData("/assets/agx/globe-1120.webp")]
+    [InlineData("/assets/agx/realestate-480.avif")]
     [InlineData("/favicon.ico")]
     [InlineData("/INDEX.HTML")]
     public async Task Public_get_and_head_paths_pass_through_without_changing_the_gate(
@@ -73,6 +75,9 @@ public sealed class RestrictedPreviewGateContractTests
     [InlineData("/public-catalog.js")]
     [InlineData("/creator-account.html")]
     [InlineData("/launch-navigation.js/other")]
+    [InlineData("/assets/agx/globe-1120.png")]
+    [InlineData("/assets/agx/")]
+    [InlineData("/assets/agx/other.webp")]
     [InlineData("/login.html")]
     [InlineData("/account-setup.html")]
     [InlineData("/account-setup.bundle.js")]
