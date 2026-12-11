@@ -3,6 +3,9 @@ using Bliss.Api.Runtime;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Bliss.Tests.Api;
 
@@ -21,7 +24,46 @@ public sealed class AskAlphaFrontendTests
         }).Build();
         Assert.Equal(enabled, AskAlphaFrontend.IsEnabled(config));
         Assert.Equal("unmodified", AskAlphaFrontend.Render("unmodified", false));
-        Assert.Throws<InvalidOperationException>(() => AskAlphaFrontend.Render("unmodified", true));
+        Assert.Equal("unmodified", AskAlphaFrontend.Render("unmodified", true));
+    }
+
+    [Fact]
+    public async Task Missing_controls_serve_guided_html_without_gateway_permission_and_log_once()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            const string source = "<html><body data-ask-alpha-ai=\"false\">Guided help</body></html>";
+            await File.WriteAllTextAsync(Path.Combine(directory, "index.html"), source);
+            var logger = new RecordingLogger();
+            using var services = new ServiceCollection().AddLogging(builder => builder.AddProvider(logger)).BuildServiceProvider();
+            var context = new DefaultHttpContext { RequestServices = services };
+            context.Request.Method = HttpMethods.Get;
+            context.Response.Body = new MemoryStream();
+            await AskAlphaFrontend.ServeAsync(context, directory, true);
+            Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+            Assert.Equal("no-store", context.Response.Headers.CacheControl);
+            Assert.False(AskAlphaFrontend.HasEnabledResponse(context));
+            context.Response.Body.Position = 0;
+            Assert.Equal(source, await new StreamReader(context.Response.Body).ReadToEndAsync());
+            Assert.Equal("ASK_ALPHA_FRONTEND_CONTROLS_MISSING", Assert.Single(logger.Errors));
+        }
+        finally { Directory.Delete(directory, true); }
+    }
+
+    private sealed class RecordingLogger : ILoggerProvider, ILogger
+    {
+        public List<string> Errors { get; } = [];
+        public ILogger CreateLogger(string categoryName) => this;
+        public void Dispose() { }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Error) Errors.Add(formatter(state, exception));
+        }
     }
 
     [Theory]

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {readFileSync} from "node:fs";
 import {
   validateAskAlpha, calculateLunaUsd, readBoundedProviderJson,
   handleAskAlpha, askAlphaConfiguration
@@ -36,7 +37,7 @@ const makeClient = (mode="ok") => {
   const rpc=async (name, params) => {
     calls.push({name,params});
     if(name==="alpha_ask_alpha_reserve") {
-      if(mode==="quota") return {error:{code:"P0001"}};
+      if(mode==="busy") return {error:{code:"P0001",message:"ASK_ALPHA_SESSION_BUSY"}};
       if(mode==="replay") return {data:[{receipt_id:receipt,state:"RESERVED",is_replay:true}]};
       return {data:[{receipt_id:receipt,state:"RESERVED",is_replay:false}]};
     }
@@ -67,12 +68,13 @@ const context=(client,providerFetch,vars=enabled(),ip="203.0.113.7",payload=cons
   origin:"https://alphacreativecontent.com",req:request(ip),out,payload
 });
 
-test("Ask Alpha model, notice and budget match the permitted synthetic contract",()=>{
+test("Ask Alpha model, notice and removed public caps match the approved policy",()=>{
   assert.equal(askAlphaConfiguration.model,"gpt-6-luna");
   assert.equal(askAlphaConfiguration.notice,"AGM-ASK-ALPHA-AI-2026-11-08");
   assert.equal(askAlphaConfiguration.reservedUsd,0.01);
-  assert.equal(askAlphaConfiguration.dailyUsd,1);
-  assert.equal(askAlphaConfiguration.monthlyUsd,9);
+  assert.equal(askAlphaConfiguration.dailyUsd,null);
+  assert.equal(askAlphaConfiguration.monthlyUsd,null);
+  assert.equal(askAlphaConfiguration.policy,"AGM-ASK-ALPHA-PUBLIC-001");
   assert.equal(validateAskAlpha(consented()),null);
   assert.equal(calculateLunaUsd({input_tokens:100,output_tokens:120,
     input_tokens_details:{cached_tokens:0,cache_write_tokens:0}}),0.00007);
@@ -164,9 +166,9 @@ test("valid synthetic request reserves budget, settles exact usage, returns rece
   assert.doesNotMatch(JSON.stringify(client.calls),/synthetic-local-key/);
 });
 
-test("budget rejection and duplicate reservation never call the provider",async()=>{
+test("in-flight backpressure and duplicate reservation never call the provider",async()=>{
   for(const [mode,error,status] of [
-    ["quota","AI_BUDGET_OR_RATE_LIMIT_REACHED",429],
+    ["busy","AI_REQUEST_IN_PROGRESS",429],
     ["replay","REQUEST_ALREADY_RESERVED",409]
   ]) {
     const client=makeClient(mode);let count=0;
@@ -175,6 +177,47 @@ test("budget rejection and duplicate reservation never call the provider",async(
     assert.equal(actual.body.error,error,mode);
     assert.equal(count,0,mode);
     assert.deepEqual(client.calls.map(c=>c.name),["alpha_ask_alpha_reserve"]);
+  }
+});
+
+test("explanations use server-owned canonical Starter, creator and placement facts",async()=>{
+  const published=readFileSync(new URL("../frontend/public/services.html",import.meta.url),"utf8");
+  const amount=Number(published.match(/data-amount-cents="(\d+)"/)?.[1])/100;
+  const client=makeClient();
+  const result=await handleAskAlpha(context(client,async(_url,options)=>{
+    const request=JSON.parse(options.body);
+    assert.ok(request.instructions.includes("$"+amount+" USD"));
+    assert.match(request.instructions,/two static or carousel creatives/);
+    assert.match(request.instructions,/three copy sets, one language and one revision/);
+    assert.match(request.instructions,/Creator review is manual/);
+    assert.match(request.instructions,/two bottom panels; two top plus two bottom/);
+    assert.match(request.instructions,/Catalog facts and human-reviewed written terms are authoritative/);
+    return response();
+  }));
+  assert.equal(result.status,200);
+});
+
+test("unpublished model prices never become verified explanatory replies",async()=>{
+  for(const answer of ["Starter costs $150.","Creator earnings are 200 USD.","The price is €149."]){
+    const client=makeClient();
+    const result=await handleAskAlpha(context(client,async()=>response({output:[{type:"message",content:[{type:"output_text",text:answer}]}]})));
+    assert.equal(result.status,503);
+    assert.equal(result.body.answer,undefined);
+    assert.equal(client.calls[1].params.p_state,"UNKNOWN");
+  }
+});
+
+test("provider overload returns bounded upstream retry advice without automatic redispatch",async()=>{
+  for(const status of [429,503]){
+    const client=makeClient();let calls=0;
+    const result=await handleAskAlpha(context(client,async()=>{
+      calls++;return new Response("synthetic busy",{status,headers:{"retry-after":"2"}});
+    }));
+    assert.equal(result.status,503);
+    assert.equal(result.body.error,"AI_PROVIDER_BUSY");
+    assert.equal(result.body.retry_after_seconds,2);
+    assert.equal(client.calls[1].params.p_state,"UNKNOWN");
+    assert.equal(calls,1);
   }
 });
 
@@ -243,7 +286,7 @@ test("header-only provider stream hits body deadline and settles UNKNOWN",async(
   assert.equal(client.calls[1].params.p_actual_usd,null);
 });
 
-test("stale billing and unresolved usage return a truthful guided fallback without reserving or calling AI",async()=>{
+test("old-policy rollout holds remain truthful before the reviewed migration is deployed",async()=>{
  for(const message of ["ASK_ALPHA_METERING_NOT_VERIFIED","ASK_ALPHA_UNRECONCILED_USAGE"]){
   let calls=0;
   const client={rpc:async(name)=>{assert.equal(name,"alpha_ask_alpha_reserve");return {error:{code:"P0001",message}};}};

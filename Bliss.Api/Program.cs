@@ -602,7 +602,7 @@ app.Use(async (context, next) =>
                 ? "img-src 'self' data: blob:; connect-src 'self' "
                 : "img-src 'self' data:; connect-src 'self' ")
             + (authentication.SupabaseEnabled ? new Uri(authentication.Authority).GetLeftPart(UriPartial.Authority) : "")
-            + (AskAlphaFrontend.IsEnabled(app.Configuration)
+            + (AskAlphaFrontend.HasEnabledResponse(context)
                 && (context.Request.Path == "/" || context.Request.Path.Equals(new PathString("/index.html"), StringComparison.OrdinalIgnoreCase))
                 ? " " + AskAlphaFrontend.GatewayOrigin : "")
             + (context.Request.Path.Equals(new PathString("/creator-operator-review.html"), StringComparison.OrdinalIgnoreCase)
