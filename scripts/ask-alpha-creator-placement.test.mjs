@@ -24,7 +24,19 @@ for(const [lang,q] of [["en",yes[0]],["es",yes[3]],["ro","Cum pot face publicita
 }
 assert.match(ctx.askAlphaCreatorPlacementAnswer("en").answer,/no fixed public price/);
 assert.match(ctx.askAlphaCreatorPlacementAnswer("en").answer,/Nothing is booked or charged until then/);
-// Dispatch order: placement route precedes creator topics, and never takes Starter questions.
-const dispatch=js.indexOf("} else if (isAskAlphaCreatorPlacementQuestion(cleaned) && !/\\$149|starter/i.test(cleaned)) {");
-assert.ok(dispatch>0&&dispatch<js.indexOf("} else if (askAlphaCreatorTopic(cleaned)) {"));
+// Guided placement dispatch precedes guided creator topics and excludes Starter questions.
+// Consented explanatory questions bypass both guided branches; authoritative facts remain local.
+const dispatch=js.indexOf("} else if (isAskAlphaCreatorPlacementQuestion(cleaned) && !/\\$149|starter/i.test(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {");
+const creatorDispatch=js.indexOf("} else if (askAlphaCreatorTopic(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {");
+assert.ok(dispatch>0&&creatorDispatch>dispatch);
+const routing=vm.createContext({askAlphaLive:true,askAlphaAiConsent:{checked:true},askAlphaSessionId:"fixture",askAlphaCreatorTopic:ctx.askAlphaCreatorTopic});
+vm.runInContext(slice("function isAskAlphaAuthoritativeQuestion(","async function sendAskAlpha("),routing);
+assert.equal(routing.askAlphaCanExplainWithAi(yes[0]),true);
+assert.equal(routing.askAlphaCanExplainWithAi("What is the price for a creator placement?"),false);
+assert.equal(routing.askAlphaCanExplainWithAi("Can I book a creator now?"),false);
+routing.askAlphaAiConsent.checked=false;
+assert.equal(routing.askAlphaCanExplainWithAi(yes[0]),false);
+routing.askAlphaAiConsent.checked=true;
+routing.askAlphaLive=false;
+assert.equal(routing.askAlphaCanExplainWithAi(yes[0]),false);
 console.log("ASK_ALPHA_CREATOR_PLACEMENT_PASS");
