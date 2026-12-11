@@ -31,7 +31,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<QuoteService>();
         services.AddScoped<EconomicsPhase6DataSeeder>();
         services.AddScoped<CompensationIllustrationService>();
-        services.AddScoped<EconomicsResearchService>();
+        services.AddScoped(sp => new EconomicsResearchService(sp.GetRequiredService<BlissDbContext>(),
+            new EconomicsResearchOptions(configuration["Runtime:EconomicsResearch:VerifiedPromotionEnabled"] == "YES")));
         services.AddScoped<HistoricalEconomicsService>();
         return services;
     }

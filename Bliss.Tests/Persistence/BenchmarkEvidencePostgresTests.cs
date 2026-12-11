@@ -70,7 +70,7 @@ public sealed class BenchmarkEvidencePostgresTests
     private static async Task<Guid> StagedCandidateAsync(Fixture f, string key, string? document = null)
     {
         await using var db = f.Context();
-        var service = new EconomicsResearchService(db);
+        var service = new EconomicsResearchService(db, VerifiedEnabled);
         var run = await service.QueueAsync(Queue("run-" + key));
         var staged = await service.StageCandidateAsync(Stage(run.Run.Id, "stage-" + key, document ?? Json()));
         return Assert.Single(staged.Run.Candidates).Id;
@@ -87,7 +87,7 @@ public sealed class BenchmarkEvidencePostgresTests
         Guid runId, candidateId;
         await using (var db = f.Context())
         {
-            var service = new EconomicsResearchService(db);
+            var service = new EconomicsResearchService(db, VerifiedEnabled);
             runId = (await service.QueueAsync(Queue("jsonb-run"))).Run.Id;
             var staged = await service.StageCandidateAsync(Stage(runId, "jsonb-stage", submitted, retrievedAt: retrieved));
             candidateId = staged.ActionId;
@@ -99,7 +99,7 @@ public sealed class BenchmarkEvidencePostgresTests
             Assert.NotEqual(retrieved.Ticks, stored.RetrievedAt.Ticks);   // microsecond truncation
             Assert.Empty(BenchmarkEvidenceProfile.Parse(stored.RawPayloadJson).Errors);   // still a valid canonical document
 
-            var service = new EconomicsResearchService(db);
+            var service = new EconomicsResearchService(db, VerifiedEnabled);
             var reordered = JsonSerializer.Serialize(JsonSerializer.Deserialize<SortedDictionary<string, JsonElement>>(submitted));
             var replay = await service.StageCandidateAsync(Stage(runId, "jsonb-stage", reordered, retrievedAt: retrieved));
             Assert.True(replay.IsReplay);
@@ -123,13 +123,13 @@ public sealed class BenchmarkEvidencePostgresTests
         if (f is null) return;
         Guid runId;
         await using (var db = f.Context())
-            runId = (await new EconomicsResearchService(db).QueueAsync(Queue("race-run"))).Run.Id;
+            runId = (await new EconomicsResearchService(db, VerifiedEnabled).QueueAsync(Queue("race-run"))).Run.Id;
         var command = Stage(runId, "race-stage", Json());
 
         async Task<Exception?> Attempt()
         {
             await using var db = f.Context();
-            try { await new EconomicsResearchService(db).StageCandidateAsync(command); return null; }
+            try { await new EconomicsResearchService(db, VerifiedEnabled).StageCandidateAsync(command); return null; }
             catch (Exception ex) { return ex; }
         }
         var outcomes = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(Attempt)));
@@ -138,7 +138,7 @@ public sealed class BenchmarkEvidencePostgresTests
         await using (var db = f.Context())
         {
             Assert.Equal(1, await db.EconomicsResearchCandidates.CountAsync());
-            Assert.True((await new EconomicsResearchService(db).StageCandidateAsync(command)).IsReplay);
+            Assert.True((await new EconomicsResearchService(db, VerifiedEnabled).StageCandidateAsync(command)).IsReplay);
         }
     }
 
@@ -151,7 +151,7 @@ public sealed class BenchmarkEvidencePostgresTests
         async Task<Exception?> Attempt(string decision, string key)
         {
             await using var db = f.Context();
-            try { await new EconomicsResearchService(db).ReviewCandidateAsync(Review(candidateId, decision, "INDEPENDENT_REVIEWER", key)); return null; }
+            try { await new EconomicsResearchService(db, VerifiedEnabled).ReviewCandidateAsync(Review(candidateId, decision, "INDEPENDENT_REVIEWER", key)); return null; }
             catch (Exception ex) { return ex; }
         }
         var outcomes = await Task.WhenAll(
@@ -187,7 +187,7 @@ public sealed class BenchmarkEvidencePostgresTests
         async Task<EconomicsResearchRunResult> Attempt()
         {
             await using var db = f.Context();
-            return await new EconomicsResearchService(db).ReviewCandidateAsync(
+            return await new EconomicsResearchService(db, VerifiedEnabled).ReviewCandidateAsync(
                 Review(candidateId, EconomicsResearchReviewDecisions.Accept, "INDEPENDENT_REVIEWER", "same-review-key"));
         }
         var results = await Task.WhenAll(Task.Run(Attempt), Task.Run(Attempt), Task.Run(Attempt));
@@ -208,7 +208,7 @@ public sealed class BenchmarkEvidencePostgresTests
         async Task Verify(Guid candidateId, string key)
         {
             await using var db = f.Context();
-            await new EconomicsResearchService(db).ReviewCandidateAsync(
+            await new EconomicsResearchService(db, VerifiedEnabled).ReviewCandidateAsync(
                 Review(candidateId, EconomicsResearchReviewDecisions.VerifyAndApproveSource, "INDEPENDENT_REVIEWER", key));
         }
         await Task.WhenAll(Task.Run(() => Verify(first, "verify-a")), Task.Run(() => Verify(second, "verify-b")));
@@ -228,7 +228,7 @@ public sealed class BenchmarkEvidencePostgresTests
         var candidateId = await StagedCandidateAsync(f, "rollback");
         await using (var db = f.Context())
         {
-            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => new EconomicsResearchService(db)
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => new EconomicsResearchService(db, VerifiedEnabled)
                 .ReviewCandidateAsync(Review(candidateId, EconomicsResearchReviewDecisions.AcceptVerified, "INDEPENDENT_REVIEWER", "rb-1")));
             Assert.StartsWith("SOURCE_NOT_APPROVED", refused.Message);
         }
@@ -236,7 +236,7 @@ public sealed class BenchmarkEvidencePostgresTests
         {
             // A caller's own transaction: the review joins it (and its source lock), and a rollback undoes everything.
             await using var outer = await db.Database.BeginTransactionAsync();
-            await new EconomicsResearchService(db).ReviewCandidateAsync(
+            await new EconomicsResearchService(db, VerifiedEnabled).ReviewCandidateAsync(
                 Review(candidateId, EconomicsResearchReviewDecisions.VerifyAndApproveSource, "INDEPENDENT_REVIEWER", "rb-2"));
             await outer.RollbackAsync();
         }
@@ -246,7 +246,7 @@ public sealed class BenchmarkEvidencePostgresTests
             Assert.Empty(await db.EconomicsResearchReviewDecisions.ToListAsync());
             Assert.False(await db.ResearchSources.AnyAsync(x => x.SourceUrl == Url));
             Assert.False(await db.MarketBenchmarkObservations.AnyAsync(x => x.Metric == Metric));
-            var reviewed = await new EconomicsResearchService(db).ReviewCandidateAsync(
+            var reviewed = await new EconomicsResearchService(db, VerifiedEnabled).ReviewCandidateAsync(
                 Review(candidateId, EconomicsResearchReviewDecisions.VerifyAndApproveSource, "INDEPENDENT_REVIEWER", "rb-2"));
             Assert.False(reviewed.IsReplay);
         }
@@ -260,7 +260,7 @@ public sealed class BenchmarkEvidencePostgresTests
         var candidateId = await StagedCandidateAsync(f, "readback");
         await using (var db = f.Context())
         {
-            await new EconomicsResearchService(db).ReviewCandidateAsync(
+            await new EconomicsResearchService(db, VerifiedEnabled).ReviewCandidateAsync(
                 Review(candidateId, EconomicsResearchReviewDecisions.VerifyAndApproveSource, "INDEPENDENT_REVIEWER", "readback-review"));
             for (var i = 0; i < 5; i++)
                 db.MarketBenchmarkObservations.Add(new MarketBenchmarkObservation

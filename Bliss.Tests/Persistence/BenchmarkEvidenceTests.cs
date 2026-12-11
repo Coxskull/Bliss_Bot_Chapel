@@ -158,11 +158,35 @@ public sealed class BenchmarkEvidenceTests
     internal static ReviewEconomicsResearchCandidateCommand Review(Guid candidateId, string decision, string reviewer, string key) =>
         new(candidateId, decision, reviewer, "Source, period, denominator and range checked against the cited page", "TEST", key);
 
+    // Verified-path tests opt in explicitly; production keeps VERIFIED promotion off by default.
+    internal static readonly EconomicsResearchOptions VerifiedEnabled = new(true);
+
+    [Fact]
+    public async Task Verified_promotion_is_off_by_default_and_estimated_acceptance_still_works()
+    {
+        await using var db = TestDb.CreateContext();
+        await new EconomicsDataSeeder(db).SeedAsync();
+        var service = new EconomicsResearchService(db);   // production default
+        var run = await service.QueueAsync(Queue("default-off"));
+        var candidate = Assert.Single((await service.StageCandidateAsync(Stage(run.Run.Id, "d1", Json()))).Run.Candidates);
+        foreach (var decision in new[] { EconomicsResearchReviewDecisions.AcceptVerified, EconomicsResearchReviewDecisions.VerifyAndApproveSource })
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                service.ReviewCandidateAsync(Review(candidate.Id, decision, "INDEPENDENT_REVIEWER", "d-" + decision)));
+            Assert.StartsWith("VERIFIED_PROMOTION_DISABLED", error.Message);
+        }
+        Assert.Empty(await db.EconomicsResearchReviewDecisions.ToListAsync());
+        Assert.False(await db.ResearchSources.AnyAsync(x => x.SourceUrl == Url));
+        var accepted = await service.ReviewCandidateAsync(Review(candidate.Id, EconomicsResearchReviewDecisions.Accept, "INDEPENDENT_REVIEWER", "d-accept"));
+        var observation = await db.MarketBenchmarkObservations.SingleAsync(x => x.Id == Assert.Single(accepted.Run.Candidates).PromotedObservationId);
+        Assert.Equal(ObservationVerificationStatuses.Estimated, observation.VerificationStatus);
+    }
+
     private static async Task<(BlissDbContext Db, EconomicsResearchService Service)> Setup()
     {
         var db = TestDb.CreateContext();
         await new EconomicsDataSeeder(db).SeedAsync();
-        return (db, new EconomicsResearchService(db));
+        return (db, new EconomicsResearchService(db, VerifiedEnabled));
     }
 
     [Fact]

@@ -54,10 +54,12 @@ public sealed record EconomicsResearchRunResult(
 public sealed class EconomicsResearchService
 {
     private readonly BlissDbContext _db;
+    private readonly EconomicsResearchOptions _options;
 
-    public EconomicsResearchService(BlissDbContext db)
+    public EconomicsResearchService(BlissDbContext db, EconomicsResearchOptions? options = null)
     {
         _db = db;
+        _options = options ?? EconomicsResearchOptions.Default;
     }
 
     public async Task<EconomicsResearchRunResult> QueueAsync(
@@ -340,6 +342,12 @@ public sealed class EconomicsResearchService
                 ["bliss:research-source:" + candidate.SourceUrl], cancellationToken);
         var approveSource = decisionCode == EconomicsResearchReviewDecisions.VerifyAndApproveSource;
         var verify = approveSource || decisionCode == EconomicsResearchReviewDecisions.AcceptVerified;
+        // Trust boundary: Bliss checks the excerpt digest, price-in-evidence and scope, but cannot authenticate the capture
+        // itself (the capture reference is supplied by the caller). Until a capture attestation Bliss can verify exists,
+        // VERIFIED promotion stays off unless explicitly enabled; staging, ESTIMATED acceptance and readback are unaffected.
+        if (verify && !_options.VerifiedPromotionEnabled)
+            throw new InvalidOperationException("VERIFIED_PROMOTION_DISABLED: capture authenticity cannot yet be verified by Bliss; "
+                + "use ACCEPT (ESTIMATED) or REJECT.");
         if (verify)
         {
             var reviewer = Required(command.ReviewerLabel, nameof(command.ReviewerLabel), 128);
@@ -602,4 +610,11 @@ public static class JsonCanonical
                 return true;
         }
     }
+}
+
+/// <summary>Economics research switches. VERIFIED promotion is off by default (Runtime:EconomicsResearch:VerifiedPromotionEnabled
+/// = YES enables it) until Bliss can verify capture authenticity rather than trust a caller-supplied capture reference.</summary>
+public sealed record EconomicsResearchOptions(bool VerifiedPromotionEnabled)
+{
+    public static EconomicsResearchOptions Default { get; } = new(false);
 }
