@@ -83,7 +83,11 @@ class AdvertiserAccountNoticeContractTests(unittest.TestCase):
     def test_account_rights_preview_is_separate_from_public_inquiry_and_not_live(self):
         rights = (PUBLIC / "advertiser-account-rights.html").read_text(encoding="utf-8")
         js = (PUBLIC / "advertiser-account-rights.js").read_text(encoding="utf-8")
-        self.assertIn('href="/advertiser-account-rights.html"', self.form)
+        # The closed engineering preview must not be linked from the live
+        # registration form; account privacy guidance lives on the official
+        # workspace-access page until the authenticated channel opens.
+        self.assertNotIn('href="/advertiser-account-rights.html"', self.form)
+        self.assertIn('href="/workspace-access.html#privacy"', self.form)
         self.assertIn('name="robots" content="noindex,nofollow"', rights)
         self.assertIn("Not available for live account requests yet.", rights)
         self.assertIn('id="account-right-submit"', rights)
