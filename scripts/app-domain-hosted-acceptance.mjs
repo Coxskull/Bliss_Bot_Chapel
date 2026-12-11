@@ -236,16 +236,18 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
     check([401, 403, 404, 503].includes(r.status), `internal ${path} closed`, `got ${r.status}`);
     noPrivate(r, `internal ${path}`);
   }
-  // 7b. Anonymous Mission Control feeds stay closed while /operations is closed. The POST bodies are
-  // empty, so even an unexpectedly reachable handler would only return its own 400 (no write).
+  // 7b. Anonymous Mission Control feeds stay closed while /operations is closed. The POSTs send a
+  // text/plain body: an [ApiController] [FromBody] JSON action rejects it with 415 during model binding,
+  // so even an unexpectedly reachable handler never executes (no phase/worker side effect).
   for (const t of ANON_OPERATIONS_GETS) {
     const r = await req(primary, sampleRoute(t));
     check([401, 403, 404, 503].includes(r.status), `anonymous operations GET ${t} closed`, `got ${r.status}`);
     noPrivate(r, `operations ${t}`);
   }
   for (const t of ANON_OPERATIONS_POSTS) {
-    const r = await req(primary, t, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-    check([401, 403, 404, 405, 503].includes(r.status), `anonymous operations POST ${t} closed`, `got ${r.status}`);
+    const r = await req(primary, t, { method: "POST", headers: { "content-type": "text/plain" }, body: "acceptance-probe" });
+    check([401, 403, 404, 405, 503].includes(r.status), `anonymous operations POST ${t} closed`,
+      r.status === 415 ? "got 415: the gate let it through (handler still not executed)" : `got ${r.status}`);
   }
   for (const path of STAFF_SHELLS) {
     const r = await req(primary, path);
