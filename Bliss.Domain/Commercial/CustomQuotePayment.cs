@@ -85,11 +85,25 @@ public static class CustomQuotePayment
     /// </summary>
     public const string DefaultReturnBaseUrl = "https://app.alphacreativecontent.com";
 
+    /// <summary>The only company origins a provider may return a customer to; the database enforces the same exact list.</summary>
+    public static readonly IReadOnlyList<string> AuthorizedReturnOrigins = ["https://app.alphacreativecontent.com", "https://alphacreativecontent.com"];
+
+    /// <summary>The exact authorized origin for a configured base URL, or null: https only, default port, no user info, path,
+    /// query or fragment, and host on the authorized list (case-insensitive host, canonical lowercase result).</summary>
+    public static string? AuthorizedReturnOrigin(string? returnBaseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(returnBaseUrl) || !Uri.TryCreate(returnBaseUrl.Trim(), UriKind.Absolute, out var u)) return null;
+        if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort || u.UserInfo.Length > 0 || u.AbsolutePath != "/" || u.Query.Length > 0
+            || u.Fragment.Length > 0) return null;
+        var origin = "https://" + u.IdnHost.ToLowerInvariant();
+        return AuthorizedReturnOrigins.Contains(origin, StringComparer.Ordinal) ? origin : null;
+    }
+
     // The return pages only display state; a return never settles anything (settlement needs reconciliation).
     public static string RequestSnapshot(PaymentInstructionPlan plan, string returnBaseUrl = DefaultReturnBaseUrl)
     {
-        if (!Uri.TryCreate(returnBaseUrl, UriKind.Absolute, out var origin) || origin.Scheme != Uri.UriSchemeHttps || origin.AbsolutePath != "/")
-            throw new ArgumentException("Return base URL must be an https origin.", nameof(returnBaseUrl));
+        var origin = AuthorizedReturnOrigin(returnBaseUrl)
+            ?? throw new ArgumentException("Return base URL must be an authorized company https origin.", nameof(returnBaseUrl));
         if (plan.Status != PaymentPlanStatus.Ready) throw new InvalidOperationException("Only a Ready plan has a provider request.");
         var metadata = new SortedDictionary<string, string>(plan.Metadata.ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal);
         var request = new SortedDictionary<string, object>(StringComparer.Ordinal)
@@ -106,8 +120,8 @@ public static class CustomQuotePayment
             ["expires_at"] = plan.ProviderSessionExpiresAt.ToUnixTimeSeconds(),
             ["metadata"] = metadata,
             ["payment_intent_metadata"] = metadata,
-            ["success_url"] = origin.GetLeftPart(UriPartial.Authority) + "/advertiser-dashboard.html?custom_quote_checkout=returned",
-            ["cancel_url"] = origin.GetLeftPart(UriPartial.Authority) + "/advertiser-dashboard.html?custom_quote_checkout=cancelled",
+            ["success_url"] = origin + "/advertiser-dashboard.html?custom_quote_checkout=returned",
+            ["cancel_url"] = origin + "/advertiser-dashboard.html?custom_quote_checkout=cancelled",
         };
         return JsonSerializer.Serialize(request);
     }

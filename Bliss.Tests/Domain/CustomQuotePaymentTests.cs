@@ -95,6 +95,33 @@ public sealed class CustomQuotePaymentTests
         Assert.False(CustomQuotePayment.WindowStillValid(expires, Now.AddMinutes(9)));   // < 30 min + 2 min margin left
     }
 
+    [Theory]
+    [InlineData("https://app.alphacreativecontent.com", "https://app.alphacreativecontent.com")]
+    [InlineData("https://APP.AlphaCreativeContent.com/", "https://app.alphacreativecontent.com")]
+    [InlineData("https://alphacreativecontent.com", "https://alphacreativecontent.com")]
+    [InlineData("https://app.alphacreativecontent.com:443", "https://app.alphacreativecontent.com")]
+    [InlineData("http://app.alphacreativecontent.com", null)]
+    [InlineData("https://app.alphacreativecontent.com:8443", null)]
+    [InlineData("https://attacker.example", null)]
+    [InlineData("https://app.alphacreativecontent.com.attacker.example", null)]
+    [InlineData("https://user@app.alphacreativecontent.com", null)]
+    [InlineData("https://app.alphacreativecontent.com/other", null)]
+    [InlineData("https://app.alphacreativecontent.com/?next=x", null)]
+    [InlineData("https://app.alphacreativecontent.com/#x", null)]
+    [InlineData("app.alphacreativecontent.com", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void Return_origin_is_only_an_exact_authorized_company_origin(string? configured, string? expected)
+    {
+        Assert.Equal(expected, CustomQuotePayment.AuthorizedReturnOrigin(configured));
+        var plan = CustomQuotePayment.Plan(Offer(), OfferId, Digest, Now, 2, Now, 1);
+        if (expected is null)
+            Assert.Throws<ArgumentException>(() => CustomQuotePayment.RequestSnapshot(plan, configured!));
+        else
+            Assert.Contains("\"success_url\":\"" + expected + "/advertiser-dashboard.html?custom_quote_checkout=returned\"",
+                CustomQuotePayment.RequestSnapshot(plan, configured!));
+    }
+
     [Fact]
     public void Request_snapshot_is_complete_canonical_and_identical_on_retry()
     {
