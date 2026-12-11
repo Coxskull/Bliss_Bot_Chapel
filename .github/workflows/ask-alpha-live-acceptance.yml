@@ -1,0 +1,62 @@
+name: Ask Alpha bounded live acceptance (AGM-ASK-ALPHA-PUBLIC-001)
+
+# Owner-authorized, bounded: ONE consented ordinary question per official origin through the real
+# widget (max 2 provider-bound requests per run, enforced in the browser), plus no-consent and
+# human-help checks that must make no gateway request. Never scheduled; dispatch from main only.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/ask-alpha-live-acceptance.yml'
+      - 'scripts/ask-alpha-live-acceptance.cjs'
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type BOUNDED-ONE-QUESTION-PER-ORIGIN to send at most 2 real AI questions'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ask-alpha-live-acceptance
+  cancel-in-progress: false
+
+jobs:
+  offline-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: node --check scripts/ask-alpha-live-acceptance.cjs
+
+  live-acceptance:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm == 'BOUNDED-ONE-QUESTION-PER-ORIGIN'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Use the runner's Chrome with a pinned Playwright library
+        run: |
+          set -euo pipefail
+          if command -v google-chrome >/dev/null; then echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV";
+          elif command -v chromium >/dev/null; then echo "CHROMIUM_PATH=$(command -v chromium)" >> "$GITHUB_ENV";
+          else echo "Chrome not installed" >&2; exit 1; fi
+          npm install --prefix "$RUNNER_TEMP/aal-playwright" --ignore-scripts --no-package-lock --no-audit --no-fund playwright@1.56.1
+          echo "NODE_PATH=$RUNNER_TEMP/aal-playwright/node_modules" >> "$GITHUB_ENV"
+      - name: Bounded live acceptance on both official origins
+        run: node scripts/ask-alpha-live-acceptance.cjs --out "$RUNNER_TEMP/ask-alpha-live"
+      - name: Upload report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ask-alpha-live-acceptance-${{ github.sha }}
+          path: ${{ runner.temp }}/ask-alpha-live/
+          if-no-files-found: warn
+          retention-days: 30
