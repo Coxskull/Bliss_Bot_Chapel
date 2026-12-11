@@ -35,7 +35,7 @@ public sealed class StripeCustomQuoteCheckoutProviderTests
         Assert.Equal(OfferId.ToString("D"), map["payment_intent_data[metadata][alpha_offer_id]"]);
         Assert.StartsWith("https://app.alphacreativecontent.com/advertiser-dashboard.html?custom_quote_checkout=", map["success_url"]);
         Assert.DoesNotContain(map.Keys, k => k.Contains("price]") && !k.Contains("price_data"));   // never a fixed Price object
-        Assert.Throws<System.Text.Json.JsonException>(() => StripeCustomQuoteCheckoutProvider.FormFields("not json"));
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => StripeCustomQuoteCheckoutProvider.FormFields("not json"));
         Assert.ThrowsAny<Exception>(() => StripeCustomQuoteCheckoutProvider.FormFields("{\"schema\":\"other\"}"));
         Assert.Throws<ArgumentException>(() => CustomQuotePayment.RequestSnapshot(
             CustomQuotePayment.Plan(new QuoteOffer(Guid.NewGuid(), 1, Guid.NewGuid(), "AQ", 100, "PHP", Now.AddHours(-1), Now.AddDays(1)), OfferId,
