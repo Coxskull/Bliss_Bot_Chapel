@@ -1,0 +1,207 @@
+using System.Net;
+using System.Text.Json;
+using Bliss.Api.Operations;
+using Bliss.Domain.Commercial;
+using Bliss.Infrastructure.Migrations;
+using Bliss.Tests.Api;
+using Npgsql;
+
+namespace Bliss.Tests.Persistence;
+
+// Issue #891 stage 5 end to end on a throwaway database with a FAKE provider (no network, no real payment): issue and
+// accept a synthetic offer, start checkout (instruction persisted before the request, binding before the link), lose a
+// response and retry the identical request, reuse an open session, expire and re-attempt, refuse on a provider
+// rejection or an unverified merchant, then reconcile: an exact paid session settles once; a tampered amount or a
+// session that does not name the offer never settles.
+public sealed class CustomQuoteCheckoutPostgresTests
+{
+    private static readonly byte[] Key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+
+    private sealed class FakeProvider : ICustomQuoteCheckoutProvider
+    {
+        public string Provider => CustomQuotePayment.Stripe;
+        public bool Configured => true;
+        public CheckoutCreationStatus NextCreate { get; set; } = CheckoutCreationStatus.Created;
+        public List<string> Requests { get; } = [];
+        public Dictionary<string, CheckoutSessionState> Sessions { get; } = [];
+        public Dictionary<string, string> SnapshotBySession { get; } = [];
+
+        public Task<CheckoutCreation> CreateSessionAsync(string requestSnapshot, CancellationToken ct)
+        {
+            Requests.Add(requestSnapshot);
+            if (NextCreate != CheckoutCreationStatus.Created) return Task.FromResult(new CheckoutCreation(NextCreate, null, null, "fake"));
+            // Like the provider: the same idempotency key returns the same session.
+            using var json = JsonDocument.Parse(requestSnapshot);
+            var session = "cs_test_" + json.RootElement.GetProperty("idempotency_key").GetString()!.Replace("-", "_");
+            SnapshotBySession[session] = requestSnapshot;
+            Sessions.TryAdd(session, Open(session));
+            return Task.FromResult(new CheckoutCreation(CheckoutCreationStatus.Created, session, "https://checkout.example/" + session, null));
+        }
+
+        public Task<CheckoutSessionState> ReadSessionAsync(string sessionId, CancellationToken ct) =>
+            Task.FromResult(Sessions.TryGetValue(sessionId, out var s) ? s
+                : new CheckoutSessionState(false, null, null, null, 0, null, false, null, new Dictionary<string, string>(), new Dictionary<string, string>(), null, null, null));
+
+        private static CheckoutSessionState Open(string session) => new(true, "open", "unpaid", null, 0, null, true, null,
+            new Dictionary<string, string>(), new Dictionary<string, string>(), null, null, "https://checkout.example/" + session);
+
+        // The provider's own record of a completed payment for a session: amounts and metadata exactly as requested.
+        public void Pay(string session, string intent, long? amountOverride = null, bool nameOffer = true)
+        {
+            using var json = JsonDocument.Parse(SnapshotBySession[session]);
+            var root = json.RootElement;
+            var metadata = root.GetProperty("metadata").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetString()!);
+            if (!nameOffer) metadata["alpha_offer_id"] = Guid.NewGuid().ToString("D");
+            Sessions[session] = new(true, "complete", "paid", intent, amountOverride ?? root.GetProperty("unit_amount").GetInt64(),
+                root.GetProperty("currency").GetString(), true, root.GetProperty("client_reference_id").GetString(), metadata, metadata, "succeeded",
+                DateTimeOffset.UtcNow, null);
+        }
+
+        public void Expire(string session) => Sessions[session] = Sessions[session] with { Status = "expired", Url = null };
+    }
+
+    private static void RequireDisposableFixture(NpgsqlConnectionStringBuilder builder)
+    {
+        var loopback = string.Equals(builder.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || IPAddress.TryParse(builder.Host, out var address) && IPAddress.IsLoopback(address);
+        if (!loopback || builder.Database is not ("campaign_test" or "bliss_ci"))
+            throw new InvalidOperationException("Custom quote checkout tests require a loopback campaign_test or bliss_ci fixture.");
+    }
+
+    [CampaignAuthorityPostgresFact]
+    public async Task Checkout_persists_before_requesting_retries_identically_and_settles_only_exact_verified_payments()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var builder = new NpgsqlConnectionStringBuilder(connection);
+        RequireDisposableFixture(builder);
+        var database = "custom_quote_checkout_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        builder.Database = database;
+        var target = builder.ConnectionString;
+        try
+        {
+            async Task<long> Count(string sql)
+            {
+                await using var c = new NpgsqlConnection(target);
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand(sql, c);
+                return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+            }
+            await using (var c = new NpgsqlConnection(target))
+            {
+                await c.OpenAsync();
+                foreach (var sql in new[] { CustomQuotePersistence.UpSql, CustomQuotePayments.UpSql })
+                {
+                    await using var up = new NpgsqlCommand(sql, c);
+                    await up.ExecuteNonQueryAsync();
+                }
+            }
+            var input = CustomQuoteDeskTests.Input();
+            async Task<CustomQuoteOfferStore.StoredOffer> IssueAndAccept()
+            {
+                var snapshot = CustomQuoteDeskTests.Snapshot(quoteId: Guid.NewGuid());
+                var at = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 60);
+                var composition = CustomQuoteDesk.Compose(snapshot, input, 1, at);
+                CustomQuoteOfferStore.StoredOffer offer;
+                await using (var c = new NpgsqlConnection(target))
+                {
+                    await c.OpenAsync();
+                    await using var tx = await c.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
+                    var issued = await CustomQuoteOfferStore.IssueAsync(c, tx, snapshot.QuoteId, v => Task.FromResult<CustomQuoteOfferStore.IssueSource?>(
+                        new(CustomQuoteDesk.Compose(snapshot, input, v, at), snapshot.ApprovalDecisionId!.Value, snapshot.VersionAuthor)),
+                        Key, "issuer-subject", Guid.NewGuid().ToString("D"), composition.PreviewSha256, CustomQuoteDesk.InputSha256(snapshot.QuoteId, input), default);
+                    offer = issued.Offer ?? throw new InvalidOperationException(issued.RefusalCode);
+                }
+                await using (var c = new NpgsqlConnection(target))
+                {
+                    await c.OpenAsync();
+                    await using var tx = await c.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
+                    var accepted = await CustomQuoteAcceptance.AcceptAsync(c, tx, offer.Id, offer.AdvertiserId, "customer-a", offer.BindingDigest,
+                        composition.TermsSha256, Guid.NewGuid().ToString("D"), Key, default);
+                    Assert.Equal("ACCEPTED", accepted.Outcome);
+                }
+                return offer;
+            }
+
+            var provider = new FakeProvider();
+            var service = new CustomQuoteCheckoutService(provider);
+            var verified = true;
+            Task<CustomQuoteCheckout.CheckoutResult> Start(CustomQuoteOfferStore.StoredOffer o, Guid? advertiser = null) =>
+                service.StartAsync(target, o.Id, advertiser ?? o.AdvertiserId, "customer-a", Key, _ => Task.FromResult(verified),
+                    CustomQuotePayment.DefaultReturnBaseUrl, default);
+
+            // 1. Happy path: instruction persisted, then the provider request, then the binding, then the link.
+            var a = await IssueAndAccept();
+            Assert.Equal("NOT_FOUND", (await Start(a, Guid.NewGuid())).Outcome);   // another advertiser
+            var ready = await Start(a);
+            Assert.Equal(("CHECKOUT_READY", 1), (ready.Outcome, ready.Attempt));
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_bindings b JOIN commercial.custom_quote_payment_instructions i ON i.id=b.instruction_id WHERE i.offer_id='{a.Id}'"));
+            Assert.Equal(1, provider.Requests.Count);
+            Assert.Contains("\"unit_amount\":1344000", provider.Requests[0]);
+            // 2. An open session is reused, never duplicated.
+            Assert.Equal("OPEN_SESSION_REUSED", (await Start(a)).Outcome);
+            Assert.Equal(1, provider.Requests.Count);
+            // 3. Expired unpaid -> reconciliation records it -> a new attempt is allowed.
+            var sessionA1 = provider.Sessions.Keys.Single();
+            provider.Expire(sessionA1);
+            Assert.Equal(["SESSION_EXPIRED_UNPAID"], (await service.ReconcileAsync(target, a.Id, Key, true, default)).Recorded);
+            var second = await Start(a);
+            Assert.Equal(("CHECKOUT_READY", 2), (second.Outcome, second.Attempt));
+            // 4. Paid exactly -> linked and settled once; nothing further can be started.
+            var sessionA2 = provider.Sessions.Keys.Single(k => k != sessionA1);
+            provider.Pay(sessionA2, "pi_test_a2");
+            Assert.Contains("MATCHED", (await service.ReconcileAsync(target, a.Id, Key, true, default)).Recorded);
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{a.Id}' AND outcome='MATCHED'"));
+            Assert.Empty((await service.ReconcileAsync(target, a.Id, Key, true, default)).Recorded.Where(x => x == "MATCHED"));   // idempotent
+            Assert.Equal("PAYMENT_LINKED_OR_SETTLED", (await Start(a)).Outcome);
+
+            // 5. Lost response: the same attempt is retried with the byte-identical persisted request.
+            var b = await IssueAndAccept();
+            provider.NextCreate = CheckoutCreationStatus.Unknown;
+            Assert.Equal("PROVIDER_OUTCOME_UNKNOWN", (await Start(b)).Outcome);
+            provider.NextCreate = CheckoutCreationStatus.Created;
+            var retried = await Start(b);
+            Assert.Equal(("CHECKOUT_READY", 1), (retried.Outcome, retried.Attempt));
+            Assert.Equal(provider.Requests[^2], provider.Requests[^1]);
+            // 6. A provider amount that differs from the offer never settles.
+            var sessionB = provider.SnapshotBySession.Single(x => x.Value == provider.Requests[^1]).Key;
+            provider.Pay(sessionB, "pi_test_b", amountOverride: 1_000_000);
+            Assert.Contains("AMOUNT_MISMATCH", (await service.ReconcileAsync(target, b.Id, Key, true, default)).Recorded);
+            Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{b.Id}' AND outcome='MATCHED'"));
+
+            // 7. Provider rejection is confirmed non-creation: the next attempt is allowed.
+            var c3 = await IssueAndAccept();
+            provider.NextCreate = CheckoutCreationStatus.Rejected;
+            Assert.Equal("PROVIDER_REJECTED", (await Start(c3)).Outcome);
+            provider.NextCreate = CheckoutCreationStatus.Created;
+            var afterRejection = await Start(c3);
+            Assert.Equal(("CHECKOUT_READY", 2), (afterRejection.Outcome, afterRejection.Attempt));
+            // 8. A paid session that does not name this offer is held, never linked or settled.
+            var sessionC = provider.SnapshotBySession.Where(x => x.Value.Contains(c3.Id.ToString("D"))).Select(x => x.Key).Single();
+            provider.Pay(sessionC, "pi_test_c", nameOffer: false);
+            Assert.Equal(["HELD_FOR_RECONCILIATION"], (await service.ReconcileAsync(target, c3.Id, Key, true, default)).Recorded);
+            Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{c3.Id}' AND e.event='PAYMENT_LINKED'"));
+
+            // 9. Unverified merchant: nothing is sent, the attempt is closed as not created.
+            var d = await IssueAndAccept();
+            verified = false;
+            var before = provider.Requests.Count;
+            Assert.Equal("MERCHANT_NOT_VERIFIED", (await Start(d)).Outcome);
+            Assert.Equal(before, provider.Requests.Count);
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{d.Id}' AND e.event='CREATION_FAILED_CONFIRMED'"));
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var admin = new NpgsqlConnection(connection);
+            await admin.OpenAsync();
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+}

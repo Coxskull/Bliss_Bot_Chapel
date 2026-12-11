@@ -83,8 +83,13 @@ public static class CustomQuotePayment
     /// with the instruction BEFORE the first request and re-sent byte-for-byte on any retry of the same attempt, so the
     /// amount, currency, expiry, metadata and idempotency key can never differ between retries.
     /// </summary>
-    public static string RequestSnapshot(PaymentInstructionPlan plan)
+    public const string DefaultReturnBaseUrl = "https://app.alphacreativecontent.com";
+
+    // The return pages only display state; a return never settles anything (settlement needs reconciliation).
+    public static string RequestSnapshot(PaymentInstructionPlan plan, string returnBaseUrl = DefaultReturnBaseUrl)
     {
+        if (!Uri.TryCreate(returnBaseUrl, UriKind.Absolute, out var origin) || origin.Scheme != Uri.UriSchemeHttps || origin.AbsolutePath != "/")
+            throw new ArgumentException("Return base URL must be an https origin.", nameof(returnBaseUrl));
         if (plan.Status != PaymentPlanStatus.Ready) throw new InvalidOperationException("Only a Ready plan has a provider request.");
         var metadata = new SortedDictionary<string, string>(plan.Metadata.ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal);
         var request = new SortedDictionary<string, object>(StringComparer.Ordinal)
@@ -101,6 +106,8 @@ public static class CustomQuotePayment
             ["expires_at"] = plan.ProviderSessionExpiresAt.ToUnixTimeSeconds(),
             ["metadata"] = metadata,
             ["payment_intent_metadata"] = metadata,
+            ["success_url"] = origin.GetLeftPart(UriPartial.Authority) + "/advertiser-dashboard.html?custom_quote_checkout=returned",
+            ["cancel_url"] = origin.GetLeftPart(UriPartial.Authority) + "/advertiser-dashboard.html?custom_quote_checkout=cancelled",
         };
         return JsonSerializer.Serialize(request);
     }
