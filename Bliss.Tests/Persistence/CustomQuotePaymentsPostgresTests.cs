@@ -100,6 +100,24 @@ public sealed class CustomQuotePaymentsPostgresTests
             await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, snap: Tampered(x => x.Replace("\"alpha_quote_version\":\"1\"", "\"alpha_quote_version\":\"2\""))));
             await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, snap: Tampered(x => x.Replace("{\"cancel_url\"", "{\"discount\":1,\"cancel_url\""))));
             await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, snap: "{\"unbound\":true}"));
+            // Return links: Factory null-URL reproducer (fail-open NOT LIKE), a foreign host, a lookalike suffix, a non-default port,
+            // and a pair split across two authorized origins are all refused; only an exact same-origin company pair is accepted.
+            const string App = "https://app.alphacreativecontent.com/advertiser-dashboard.html?custom_quote_checkout=";
+            foreach (var edit in new Func<string, string>[]
+            {
+                x => x.Replace("\"success_url\":\"" + App + "returned\"", "\"success_url\":null"),
+                x => x.Replace("\"cancel_url\":\"" + App + "cancelled\"", "\"cancel_url\":null"),
+                x => x.Replace(App + "returned", "https://attacker.example/advertiser-dashboard.html?custom_quote_checkout=returned"),
+                x => x.Replace(App + "returned", "https://app.alphacreativecontent.com.attacker.example/advertiser-dashboard.html?custom_quote_checkout=returned"),
+                x => x.Replace(App + "cancelled", "https://app.alphacreativecontent.com:8443/advertiser-dashboard.html?custom_quote_checkout=cancelled"),
+                x => x.Replace(App + "cancelled", "https://alphacreativecontent.com/advertiser-dashboard.html?custom_quote_checkout=cancelled"),
+                x => x.Replace(App + "returned", "http://app.alphacreativecontent.com/advertiser-dashboard.html?custom_quote_checkout=returned"),
+            })
+            {
+                var tampered = Tampered(edit);
+                Assert.NotEqual(CustomQuotePayment.RequestSnapshot(Plan(1)), tampered);
+                await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, snap: tampered));
+            }
             await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, key: CustomQuotePayment.IdempotencyKey(OfferId, 2)));
             await Refused("ATTEMPT_NOT_SEQUENTIAL", Insert, Args(Guid.NewGuid(), 2));
             await Refused("custom_quote_payment_instructions_check", Insert, Args(Guid.NewGuid(), 1, sha: new string('0', 64)));   // snapshot hash

@@ -87,8 +87,12 @@ BEGIN
     OR s->'metadata' IS DISTINCT FROM jsonb_build_object('alpha_offer_id', o.id::text, 'alpha_quote_id', o.quote_id::text,
         'alpha_quote_version', o.version_number::text, 'alpha_order_reference', o.order_reference, 'alpha_binding_digest', o.binding_digest::text)
     OR s->'payment_intent_metadata' IS DISTINCT FROM s->'metadata'
-    OR s->>'success_url' NOT LIKE 'https://%/advertiser-dashboard.html?custom\_quote\_checkout=returned'
-    OR s->>'cancel_url' NOT LIKE 'https://%/advertiser-dashboard.html?custom\_quote\_checkout=cancelled'
+    -- Return links: JSON strings forming the exact pair for ONE authorized company origin. Fail-closed: a null, missing,
+    -- foreign-host, port, path or query variant matches no row. A return only displays state; it never settles.
+    OR jsonb_typeof(s->'success_url') IS DISTINCT FROM 'string' OR jsonb_typeof(s->'cancel_url') IS DISTINCT FROM 'string'
+    OR NOT EXISTS(SELECT 1 FROM unnest(ARRAY['https://app.alphacreativecontent.com','https://alphacreativecontent.com']) r(origin)
+        WHERE s->>'success_url' = r.origin || '/advertiser-dashboard.html?custom_quote_checkout=returned'
+          AND s->>'cancel_url' = r.origin || '/advertiser-dashboard.html?custom_quote_checkout=cancelled')
   THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_SNAPSHOT_MISMATCH'; END IF;
  IF NEW.provider_idempotency_key <> 'alpha-cq-' || replace(o.id::text, '-', '') || '-a' || NEW.attempt
   THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_KEY_MISMATCH'; END IF;
