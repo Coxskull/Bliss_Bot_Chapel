@@ -30,7 +30,7 @@ public sealed class BenchmarkEvidenceTests
         ["currency"] = "USD", ["currencyBasis"] = "PUBLISHER_EXPLICIT", ["value"] = null, ["rangeLow"] = "18", ["rangeHigh"] = "22",
         ["sampleSize"] = null, ["reliability"] = "PUBLISHER_REPORTED_RANGE", ["uncertaintyKind"] = "RANGE_ONLY",
         ["uncertaintyValue"] = null, ["uncertaintyNote"] = "Publisher range only; no statistic stated.",
-        ["calibrationVersion"] = "test-calibration/1", ["limitations"] = "Fixture only.",
+        ["calibrationVersion"] = "test-calibration/1", ["limitations"] = "Fixture only.", ["provenance"] = null,
     };
 
     internal static string Json(Action<JsonObject>? change = null)
@@ -43,9 +43,9 @@ public sealed class BenchmarkEvidenceTests
     private static BenchmarkEvidenceProfile P(string json) => BenchmarkEvidenceProfile.Parse(json).Profile!;
 
     // Cross-repo contract: the exact bytes emitted by the Factory adapter (alpha-shipping-yard-test
-    // railway-factory-staging/supplier-benchmark-staging.mjs; pinned there as fixtures/agm015-bliss-benchmark-contract.json).
+    // railway-factory-staging/supplier-benchmark-staging.mjs buildBlissStaging; pinned there as fixtures/agm015-bliss-benchmark-contract.json).
     private const string FactoryAdapterOutput =
-        """{"schema":"alpha.supplier-research-benchmark/v1","metric":"PODCAST_HOST_READ_30S_PER1000_DOWNLOADS_W30","sourceUrl":"https://rates.example.test/podcast/2026","publisher":"Example Podcast Network","publicationDate":null,"benchmarkAsOf":{"value":"2026-11","precision":"MONTH"},"observedDate":"2026-12-01","captureSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","captureReference":"hf-research-receipt:fixture","excerpt":"Fixture. Host-read 30s: USD 1,800.00 to 2,400.50 per 1,000 downloads within 30 days.","excerptSha256":"6da7c6aa2347db08fe975283973863887051c0aef2e197806d9f32b2d8db177b","evidence":"Host-read 30s: USD 1,800.00 to 2,400.50 per 1,000 downloads within 30 days.","countryCode":"PH","sourceMarket":"Philippines","mediaChannel":"PODCAST_HOST_READ","durationSeconds":30,"denominator":{"unit":"DOWNLOADS","count":1000,"windowDays":30},"currency":"USD","currencyBasis":"PUBLISHER_EXPLICIT","value":null,"rangeLow":"1800.00","rangeHigh":"2400.50","sampleSize":null,"reliability":"PUBLISHER_REPORTED_RANGE","uncertaintyKind":"NOT_REPORTED","uncertaintyValue":null,"uncertaintyNote":"Not stated by the source.","calibrationVersion":"sr-cal-2026.12","limitations":"Fixture only."}""";
+        """{"schema":"alpha.supplier-research-benchmark/v1","metric":"PODCAST_HOST_READ_30S_PER1000_DOWNLOADS_W30","sourceUrl":"https://rates.example.test/podcast/2026","publisher":"Example Podcast Network","publicationDate":null,"benchmarkAsOf":{"value":"2026-11","precision":"MONTH"},"observedDate":"2026-12-01","captureSha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","captureReference":"hf215:fixture:fixture-card","excerpt":"Fixture. Host-read 30s: USD 1,800.00 to 2,400.50 per 1,000 downloads within 30 days.","excerptSha256":"6da7c6aa2347db08fe975283973863887051c0aef2e197806d9f32b2d8db177b","evidence":"Host-read 30s: USD 1,800.00 to 2,400.50 per 1,000 downloads within 30 days.","countryCode":"PH","sourceMarket":"Philippines","mediaChannel":"PODCAST_HOST_READ","durationSeconds":30,"denominator":{"unit":"DOWNLOADS","count":1000,"windowDays":30},"currency":"USD","currencyBasis":"PUBLISHER_EXPLICIT","value":null,"rangeLow":"1800.00","rangeHigh":"2400.50","sampleSize":null,"reliability":"PUBLISHER_REPORTED_RANGE","uncertaintyKind":"NOT_REPORTED","uncertaintyValue":null,"uncertaintyNote":"Not stated by the source.","calibrationVersion":"sr-cal-2026.12","limitations":"Fixture only.","provenance":null}""";
 
     [Fact]
     public void The_factory_adapter_output_parses_and_is_complete_for_verification()
@@ -71,6 +71,17 @@ public sealed class BenchmarkEvidenceTests
         Assert.Empty(BenchmarkEvidenceProfile.Parse(Json(d => { d["countryCode"] = null; d["sourceMarket"] = null; })).Errors);
         Assert.Empty(BenchmarkEvidenceProfile.Parse(Json(d => d["currencyBasis"] = "CONTEXT_INFERRED")).Errors);
         Assert.Empty(BenchmarkEvidenceProfile.Parse(Json(d => d["mediaChannel"] = "RADIO_PODCAST_MIXED")).Errors);
+        // Native tariff units and provenance from the reconciled Supplier Research union (synthetic values here).
+        var tariff = P(Json(d =>
+        {
+            d["mediaChannel"] = "RADIO_APP_DISPLAY"; d["durationSeconds"] = null; d["reliability"] = "PRIMARY_PUBLISHED_TARIFF";
+            d["denominator"] = new JsonObject { ["unit"] = "IMPRESSIONS_SOURCE_DEFINED", ["count"] = 100000, ["windowDays"] = null };
+            d["provenance"] = new JsonObject { ["fixtureObservation"] = new JsonObject { ["id"] = "FIXTURE-1" } };
+        }));
+        Assert.Equal(new BenchmarkDenominator("IMPRESSIONS_SOURCE_DEFINED", 100000, null), tariff.Denominator);
+        Assert.Empty(tariff.MissingForVerified("PH", null, 18, 22));   // display impressions are not timed
+        Assert.Empty(BenchmarkEvidenceProfile.Parse(Json(d =>
+            d["denominator"] = new JsonObject { ["unit"] = "SPOTS", ["count"] = 1, ["windowDays"] = null })).Errors);
     }
 
     [Theory]
@@ -88,6 +99,7 @@ public sealed class BenchmarkEvidenceTests
     [InlineData("denominator", "UNIT_INVALID")]
     [InlineData("statistic", "UNCERTAINTY_VALUE_REQUIRED")]
     [InlineData("lowercaseMetric", "METRIC_NOT_UPPERCASE")]
+    [InlineData("provenanceArray", "PROVENANCE_INVALID")]
     public void Strict_parse_refuses(string variant, string code)
     {
         var json = variant switch
@@ -106,6 +118,7 @@ public sealed class BenchmarkEvidenceTests
             "precision" => Json(d => d["benchmarkAsOf"] = new JsonObject { ["value"] = "2026-11", ["precision"] = "DAY" }),
             "denominator" => Json(d => d["denominator"] = new JsonObject { ["unit"] = "CPM", ["count"] = 1000, ["windowDays"] = null }),
             "statistic" => Json(d => d["uncertaintyKind"] = "STANDARD_ERROR"),
+            "provenanceArray" => Json(d => d["provenance"] = new JsonArray()),
             _ => Json(d => d["metric"] = "podcast"),
         };
         var (profile, _, errors) = BenchmarkEvidenceProfile.Parse(json);

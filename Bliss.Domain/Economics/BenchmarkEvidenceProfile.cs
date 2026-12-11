@@ -26,7 +26,7 @@ public sealed record BenchmarkEvidenceProfile(
     [
         "RADIO", "TELEVISION", "BROADCAST_TV", "CABLE_TV", "MAGAZINE", "NEWSPAPER", "PRINT_MIXED", "BILLBOARD", "OUT_OF_HOME",
         "OOH_MIXED", "PODCAST", "PODCAST_HOST_READ", "PODCAST_UNSPECIFIED", "RADIO_PODCAST_MIXED", "STREAMING", "DIGITAL_VIDEO",
-        "DIGITAL_VIDEO_STREAMING_MIXED", "CREATOR_SPONSORSHIP", "SOCIAL_MEDIA", "MIXED_SOURCE_DEFINED",
+        "DIGITAL_VIDEO_STREAMING_MIXED", "CREATOR_SPONSORSHIP", "SOCIAL_MEDIA", "MIXED_SOURCE_DEFINED", "RADIO_APP_DISPLAY",
     ];
 
     // Channels sold by time, whose prices depend on advertisement duration (section 06).
@@ -40,12 +40,15 @@ public sealed record BenchmarkEvidenceProfile(
     public static readonly string[] DenominatorUnits =
     [
         "ELIGIBLE_IMPRESSIONS", "IMPRESSIONS_SOURCE_DEFINED", "DOWNLOADS", "READERSHIP_ESTIMATED", "MIXED_SOURCE_DEFINED",
-        "PLACEMENT", "SECOND", "DAY", "WEEK", "MONTH",
+        "SPOTS", "PLACEMENT", "SECOND", "DAY", "WEEK", "MONTH",
     ];
 
     private static readonly string[] PeriodUnits = ["DAY", "WEEK", "MONTH"];
     public static readonly string[] CurrencyBases = ["PUBLISHER_EXPLICIT", "CONTEXT_INFERRED", "UNKNOWN"];
-    public static readonly string[] Reliabilities = ["PUBLISHER_STATED_PRICE", "PUBLISHER_REPORTED_RANGE", "SECONDARY_ESTIMATE"];
+    public static readonly string[] Reliabilities =
+        ["PUBLISHER_STATED_PRICE", "PUBLISHER_REPORTED_RANGE", "SECONDARY_ESTIMATE", "PRIMARY_PUBLISHED_TARIFF", "PRIMARY_HISTORICAL_TARIFF"];
+    // Factory caps provenance at 32 KiB as compact JSON; jsonb storage adds whitespace, so Bliss allows twice that on readback.
+    public const int ProvenanceMaxBytes = 65536;
 
     // NOT_REPORTED: the source states none (recorded explicitly, never assumed zero). RANGE_ONLY: only the price range
     // expresses it. The statistic kinds carry UncertaintyValue in the price's own currency and denominator.
@@ -57,7 +60,7 @@ public sealed record BenchmarkEvidenceProfile(
         "schema", "metric", "sourceUrl", "publisher", "publicationDate", "benchmarkAsOf", "observedDate", "captureSha256", "captureReference", "excerpt",
         "excerptSha256", "evidence", "countryCode", "sourceMarket", "mediaChannel", "durationSeconds", "denominator", "currency",
         "currencyBasis", "value", "rangeLow", "rangeHigh", "sampleSize", "reliability", "uncertaintyKind", "uncertaintyValue",
-        "uncertaintyNote", "calibrationVersion", "limitations",
+        "uncertaintyNote", "calibrationVersion", "limitations", "provenance",
     ];
 
     private static readonly Regex ExactDecimal = new(@"\A(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?\z", RegexOptions.CultureInvariant);
@@ -227,6 +230,11 @@ public sealed record BenchmarkEvidenceProfile(
             var uncertaintyNote = Str(root, "uncertaintyNote", 2000);
             var calibration = Str(root, "calibrationVersion", 64);
             var limitations = Str(root, "limitations", 4000);
+            // The Supplier Research row's own provenance (e.g. the reconciled fixture row it came from), kept verbatim.
+            var provenance = Get(root, "provenance");
+            if (provenance.ValueKind is not (JsonValueKind.Null or JsonValueKind.Object)
+                || Encoding.UTF8.GetByteCount(provenance.GetRawText()) > ProvenanceMaxBytes)
+                errors.Add("PROVENANCE_INVALID");
 
             if (low is { } l && high is { } h && l > h) errors.Add("PRICE_RANGE_INVALID");
             if (value is not null && (low is not null || high is not null)) errors.Add("PRICE_VALUE_AND_RANGE");

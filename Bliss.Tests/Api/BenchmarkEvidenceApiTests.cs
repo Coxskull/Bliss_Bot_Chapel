@@ -77,7 +77,7 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
                 ["denominator"] = new JsonObject { ["unit"] = "DOWNLOADS", ["count"] = 1000, ["windowDays"] = 30 }, ["currency"] = "USD",
                 ["currencyBasis"] = "PUBLISHER_EXPLICIT", ["value"] = null, ["rangeLow"] = "18", ["rangeHigh"] = "22", ["sampleSize"] = null,
                 ["reliability"] = "PUBLISHER_REPORTED_RANGE", ["uncertaintyKind"] = "RANGE_ONLY", ["uncertaintyValue"] = null,
-                ["uncertaintyNote"] = null, ["calibrationVersion"] = "test-calibration/1", ["limitations"] = null,
+                ["uncertaintyNote"] = null, ["calibrationVersion"] = "test-calibration/1", ["limitations"] = null, ["provenance"] = null,
             };
             var staged = await service.StageCandidateAsync(new StageEconomicsResearchCandidateCommand(run.Run.Id, null, 18, 22, "USD",
                 "Example (fixture)", "https://example.test/page-rate-card", "PUBLISHED_RATE_CARD", null, retrieved,
