@@ -141,8 +141,8 @@ test('public guides have concrete dependencies and no business requests or misle
 test('first-order dashboard routes customers to actual saved offers without blanket disabled claims', () => {
   const html = fs.readFileSync(path.join(__dirname, '../frontend/public/advertiser-dashboard.html'), 'utf8');
   const script = fs.readFileSync(path.join(__dirname, '../frontend/public/advertiser-dashboard.js'), 'utf8');
-  assert.match(html, /Review \$149 service offer/);
-  assert.match(html, /ALPHA must issue an offer/);
-  assert.match(html, /Refresh order progress/);
+  assert.doesNotMatch(html, /\$149/);
+  assert.match(html, /Request a customized proposal/);
+  assert.match(html, /Existing accepted orders and payment or fulfillment records remain readable/);
   assert.doesNotMatch(html + script, /payments remain disabled|payments, quotes, billing and account edits remain disabled/);
 });
