@@ -392,3 +392,6 @@ body{background:radial-gradient(1200px 600px at 100% -10%,#dbe6f6 0,transparent 
 @keyframes mc-orbit{to{transform:rotate(360deg)}}
 :is(.nav-item,.stat-card,button,a):focus-visible{outline:3px solid var(--mc-glow);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.welcome-row::after,.view.active{animation:none!important}.stat-card,.stat-card:hover{transition:none;transform:none}}
+/* Long action rows (e.g. the Academy fixture actions) wrap instead of overflowing on tablet and phone widths. */
+.form-actions{flex-wrap:wrap;row-gap:8px}
+.form-actions > button{max-width:100%;white-space:normal}
