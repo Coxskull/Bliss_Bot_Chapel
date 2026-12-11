@@ -11,7 +11,9 @@ CREATE TABLE commercial.custom_quote_offers(
  id uuid PRIMARY KEY,
  quote_id uuid NOT NULL,
  version_number integer NOT NULL CHECK(version_number>=1),
- advertiser_id uuid NOT NULL REFERENCES public."Advertisers"("Id"),
+ -- Advertiser binding is enforced by the acceptance trigger and the membership-resolving endpoint (stage 3);
+ -- no FK into the T02 provisioning contract tables.
+ advertiser_id uuid NOT NULL,
  order_reference varchar(120) NOT NULL CHECK(length(btrim(order_reference))>0),
  market_country char(2) NOT NULL CHECK(market_country ~ '^[A-Z]{2}$'),
  market_profile_id uuid NOT NULL,
