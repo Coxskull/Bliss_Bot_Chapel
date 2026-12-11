@@ -13,6 +13,7 @@ on:
       - 'frontend/public/alpha-privacy.html'
       - 'Bliss.Api/Runtime/AskAlphaFrontend.cs'
       - 'scripts/ask-alpha-public-*'
+      - 'scripts/country-native-public-pricing.test.mjs'
       - 'scripts/ask-alpha-reconcile-unknown.sql'
       - 'scripts/ask-alpha-chat-edge-bundle.mjs'
       - 'supabase/review/edge-v60/**'
@@ -49,6 +50,7 @@ jobs:
           node-version: '22'
       - name: Test actual handlers and widget with offline providers
         run: |
+          node --test scripts/country-native-public-pricing.test.mjs
           node --test scripts/ask-alpha-app-gateway.test.mjs scripts/ask-alpha-public-routing.test.mjs scripts/task20-ask-alpha-offline-acceptance.test.mjs
           node scripts/ask-alpha-task8.test.mjs
           node scripts/ask-alpha-creator.test.mjs

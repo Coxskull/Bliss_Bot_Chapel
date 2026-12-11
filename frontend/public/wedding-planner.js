@@ -51,7 +51,7 @@ if (askAlphaLive && askAlphaAiPanel && askAlphaAiConsent) {
 
 const askAlphaActions = Object.freeze({
   advertiser: Object.freeze({label:"Open advertiser inquiry form",href:"/join-advertiser.html"}),
-  starter: Object.freeze({label:"Request Starter Package proposal",href:"/join-advertiser.html?service=starter"}),
+  starter: Object.freeze({label:"Request a customized proposal",href:"/join-advertiser.html?service=custom"}),
   planning: Object.freeze({label:"Request planning proposal",href:"/join-advertiser.html?service=planning"}),
   catalog: Object.freeze({label:"Read the current service catalog",href:"/services.html"}),
   illustration: Object.freeze({label:"Submit illustration request for review",href:"/join-advertiser.html?service=illustration"}),
@@ -60,7 +60,7 @@ const askAlphaActions = Object.freeze({
   privacy: Object.freeze({label:"Read the Privacy Notice",href:"/alpha-privacy.html"}),
   privacyRequest: Object.freeze({label:"Open privacy request form",href:"/privacy-request.html"}),
   // Authorized order status lives only in the signed-in advertiser dashboard; Ask Alpha never reads or states it.
-  orderStatus: Object.freeze({label:"Open my campaign drafts and Starter orders",href:"/advertiser-dashboard.html#draft-panel"}),
+  orderStatus: Object.freeze({label:"Open my campaign drafts and existing orders",href:"/advertiser-dashboard.html#draft-panel"}),
   // Matched creator placement orders (offer, acceptance, hold) have their own dashboard panel.
   placementOffers: Object.freeze({label:"Open my creator placement offers",href:"/advertiser-dashboard.html#placement-offers"}),
   advertiserSignIn: Object.freeze({label:"Sign in to the advertiser account",href:"/advertiser-login.html"}),
@@ -72,7 +72,7 @@ const askAlphaActions = Object.freeze({
 const askAlphaStarterMarketActions = Object.freeze(Object.fromEntries([
   ["MANILA","Manila"],["KUALA_LUMPUR","Kuala Lumpur"],["MEDELLIN","Medellín"],["SANTO_DOMINGO","Santo Domingo"],
   ["BUCHAREST","Bucharest"],["MADRID","Madrid"],["LISBON","Lisbon"],["VILNIUS","Vilnius"]
-].map(([code,name])=>[code,Object.freeze({label:"Request Starter Package proposal for "+name,href:"/join-advertiser.html?service=starter&market="+code})])));
+].map(([code,name])=>[code,Object.freeze({label:"Request a customized proposal for "+name,href:"/join-advertiser.html?service=custom&market="+code})])));
 // A market is suggested only when exactly one allowlisted city/country is named; ambiguity gets the generic link.
 function askAlphaStarterMarket(question) {
   const q=String(question||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"");
@@ -467,7 +467,7 @@ function askAlphaCommercialIntent(question) {
   const q=question.toLowerCase();
   // Preserve the existing privacy and support workflows, even if a price is mentioned.
   if (/privacy|personal data|refund|dispute|complaint|cancel|charged|failed delivery|support|password|payment details|my order|my payment/.test(q)) return null;
-  if (/starter package|digital advertising starter|\$149\b|149\s*usd\b|starter\s+(?:price|cost|offer|service)|paquete starter|pachetul starter/.test(q)) return "starter";
+  if (/customized (?:advertising )?proposal|starter package|digital advertising starter|\$149\b|149\s*usd\b|starter\s+(?:price|cost|offer|service)|paquete starter|pachetul starter/.test(q)) return "starter";
   if (/campaign planning|planning and coordination|planning & coordination|planificaci[oó]n de campa[nñ]a|planificarea campaniei/.test(q)) return "planning";
   if (/\b(?:price|pricing|cost|quote|budget|fee|payment|checkout|buy|purchase|order)\b|precio|preț|pretul|cumpăr|comprar/.test(q)
       && /\b(?:ad|ads|advertising|campaign|service|package|creator|alpha|quote|pricing)\b|publicidad|publicitate|pachet|paquete/.test(q)) return "pricing";
@@ -488,15 +488,13 @@ async function askAlphaCatalogAnswer(intent,question="") {
     const planning=page.querySelector("#ask-alpha-planning-catalog");
     const custom=page.querySelector("#ask-alpha-custom-pricing");
     const body=node=>node?.textContent?.replace(/\s+/g," ").trim()||"";
-    if (!starter?.dataset.packageVersion || !/^[1-9]\d{0,8}$/.test(starter.dataset.amountCents||"") ||
-      !/^[a-z]{3}$/.test(starter.dataset.currency||"") || !body(starter) || !body(planning) || !body(custom))
+    if (starter?.dataset.pricingPolicy !== "country-native-custom" || !body(starter) || !body(planning) || !body(custom))
       throw Error("Catalog metadata unavailable");
-    const price=new Intl.NumberFormat("en-US",{style:"currency",currency:starter.dataset.currency.toUpperCase()}).format(Number(starter.dataset.amountCents)/100);
     // No hard-coded replacement amount, order authority or direct checkout URL.
     const answer=intent==="planning"
       ? "Published planning-only service: "+Array.from(planning.querySelectorAll("li")).map(body).join(" ")+" Individually scoped and quoted; finished media and creator booking are separate. "+body(custom)
       : intent==="starter" ? body(starter)
-      : "Published Starter proposal price: "+price+" "+starter.dataset.currency.toUpperCase()+". "+body(starter)+" "+body(custom);
+      : body(starter)+" "+body(custom);
     return {answer,actions:intent==="planning"?[askAlphaActions.planning,askAlphaActions.catalog]:[starterAction,askAlphaActions.catalog,askAlphaActions.advertiser]};
   } catch {
     return {answer:"I could not verify the current published catalog. Please use the service catalog or request a written proposal; I will not guess the current price or availability.",actions:[askAlphaActions.catalog,intent==="planning"?askAlphaActions.planning:starterAction]};
@@ -528,7 +526,7 @@ function askAlphaAnswer(question) {
   if (has("refund", "dispute", "complaint", "cancel", "failed delivery", "charged twice")) {
     return "For a cancellation, refund, dispute or delivery complaint, use the Contact page to request human support. Your accepted order and applicable terms must be reviewed before a decision. Ask Alpha cannot approve refunds, cancel orders or create a support case. Do not enter payment details here.";
   }
-  if (has("starter package","149 usd","digital advertising starter")) return "Read the current published service catalog for the Starter scope and proposed price, or request a written proposal. No public checkout or creator booking is included.";
+  if (has("starter package","149 usd","digital advertising starter")) return "The legacy fixed-price package is retired for new orders. Request a customized proposal with your country, currency, customer budget and objectives. Missing market evidence requires more information, not a guessed price. Existing accepted contracts and support are unchanged. No public checkout or creator booking is included.";
   if (has("fishing fleet")) return "Fishing Fleet supports controlled market research and prospect evaluation for advertising planning. Research access and authorization are separate; this chat does not run scraping or outreach.";
   if (has("wedding planner")) return "The Wedding Planner helps define your brand story, visual direction, audience and campaign goals before commissioning creative work.";
   if (has("creative academy","bliss bot")) return "Bliss Bot Chapel supports brand–creator fit and Creative Academy supports original creative briefs, revisions and human review. Finished production requires an agreed scope and availability.";
@@ -580,7 +578,7 @@ function appendAskAlphaMessage(who, body, actions = []) {
 }
 
 function isAskAlphaAuthoritativeQuestion(question) {
-  return ["review", "signin", "earnings"].includes(askAlphaCreatorTopic(question))
+  return ["starter", "pricing"].includes(askAlphaCommercialIntent(question)) || ["review", "signin", "earnings"].includes(askAlphaCreatorTopic(question))
     || /privacy|personal data|chat (?:message|history|data)|password|passcode|\b(?:retention|consent|price|pricing|cost|quote|pay|payment|buy|purchase|checkout|earnings|earn|income|availability|available|inventory|book|booking|reserve|reserved|status|login|sign in|account|exact|dimensions|coverage)\b|precio|preț|pretul|pago|plata|ganar|câștig|mi cuenta|contul meu/i.test(question);
 }
 function askAlphaCanExplainWithAi(question) {

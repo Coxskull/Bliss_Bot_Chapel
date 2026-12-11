@@ -35,7 +35,7 @@ public sealed class GeminiSecondOpinionProvider(HttpClient client, string model 
     // Use only known non-confidential topics.
     public static string? PromptForTopic(string topic) => topic switch
     {
-        "STARTER_FULFILLMENT" => "Give three practical recommendations for fulfilling an agreed $149 digital advertising package with two static creatives, one short video and three copy sets. Do not invent customer facts or claim that work or payment occurred.",
+        "STARTER_FULFILLMENT" => "Give three practical recommendations for fulfilling an existing accepted legacy digital advertising package with two static creatives, one short video and three copy sets. Do not invent customer facts or claim that work or payment occurred.",
         "MERCHANT_QUALIFICATION" => "Give three practical recommendations for qualifying public business discovery records. Distinguish business identity, buyer interest and permission to contact. Do not claim that any prospect has been verified.",
         "CREATIVE_REVIEW" => "Give three quality checks for a ten-second vertical advertisement based on approved square artwork. Do not claim that any actual artifact was inspected or approved.",
         "ENGINEERING_RECOMMENDATION" => "Review the engineering snapshot. Identify one bounded maintenance task, cite the available evidence and specify an acceptance check.",
