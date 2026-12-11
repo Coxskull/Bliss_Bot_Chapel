@@ -193,6 +193,14 @@ const respond=(body,{status=200,type="application/json"}={})=>async(url,init)=>{
   }
   assert.match(ctx.askAlphaSupportAnswer("quiero un reembolso").answer,/Ask Alpha no puede aprobar reembolsos/);
   assert.match(ctx.askAlphaSupportAnswer("vreau rambursare pentru plasarea mea").answer,/Ask Alpha nu poate aproba rambursări/);
+  for (const q of ["Can I talk to a human?", "I need customer support", "I want to speak with a representative",
+      "quiero hablar con una persona", "vreau să vorbesc cu un om"]) {
+    assert.equal(ctx.isAskAlphaHumanHelpQuestion(q), true, q);
+    const result = ctx.askAlphaHumanHelpAnswer(q);
+    assert.equal(result.actions[0], ctx.askAlphaActions.contact);
+    assert.doesNotMatch(result.answer, noClaims);
+  }
+  assert.equal(ctx.isAskAlphaHumanHelpQuestion("Explain how to organize ideas"), false);
   for(const q of ["Where is my order?","What placement formats do you offer?","What if there are no creators in my market?"])
     assert.equal(ctx.isAskAlphaSupportQuestion(q),false,q);
 }
@@ -208,6 +216,8 @@ const respond=(body,{status=200,type="application/json"}={})=>async(url,init)=>{
   assert.ok(at("isAskAlphaLatentDemandQuestion(cleaned)")<at("isAskAlphaRealEstateQuestion(cleaned)"));
   assert.ok(at("isAskAlphaRealEstateQuestion(cleaned)")<at("isAskAlphaCreatorPlacementQuestion(cleaned)"));
   assert.ok(at("isAskAlphaRealEstateQuestion(cleaned)")<at("askAlphaLive"));
+  assert.ok(at("isAskAlphaSupportQuestion(cleaned)")<at("isAskAlphaHumanHelpQuestion(cleaned)"));
+  assert.ok(at("isAskAlphaHumanHelpQuestion(cleaned)")<at("askAlphaLive"));
   assert.ok(send.includes("askAlphaOrderStatusAnswer(cleaned)"));
   assert.match(js,/link\.href = askAlphaHref\(action\.href\);/);
 }

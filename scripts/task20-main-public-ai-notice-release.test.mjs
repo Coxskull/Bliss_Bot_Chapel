@@ -42,7 +42,7 @@ assert.match(offer,/48–72 hours after confirmed payment/);
 assert.match(catalog,/id="ask-alpha-planning-catalog"/);
 assert.match(catalog,/id="ask-alpha-custom-pricing"/);
 assert.match(guide,/fetch\("\/services\.html",\{method:"GET",cache:"no-store",credentials:"omit",redirect:"error"/);
-assert.match(guide,/else if \(askAlphaCommercialIntent\(cleaned\)\)/);
+assert.match(guide,/else if \(askAlphaCommercialIntent\(cleaned\) && !askAlphaCanExplainWithAi\(cleaned\)\)/);
 assert.match(guide,/Published catalog lookup only\. No AI provider call, inquiry, booking or payment was made/);
 assert.match(guide,/I will not guess the current price or availability/);
 assert.match(guide,/href:"\/join-advertiser\.html\?service=starter"/);

@@ -1,0 +1,62 @@
+name: Ask Alpha public text-chat policy
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/20261211012000_alpha_ask_alpha_public_policy.sql'
+      - 'supabase/review/ask-alpha-public-policy-rollback.sql'
+      - 'supabase/functions/alpha-public-intake/**'
+      - 'frontend/public/wedding-planner.js'
+      - 'frontend/public/index.html'
+      - 'frontend/public/global-media.html'
+      - 'frontend/public/alpha-privacy.html'
+      - 'Bliss.Api/Runtime/AskAlphaFrontend.cs'
+      - 'scripts/ask-alpha-public-*'
+      - 'scripts/ask-alpha-reconcile-unknown.sql'
+      - 'scripts/ask-alpha-chat-edge-bundle.mjs'
+      - 'supabase/review/edge-v60/**'
+      - 'scripts/ask-alpha-app-gateway.test.mjs'
+      - 'scripts/task20-ask-alpha-offline-acceptance.test.mjs'
+      - '.github/workflows/ask-alpha-public-policy.yml'
+permissions:
+  contents: read
+jobs:
+  local-policy-and-routing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-fixture-password
+          POSTGRES_DB: ask_alpha_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test actual handlers and widget with offline providers
+        run: |
+          node --test scripts/ask-alpha-app-gateway.test.mjs scripts/ask-alpha-public-routing.test.mjs scripts/task20-ask-alpha-offline-acceptance.test.mjs
+          node scripts/ask-alpha-task8.test.mjs
+          node scripts/ask-alpha-creator.test.mjs
+          node scripts/ask-alpha-order-status.test.mjs
+          node scripts/task20-hosted-browser-consent-smoke.mjs
+          node scripts/task20-main-public-ai-notice-release.test.mjs
+          node scripts/ask-alpha-chat-edge-bundle.mjs "$RUNNER_TEMP/ask-alpha-chat-edge"
+      - name: Test actual versioned SQL migration and rollback locally
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: ask_alpha_fixture
+          PGPASSWORD: synthetic-fixture-password
+          ALPHA_ASK_ALPHA_LOCAL_FIXTURE: 'true'
+        run: node scripts/ask-alpha-public-policy.test.mjs

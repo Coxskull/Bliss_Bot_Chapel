@@ -602,6 +602,9 @@ app.Use(async (context, next) =>
                 ? "img-src 'self' data: blob:; connect-src 'self' "
                 : "img-src 'self' data:; connect-src 'self' ")
             + (authentication.SupabaseEnabled ? new Uri(authentication.Authority).GetLeftPart(UriPartial.Authority) : "")
+            + (AskAlphaFrontend.HasEnabledResponse(context)
+                && (context.Request.Path == "/" || context.Request.Path.Equals(new PathString("/index.html"), StringComparison.OrdinalIgnoreCase))
+                ? " " + AskAlphaFrontend.GatewayOrigin : "")
             + (context.Request.Path.Equals(new PathString("/creator-operator-review.html"), StringComparison.OrdinalIgnoreCase)
                 || context.Request.Path.Equals(new PathString("/staff-creative-preparation.html"), StringComparison.OrdinalIgnoreCase)
                 || context.Request.Path.Equals(new PathString("/production.html"), StringComparison.OrdinalIgnoreCase)
@@ -634,6 +637,14 @@ if (runtime.RestrictedPreview)
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }
 var publicFrontend = Path.Combine(frontendRoot, "public");
+app.Use(async (context, next) =>
+{
+    if (context.Request.Path.Equals(new PathString("/index.html"), StringComparison.OrdinalIgnoreCase)
+        && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)))
+        await AskAlphaFrontend.ServeAsync(context, publicFrontend, AskAlphaFrontend.IsEnabled(app.Configuration));
+    else
+        await next();
+});
 var operationsFrontend = Path.Combine(frontendRoot, "operations");
 var generatedCreativeRoot = string.IsNullOrWhiteSpace(runtime.CreativeGeneration.OutputPath)
     ? Path.Combine(operationsFrontend, "generated")
@@ -845,7 +856,7 @@ app.MapGet("/health/posture", (ProductionPostureReport report) => Results.Json(r
     .DisableRateLimiting();
 app.MapGet(
         "/",
-        () => Results.File(Path.Combine(publicFrontend, "index.html"), "text/html"))
+        (HttpContext context) => AskAlphaFrontend.ServeAsync(context, publicFrontend, AskAlphaFrontend.IsEnabled(app.Configuration)))
     .AllowAnonymous();
 app.MapGet(
         "/operations",

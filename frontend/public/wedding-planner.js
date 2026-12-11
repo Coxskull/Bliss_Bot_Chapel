@@ -13,13 +13,12 @@ document.querySelectorAll(".site-header nav a").forEach(link => {
   });
 });
 
-// Existing guide is preserved. AI is enabled ONLY by an explicit Vercel
+// Existing guide is preserved. AI is enabled ONLY by an explicit website
 // release flag, explicit per-visitor processing consent, and a separately
-// enabled server-side Supabase budget/receipt gateway. Never touch CRM here.
+// enabled server-side Supabase receipt gateway. Never touch CRM here.
 const askAlphaInput = document.querySelector("#ask-alpha-input");
 const askAlphaSend = document.querySelector("#ask-alpha-send");
 const askAlphaThread = document.querySelector("#ask-alpha-thread");
-let askAlphaTurns = 0;
 const askAlphaLive = document.querySelector("#ask-alpha")?.dataset.askAlphaAi === "true";
 const askAlphaAiPanel = document.querySelector("#ask-alpha-ai-consent-panel");
 const askAlphaAiConsent = document.querySelector("#ask-alpha-ai-consent");
@@ -198,6 +197,17 @@ const askAlphaSupportAnswers = Object.freeze({
 });
 function askAlphaSupportAnswer(question = "") {
   return {answer: askAlphaSupportAnswers[askAlphaOrderLanguage(question)] || askAlphaSupportAnswers.en, actions: [askAlphaActions.contact]};
+}
+function isAskAlphaHumanHelpQuestion(question) {
+  return /\b(?:human (?:help|support|representative)|customer (?:support|service)|(?:talk|speak|connect) (?:to|with) (?:a |an |your )?(?:human|person|representative)|contact (?:your|the) team)\b|hablar con (?:una? )?(?:persona|humano)|ayuda humana|vorbesc cu (?:un )?(?:om|reprezentant)|asistență umană/i.test(String(question || ""));
+}
+function askAlphaHumanHelpAnswer(question) {
+  const answers = {
+    en: "Use the Contact page to request human help. Ask Alpha cannot book a call, submit contact details, create a support case or promise a reply.",
+    es: "Use la página de Contacto para solicitar ayuda humana. Ask Alpha no puede reservar una llamada, enviar datos de contacto, abrir un caso de soporte ni prometer una respuesta.",
+    ro: "Folosiți pagina de Contact pentru asistență umană. Ask Alpha nu poate programa un apel, trimite date de contact, crea un caz de suport sau promite un răspuns."
+  };
+  return {answer: answers[askAlphaLanguage(question)] || answers.en, actions: [askAlphaActions.contact]};
 }
 // Order, payment and delivery status questions are answered locally and never sent to an AI provider:
 // the only authorized status is the signed-in customer's own dashboard readback. Ask Alpha routes to the exact
@@ -569,9 +579,17 @@ function appendAskAlphaMessage(who, body, actions = []) {
   askAlphaThread.scrollTop = askAlphaThread.scrollHeight;
 }
 
+function isAskAlphaAuthoritativeQuestion(question) {
+  return ["review", "signin", "earnings"].includes(askAlphaCreatorTopic(question))
+    || /privacy|personal data|chat (?:message|history|data)|password|passcode|\b(?:retention|consent|price|pricing|cost|quote|pay|payment|buy|purchase|checkout|earnings|earn|income|availability|available|inventory|book|booking|reserve|reserved|status|login|sign in|account|exact|dimensions|coverage)\b|precio|preț|pretul|pago|plata|ganar|câștig|mi cuenta|contul meu/i.test(question);
+}
+function askAlphaCanExplainWithAi(question) {
+  return askAlphaLive && askAlphaAiConsent?.checked && Boolean(askAlphaSessionId)
+    && !isAskAlphaAuthoritativeQuestion(question);
+}
 async function sendAskAlpha(question) {
   const cleaned = String(question || "").trim().slice(0,400);
-  if (!cleaned || (askAlphaTurns >= 12 && !isAskAlphaIllustrationRequest(cleaned)) || askAlphaPending) return;
+  if (!cleaned || askAlphaPending) return;
   // Never send contact data into an informal chat: public forms handle it.
   if (cleaned.includes("@") || /(?:\+?\d[ -]?){8,}/.test(cleaned) ||
       /\b(?:password|passcode|one[- ]?time(?: code| password)?|otp|cvv|cvc|pin|secret(?: key)?|api[- ]?key)\s*[:=]\s*\S{2,}/i.test(cleaned)) {
@@ -582,11 +600,14 @@ async function sendAskAlpha(question) {
   }
   appendAskAlphaMessage("visitor",cleaned);
   askAlphaInput.value = "";
-  if (!isAskAlphaIllustrationRequest(cleaned)) askAlphaTurns++;
   if (isAskAlphaSupportQuestion(cleaned)) {
     const result=askAlphaSupportAnswer(cleaned);
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup, refund or cancellation action was made.";
+  } else if (isAskAlphaHumanHelpQuestion(cleaned)) {
+    const result = askAlphaHumanHelpAnswer(cleaned);
+    appendAskAlphaMessage("guide", result.answer, result.actions);
+    if (askAlphaAiStatus) askAlphaAiStatus.textContent = "Answered locally. No AI provider call or support case was made.";
   } else if (isAskAlphaIllustrationRequest(cleaned)) {
     const imagePanel=document.querySelector("#ask-alpha-illustration");
     const instant=imagePanel?.dataset.imageEnabled==="true"&&Boolean(askAlphaSessionId);
@@ -597,11 +618,11 @@ async function sendAskAlpha(question) {
     const result=askAlphaOrderStatusAnswer(cleaned);
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
-  } else if (isAskAlphaLatentDemandQuestion(cleaned)) {
+  } else if (isAskAlphaLatentDemandQuestion(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {
     const result=askAlphaLatentDemandAnswer(askAlphaLanguage(cleaned));
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, matching, booking or payment action was made.";
-  } else if (isAskAlphaRealEstateQuestion(cleaned)) {
+  } else if (isAskAlphaRealEstateQuestion(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {
     askAlphaPending=true;
     askAlphaSend.disabled=true;
     askAlphaInput.disabled=true;
@@ -611,19 +632,19 @@ async function sendAskAlpha(question) {
       if(askAlphaAiStatus) askAlphaAiStatus.textContent="Published catalog read only. No AI provider call, inventory reservation, booking or payment was made.";
     } finally {
       askAlphaPending=false;
-      askAlphaSend.disabled=askAlphaTurns>=12;
-      askAlphaInput.disabled=askAlphaTurns>=12;
+      askAlphaSend.disabled=false;
+      askAlphaInput.disabled=false;
     }
-  } else if (isAskAlphaCreatorPlacementQuestion(cleaned) && !/\$149|starter/i.test(cleaned)) {
+  } else if (isAskAlphaCreatorPlacementQuestion(cleaned) && !/\$149|starter/i.test(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {
     const result=askAlphaCreatorPlacementAnswer(askAlphaLanguage(cleaned));
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, inventory lookup, booking or payment action was made.";
-  } else if (askAlphaCreatorTopic(cleaned)) {
+  } else if (askAlphaCreatorTopic(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {
     const result=askAlphaCreatorAnswer(askAlphaCreatorTopic(cleaned),askAlphaLanguage(cleaned));
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally from published creator pages. No AI provider call, account change or booking was made.";
-  } else if (askAlphaCommercialIntent(cleaned)) {
-    // Known commercial questions always use the catalog, including in live AI mode.
+  } else if (askAlphaCommercialIntent(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {
+    // Prices and binding scope stay authoritative; optional explanations use server-owned facts.
     askAlphaPending=true;
     askAlphaSend.disabled=true;
     askAlphaInput.disabled=true;
@@ -633,10 +654,10 @@ async function sendAskAlpha(question) {
       if(askAlphaAiStatus) askAlphaAiStatus.textContent="Published catalog lookup only. No AI provider call, inquiry, booking or payment was made.";
     } finally {
       askAlphaPending=false;
-      askAlphaSend.disabled=askAlphaTurns>=12;
-      askAlphaInput.disabled=askAlphaTurns>=12;
+      askAlphaSend.disabled=false;
+      askAlphaInput.disabled=false;
     }
-  } else if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId) {
+  } else if (!askAlphaLive || !askAlphaAiConsent?.checked || !askAlphaSessionId || isAskAlphaAuthoritativeQuestion(cleaned)) {
     appendAskAlphaMessage("guide",askAlphaAnswer(cleaned),askAlphaGuideActions(cleaned));
     if (askAlphaLive && askAlphaAiStatus) {
       askAlphaAiStatus.textContent = "No AI request made. You can use guided help without agreeing to AI processing.";
@@ -686,9 +707,17 @@ async function sendAskAlpha(question) {
         // Use the existing local guide, never retry automatically or expose raw server errors.
         const held = response.status === 503 && result?.error === "AI_TEMPORARILY_UNAVAILABLE";
         appendAskAlphaMessage("guide",askAlphaAnswer(cleaned),askAlphaGuideActions(cleaned));
-        if (askAlphaAiStatus) askAlphaAiStatus.textContent = held
-          ? "Live AI is temporarily unavailable. No AI provider request was sent. Guided help remains available."
-          : "AI answer or receipt not confirmed. Guided help remains available; no automatic retry was made.";
+        if (askAlphaAiStatus) {
+          const inProgress = response.status === 429 && result?.error === "AI_REQUEST_IN_PROGRESS";
+          const busy = response.status === 503 && result?.error === "AI_PROVIDER_BUSY"
+            && Number.isInteger(result.retry_after_seconds) && result.retry_after_seconds >= 1 && result.retry_after_seconds <= 60;
+          askAlphaAiStatus.textContent = held
+            ? "Live AI is temporarily unavailable. No AI provider request was sent. Guided help remains available."
+            : inProgress ? "Another AI request is still in progress. No new provider request was made; guided help remains available."
+            : busy ? "The AI provider is busy. Suggested retry delay: " + result.retry_after_seconds
+              + " seconds. The previous request may have been processed; no automatic retry was made."
+            : "AI answer or receipt not confirmed. Guided help remains available; no automatic retry was made.";
+        }
       }
     } catch {
       appendAskAlphaMessage("guide",askAlphaAnswer(cleaned),askAlphaGuideActions(cleaned));
@@ -696,15 +725,9 @@ async function sendAskAlpha(question) {
         "Unable to verify the AI receipt. The original request may have been processed; no automatic retry was made.";
     } finally {
       askAlphaPending = false;
-      askAlphaSend.disabled = askAlphaTurns >= 12;
-      askAlphaInput.disabled = askAlphaTurns >= 12;
+      askAlphaSend.disabled = false;
+      askAlphaInput.disabled = false;
     }
-  }
-  if (askAlphaTurns >= 12) {
-    askAlphaInput.disabled = true;
-    askAlphaSend.disabled = true;
-    appendAskAlphaMessage("guide",
-      "This tab reached its 12-question limit. A new session requires a page reload.");
   }
 }
 

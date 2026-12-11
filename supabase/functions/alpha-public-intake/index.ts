@@ -13,6 +13,7 @@ import { prospectPresentationRef, recordProspectProvenance } from "./prospect-pr
 const allowed = new Set([
   "https://alphacreativecontent.com",
   "https://www.alphacreativecontent.com",
+  "https://app.alphacreativecontent.com",
   "https://bliss-bot.vercel.app"
 ]);
 const notice = BUDGET_NOTICE;
@@ -92,6 +93,10 @@ Deno.serve(async (req: Request) => {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw Error("Invalid body");
     payload = parsed;
   } catch { return out(origin, { error: "Invalid submission" }, 400); }
+
+  // The app homepage may use chat, not corporate intake or image generation.
+  if (origin === "https://app.alphacreativecontent.com" && payload.action !== "ask_alpha")
+    return out(origin, { error: "This action is available from ALPHA's corporate website only." }, 403);
 
   // Diagnostic route never calls a provider, even if a client supplies consent.
   if (connectionProbe) {
