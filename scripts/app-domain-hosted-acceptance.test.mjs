@@ -129,3 +129,20 @@ test("report output never contains opaque cookie or redirect values", async () =
   assert.ok(!/code_challenge=|state=s|nonce=n/.test(text), "redirect query leaked");
   assert.ok(/\.AspNetCore\.OpenIdConnect\.Nonce\.\*/.test(text));
 });
+
+test("anonymous /api/operations list matches every [AllowAnonymous] operations action in controller source", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { ANON_OPERATIONS_GETS, ANON_OPERATIONS_POSTS, sampleRoute } = await import("./app-domain-hosted-acceptance.mjs");
+  const dir = new URL("../Bliss.Api/Controllers/", import.meta.url);
+  const gets = [], posts = [];
+  for (const f of readdirSync(dir).filter(n => n.endsWith(".cs"))) {
+    const s = readFileSync(new URL(f, dir), "utf8");
+    const route = s.match(/\[Route\("(api\/operations[^"]*)"\)\]\s*(?:\[[^\]]+\]\s*)*public\s+(?:sealed\s+)?class/);
+    if (!route) continue;
+    for (const m of s.matchAll(/\[Http(Get|Post)(?:\("([^"]*)"\))?\]\s*\[AllowAnonymous\]/g))
+      (m[1] === "Get" ? gets : posts).push("/" + route[1] + (m[2] ? "/" + m[2] : ""));
+  }
+  assert.deepEqual([...ANON_OPERATIONS_GETS].sort(), gets.sort(), "every anonymous operations GET is probed");
+  assert.deepEqual([...ANON_OPERATIONS_POSTS].sort(), posts.sort(), "every anonymous operations POST is probed");
+  assert.equal(sampleRoute("/a/{id}/b/{*file}"), "/a/acceptance-probe/b/acceptance-probe");
+});

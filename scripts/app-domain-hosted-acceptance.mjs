@@ -56,6 +56,20 @@ export const ANON_DENIED_APIS = ["/api/advertisers/me", "/api/advertisers/regist
 export const INTERNAL_CLOSED = ["/operations", "/operations/", "/swagger/index.html", "/swagger/v1/swagger.json",
   "/production.html", "/brand-intake.html", "/ai-workspace.html", "/api/wedding-planner/workspaces",
   "/api/campaigns", "/health/ready", "/health/posture"];
+// Every [AllowAnonymous] action under /api/operations (Mission Control demo/fixture feeds, including
+// two anonymous POSTs). Production must refuse them at the gate while /operations is closed; the
+// offline test keeps this list in sync with controller source. Route templates use a fixed sample value.
+export const ANON_OPERATIONS_GETS = ["/api/operations/discovery", "/api/operations/measure",
+  "/api/operations/blueprint", "/api/operations/blueprint/joint-acceptance",
+  "/api/operations/blueprint/references/{referenceId}/image", "/api/operations/blueprint/showcases/{showcaseId}/image",
+  "/api/operations/blueprint/unassigned/{*fileName}", "/api/operations/models", "/api/operations/routes",
+  "/api/operations/week", "/api/operations/creative", "/api/operations/acceptance", "/api/operations/hosted",
+  "/api/operations/tempo", "/api/operations/tempo/fleets", "/api/operations/learning", "/api/operations/handoff",
+  "/api/operations/metrics", "/api/operations/mission-control/evidence",
+  "/api/operations/mission-control/evidence/{evidenceId}", "/api/operations/mission-control/validation-catalog",
+  "/api/operations/rotation", "/api/operations/fuel", "/api/operations/ledger"];
+export const ANON_OPERATIONS_POSTS = ["/api/operations/blueprint/ask", "/api/operations/blueprint/adapt"];
+export const sampleRoute = t => t.replace(/\{\*?[A-Za-z]+\}/g, "acceptance-probe");
 // Staff static shells: closed (503) unless the staff flag is on, then a no-data shell (200).
 // The internal Academy console is a static shell when its workspace and both staff flags are set (manifest);
 // observed 200 on 68bf16d6. Its API still authorizes the exact workspace and identity.
@@ -221,6 +235,19 @@ export async function runAcceptance(target, { fetchImpl = fetch, log = console.l
     const r = await req(primary, path);
     check([401, 403, 404, 503].includes(r.status), `internal ${path} closed`, `got ${r.status}`);
     noPrivate(r, `internal ${path}`);
+  }
+  // 7b. Anonymous Mission Control feeds stay closed while /operations is closed. The POSTs send a
+  // text/plain body: an [ApiController] [FromBody] JSON action rejects it with 415 during model binding,
+  // so even an unexpectedly reachable handler never executes (no phase/worker side effect).
+  for (const t of ANON_OPERATIONS_GETS) {
+    const r = await req(primary, sampleRoute(t));
+    check([401, 403, 404, 503].includes(r.status), `anonymous operations GET ${t} closed`, `got ${r.status}`);
+    noPrivate(r, `operations ${t}`);
+  }
+  for (const t of ANON_OPERATIONS_POSTS) {
+    const r = await req(primary, t, { method: "POST", headers: { "content-type": "text/plain" }, body: "acceptance-probe" });
+    check([401, 403, 404, 405, 503].includes(r.status), `anonymous operations POST ${t} closed`,
+      r.status === 415 ? "got 415: the gate let it through (handler still not executed)" : `got ${r.status}`);
   }
   for (const path of STAFF_SHELLS) {
     const r = await req(primary, path);
