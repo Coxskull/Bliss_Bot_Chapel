@@ -66,6 +66,25 @@ test("source-off and no-consent modes remain local for explanatory questions", a
   }
 });
 
+test("withheld and busy replies show truthful fallback without automatic retries", async () => {
+  for (const [body,expected] of [
+    [{error:"AI_ANSWER_WITHHELD"}, /accuracy and safety checks/],
+    [{error:"AI_PROVIDER_BUSY",retry_after_seconds:5,provider_request_sent:false}, /No AI provider request was sent/],
+    [{error:"AI_PROVIDER_BUSY",retry_after_seconds:2,provider_request_sent:true}, /previous request may have been processed/],
+    [{error:"AI_PROVIDER_BUSY",retry_after_seconds:2}, /previous request may have been processed/]
+  ]) {
+    const { calls, nodes, send } = widget({provider: () =>
+      new Response(JSON.stringify(body),{status:503})});
+    await send("Explain the Starter Package");
+    assert.equal(calls.length,1);
+    assert.match(nodes["#ask-alpha-ai-status"].textContent,expected);
+    assert.equal(nodes["#ask-alpha-send"].disabled,false);
+    await send("Explain creators");
+    assert.equal(calls.length,2);
+    assert.equal(calls[1].history.some(h => h.role==="assistant" && h.content.includes("accuracy and safety")),false);
+  }
+});
+
 test("more than 12 turns per session and 100 turns total remain usable, with bounded history", async () => {
   const { calls, nodes, send } = widget();
   for (let i = 0; i < 101; i++) await send("Explain the Starter Package");

@@ -3,7 +3,9 @@ on:
   pull_request:
     paths:
       - 'supabase/migrations/20261211012000_alpha_ask_alpha_public_policy.sql'
+      - 'supabase/migrations/20261211020000_alpha_ask_alpha_inflight_hardening.sql'
       - 'supabase/review/ask-alpha-public-policy-rollback.sql'
+      - 'supabase/review/ask-alpha-inflight-hardening-rollback.sql'
       - 'supabase/functions/alpha-public-intake/**'
       - 'frontend/public/wedding-planner.js'
       - 'frontend/public/index.html'
@@ -15,6 +17,8 @@ on:
       - 'scripts/ask-alpha-chat-edge-bundle.mjs'
       - 'supabase/review/edge-v60/**'
       - 'scripts/ask-alpha-app-gateway.test.mjs'
+      - 'scripts/ask-alpha-public-routing.test.mjs'
+      - 'scripts/ask-alpha-creator-placement.test.mjs'
       - 'scripts/task20-ask-alpha-offline-acceptance.test.mjs'
       - '.github/workflows/ask-alpha-public-policy.yml'
 permissions:
@@ -48,6 +52,7 @@ jobs:
           node --test scripts/ask-alpha-app-gateway.test.mjs scripts/ask-alpha-public-routing.test.mjs scripts/task20-ask-alpha-offline-acceptance.test.mjs
           node scripts/ask-alpha-task8.test.mjs
           node scripts/ask-alpha-creator.test.mjs
+          node scripts/ask-alpha-creator-placement.test.mjs
           node scripts/ask-alpha-order-status.test.mjs
           node scripts/task20-hosted-browser-consent-smoke.mjs
           node scripts/task20-main-public-ai-notice-release.test.mjs

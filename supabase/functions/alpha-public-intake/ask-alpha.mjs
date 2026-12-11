@@ -202,6 +202,10 @@ export async function handleAskAlpha({payload, req, client, origin, out, env = k
           return out(origin,{error:"AI_TEMPORARILY_UNAVAILABLE",fallback:"Guided help and the public inquiry forms remain available. No AI request was sent."},503);
         if (["ASK_ALPHA_SESSION_BUSY","ASK_ALPHA_REQUEST_BUSY"].includes(result.error.message))
           return out(origin,{error:"AI_REQUEST_IN_PROGRESS",retry_after_seconds:1},429);
+        if (result.error.message === "ASK_ALPHA_IP_BUSY")
+          return out(origin,{error:"AI_REQUEST_IN_PROGRESS",retry_after_seconds:2},429);
+        if (result.error.message === "ASK_ALPHA_CAPACITY_BUSY")
+          return out(origin,{error:"AI_PROVIDER_BUSY",retry_after_seconds:5,provider_request_sent:false},503);
         if (result.error.message === "ASK_ALPHA_DISABLED")
           return out(origin,{error:"AI_NOT_ENABLED"},503);
         return out(origin,{error:"AI_METERING_UNAVAILABLE"},503);
@@ -215,7 +219,8 @@ export async function handleAskAlpha({payload, req, client, origin, out, env = k
   } catch { return out(origin,{error:"AI_METERING_UNAVAILABLE"},503); }
   // After reservation the key is never retried automatically; a timeout is
   // UNKNOWN and still holds the full amount until operator reconciliation.
-  let settleState = "UNKNOWN", usd = null, usage = null, answer = null, providerId = null, outputHash = null, retryAfter = null;
+  let settleState = "UNKNOWN", usd = null, usage = null, answer = null, providerId = null, outputHash = null,
+    retryAfter = null, withheld = false;
   try {
     const abort = new AbortController();
     // Test harness may shorten the deadline, never extend the live cap.
@@ -242,23 +247,42 @@ export async function handleAskAlpha({payload, req, client, origin, out, env = k
           const delay = Number(response.headers.get("retry-after"));
           retryAfter = Number.isFinite(delay) && delay > 0 ? Math.min(60, Math.ceil(delay)) : 1;
         }
-        throw Error("PROVIDER_NOT_SUCCESSFUL");
+        // A 429 is a provider rejection before generation and is not billed.
+        // Record it as a known zero-cost receipt so it needs no reconciliation.
+        // Other failures, including 503, may have been processed: UNKNOWN.
+        const rejectedId = response.headers.get("x-request-id");
+        if (response.status !== 429 || typeof rejectedId !== "string" ||
+            !/^[A-Za-z0-9_-]{1,179}$/.test(rejectedId))
+          throw Error("PROVIDER_NOT_SUCCESSFUL");
+        usd = 0;
+        usage = {input_tokens:0,output_tokens:0};
+        providerId = rejectedId;
+        outputHash = await hmac(salt, "ask-alpha-output:v1\\nprovider-rejected-429");
+        withheld = true;
+        settleState = "SETTLED";
+      } else {
+        const data = await readBoundedProviderJson(response,abort.signal);
+        // Cost is known once the model, tier and usage are verified, even if
+        // the text then fails output checks. Record it instead of UNKNOWN.
+        if (data?.status !== "completed" || data.model !== MODEL || data.service_tier !== "default")
+          throw Error("PROVIDER_OUTPUT_UNVERIFIED");
+        usd = calculateLunaUsd(data.usage);
+        if (usd > RESERVATION_USD)
+          throw Error("PROVIDER_OVER_RESERVATION");
+        providerId = typeof data.id === "string" && data.id.length < 180 ? data.id : null;
+        if (!providerId) throw Error("PROVIDER_RECEIPT_UNVERIFIED");
+        usage = data.usage;
+        try { answer = responseText(data); } catch { answer = null; withheld = true; }
+        outputHash = await hmac(salt, "ask-alpha-output:v1\\n" +
+          (answer ?? JSON.stringify(data.output ?? null)));
+        settleState = "SETTLED";
       }
-      const data = await readBoundedProviderJson(response,abort.signal);
-    answer = responseText(data);
-    usd = calculateLunaUsd(data.usage);
-    if (usd > RESERVATION_USD)
-      throw Error("PROVIDER_OVER_RESERVATION");
-    usage = data.usage;
-    providerId = typeof data.id === "string" && data.id.length < 180 ? data.id : null;
-    if (!providerId) throw Error("PROVIDER_RECEIPT_UNVERIFIED");
-    outputHash = await hmac(salt, "ask-alpha-output:v1\\n" + answer);
-    settleState = "SETTLED";
     } finally {clearTimeout(timer);}
   } catch {
     // Unknown provider usage or failed transport is never considered free.
     settleState = "UNKNOWN";
     answer = null;
+    usd = null; usage = null; providerId = null; outputHash = null; withheld = false;
   }
   try {
     const result = await client.rpc("alpha_ask_alpha_settle",{
@@ -270,6 +294,10 @@ export async function handleAskAlpha({payload, req, client, origin, out, env = k
     if (result.error || result.data !== true)
       return out(origin,{error:"AI_RECEIPT_NOT_COMMITTED"},503);
   } catch { return out(origin,{error:"AI_RECEIPT_NOT_COMMITTED"},503); }
+  if (withheld)
+    return out(origin,retryAfter === null
+      ? {error:"AI_ANSWER_WITHHELD",receipt_id:reservation.receipt_id}
+      : {error:"AI_PROVIDER_BUSY",receipt_id:reservation.receipt_id,retry_after_seconds:retryAfter,provider_request_sent:true},503);
   if (settleState !== "SETTLED")
     return out(origin,{error:retryAfter === null ? "AI_UNAVAILABLE_RECONCILIATION_REQUIRED" : "AI_PROVIDER_BUSY",
       receipt_id:reservation.receipt_id,...(retryAfter === null ? {} : {retry_after_seconds:retryAfter})},503);

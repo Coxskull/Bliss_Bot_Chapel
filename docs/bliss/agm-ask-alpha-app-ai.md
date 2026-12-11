@@ -1,7 +1,7 @@
 # Ask Alpha app chat integration
 
-Status: corrected implementation awaiting independent review, **live AI NOT READY / NOT VERIFIED**.
-The artwork dependency [PR #874](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/874) is merged and owner-deployed. [PR #876](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/876) implements owner policy AGM-ASK-ALPHA-PUBLIC-001 and the app chat integration. No production configuration, SQL or provider request was changed here. Do not self-merge or deploy.
+Status: public-policy implementation merged and owner-deployed as Edge v61; this hardening follow-up awaits independent review. **Live acceptance and flag state are not verified by this follow-up.**
+The artwork dependency [PR #874](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/874) and public-policy [PR #876](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/876) are merged. The owner deployed the reviewed ten-file chat-only Edge v61 bundle and applied migration `20261211012000`; read-only verification confirmed the bundle, private usage view, absent text shared trigger and zero RESERVED/UNKNOWN receipts at that time. No production configuration, SQL or provider request is changed by this hardening branch. Do not self-merge or deploy.
 
 ## Default-off release control
 
@@ -21,6 +21,14 @@ Emergency enable/disable, private credentials, strict inputs, consent, request-k
 
 The private `alpha_ask_alpha_usage_status` view reports actual historical evidence timestamps, conservative day/month expenses, and unresolved/in-flight counts. It does not reset or refresh billing evidence. Reserve/settle execution and monitoring reads remain service-role-only; public/anon/authenticated grants and ledger RLS remain closed.
 
+### In-flight and receipt hardening
+
+`20261211020000_alpha_ask_alpha_inflight_hardening.sql` sweeps abandoned RESERVED receipts from any session to conservatively counted UNKNOWN when a fresh reservation succeeds. It uses `FOR UPDATE SKIP LOCKED` to avoid waiting on concurrent settlement. The private view also reports `stale_in_flight_receipts` directly, even when no new traffic arrives. A rejected reservation rolls back its sweep; this is not an automatic cleanup job.
+
+Per-network advisory locking permits at most three simultaneous RESERVED dispatches per hashed ingress identity. A global count supplies a soft breaker at 50 in-flight dispatches, not a strictly serialized global ceiling; independent concurrent transactions can briefly overshoot it. Neither control is a daily/monthly quota or spending cutoff. Per-network backpressure returns 429 with a two-second suggestion; capacity backpressure returns 503 with five seconds and `provider_request_sent:false`. No provider call occurs on either denial.
+
+Completed responses with verified model, tier, usage and provider ID now settle the known cost even if output validation withholds their text. The browser receives `AI_ANSWER_WITHHELD` and guided fallback, never the unsafe answer. A provider HTTP 429 with a valid `x-request-id` settles at zero cost and zero tokens, with `AI_PROVIDER_BUSY` and bounded retry advice. Missing/invalid request IDs, HTTP 503, unverified usage/model/tier and transport failures remain UNKNOWN. Receipt-commit failures still suppress any answer. No automatic redispatch is added.
+
 ## Routing contract
 
 Ordinary consented Starter, creator, placement and services questions reach the existing model handler with canonical server-owned facts, including published Starter scope, proposed $149 price, 2/4/6 placement facts and manual creator review. The model is explanatory, not authoritative. Unpublished USD amounts and other currency symbols are rejected. Published prices, own-account/order actions, availability/exact geometry, payment/refund questions, privacy and human escalation stay local or use the existing read-only catalog. No consent or a disabled frontend keeps explanatory questions local.
@@ -29,7 +37,17 @@ Browser testing exposed that the existing “Can I talk to a human?” suggestio
 
 Busy responses use bounded retry advice (1–60 seconds), preserve UNKNOWN receipts after uncertain dispatch, and never automatically redispatch.
 
-## Observed validation
+## Hardening validation
+
+- Actual gateway, offline handler and full-widget routing: **38/38 pass**, synthetic providers only.
+- Private PostgreSQL 16: **17 acceptance groups pass**, `provider_calls=0`, including global abandonment, stale reporting, three-per-network backpressure, the 50-dispatch soft breaker, unchanged image/settle functions and finance evidence, data-preserving hardening rollback and reapply.
+- Task8, creator, creator-placement, order-status, consent-contract and notice/catalog checks pass.
+- The v61-based builder produces ten files, only `ask-alpha.mjs` changed; no image Batch import is included.
+- Real local browser composer with synthetic gateway failures passes: unchecked/withdrawn consent adds zero requests; repeated withheld replies leave input usable and failed replies out of AI history; capacity and provider-busy messages distinguish whether a provider request was sent. No uncaught browser errors. No live provider call was made.
+
+## Previous public-policy validation
+
+The following results belong to the previously merged public-policy change, not new full-suite runs for this hardening:
 
 - Actual gateway, offline provider handler and full-widget VM routing tests: **36/36 pass**. Synthetic providers only. Canonical amount parity, grounded EN/ES/RO explanations, authoritative paths, 101 successive questions, bounded history, overlap and withdrawal are covered.
 - Real private PostgreSQL 16: **13 acceptance groups pass**, `provider_calls=0`. Independently reproduces old 6/12/100 denials, then exercises the actual migration with 101 same-IP/session turns, $20 settled plus UNKNOWN cost, stale/null evidence, eight simultaneous sessions, single-session races, immutable idempotency, abandonment, disable/input/grants/RLS, above-reservation reviewed reconciliation, alerts, rollback and reapply. Image functions, shared guard, settle RPC and billing settings remain byte-identical.
@@ -42,20 +60,22 @@ Busy responses use bounded retry advice (1–60 seconds), preserve UNKNOWN recei
 
 ## Monitoring, reconciliation and rollback
 
-Use the existing operations monitor to run `scripts/ask-alpha-public-usage-status.sql` read-only, supplying `provider_budget_usd` from independently observed provider configuration. The previously displayed $20 budget is not changed by this work and must not be assumed to be a verified hard cutoff. The report exposes spending/evidence/reconciliation alerts and `application_spend_cutoff:false`; stale evidence is reported honestly, not used as a chat availability attestation. Wiring and operation of the existing monitor require owner verification.
+After applying the hardening migration, use the existing operations monitor to run `scripts/ask-alpha-public-usage-status.sql` read-only, supplying `provider_budget_usd` from independently observed provider configuration. The previously displayed $20 budget is not changed by this work and must not be assumed to be a verified hard cutoff. The report exposes spending/evidence/reconciliation/stale-in-flight alerts and `application_spend_cutoff:false`; stale evidence is reported honestly, not used as a chat availability attestation. Wiring and operation of the existing monitor require owner verification. If rolling back hardening, restore the pre-hardening monitoring query as well because the old view lacks the stale column.
 
 For a genuinely verified UNKNOWN receipt, an authorized postgres operator may run `scripts/ask-alpha-reconcile-unknown.sql` with `confirm=VERIFIED_PROVIDER_RECEIPT`, `receipt_id`, `provider_request_id`, `output_hash`, `input_tokens`, `output_tokens`, `actual_usd` and `evidence_sha256`. Independently verify the exact provider receipt first; never guess a cost or copy conversation text into evidence. The script locks an UNKNOWN row, permits the actual reviewed amount to exceed the reservation, records an evidence hash/time and rejects replay. It performs no provider request and does not alter billing-attestation timestamps. It is not a public RPC or automatic job.
 
 Owner-controlled rollback: disable the frontend and text handler first, restore the reviewed previous Edge text files if necessary, then apply `supabase/review/ask-alpha-public-policy-rollback.sql`. This restores the observed legacy text policy/shared text trigger while preserving receipts, reconciliation evidence and image controls. The migration can be reapplied after rollback. Do not discard UNKNOWN charges.
 
+For hardening-only rollback, use `supabase/review/ask-alpha-inflight-hardening-rollback.sql` to restore the `20261211012000` reserve and view without touching the ledger. Restore the v61 text handler/widget and pre-hardening monitoring query together. Swept UNKNOWN receipts remain UNKNOWN and counted.
+
 ## Coordinated deployment, owner only
 
 Independent review is required before merging, deployment or activation.
 
-1. Review the migration, rollback, grants, reconciliation and routing together. Merge/deploy frontend corrections with the flag off.
-2. **Do not deploy the repository's entire Edge directory.** [Claude's review](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/876#issuecomment-7606081347) found that deployed v60 has different image code and lacks the repository's unreleased image Batch file. This PR does not authorize those capabilities. Build the bundle with `node scripts/ask-alpha-chat-edge-bundle.mjs <empty-dir>`. It assembles the ten deployed v60 files (ezbr `e02ec030f9482d99109d59c5226851b6fdb5b36284ecd8cb2cfca8ac58669023`), using the read-back v60 image module in `supabase/review/edge-v60/agent-illustration.mjs` (4,770 bytes) instead of the repository's newer version, excludes `illustration-batch-results.mjs`, and fails unless exactly `index.ts` and `ask-alpha.mjs` differ from the recorded v60 hashes. The v60 baseline was recovered read-only: eight `.mjs` files match the deployed bundle byte-for-byte and `index.ts` matches its embedded original source. If the deployed version has advanced past v60, stop and rebuild the baseline rather than deploy repository image code.
-3. Owner deploys that exact reviewed Edge bundle. Expected candidate hashes: `index.ts` `f20679761401d6fc853507b2de6eb799e200f3d72b152cf3c9484d0d3ae5d274`, `ask-alpha.mjs` `17d4b77bc12d04c1ded96174d5d24a55b46fcd7bca6a72a097aba40ef9680373`; all other files keep their v60 hashes listed in the builder. Post the new version and file-by-file hashes/readback. Only the two named text files may differ from the approved baseline; image files must remain identical and no Batch file may be added. Separate image authorization is the only alternative.
-4. Owner applies the reviewed SQL migration and verifies grants, unchanged image controls, usage reporting and rollback readiness.
+1. Review the hardening migration, rollback, grants, receipt handling and widget together. Preserve existing flags; no activation is authorized by this follow-up.
+2. **Do not deploy the repository's entire Edge directory.** [Claude's review](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/876#issuecomment-7606081347) identified unreleased image Batch code. Build with `node scripts/ask-alpha-chat-edge-bundle.mjs <empty-dir>`. The builder now uses the verified owner-deployed v61 baseline, preserves its ten-file set and read-back image module in `supabase/review/edge-v60/agent-illustration.mjs`, excludes `illustration-batch-results.mjs`, and fails unless only `ask-alpha.mjs` differs. If production has advanced beyond v61, stop and re-verify that baseline.
+3. Owner deploys that exact reviewed Edge bundle **before the hardening migration**, so the handler recognizes the new backpressure errors. Candidate `ask-alpha.mjs` SHA-256: `5ebca7608d67b083c77333cb26c5cc72a4084487673c8b720215bd8e12b22dfc`. Unchanged `index.ts`: `f20679761401d6fc853507b2de6eb799e200f3d72b152cf3c9484d0d3ae5d274`. All other files keep their v61 hashes listed in the builder. Post file-by-file readback.
+4. Owner applies `20261211020000`, updates the monitoring query and widget, and verifies private grants, unchanged image controls, stale reporting and rollback readiness. This is independent of flag state.
 5. Only after coordinated backend readiness is confirmed may the owner enable the frontend and existing text service. No flag was changed here.
 6. Perform the already authorized bounded acceptance: one consented question from each official origin, with independent ANSWERED/receipt_id and matching SETTLED cost readback, no raw PII in receipts, unchecked-consent guided fallback and local human help. No load test, image dispatch, payment or outreach. The withdrawn readiness probe must not be reused as a supposedly free check.
 
