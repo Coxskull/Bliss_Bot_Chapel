@@ -171,7 +171,8 @@ public sealed class CustomQuotePaymentsPostgresTests
             await Exec("INSERT INTO public.\"__EFMigrationsHistory\" VALUES (@a,'10.0.0'),(@b,'10.0.0')",
                 ("a", Bliss.Api.Runtime.CustomQuoteIncrementalMigration.MigrationId), ("b", Bliss.Api.Runtime.CustomQuoteIncrementalMigration.PaymentsMigrationId));
             Assert.True(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: false));
-            Assert.True(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: false));
+            if (!await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: false))
+                Assert.Fail("Stage 2 verification failed after stage 5: " + await DescribeStage2Async(target));
             await Exec("CREATE INDEX unreviewed_extra ON commercial.custom_quote_payment_events(observed_at)");
             Assert.False(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: false));
             await Exec("DROP INDEX commercial.unreviewed_extra");
@@ -187,5 +188,34 @@ public sealed class CustomQuotePaymentsPostgresTests
             await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", admin);
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    // Diagnostic detail for a failed stage 2 verification: which function bodies differ, and the trigger and settlement
+    // index definitions on the stage 2 tables, as the server reports them.
+    private static async Task<string> DescribeStage2Async(string target)
+    {
+        var parts = new List<string>();
+        await using var c = new NpgsqlConnection(target);
+        await c.OpenAsync();
+        var expected = CustomQuotePayments.FunctionBodies(CustomQuotePersistence.UpSql);
+        var stage5 = CustomQuotePayments.FunctionBodies(CustomQuotePayments.UpSql)["check_settlement"];
+        await using (var bodies = new NpgsqlCommand("SELECT p.proname, p.prosrc, p.prolang::regproc::text FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='commercial'", c))
+        await using (var r = await bodies.ExecuteReaderAsync())
+            while (await r.ReadAsync())
+                if (expected.TryGetValue(r.GetString(0), out var body) && body != r.GetString(1) && !(r.GetString(0) == "check_settlement" && r.GetString(1) == stage5))
+                    parts.Add("BODY_DIFFERS:" + r.GetString(0) + ":len " + r.GetString(1).Length + " vs " + body.Length);
+        parts.Add("EXPECTED_BODIES:" + string.Join(",", expected.Keys.OrderBy(x => x)));
+        await using (var triggers = new NpgsqlCommand("""
+            SELECT string_agg(t.tgname || ':' || t.tgenabled || ':' || t.tgisinternal, ',' ORDER BY t.tgname) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+            WHERE c.relnamespace='commercial'::regnamespace AND c.relname IN ('custom_quote_offers','custom_quote_acceptances','custom_quote_receipt_outcomes')
+            """, c))
+            parts.Add("TRIGGERS:" + await triggers.ExecuteScalarAsync());
+        await using (var idx = new NpgsqlCommand("""
+            SELECT string_agg(c.relname || '=' || coalesce(pg_get_expr(i.indpred, i.indrelid), '') || ':' || i.indisunique || ':' || i.indisvalid, ' ; ')
+            FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relnamespace='commercial'::regnamespace AND c.relname LIKE 'custom_quote_one_settlement%'
+            """, c))
+            parts.Add("SETTLEMENT_INDEXES:" + await idx.ExecuteScalarAsync());
+        await using (var ver = new NpgsqlCommand("SHOW server_version", c)) parts.Add("SERVER:" + await ver.ExecuteScalarAsync());
+        return string.Join(" | ", parts);
     }
 }
