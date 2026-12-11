@@ -7,11 +7,17 @@ on:
     branches: [main]
     paths:
       - 'frontend/public/operator-console.*'
+      - 'frontend/public/commercial-*'
+      - 'frontend/public/advertiser-custom-quotes.js'
+      - 'frontend/public/advertiser-dashboard.html'
+      - 'frontend/public/launch-navigation.js'
       - 'frontend/public/staff-creative-preparation.html'
       - 'frontend/public/advertiser-operator-review.html'
       - 'frontend/public/creator-operator-review.html'
       - 'frontend/public/internal-academy-assessment.html'
       - 'scripts/operator-console*.cjs'
+      - 'scripts/commercial-dashboard-integration.test.cjs'
+      - 'scripts/launch-navigation.test.cjs'
       - 'scripts/mission-control-screens.cjs'
       - 'frontend/operations/index.html'
       - 'frontend/operations/app.css'
@@ -30,7 +36,7 @@ jobs:
         with:
           node-version: '22'
       - name: Helper unit tests
-        run: node --test scripts/operator-console.test.cjs
+        run: node --test scripts/operator-console.test.cjs scripts/launch-navigation.test.cjs scripts/commercial-dashboard-integration.test.cjs
       - name: Use the runner's Chrome with a pinned Playwright library
         run: |
           set -euo pipefail
