@@ -13,7 +13,7 @@ document.querySelectorAll(".site-header nav a").forEach(link => {
   });
 });
 
-// Existing guide is preserved. AI is enabled ONLY by an explicit Vercel
+// Existing guide is preserved. AI is enabled ONLY by an explicit website
 // release flag, explicit per-visitor processing consent, and a separately
 // enabled server-side Supabase budget/receipt gateway. Never touch CRM here.
 const askAlphaInput = document.querySelector("#ask-alpha-input");
@@ -198,6 +198,17 @@ const askAlphaSupportAnswers = Object.freeze({
 });
 function askAlphaSupportAnswer(question = "") {
   return {answer: askAlphaSupportAnswers[askAlphaOrderLanguage(question)] || askAlphaSupportAnswers.en, actions: [askAlphaActions.contact]};
+}
+function isAskAlphaHumanHelpQuestion(question) {
+  return /\b(?:human (?:help|support|representative)|customer (?:support|service)|(?:talk|speak|connect) (?:to|with) (?:a |an |your )?(?:human|person|representative)|contact (?:your|the) team)\b|hablar con (?:una? )?(?:persona|humano)|ayuda humana|vorbesc cu (?:un )?(?:om|reprezentant)|asistență umană/i.test(String(question || ""));
+}
+function askAlphaHumanHelpAnswer(question) {
+  const answers = {
+    en: "Use the Contact page to request human help. Ask Alpha cannot book a call, submit contact details, create a support case or promise a reply.",
+    es: "Use la página de Contacto para solicitar ayuda humana. Ask Alpha no puede reservar una llamada, enviar datos de contacto, abrir un caso de soporte ni prometer una respuesta.",
+    ro: "Folosiți pagina de Contact pentru asistență umană. Ask Alpha nu poate programa un apel, trimite date de contact, crea un caz de suport sau promite un răspuns."
+  };
+  return {answer: answers[askAlphaLanguage(question)] || answers.en, actions: [askAlphaActions.contact]};
 }
 // Order, payment and delivery status questions are answered locally and never sent to an AI provider:
 // the only authorized status is the signed-in customer's own dashboard readback. Ask Alpha routes to the exact
@@ -587,6 +598,10 @@ async function sendAskAlpha(question) {
     const result=askAlphaSupportAnswer(cleaned);
     appendAskAlphaMessage("guide",result.answer,result.actions);
     if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup, refund or cancellation action was made.";
+  } else if (isAskAlphaHumanHelpQuestion(cleaned)) {
+    const result = askAlphaHumanHelpAnswer(cleaned);
+    appendAskAlphaMessage("guide", result.answer, result.actions);
+    if (askAlphaAiStatus) askAlphaAiStatus.textContent = "Answered locally. No AI provider call or support case was made.";
   } else if (isAskAlphaIllustrationRequest(cleaned)) {
     const imagePanel=document.querySelector("#ask-alpha-illustration");
     const instant=imagePanel?.dataset.imageEnabled==="true"&&Boolean(askAlphaSessionId);
