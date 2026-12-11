@@ -5,7 +5,7 @@ namespace Bliss.Infrastructure.Persistence;
 
 /// <summary>One promoted benchmark with its Supplier Research evidence (AGM-015 section 05). Never price or quote authority.</summary>
 public sealed record BenchmarkEvidenceItem(
-    Guid ObservationId, Guid GeographicMarketId, string? MarketCode, string Metric, decimal? Value, decimal? RangeLow, decimal? RangeHigh,
+    Guid ObservationId, Guid? GeographicMarketId, string? MarketCode, string Metric, decimal? Value, decimal? RangeLow, decimal? RangeHigh,
     string? Currency, int? CurrencyExponent, DateOnly? PublicationDate, DateTime RetrievedAt, string ConfidenceLevel,
     string VerificationStatus, string? SourceName, string? SourceUrl, bool SourceApproved, BenchmarkEvidenceProfile? EvidenceProfile,
     IReadOnlyList<string> EvidenceMissing)

@@ -165,7 +165,7 @@ public sealed class BenchmarkEvidencePostgresTests
         if (decision.Decision == EconomicsResearchReviewDecisions.Accept)
         {
             Assert.Equal(EconomicsResearchCandidateStatuses.Promoted, candidate.Status);
-            Assert.Equal(candidate.PromotedObservationId, Assert.Single(observations).Id);
+            Assert.Equal(candidate.PromotedObservationId, (Guid?)Assert.Single(observations).Id);
         }
         else
         {
