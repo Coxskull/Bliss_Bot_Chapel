@@ -220,4 +220,67 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
             await drop.ExecuteNonQueryAsync();
         }
     }
+
+    // The installed catalog is verified by definition, not name: a settlement index that lost its MATCHED predicate
+    // or a disabled trigger is refused. A rollback that keeps the schema for an unrelated object still verifies that
+    // every owned object is gone, and a later apply then refuses (the schema is not exclusively ours any more).
+    [CampaignAuthorityPostgresFact]
+    public async Task Verifies_reviewed_definitions_and_owned_object_absence_after_rollback()
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var builder = new NpgsqlConnectionStringBuilder(connection);
+        RequireDisposableFixture(builder);
+        var database = "custom_quote_verify_" + Guid.NewGuid().ToString("N");
+        await using (var admin = new NpgsqlConnection(connection))
+        {
+            await admin.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE \"{database}\"", admin);
+            await create.ExecuteNonQueryAsync();
+        }
+        builder.Database = database;
+        var target = builder.ConnectionString;
+        try
+        {
+            var options = new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(target).Options;
+            await using var db = new BlissDbContext(options);
+            var known = db.Database.GetMigrations().ToList();
+            await db.GetService<IMigrator>().MigrateAsync(known[known.IndexOf(CustomQuoteIncrementalMigration.ToleratedPendingId) - 1]);
+            async Task<string?> Scalar(string sql)
+            {
+                await using var c = new NpgsqlConnection(target);
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand(sql, c);
+                return (await cmd.ExecuteScalarAsync())?.ToString();
+            }
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+
+            await Scalar("DROP INDEX commercial.custom_quote_one_settlement_per_receipt");
+            await Scalar("CREATE UNIQUE INDEX custom_quote_one_settlement_per_receipt ON commercial.custom_quote_receipt_outcomes(provider, receipt_id)");
+            Assert.False(await CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: false));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+            await Scalar("DROP INDEX commercial.custom_quote_one_settlement_per_receipt");
+            await Scalar("CREATE UNIQUE INDEX custom_quote_one_settlement_per_receipt ON commercial.custom_quote_receipt_outcomes(provider, receipt_id) WHERE outcome='MATCHED'");
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: true));
+
+            await Scalar("ALTER TABLE commercial.custom_quote_offers DISABLE TRIGGER custom_quote_offers_no_mutation");
+            Assert.False(await CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: false));
+            await Scalar("ALTER TABLE commercial.custom_quote_offers ENABLE TRIGGER custom_quote_offers_no_mutation");
+
+            await Scalar("CREATE TABLE commercial.unrelated_note(x int)");
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyAsync(target, false, requireEmpty: false));
+            Assert.Equal("unrelated_note", await Scalar("SELECT string_agg(relname,',') FROM pg_class WHERE relnamespace='commercial'::regnamespace"));
+            Assert.Equal("0", await Scalar("SELECT count(*) FROM pg_proc WHERE pronamespace='commercial'::regnamespace"));
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.AlreadyPresentVerified, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+        }
+        finally
+        {
+            NpgsqlConnection.ClearAllPools();
+            await using var admin = new NpgsqlConnection(connection);
+            await admin.OpenAsync();
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
 }

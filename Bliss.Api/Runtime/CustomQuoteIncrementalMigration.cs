@@ -64,7 +64,10 @@ public static class CustomQuoteIncrementalMigration
             var state = Classify(known, before);
             if (state == HistoryState.Refused) throw new InvalidOperationException("Unexpected migration history.");
             var installed = state == HistoryState.Installed;
-            if (!await VerifyAsync(connection, tx, installed, requireEmpty: false, ct))
+            // Precondition: installed -> exactly the reviewed objects; pending -> for apply no schema at all, for an
+            // already-absent rollback none of the owned objects (an unrelated, kept schema is allowed).
+            if (!await VerifyAsync(connection, tx, installed ? CatalogState.Installed : apply ? CatalogState.SchemaAbsent : CatalogState.OwnedAbsent,
+                    requireEmpty: false, ct))
                 throw new InvalidOperationException("Commercial catalog does not match migration history.");
             if (installed == apply) return Outcome.AlreadyPresentVerified;   // transaction disposed: nothing written
 
@@ -89,7 +92,7 @@ public static class CustomQuoteIncrementalMigration
 
             // Postconditions on the SAME transaction, before COMMIT.
             if (!PostconditionHolds(known, before, await AppliedAsync(connection, tx, ct), apply)
-                || !await VerifyAsync(connection, tx, apply, requireEmpty: apply, ct)
+                || !await VerifyAsync(connection, tx, apply ? CatalogState.Installed : CatalogState.OwnedAbsent, requireEmpty: apply, ct)
                 || await PublicTableCountAsync(connection, tx, ct) != publicTables)
                 throw new InvalidOperationException("Custom quote schema postcondition not verified; rolled back.");
             await tx.CommitAsync(ct);
@@ -102,7 +105,8 @@ public static class CustomQuoteIncrementalMigration
             await using var connection = new NpgsqlConnection(connectionString);
             await connection.OpenAsync(ct);
             var after = await AppliedAsync(connection, null, ct);
-            if (!PostconditionHolds(known, before, after, apply) || !await VerifyAsync(connection, null, apply, requireEmpty: false, ct))
+            if (!PostconditionHolds(known, before, after, apply)
+                || !await VerifyAsync(connection, null, apply ? CatalogState.Installed : CatalogState.OwnedAbsent, requireEmpty: false, ct))
                 return Outcome.CommittedReadbackUnavailable;
             return Outcome.Applied;
         }
@@ -130,41 +134,75 @@ public static class CustomQuoteIncrementalMigration
         return ids.ToArray();
     }
 
+    public enum CatalogState
+    {
+        Installed,      // history row + exactly the reviewed objects, with the reviewed index and trigger definitions
+        SchemaAbsent,   // no history row and no "commercial" schema at all (precondition for applying)
+        OwnedAbsent,    // no history row and none of the migration's own objects; an unrelated, kept schema is allowed
+    }
+
     public static async Task<bool> VerifyAsync(string connectionString, bool installed, bool requireEmpty, CancellationToken ct = default)
     {
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
-        return await VerifyAsync(connection, null, installed, requireEmpty, ct);
+        return await VerifyAsync(connection, null, installed ? CatalogState.Installed : CatalogState.OwnedAbsent, requireEmpty, ct);
     }
 
-    // Installed: the history row, the schema and exactly the reviewed objects (3 tables, 1 view, 5 functions,
-    // 9 enabled user triggers, the 3 unique settlement indexes). Absent: neither the history row nor the schema.
-    private static async Task<bool> VerifyAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, bool installed, bool requireEmpty,
+    public static readonly string[] OwnedRelations =
+        ["custom_quote_offers", "custom_quote_acceptances", "custom_quote_receipt_outcomes", "custom_quote_settled_by_currency"];
+    public static readonly string[] OwnedFunctions = ["reject_mutation", "lock_quote", "check_offer_issue", "check_acceptance", "check_settlement"];
+    public static readonly string[] OwnedTriggers =
+    [
+        "custom_quote_acceptances_check", "custom_quote_acceptances_no_mutation", "custom_quote_acceptances_no_truncate",
+        "custom_quote_offers_issue_check", "custom_quote_offers_no_mutation", "custom_quote_offers_no_truncate",
+        "custom_quote_receipt_outcomes_check", "custom_quote_receipt_outcomes_no_mutation", "custom_quote_receipt_outcomes_no_truncate",
+    ];
+
+    private static async Task<bool> VerifyAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, CatalogState state, bool requireEmpty,
         CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("""
-            WITH n AS (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'commercial')
-            SELECT
-                (EXISTS (SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId" = @id)) = @installed
-                AND (EXISTS (SELECT 1 FROM n)) = @installed
-                AND (NOT @installed OR (
-                    (SELECT count(*) FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relkind = 'r'
-                        AND c.relname IN ('custom_quote_offers','custom_quote_acceptances','custom_quote_receipt_outcomes')) = 3
-                    AND (SELECT count(*) FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relkind = 'v'
-                        AND c.relname = 'custom_quote_settled_by_currency') = 1
-                    AND (SELECT count(*) FROM pg_catalog.pg_proc p, n WHERE p.pronamespace = n.oid AND p.proname IN
-                        ('reject_mutation','lock_quote','check_offer_issue','check_acceptance','check_settlement')) = 5
-                    AND (SELECT count(*) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid, n
-                        WHERE c.relnamespace = n.oid AND NOT t.tgisinternal AND t.tgenabled = 'O') = 9
-                    AND (SELECT count(*) FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relkind = 'i'
-                        AND c.relname IN ('custom_quote_one_settlement_per_offer','custom_quote_one_settlement_per_payment',
-                            'custom_quote_one_settlement_per_receipt')) = 3))
+            WITH n AS (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'commercial'),
+            receipts AS (SELECT c.oid FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relname = 'custom_quote_receipt_outcomes'),
+            settlement AS (
+                SELECT c.relname, i.indisunique AND i.indisvalid AND i.indrelid = (SELECT oid FROM receipts)
+                       AND replace(pg_catalog.pg_get_expr(i.indpred, i.indrelid), ' ', '') = '((outcome)::text=''MATCHED''::text)' AS reviewed,
+                       (SELECT string_agg(a.attname, ',' ORDER BY k.ord) FROM unnest(i.indkey) WITH ORDINALITY k(attnum, ord)
+                        JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum) AS columns
+                FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid, n
+                WHERE c.relnamespace = n.oid AND c.relname LIKE 'custom\_quote\_one\_settlement\_per\_%'),
+            history AS (SELECT EXISTS (SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId" = @id) AS present),
+            owned AS (
+                SELECT (SELECT count(*) FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relname = ANY(@relations))
+                     + (SELECT count(*) FROM pg_catalog.pg_proc p, n WHERE p.pronamespace = n.oid AND p.proname = ANY(@functions)) AS objects)
+            SELECT CASE @state
+              WHEN 'SchemaAbsent' THEN NOT (SELECT present FROM history) AND NOT EXISTS (SELECT 1 FROM n)
+              WHEN 'OwnedAbsent' THEN NOT (SELECT present FROM history) AND (SELECT objects FROM owned) = 0
+              ELSE (SELECT present FROM history) AND EXISTS (SELECT 1 FROM n)
+                AND (SELECT count(*) FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relkind = 'r'
+                     AND c.relname IN ('custom_quote_offers','custom_quote_acceptances','custom_quote_receipt_outcomes')) = 3
+                AND (SELECT count(*) FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relkind = 'v'
+                     AND c.relname = 'custom_quote_settled_by_currency') = 1
+                AND (SELECT count(*) FROM pg_catalog.pg_proc p, n WHERE p.pronamespace = n.oid AND p.proname = ANY(@functions)) = 5
+                AND (SELECT array_agg(t.tgname::text ORDER BY t.tgname) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid, n
+                     WHERE c.relnamespace = n.oid AND NOT t.tgisinternal AND t.tgenabled = 'O') = @triggers
+                AND (SELECT count(*) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid, n
+                     WHERE c.relnamespace = n.oid AND NOT t.tgisinternal) = 9
+                AND (SELECT count(*) FROM settlement WHERE reviewed AND (
+                        (relname = 'custom_quote_one_settlement_per_offer' AND columns = 'offer_id')
+                     OR (relname = 'custom_quote_one_settlement_per_payment' AND columns = 'provider,provider_payment_reference')
+                     OR (relname = 'custom_quote_one_settlement_per_receipt' AND columns = 'provider,receipt_id'))) = 3
+                AND (SELECT count(*) FROM settlement) = 3
+            END
             """, connection, tx);
         command.Parameters.AddWithValue("id", MigrationId);
-        command.Parameters.AddWithValue("installed", installed);
+        command.Parameters.AddWithValue("state", state.ToString());
+        command.Parameters.AddWithValue("relations", OwnedRelations);
+        command.Parameters.AddWithValue("functions", OwnedFunctions);
+        command.Parameters.AddWithValue("triggers", OwnedTriggers.OrderBy(x => x, StringComparer.Ordinal).ToArray());
         command.CommandTimeout = 10;
         if (!(bool)(await command.ExecuteScalarAsync(ct) ?? false)) return false;
-        if (!installed || !requireEmpty) return true;
+        if (state != CatalogState.Installed || !requireEmpty) return true;
         await using var empty = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM commercial.custom_quote_offers) + (SELECT count(*) FROM commercial.custom_quote_acceptances)
                  + (SELECT count(*) FROM commercial.custom_quote_receipt_outcomes) = 0

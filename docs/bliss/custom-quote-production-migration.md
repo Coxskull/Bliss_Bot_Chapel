@@ -24,8 +24,15 @@ runner now refuses on main. Applying CreatorIndustryEvidence needs its own revie
   The production database has no point-in-time recovery or backup schedule, so this receipt is mandatory.
 - The pending set is exactly `{CustomQuotePersistence}` or `{CreatorIndustryEvidence, CustomQuotePersistence}`, and
   every applied ID is known to the build.
-- The catalog matches the history: without the history row there must be no `commercial` schema; with it, exactly
-  the reviewed objects (3 tables, 1 view, 5 functions, 9 enabled triggers, 3 unique settlement indexes).
+- The catalog matches the history. Without the history row, there must be no `commercial` schema. With it, the
+  reviewed objects must be present **by definition, not only by name**:
+  - 3 tables, 1 view and 5 functions;
+  - exactly the 9 named triggers, all enabled;
+  - the 3 settlement indexes, each unique and valid, on `custom_quote_receipt_outcomes`, with the reviewed key
+    columns (`offer_id`; `provider, provider_payment_reference`; `provider, receipt_id`) and the predicate
+    `outcome = 'MATCHED'`.
+- After a rollback, the history row and **every owned object** must be gone. A schema kept because it holds an
+  unrelated object is allowed; a later apply then refuses, because `CREATE SCHEMA` requires exclusive ownership.
 
 ## Recovery receipt (existing authorized backup path; no new infrastructure or spending)
 
