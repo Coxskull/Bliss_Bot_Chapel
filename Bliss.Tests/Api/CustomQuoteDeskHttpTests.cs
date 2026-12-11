@@ -41,14 +41,23 @@ public sealed class CustomQuoteDeskHttpTests
     public async Task Desk_endpoints_require_csrf_and_are_closed_to_customers_and_staff_while_off()
     {
         await using var factory = new AdvertiserPrivacyHttpFactory(operatorReviewEnabled: true);
-        foreach (var (subject, mode) in new[] { ("fixture-b", "pending"), ("fixture-operator", "operator") })
+        // A pending applicant is confined to the registration lane before CSRF is even evaluated: refused either way.
+        using (var applicant = Client(factory, "fixture-b", "pending"))
         {
-            using var client = Client(factory, subject, mode);
             foreach (var route in Routes)
-                Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(route, Body)).StatusCode);   // no CSRF token
-            client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(client));
+                Assert.Equal(HttpStatusCode.Forbidden, (await applicant.PostAsJsonAsync(route, Body)).StatusCode);
+            applicant.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(applicant));
             foreach (var route in Routes)
-                Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(route, Body)).StatusCode);    // desk off / not staff
+                Assert.Equal(HttpStatusCode.Forbidden, (await applicant.PostAsJsonAsync(route, Body)).StatusCode);
+        }
+        // An operator without the CSRF token is refused by the global antiforgery check; with it, the desk is still off.
+        using (var staff = Client(factory, "fixture-operator", "operator"))
+        {
+            foreach (var route in Routes)
+                Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(route, Body)).StatusCode);
+            staff.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(staff));
+            foreach (var route in Routes)
+                Assert.Equal(HttpStatusCode.Forbidden, (await staff.PostAsJsonAsync(route, Body)).StatusCode);
         }
         using var anonymous = factory.CreateSecureClient();
         foreach (var route in Routes)
