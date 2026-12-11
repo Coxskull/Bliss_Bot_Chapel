@@ -188,11 +188,16 @@ async function main() {
     await page.waitForTimeout(800);
     const covered = await page.evaluate(() => {
       const a = document.querySelector('a[href*="/api/auth/login"]'); if (!a) return "no-signin";
-      a.scrollIntoView({ block: "center" });
-      const r = a.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      // Pages use CSS smooth scrolling; measure only after an instant scroll, and never
+      // report a point outside the viewport (elementFromPoint returns null) as "covered".
+      a.scrollIntoView({ block: "center", behavior: "instant" });
+      const r = a.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (r.width === 0 || r.height === 0) return "not-rendered";
+      if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return "offscreen";
+      const top = document.elementFromPoint(x, y);
       return top && (top === a || a.contains(top)) ? "clear" : "covered";
     });
-    if (covered === "covered") report.hardFailures.push(`${APP}${p} [${vpName}] sign-in control is covered`);
+    if (covered !== "clear") report.hardFailures.push(`${APP}${p} [${vpName}] sign-in control is ${covered}`);
     report.widget.push({ url: APP + p, viewport: vpName, signInControl: covered });
     await context.close();
   }
