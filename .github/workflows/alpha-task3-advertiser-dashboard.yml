@@ -6,7 +6,10 @@ on:
       - 'Bliss.Api/Controllers/AdvertiserAccountController.cs'
       - 'frontend/public/advertiser-dashboard.js'
       - 'frontend/public/advertiser-dashboard.html'
+      - 'frontend/public/advertiser-campaign-drafts.js'
       - 'scripts/task3-advertiser-dashboard-unit.mjs'
+      - 'scripts/advertiser-campaign-save-runtime.test.mjs'
+      - 'scripts/advertiser-campaign-workspace-contract.test.mjs'
       - '.github/workflows/alpha-task3-advertiser-dashboard.yml'
   workflow_dispatch:
 
@@ -31,3 +34,7 @@ jobs:
           node --check frontend/public/advertiser-dashboard.js
           node --check scripts/task3-advertiser-dashboard-unit.mjs
           node scripts/task3-advertiser-dashboard-unit.mjs
+      - name: Verify campaign save state and private readback offline
+        run: |
+          node --check frontend/public/advertiser-campaign-drafts.js
+          node --test scripts/advertiser-campaign-save-runtime.test.mjs scripts/advertiser-campaign-workspace-contract.test.mjs
