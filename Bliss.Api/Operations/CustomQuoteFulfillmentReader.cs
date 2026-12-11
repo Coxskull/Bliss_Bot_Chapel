@@ -32,13 +32,24 @@ public static class CustomQuoteFulfillmentReader
         var attempts = ids.ToDictionary(id => id, _ => new SortedDictionary<int, (bool Bound, HashSet<AttemptEvent> Events)>());
         if (ids.Length == 0) return new Dictionary<Guid, OfferPaymentEvidence>();
 
+        // Reconciling a settled order again re-observes the same payment as DUPLICATE. That re-observation (same provider
+        // payment reference as the MATCHED settlement) is reported as DUPLICATE_SAME_PAYMENT, which is informational; a
+        // DUPLICATE with any other reference is a second payment and stays DUPLICATE, which needs a staff decision.
+        var rows = new List<(Guid Offer, string Outcome, string? Reference)>();
         await using (var read = new NpgsqlCommand("""
-            SELECT offer_id, outcome FROM commercial.custom_quote_receipt_outcomes WHERE offer_id = ANY(@ids) ORDER BY observed_at, id
+            SELECT offer_id, outcome, provider_payment_reference FROM commercial.custom_quote_receipt_outcomes
+            WHERE offer_id = ANY(@ids) ORDER BY observed_at, id
             """, connection, tx) { CommandTimeout = 10 })
         {
             read.Parameters.AddWithValue("ids", ids);
             await using var r = await read.ExecuteReaderAsync(ct);
-            while (await r.ReadAsync(ct)) observations[r.GetGuid(0)].Add(r.GetString(1));
+            while (await r.ReadAsync(ct)) rows.Add((r.GetGuid(0), r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2)));
+        }
+        foreach (var row in rows)
+        {
+            var settledSame = row.Outcome == "DUPLICATE" && row.Reference is { Length: > 0 }
+                && rows.Any(m => m.Offer == row.Offer && m.Outcome == "MATCHED" && m.Reference == row.Reference);
+            observations[row.Offer].Add(settledSame ? CustomQuoteFulfillment.DuplicateSamePayment : row.Outcome);
         }
 
         var payments = await PaymentsSchemaPresentAsync(connection, tx, ct);

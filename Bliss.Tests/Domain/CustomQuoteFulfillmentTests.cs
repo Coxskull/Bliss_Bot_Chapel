@@ -23,7 +23,9 @@ public sealed class CustomQuoteFulfillmentTests
         Assert.Equal("PAYMENT_VERIFICATION", D("ACCEPTED", true, [A(1, true, AttemptEvent.PaymentLinked)]).Code);
         Assert.Equal("PAYMENT_REVIEW", D("ACCEPTED", true,
             [A(1, true, AttemptEvent.SessionExpiredUnpaid, AttemptEvent.HeldForReconciliation), A(2, true, AttemptEvent.PaymentLinked)], "MATCHED").Code);
-        Assert.Equal("PAYMENT_REVIEW", D("ACCEPTED", true, [A(1, true, AttemptEvent.PaymentLinked)], "MATCHED", "DUPLICATE").Code);
+        Assert.Equal("PAYMENT_REVIEW", D("ACCEPTED", true, [A(1, true, AttemptEvent.PaymentLinked)], "MATCHED", "DUPLICATE").Code);   // second payment
+        Assert.Equal("PAID_READY_FOR_PRODUCTION",
+            D("ACCEPTED", true, [A(1, true, AttemptEvent.PaymentLinked)], "MATCHED", DuplicateSamePayment).Code);                  // re-observed
         foreach (var code in Codes.Where(c => c != "PAID_READY_FOR_PRODUCTION"))
             Assert.False(new Stage(code, "", None).ProductionAuthorized);
     }

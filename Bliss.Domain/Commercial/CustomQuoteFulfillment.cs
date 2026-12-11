@@ -22,9 +22,13 @@ public static class CustomQuoteFulfillment
         "PAYMENT_VERIFICATION", "PAYMENT_REVIEW", "PAID_READY_FOR_PRODUCTION", "SUPERSEDED", "EXPIRED", "REVIEW_REQUIRED",
     ];
 
-    // Observations that are informational only: the provider reports the session unpaid. Every other non-MATCHED
+    // Observations that are informational only: the provider reports the session unpaid, or a settled payment was
+    // re-observed. Every other non-MATCHED
     // observation (amount, currency, quote, digest, reference, timing, test mode, duplicate) needs a staff decision.
-    private static readonly HashSet<string> InformationalObservations = new(StringComparer.Ordinal) { "NOT_PAID" };
+    // DUPLICATE_SAME_PAYMENT: the reader's code for a DUPLICATE observation of the very payment that settled the order
+    // (same provider payment reference as the MATCHED settlement), produced by reconciling a settled order again.
+    public const string DuplicateSamePayment = "DUPLICATE_SAME_PAYMENT";
+    private static readonly HashSet<string> InformationalObservations = new(StringComparer.Ordinal) { "NOT_PAID", DuplicateSamePayment };
 
     public sealed record Attempt(int Number, bool Bound, IReadOnlySet<AttemptEvent> Events);
 
