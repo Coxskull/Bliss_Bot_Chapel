@@ -225,9 +225,17 @@ async function main() {
       await form.locator('[name="email"]').fill(id.email);
       await form.locator('[name="password"]').fill(id.password);
       await form.locator("button").first().click();
-      step = "await-consent-after-sign-in";
-      await page.locator("section#consent").waitFor({ state: "visible", timeout: 30000 });
-      await page.locator("#approve").click();
+      // Supabase remembers a prior approval for this client: then the page returns to the app directly
+      // without showing consent (login.js: no authorization_id in details -> redirect). Accept either path.
+      step = "await-consent-or-return-after-sign-in";
+      const returnedToApp = u => u.host === appHost && !CREDENTIAL_PAGES.has(u.pathname) && !u.pathname.startsWith("/signin-oidc");
+      // Promise.any: first success wins; the other branch's later timeout is absorbed (no unhandled rejection).
+      const next = await Promise.any([
+        page.locator("section#consent").waitFor({ state: "visible", timeout: 30000 }).then(() => "consent"),
+        page.waitForURL(returnedToApp, { timeout: 30000 }).then(() => "returned"),
+      ]).catch(() => { throw new Error("Timeout: neither consent nor return to app after sign-in"); });
+      rec(id.role, "consent step", true, next === "consent" ? "approved now" : "previously approved (remembered by the issuer)");
+      if (next === "consent") await page.locator("#approve").click();
       step = "await-return-to-app";
       await page.waitForURL(u => u.host === appHost && !CREDENTIAL_PAGES.has(u.pathname) && !u.pathname.startsWith("/signin-oidc"), { timeout: 30000 });
       rec(id.role, "completed OIDC login back on app host", true);
