@@ -21,6 +21,22 @@ public sealed class BenchmarkEvidenceTests
          "currency":"{{currency}}","value":null,"rangeLow":"{{low}}","rangeHigh":"{{high}}"{{extra}}}
         """;
 
+    // Cross-repo contract: the exact bytes emitted by the Factory normalizer
+    // (alpha-shipping-yard-test factory-readback/supplier-research-benchmark.mjs, default test fixture).
+    private const string FactoryNormalizerOutput =
+        """{"schema":"alpha.supplier-research-benchmark/v1","sourceUrl":"https://rates.example.test/radio/2026","publisher":"Example Rate Card Publisher","mediaChannel":"RADIO","durationSeconds":30,"priceDenominator":"PER_PLACEMENT","observationStart":"2026-09-01","observationEnd":"2026-09-30","sampleSize":12,"uncertaintyKind":"RANGE_ONLY","uncertaintyValue":null,"calibrationVersion":"sr-cal-2026.12","currency":"PHP","value":null,"rangeLow":"1800.00","rangeHigh":"2400.50","notes":null}""";
+
+    [Fact]
+    public void The_factory_normalizer_output_parses_and_is_complete_for_verification()
+    {
+        var (profile, facts, errors) = BenchmarkEvidenceProfile.Parse(FactoryNormalizerOutput);
+        Assert.Empty(errors);
+        Assert.Equal(("RADIO", 30, 12), (profile!.MediaChannel, profile.DurationSeconds, profile.SampleSize));
+        Assert.Equal((1800.00m, 2400.50m, "PHP"), (facts!.RangeLow!.Value, facts.RangeHigh!.Value, facts.Currency));
+        Assert.Empty(profile.MissingForVerified(facts.Value, facts.RangeLow, facts.RangeHigh, facts.Currency,
+            new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc)));
+    }
+
     [Fact]
     public void A_canonical_document_parses_strictly()
     {
