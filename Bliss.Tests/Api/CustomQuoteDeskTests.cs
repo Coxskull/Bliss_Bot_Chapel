@@ -14,12 +14,14 @@ public sealed class CustomQuoteDeskTests
         Guid? advertiser = null, string marketCountry = "PH", string marketCurrency = "PHP", string versionCurrency = "PHP",
         string? profileVerification = "VERIFIED", bool evidenceCurrent = true, decimal amount = 10000.00m,
         string plan = "1111111111111111111111111111111111111111111111111111111111111111", int profileVersion = 3,
-        string[]? eligibilityFailures = null)
+        string[]? eligibilityFailures = null, string approvalSource = StaffPlacementQuoteController.ReviewSource,
+        string reviewer = "reviewer-subject", string requestedBy = "author-subject")
     {
         var version = Guid.Parse("11111111-1111-4111-8111-111111111111");
         return new CustomQuoteDesk.DeskSnapshot(quoteId ?? Guid.Parse("22222222-2222-4222-8222-222222222222"), status,
             StaffPlacementQuoteController.Source, version, versionCurrency, "author-subject",
             Guid.Parse("33333333-3333-4333-8333-333333333333"), "APPROVED", sameVersionApproval ? version : Guid.NewGuid(),
+            approvalSource, reviewer, requestedBy,
             advertiser ?? Guid.Parse("44444444-4444-4444-8444-444444444444"), "PH",
             Guid.Parse("55555555-5555-4555-8555-555555555555"), marketCountry, marketCurrency, true,
             profileVerification is null ? null : Guid.Parse("66666666-6666-4666-8666-666666666666"), profileVerification,
@@ -89,6 +91,12 @@ public sealed class CustomQuoteDeskTests
         Assert.Contains("APPROVED_PLACEMENT_QUOTE_REQUIRED", Missing(Snapshot(status: "DRAFT")));
         Assert.Contains("APPROVED_PLACEMENT_QUOTE_REQUIRED", Missing(Snapshot(sameVersionApproval: false)));
         Assert.Contains("ADVERTISER_IDENTITY_REQUIRED", Missing(Snapshot(advertiser: Guid.Empty)));
+        // A generic (non placement-desk) approval, or a same-person approval, never composes.
+        Assert.Contains("PLACEMENT_APPROVAL_SOURCE_REQUIRED", Missing(Snapshot(approvalSource: "BLISS_GENERIC_APPROVAL")));
+        Assert.Contains("INDEPENDENT_REVIEWER_REQUIRED", Missing(Snapshot(reviewer: "author-subject")));
+        Assert.Contains("INDEPENDENT_REVIEWER_REQUIRED", Missing(Snapshot(reviewer: "requester-subject", requestedBy: "requester-subject")));
+        Assert.Contains("INDEPENDENT_REVIEWER_REQUIRED", Missing(Snapshot(reviewer: " ")));
+        Assert.Null(CustomQuoteDesk.Compose(Snapshot(approvalSource: "BLISS_GENERIC_APPROVAL", reviewer: "author-subject"), Input(), 1, Now).Request);
         Assert.Contains("MARKET_COUNTRY_MISMATCH", Missing(Snapshot(marketCountry: "RO", marketCurrency: "RON", versionCurrency: "RON")));
         Assert.Contains("MARKET_EVIDENCE_REQUIRED", Missing(Snapshot(profileVerification: null)));
         Assert.Contains("VERIFIED_MARKET_EVIDENCE_REQUIRED", Missing(Snapshot(profileVerification: "ESTIMATED")));

@@ -42,7 +42,8 @@ public static class CustomQuoteDesk
     // Everything the composer reads, loaded from server records (see LoadAsync). No field comes from the client.
     public sealed record DeskSnapshot(
         Guid QuoteId, string QuoteStatus, string QuoteSource, Guid? VersionId, string VersionCurrency, string VersionAuthor,
-        Guid? ApprovalDecisionId, string? ApprovalDecision, Guid? ApprovalVersionId,
+        Guid? ApprovalDecisionId, string? ApprovalDecision, Guid? ApprovalVersionId, string? ApprovalSource, string? ApprovalReviewer,
+        string QuoteRequestedBy,
         Guid? AdvertiserId, string? OpportunityCountry,
         Guid? MarketId, string? MarketCountry, string? MarketCurrency, bool MarketActive,
         Guid? MarketProfileId, string? MarketProfileVerification, DateTime? MarketProfileEffectiveAt, int? MarketProfileVersion,
@@ -87,6 +88,12 @@ public static class CustomQuoteDesk
         if (s.QuoteSource != StaffPlacementQuoteController.Source || s.QuoteStatus != "APPROVED" || s.VersionId is null
             || s.ApprovalDecision != "APPROVED" || s.ApprovalVersionId != s.VersionId || s.ApprovalDecisionId is null)
             missing.Add("APPROVED_PLACEMENT_QUOTE_REQUIRED");
+        // Provenance: only the placement desk's own review decision counts, and its reviewer must be independent of
+        // both the version author and the quote requester. A generic or same-person approval never composes.
+        if (s.ApprovalSource != StaffPlacementQuoteController.ReviewSource) missing.Add("PLACEMENT_APPROVAL_SOURCE_REQUIRED");
+        if (string.IsNullOrWhiteSpace(s.ApprovalReviewer) || string.Equals(s.ApprovalReviewer, s.VersionAuthor, StringComparison.Ordinal)
+            || string.Equals(s.ApprovalReviewer, s.QuoteRequestedBy, StringComparison.Ordinal))
+            missing.Add("INDEPENDENT_REVIEWER_REQUIRED");
         if (s.AdvertiserId is null || s.AdvertiserId == Guid.Empty) missing.Add("ADVERTISER_IDENTITY_REQUIRED");
         if (s.MarketId is null || !s.MarketActive) missing.Add("ACTIVE_MARKET_REQUIRED");
         else if (!string.Equals(s.MarketCountry, s.OpportunityCountry, StringComparison.Ordinal)) missing.Add("MARKET_COUNTRY_MISMATCH");
@@ -122,7 +129,8 @@ public static class CustomQuoteDesk
         var preview = ControlledAiService.Hash(JsonSerializer.Serialize(new
         {
             schema = "alpha.custom-quote-preview/v1", quoteId = s.QuoteId, offerVersion, sourceQuoteVersionId = s.VersionId,
-            approvalDecisionId = s.ApprovalDecisionId, advertiserId = s.AdvertiserId, currency = s.VersionCurrency,
+            approvalDecisionId = s.ApprovalDecisionId, approvalSource = s.ApprovalSource, approvalReviewer = s.ApprovalReviewer,
+            advertiserId = s.AdvertiserId, currency = s.VersionCurrency,
             marketId = s.MarketId, marketProfileId = s.MarketProfileId, marketProfileVersion = s.MarketProfileVersion,
             marketProfileVerification = s.MarketProfileVerification,
             marketProfileEffectiveAt = s.MarketProfileEffectiveAt?.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", CultureInfo.InvariantCulture),
@@ -186,7 +194,7 @@ public static class CustomQuoteDesk
                 failures.Add("QUOTED_AMOUNT_NOT_RECOMMENDATION");
         }
         return new DeskSnapshot(q.Id, q.Status, q.SourceSystem, v?.Id, v?.CurrencyCode ?? string.Empty, v?.CreatedBy ?? string.Empty,
-            approval?.Id, approval?.Decision, approval?.QuoteVersionId,
+            approval?.Id, approval?.Decision, approval?.QuoteVersionId, approval?.SourceSystem, approval?.ReviewerLabel, q.RequestedBy,
             q.AdvertiserOpportunity?.AdvertiserProgram?.AdvertiserId, q.AdvertiserOpportunity?.MarketCountryCode,
             market?.Id, market?.CountryCode, market?.CurrencyCode, market?.IsActive == true,
             profile?.Id, profile?.VerificationStatus, profile?.EffectiveAt, profile?.Version,
