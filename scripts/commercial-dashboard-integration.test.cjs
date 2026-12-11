@@ -38,6 +38,21 @@ function storage() {
   const values = new Map();
   return {getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k), values};
 }
+test("checkout return links are never payment or cancellation authority", () => {
+  for (const value of ["returned", "cancelled"]) {
+    const notice = c.checkoutReturnNotice("?custom_quote_checkout=" + value + "&paid=true");
+    assert.match(notice, /does not confirm payment or cancellation/);
+    assert.match(notice, /signed-in service/);
+    assert.match(notice, /No checkout request was sent/);
+  }
+  for (const search of ["", "?paid=true", "?custom_quote_checkout=paid", "?custom_quote_checkout=RETURNED",
+    "?custom_quote_checkout=returned&custom_quote_checkout=cancelled", "?custom_quote_checkout=%3Cimg%3E"])
+    assert.equal(c.checkoutReturnNotice(search), null);
+  const source = fs.readFileSync("frontend/public/advertiser-custom-quotes.js", "utf8");
+  assert.match(source, /returnNotice\.textContent = returned/);
+  assert.match(source, /returnNotice\.hidden = true/);
+  assert.match(source, /commercial\.checkoutReturnNotice\(location\.search\)/);
+});
 test("reviewed issued terms contract validates actual server fields without fixture flags", () => {
   assert.equal(c.offerProblem(offer()), null);
   for (const patch of [{termsSha256: ""}, {offerDigest: "bad"}, {expiresAt: "bad"}, {amountMinor: 0}, {state: "PAID"}, {offerId: tenant.replaceAll("-", "")}])

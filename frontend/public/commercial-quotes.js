@@ -8,6 +8,11 @@
   const TRANSACTIONS_ENABLED = false;
   const uuid = value => typeof value === "string" && UUID.test(value) && value !== "00000000-0000-0000-0000-000000000000";
   const minor = value => Number.isSafeInteger(value) && value >= 0;
+  function checkoutReturnNotice(search) {
+    const values = new URLSearchParams(search).getAll("custom_quote_checkout");
+    if (values.length !== 1 || !["returned", "cancelled"].includes(values[0])) return null;
+    return "Checkout return link detected. This link does not confirm payment or cancellation. Quotation state comes only from your signed-in service. No checkout request was sent.";
+  }
   function money(amount, currency) {
     if (!minor(amount) || !/^[A-Z]{3}$/.test(currency || "")) return null;
     try {
@@ -202,7 +207,7 @@
     add(card, "p", "Agreement only. No payment is initiated. Payment instructions and fulfillment are not available for this quotation.", "commercial-boundary");
     return card;
   }
-  const exports = {TRANSACTIONS_ENABLED, states, uuid, money, offerProblem, acceptanceProblem, acceptanceBody,
+  const exports = {TRANSACTIONS_ENABLED, states, uuid, money, checkoutReturnNotice, offerProblem, acceptanceProblem, acceptanceBody,
     RequestError, createAdapter, createAcceptanceSession, renderOffer};
   if (typeof module !== "undefined") module.exports = exports;
   if (root) root.AlphaCommercial = exports;

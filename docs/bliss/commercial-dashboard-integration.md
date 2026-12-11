@@ -9,6 +9,7 @@ This implementation is production-compatible source, not an enabled or deployed 
 - Wedding Planner, Economics and Mission Control link to the same staff desk. Existing evidence, approvals and historical records remain in their original authorized workspaces. Mission Control is `/operations#/status`; navigation grants no access.
 - Creator: retains only its existing own invitations, inventory and historical compensation readback. No advertiser quotations, budgets or company margins are requested or exposed.
 - Ask Alpha: existing public widget links to the signed-in quotation panel and explains its boundaries locally. It does not read private quotations, send them to a model or act on them.
+- Checkout return links: recognizes only one exact `custom_quote_checkout=returned|cancelled` value from the announced backend contract. After protected business confirmation, the dashboard displays a fixed warning and reads its own quotations normally. The URL never establishes payment, cancellation or fulfillment; duplicate/unknown values are ignored, and no checkout request is sent.
 
 ## Disabled transaction boundary
 
