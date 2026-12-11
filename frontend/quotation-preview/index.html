@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>ALPHA quotation · isolated synthetic preview</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.mjs"></script>
+</head>
+<body>
+<main>
+  <header><div class="mark" aria-hidden="true">A</div><div><p class="eyebrow">ALPHA · COMMERCIAL REVIEW</p><h1>Individual quotation</h1></div><span class="badge">ISOLATED PREVIEW</span></header>
+  <section class="notice"><h2>Synthetic fixtures only</h2><p>No actual offer, customer agreement, service, payment or delivery is created. Nothing connects to an API. Live quotation features remain disabled.</p></section>
+  <section id="disabled" class="panel"><h2>Quotation preview is disabled</h2><p>Use the documented loopback-only synthetic rehearsal to review the interface. This page is not connected to the staff or customer API.</p></section>
+  <div id="preview" hidden>
+    <div class="controls">
+      <div class="views" role="group" aria-label="Preview audience"><button id="staff-view" aria-pressed="true">Staff review</button><button id="customer-view" aria-pressed="false">Customer review</button></div>
+      <label>Fixture currency<select id="currency"><option>PHP</option><option>JPY</option><option>KWD</option></select></label>
+      <label>Fixture state<select id="scenario"><option value="AWAITING_ACCEPTANCE">Awaiting agreement</option><option value="SUPERSEDED">Superseded</option><option value="EXPIRED">Expired</option><option value="ACCEPTED">Accepted</option><option value="MISSING_TERMS">Missing terms</option><option value="UNVERIFIED_TERMS">Unverified terms</option><option value="EMPTY">Empty list</option><option value="UNAVAILABLE">Unavailable response</option></select></label>
+    </div>
+    <p class="muted">Synthetic clock: 11 December 2026, 06:00 UTC. Fixtures are not production records.</p>
+    <section id="staff" class="panel">
+      <p class="eyebrow">STAFF · SYNTHETIC DESK</p><h2>Review before issuance</h2><p>Amounts come from a fixed synthetic response. Changed inputs have no fixture response; no amount is inferred.</p>
+      <form id="preview-form"><div class="inputs"><label>Margin basis points<input id="margin" type="number" value="500" min="0" max="10000" required></label><label>Tax basis points<input id="tax" type="number" value="1000" min="0" max="10000" required></label><label>Validity days<input id="valid-days" type="number" value="2" min="1" max="30" required></label></div><button type="submit">Preview synthetic quote</button></form>
+      <div id="staff-quote" class="quote" aria-live="polite"></div><p id="staff-status" role="status">No preview requested.</p>
+      <button disabled>Issuance disabled</button><p class="muted">The reviewed staff API, approval checks and live enablement are not wired here.</p>
+    </section>
+    <section id="customer" class="panel" hidden>
+      <p class="eyebrow">CUSTOMER · SYNTHETIC AGREEMENT</p><h2>Review the exact offer</h2><div id="customer-quote" class="quote"></div>
+      <div id="agreement"><label class="check"><input id="consent" type="checkbox">I reviewed and agree to these exact synthetic terms.</label><label class="check"><input id="lose-response" type="checkbox">Simulate a lost response after recording agreement.</label><button id="accept" disabled>Simulate agreement</button></div>
+      <p id="customer-status" role="status">No agreement submitted.</p><p id="retry-reference" class="muted"></p>
+      <p class="policy">Payment instructions: not available. No checkout, charge or delivery. Retry state is memory-only; reload resets this simulation and sends nothing.</p>
+    </section>
+  </div>
+  <footer>Live API wiring awaits reviewed, immutable scope and terms bound to the issued offer. Synthetic checks are not server verification.</footer>
+</main>
+</body>
+</html>
