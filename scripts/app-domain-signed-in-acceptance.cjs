@@ -382,6 +382,16 @@ async function main() {
       const after = await api("/api/auth/session");
       rec(id.role, "logout ends the session", after.body?.isAuthenticated === false);
       rec(id.role, "session cookie cleared after logout", !(await context.cookies(APP)).some(c => c.name === "__Host-Bliss-Session"));
+      // 10. No silent re-login: starting sign-in again must ask for the password (login form), not jump to
+      // consent from a browser-held IdP session. Nothing is typed.
+      step = "relogin-after-logout";
+      await page.goto(APP + LOGIN_PAGE[id.role], { waitUntil: "networkidle" });
+      await page.locator('a[href^="/api/auth/login"]').first().click();
+      await page.waitForURL(u => u.origin === APP && CREDENTIAL_PAGES.has(u.pathname), { timeout: 30000 });
+      const askedAgain = await page.locator("form#login").waitFor({ state: "visible", timeout: 20000 }).then(() => true).catch(() => false);
+      const consentShown = await page.locator("section#consent").isVisible().catch(() => false);
+      rec(id.role, "no silent re-login after logout (password required again)", askedAgain && !consentShown,
+        `form=${askedAgain} consent=${consentShown}`);
     } catch (e) {
       // Diagnostics: fixed step name, page path only (never the query), whitelisted app status text only.
       let where = "unknown", statusText = "UNAVAILABLE";
