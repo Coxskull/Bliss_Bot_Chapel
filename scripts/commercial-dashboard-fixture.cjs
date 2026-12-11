@@ -54,8 +54,14 @@ function serve(port = 18772) {
     if (p === "/api/advertisers/me") return ["advertiser", "advertiser-b"].includes(lane)
       ? json(200, {advertiserId: lane === "advertiser" ? tenant : other, authorityStatus: "VERIFIED", name: "SYNTHETIC TEST BUSINESS", countryCode: "PH"}) : json(403, {});
     function currentOffer() {
-      return offer(["KWD", "JPY"].includes(cookies.fixtureCurrency) ? cookies.fixtureCurrency : "PHP",
+      const item = offer(["KWD", "JPY"].includes(cookies.fixtureCurrency) ? cookies.fixtureCurrency : "PHP",
         record.accepted ? "ACCEPTED" : ["EXPIRED", "SUPERSEDED"].includes(scenario) ? scenario : "AWAITING_ACCEPTANCE");
+      if (scenario === "CUSTOMER_SERVICES") {
+        item.terms.scope = "PLACEMENT_AND_SERVICES";
+        item.terms.lines.push({kind: "PRODUCTION", description: "SYNTHETIC approved production service"});
+        item.termsSha256 = sha(JSON.stringify(item.terms));
+      }
+      return item;
     }
     if (p === "/api/advertisers/my-custom-quotes") {
       if (!["advertiser", "advertiser-b"].includes(lane)) return json(403, {});
@@ -66,7 +72,26 @@ function serve(port = 18772) {
       if (scenario === "MISSING_TERMS") delete item.terms;
       if (scenario === "BAD_DIGEST") item.termsSha256 = "";
       if (scenario === "XSS") item.terms.lines[0].description = '<img src=x onerror="window.fixtureXss=true">';
-      return json(200, {items: scenario === "EMPTY" || lane === "advertiser-b" ? [] : [item], paymentInitiated: false});
+      if (["PAYMENT_REVIEW", "PAID_READY", "CHECKOUT_UNKNOWN", "READBACK_ACCEPTED"].includes(scenario)) {
+        item.state = "ACCEPTED"; item.acceptedAt = "2026-12-11T07:00:00Z";
+        const held = scenario === "PAYMENT_REVIEW", paid = scenario === "PAID_READY";
+        item.fulfillment = {stage: held ? "PAYMENT_REVIEW" : paid ? "PAID_READY_FOR_PRODUCTION" : "AWAITING_PAYMENT",
+          nextStep: held ? "Do not pay again. ALPHA is reviewing payment evidence." : paid ? "ALPHA is preparing production." : "Continue secure checkout.",
+          nextActor: held || paid ? "ALPHA" : "CUSTOMER"};
+        item.capabilities = {acceptOffer: false, startCheckout: false, resumeCheckout: !held && !paid};
+      }
+      return json(200, {items: scenario === "EMPTY" || lane === "advertiser-b" ? [] : [item], paymentInitiated: record.checkedOut || Boolean(item.fulfillment),
+        paymentInstructions: "AVAILABLE"});
+    }
+    if (p === "/api/internal/custom-quote-desk/orders") {
+      if (lane !== "staff") return json(403, {});
+      const item = offer("PHP", "ACCEPTED"), held = scenario === "STAFF_PAYMENT_REVIEW";
+      return json(200, {schema: "PRESENT", items: [{...item, advertiserId: tenant, offerState: "ACCEPTED",
+        fulfillment: {stage: held ? "PAYMENT_REVIEW" : "PAID_READY_FOR_PRODUCTION", nextStep: held ? "Review held payment. Do not manufacture." : "Prepare production.",
+          nextActor: "ALPHA", productionAuthorized: !held},
+        capabilities: {reconcile: held, startProduction: !held, resolvePaymentReview: held},
+        payment: {available: true, attempts: [{attempt: 1, bound: true, events: held ? ["HELD_FOR_RECONCILIATION"] : ["PAYMENT_LINKED"]}],
+          observations: ["MATCHED"]}}]});
     }
     if (p === "/api/internal/creative-readiness") return lane === "staff"
       ? json(200, {commercialConfiguration: {staffPreparation: true}}) : json(403, {});
@@ -98,16 +123,20 @@ function serve(port = 18772) {
         }
         if (p.endsWith("/preview")) {
           counts.previews++;
-          const item = offer(), servicesMinor = 100000 + Math.round(100000 * b.marginBasisPoints / 10000);
+          const item = offer(), extras = b.extraCosts || [], subtotalMinor = 100000 + extras.reduce((sum, x) => sum + 20000 * x.quantity, 0);
+          const servicesMinor = subtotalMinor + Math.round(subtotalMinor * b.marginBasisPoints / 10000);
           item.terms = {...item.terms, servicesMinor, taxMinor: Math.round(servicesMinor * b.taxBasisPoints / 10000),
+            scope: extras.length ? "PLACEMENT_AND_SERVICES" : "SINGLE_PLACEMENT_ONLY",
+            lines: [...item.terms.lines, ...extras.map(x => ({kind: x.kind, description: x.description}))],
             taxBasisPoints: b.taxBasisPoints, taxJurisdiction: b.taxJurisdiction, validDays: b.validDays};
           item.terms.totalMinor = item.terms.servicesMinor + item.terms.taxMinor;
           const termsJson = JSON.stringify(item.terms), termsSha256 = sha(termsJson);
           const ready = scenario === "STAFF_READY" || scenario === "ISSUE_UNKNOWN";
           const enabled = ready || scenario === "STAFF_MISSING_TERMS";
-          const preview = {quoteId: b.quoteId, status: "READY", offerVersion: 1, currency: "PHP", subtotalMinor: 100000,
-            scope: "SINGLE_PLACEMENT_ONLY", customerBudget: "NOT_EVALUATED",
-            marginMinor: servicesMinor - 100000, taxMinor: item.terms.taxMinor, totalMinor: item.terms.totalMinor,
+          const preview = {quoteId: b.quoteId, status: "READY", offerVersion: 1, currency: "PHP", subtotalMinor,
+            scope: item.terms.scope, customerBudget: "NOT_EVALUATED",
+            costs: extras.map(x => ({kind: x.kind, description: x.description, amountMinor: 20000 * x.quantity, evidence: "benchmark:" + x.benchmarkObservationId})),
+            marginMinor: servicesMinor - subtotalMinor, taxMinor: item.terms.taxMinor, totalMinor: item.terms.totalMinor,
             previewSha256: sha(JSON.stringify(b)), issuable: enabled, informationRequired: [], issuanceBlockers: enabled ? [] : ["CUSTOM_QUOTE_ISSUANCE_DISABLED"],
             offered: false, shownToCustomer: false, paymentInitiated: false};
           if (ready) Object.assign(preview, {termsJson, termsSha256});
@@ -121,7 +150,7 @@ function serve(port = 18772) {
           if (record.issueKey && record.issueKey !== b.idempotencyKey) return json(409, {error: "IDEMPOTENCY_CONFLICT"});
           const replay = Boolean(record.issueKey); record.issueKey = b.idempotencyKey;
           const value = {...offer(), quoteId: b.quoteId, amountMinor: record.preview.totalMinor, replay,
-            scope: "SINGLE_PLACEMENT_ONLY", shownToCustomer: false, paymentInitiated: false};
+            scope: record.preview.scope, shownToCustomer: false, paymentInitiated: false};
           if (scenario === "ISSUE_UNKNOWN" && !record.lostIssue) {record.lostIssue = true; return interrupted();}
           return json(200, value);
         }

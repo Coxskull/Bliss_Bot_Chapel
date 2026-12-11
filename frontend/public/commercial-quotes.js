@@ -9,6 +9,36 @@
   const uuid = value => typeof value === "string" && UUID.test(value) && value !== "00000000-0000-0000-0000-000000000000";
   const minor = value => Number.isSafeInteger(value) && value >= 0;
   const label = value => typeof value === "string" && value.trim().length > 0 && value.length <= 128;
+  const stages = new Set(["AWAITING_ACCEPTANCE", "AWAITING_PAYMENT_INSTRUCTIONS", "AWAITING_CHECKOUT", "AWAITING_PAYMENT",
+    "PAYMENT_PENDING", "PAYMENT_VERIFICATION", "PAYMENT_REVIEW", "PAID_READY_FOR_PRODUCTION", "SUPERSEDED", "EXPIRED", "REVIEW_REQUIRED"]);
+  const code = value => typeof value === "string" && /^[A-Z][A-Z0-9_]{0,95}$/.test(value);
+  const extraKinds = ["PRODUCTION", "COORDINATION", "MEDIA", "THIRD_PARTY"];
+  function extraCostsProblem(extras) {
+    if (extras === undefined) return null;
+    return !Array.isArray(extras) || extras.length > 10 || !extras.every(x => x && extraKinds.includes(x.kind)
+      && typeof x.description === "string" && x.description.trim().length > 0 && x.description.length <= 200
+      && !/[\u0000-\u001f\u007f]/.test(x.description) && uuid(x.benchmarkObservationId)
+      && Number.isInteger(x.quantity) && x.quantity >= 1 && x.quantity <= 1000
+      && Object.keys(x).sort().join(",") === "benchmarkObservationId,description,kind,quantity")
+      ? "Enter at most ten service costs with kind, description, verified benchmark reference and quantity (1–1000), never an amount." : null;
+  }
+  function termsScopeProblem(t) {
+    if (!t || !["SINGLE_PLACEMENT_ONLY", "PLACEMENT_AND_SERVICES"].includes(t.scope) || !Array.isArray(t.lines) || !t.lines.length
+      || !t.lines.every(l => l && ["CREATOR_PLACEMENT", ...extraKinds].includes(l.kind) && typeof l.description === "string" && l.description.trim())
+      || !t.lines.some(l => l.kind === "CREATOR_PLACEMENT")
+      || (t.scope === "SINGLE_PLACEMENT_ONLY" && t.lines.some(l => l.kind !== "CREATOR_PLACEMENT"))
+      || (t.scope === "PLACEMENT_AND_SERVICES" && !t.lines.some(l => l.kind !== "CREATOR_PLACEMENT"))) return "Unsupported or inconsistent quotation scope.";
+    return null;
+  }
+  function fulfillmentProblem(f, capabilities, staff = false) {
+    const names = staff ? ["reconcile", "startProduction", "resolvePaymentReview"] : ["acceptOffer", "startCheckout", "resumeCheckout"];
+    if (!f || !stages.has(f.stage) || !label(f.nextStep) || !label(f.nextActor)
+      || !capabilities || !names.every(name => typeof capabilities[name] === "boolean")
+      || (staff && (typeof f.productionAuthorized !== "boolean"
+        || f.productionAuthorized !== (f.stage === "PAID_READY_FOR_PRODUCTION")
+        || (capabilities.startProduction && !f.productionAuthorized)))) return "Fulfillment evidence is incomplete.";
+    return null;
+  }
   function checkoutReturnNotice(search) {
     const values = new URLSearchParams(search).getAll("custom_quote_checkout");
     if (values.length !== 1 || !["returned", "cancelled"].includes(values[0])) return null;
@@ -33,11 +63,10 @@
         || Date.parse(offer.expiresAt) <= Date.parse(offer.issuedAt))
       return "The quotation is incomplete. Acceptance is unavailable.";
     const t = offer.terms;
-    if (t?.schema !== "alpha.custom-quote-terms/v1" || t.scope !== "SINGLE_PLACEMENT_ONLY"
+    if (t?.schema !== "alpha.custom-quote-terms/v1" || termsScopeProblem(t)
         || t.orderReference !== offer.orderReference || t.offerVersion !== offer.offerVersion
         || t.currency !== offer.currency || t.totalMinor !== offer.amountMinor
         || !Array.isArray(t.lines) || !t.lines.length
-        || !t.lines.every(l => l?.kind === "CREATOR_PLACEMENT" && typeof l.description === "string" && l.description.trim())
         || !minor(t.servicesMinor) || t.servicesMinor === 0 || !minor(t.taxMinor)
         || t.servicesMinor + t.taxMinor !== t.totalMinor
         || typeof t.taxJurisdiction !== "string" || !t.taxJurisdiction.trim()
@@ -47,12 +76,15 @@
       return "Exact issued terms are missing or inconsistent. Acceptance is unavailable.";
     if (offer.state === "ACCEPTED" && !Number.isFinite(Date.parse(offer.acceptedAt)))
       return "Acceptance confirmation is incomplete. Refresh the quotation.";
+    if ((offer.fulfillment !== undefined || offer.capabilities !== undefined)
+      && fulfillmentProblem(offer.fulfillment, offer.capabilities)) return "Fulfillment evidence is incomplete. Refresh the quotation.";
     return null;
   }
   function acceptanceProblem(offer, now = Date.now()) {
     const invalid = offerProblem(offer);
     if (invalid) return invalid;
     if (offer.state === "ACCEPTED") return "This quotation is already accepted.";
+    if (offer.capabilities && !offer.capabilities.acceptOffer) return "The service has not authorized acceptance of this quotation.";
     if (offer.state === "SUPERSEDED" || offer.offerVersion !== offer.currentVersion) return "Review the revised quotation before accepting.";
     if (!Number.isFinite(now) || offer.state === "EXPIRED" || now >= Date.parse(offer.expiresAt)) return "This quotation has expired.";
     return null;
@@ -66,6 +98,8 @@
     const invalid = offerProblem(offer);
     if (invalid) return invalid;
     if (offer.state !== "ACCEPTED") return "Accept the exact quotation before requesting payment instructions.";
+    if (offer.capabilities && !offer.capabilities.startCheckout && !offer.capabilities.resumeCheckout)
+      return "The service has not authorized checkout. Follow the recorded next step or ask ALPHA for payment review.";
     if (offer.offerVersion !== offer.currentVersion) return "This quotation has been revised. Request the current quotation.";
     if (!Number.isFinite(now) || now >= Date.parse(offer.expiresAt)) return "This quotation has expired. Request an updated quotation.";
     return null;
@@ -88,7 +122,10 @@
         SESSION_WINDOW_TOO_SHORT: "This quotation has too little time remaining for checkout. Request an updated quotation.",
         PROVIDER_CURRENCY_NOT_CONFIGURED: "Payment instructions are not available for this quotation currency. No currency conversion was made.",
         MERCHANT_NOT_VERIFIED: "The service could not verify the merchant. No payment confirmation is available.",
-        PAYMENT_PROVIDER_NOT_CONFIGURED: "Individualized checkout is not available from the service."
+        PAYMENT_PROVIDER_NOT_CONFIGURED: "Individualized checkout is not available from the service.",
+        PROVIDER_NOT_CONFIGURED: "Individualized checkout is not available from the service.",
+        HELD_FOR_RECONCILIATION: "Payment evidence is held for staff review. Do not request another checkout.",
+        PREVIOUS_ATTEMPT_PAYMENT_PENDING: "The prior payment is pending. Do not request another checkout."
       };
       super(messages[code] || (status === 401 ? "Your session expired. Sign in again."
         : status === 403 ? "This commercial feature is disabled or your account is not authorized."
@@ -136,13 +173,32 @@
         customerAuthorized = transactionsEnabled; knownOffers.clear();
         await customer();
         const d = await request("/api/advertisers/my-custom-quotes");
-        if (!Array.isArray(d?.items) || d.items.length > 20 || d.paymentInitiated !== false
+        if (!Array.isArray(d?.items) || d.items.length > 20 || typeof d.paymentInitiated !== "boolean"
             || !d.items.every(o => !offerProblem(o)) || new Set(d.items.map(o => o.offerId)).size !== d.items.length)
           throw Error("Unable to verify the quotation response.");
         // Mine is itself guarded by the server acceptance switch, binding key and active business.
         customerAuthorized = true;
         for (const offer of d.items) knownOffers.set(offer.offerId, structuredClone(offer));
         return d.items;
+      },
+      async orders() {
+        await session(true);
+        const d = await request("/api/internal/custom-quote-desk/orders");
+        if (!d || !["PRESENT", "ABSENT"].includes(d.schema) || !Array.isArray(d.items) || d.items.length > 50
+          || (d.schema === "ABSENT" && d.items.length) || new Set(d.items.map(o => o?.offerId)).size !== d.items.length
+          || !d.items.every(o => uuid(o?.offerId) && uuid(o.quoteId) && uuid(o.advertiserId) && label(o.orderReference)
+            && Number.isInteger(o.offerVersion) && o.offerVersion > 0 && Object.hasOwn(states, o.offerState)
+            && o.amountMinor > 0 && money(o.amountMinor, o.currency) && Number.isFinite(Date.parse(o.issuedAt))
+            && Number.isFinite(Date.parse(o.expiresAt)) && Date.parse(o.expiresAt) > Date.parse(o.issuedAt)
+            && (o.offerState !== "ACCEPTED" || Number.isFinite(Date.parse(o.acceptedAt)))
+            && !fulfillmentProblem(o.fulfillment, o.capabilities, true) && typeof o.payment?.available === "boolean"
+            && Array.isArray(o.payment.attempts) && o.payment.attempts.length <= 5
+            && new Set(o.payment.attempts.map(a => a?.attempt)).size === o.payment.attempts.length
+            && o.payment.attempts.every(a => Number.isInteger(a?.attempt) && a.attempt >= 1 && a.attempt <= 5
+              && typeof a.bound === "boolean" && Array.isArray(a.events) && a.events.length <= 100 && a.events.every(code))
+            && Array.isArray(o.payment.observations) && o.payment.observations.length <= 100 && o.payment.observations.every(code)))
+          throw Error("Staff order evidence is incomplete. No payment or production state was inferred.");
+        return d;
       },
       get transactionsEnabled() { return customerAuthorized; },
       async accept(body) {
@@ -182,12 +238,18 @@
         return {...d, checkoutUrl: url};
       },
       async preview(body) {
+        if (extraCostsProblem(body?.extraCosts)) throw Error(extraCostsProblem(body.extraCosts));
         const s = await session(true);
         if (typeof s.csrfToken !== "string" || !s.csrfToken) throw new RequestError(403);
         const d = await request("/api/internal/custom-quote-desk/preview", {method: "POST", body, csrf: s.csrfToken});
         if (d?.quoteId !== body.quoteId || !HEX.test(d.previewSha256 || "") || d.offered !== false
             || d.shownToCustomer !== false || d.paymentInitiated !== false
-            || d.scope !== "SINGLE_PLACEMENT_ONLY" || d.customerBudget !== "NOT_EVALUATED"
+            || !["SINGLE_PLACEMENT_ONLY", "PLACEMENT_AND_SERVICES"].includes(d.scope)
+            || (d.status === "READY" && d.scope !== (body.extraCosts?.length ? "PLACEMENT_AND_SERVICES" : "SINGLE_PLACEMENT_ONLY"))
+            || !["NOT_EVALUATED", "WITHIN_BUDGET", "EXCEEDS_BUDGET"].includes(d.customerBudget)
+            || (d.costs !== undefined && d.costs !== null && (!Array.isArray(d.costs) || d.costs.length > 100
+              || !d.costs.every(c => c && ["CREATOR_PLACEMENT", ...extraKinds].includes(c.kind) && typeof c.description === "string"
+                && c.description.trim() && c.description.length <= 5000 && minor(c.amountMinor) && typeof c.evidence === "string" && c.evidence.length <= 5000)))
             || !Number.isInteger(d.offerVersion) || d.offerVersion < 1
             || !Array.isArray(d.informationRequired) || !Array.isArray(d.issuanceBlockers)
             || ![...d.informationRequired, ...d.issuanceBlockers].every(v => typeof v === "string")
@@ -200,7 +262,8 @@
       },
       async issue(body) {
         const keys = "idempotencyKey,marginBasisPoints,previewSha256,quoteId,taxBasisPoints,taxJurisdiction,taxSourceReference,taxVerified,termsReviewed,validDays";
-        if (!body || Object.keys(body).sort().join(",") !== keys || !uuid(body.quoteId) || !uuid(body.idempotencyKey)
+        if (!body || Object.keys(body).filter(k => k !== "extraCosts").sort().join(",") !== keys || extraCostsProblem(body.extraCosts)
+          || !uuid(body.quoteId) || !uuid(body.idempotencyKey)
           || !HEX.test(body.previewSha256 || "") || body.termsReviewed !== true || body.taxVerified !== true
           || typeof body.taxJurisdiction !== "string" || !body.taxJurisdiction.trim() || body.taxJurisdiction.length > 40
           || typeof body.taxSourceReference !== "string" || !body.taxSourceReference.trim() || body.taxSourceReference.length > 200
@@ -216,7 +279,8 @@
           || !label(d.orderReference) || !money(d.amountMinor, d.currency) || d.amountMinor <= 0
           || !Number.isFinite(Date.parse(d.issuedAt)) || !Number.isFinite(Date.parse(d.expiresAt))
           || Date.parse(d.expiresAt) <= Date.parse(d.issuedAt) || typeof d.replay !== "boolean"
-          || d.shownToCustomer !== false || d.paymentInitiated !== false || d.scope !== "SINGLE_PLACEMENT_ONLY")
+          || d.shownToCustomer !== false || d.paymentInitiated !== false
+          || d.scope !== (body.extraCosts?.length ? "PLACEMENT_AND_SERVICES" : "SINGLE_PLACEMENT_ONLY"))
           throw Error("Issuance outcome is unverified. Retry only the original reviewed request.");
         return d;
       },
@@ -328,8 +392,8 @@
     const invalid = offerProblem(offer);
     if (invalid) { add(card, "p", invalid, "status error"); return card; }
     add(card, "p", money(offer.amountMinor, offer.currency), "commercial-total");
-    add(card, "h4", "One approved creator placement");
-    for (const line of offer.terms.lines) add(card, "p", line.description);
+    add(card, "h4", offer.terms.scope === "SINGLE_PLACEMENT_ONLY" ? "One approved creator placement" : "Approved placement and evidence-backed services");
+    for (const line of offer.terms.lines) add(card, "p", line.kind + ": " + line.description);
     const dl = add(card, "dl", "");
     const t = offer.terms;
     for (const [label, value] of [["Services", money(t.servicesMinor, t.currency)], ["Tax", money(t.taxMinor, t.currency)],
@@ -345,9 +409,14 @@
     add(details, "p", "Terms SHA-256: " + offer.termsSha256, "muted");
     add(details, "p", "Offer integrity reference: " + offer.offerDigest, "muted");
     add(card, "p", "Acceptance records agreement only. Payment instructions and fulfillment are separate steps; only authorized service evidence confirms their state.", "commercial-boundary");
+    if (offer.fulfillment) {
+      add(card, "h4", "Recorded fulfillment stage");
+      add(card, "p", offer.fulfillment.stage);
+      add(card, "p", "Next step: " + offer.fulfillment.nextStep + " · Actor: " + offer.fulfillment.nextActor);
+    }
     return card;
   }
-  const exports = {TRANSACTIONS_ENABLED, states, uuid, money, checkoutReturnNotice, offerProblem, acceptanceProblem, acceptanceBody,
+  const exports = {TRANSACTIONS_ENABLED, states, uuid, money, extraCostsProblem, termsScopeProblem, checkoutReturnNotice, offerProblem, acceptanceProblem, acceptanceBody,
     checkoutProblem, checkoutUrl, RequestError, createAdapter, createAcceptanceSession, createCheckoutSession, renderOffer};
   if (typeof module !== "undefined") module.exports = exports;
   if (root) root.AlphaCommercial = exports;

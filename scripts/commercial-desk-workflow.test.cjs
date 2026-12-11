@@ -29,6 +29,27 @@ const submit = async (s, p = null) => s.submit({input, preview: p || await previ
 test("valid exact original server terms match their digest and preview", async () => {
   assert.deepEqual(await desk.reviewTerms(await preview(), input, webcrypto), terms);
 });
+test("extended services bind exact kinds and descriptions with immutable evidence-only issuance input", async () => {
+  const extraCosts = [{kind: "PRODUCTION", description: "Approved production", benchmarkObservationId: quoteId, quantity: 2}];
+  const termsJson = JSON.stringify({...terms, scope: "PLACEMENT_AND_SERVICES", lines: [...terms.lines, {kind: "PRODUCTION", description: "Approved production"}]});
+  const p = await preview({termsJson, termsSha256: await desk.sha256(termsJson, webcrypto)});
+  const bodyInput = {...input, extraCosts};
+  await desk.reviewTerms(p, bodyInput, webcrypto);
+  await assert.rejects(desk.reviewTerms(p, {...input, extraCosts: [{...extraCosts[0], description: "Different"}]}, webcrypto));
+  let sent;
+  const s = session({adapter: {issue: async b => {sent = b; return {offerId: key};}}});
+  await s.submit({input: bodyInput, preview: p, reviewed: true, cryptoImpl: webcrypto});
+  extraCosts[0].quantity = 3;
+  assert.equal(sent.extraCosts[0].quantity, 2);
+  assert.ok(Object.isFrozen(sent.extraCosts) && Object.isFrozen(sent.extraCosts[0]));
+  assert.equal(desk.requestProblem(sent), null);
+});
+test("service references enforce backend kinds, quantities and bounds with no client amount", () => {
+  const x = {kind: "PRODUCTION", description: "Approved production", benchmarkObservationId: quoteId, quantity: 1};
+  assert.equal(desk.inputProblem({...input, extraCosts: [x]}), null);
+  for (const extraCosts of [null, Array(11).fill(x), [{...x, kind: "UNKNOWN"}], [{...x, quantity: 1001}], [{...x, quantity: 0}],
+    [{...x, amountMinor: 100}], [{...x, benchmarkObservationId: "bad"}]]) assert.ok(desk.inputProblem({...input, extraCosts}));
+});
 test("missing original server document, tampered digest and terms fail closed", async () => {
   for (const change of [{termsJson: undefined}, {termsSha256: "b".repeat(64)}, {termsJson: "{}"}])
     await assert.rejects(desk.reviewTerms(await preview(change), input, webcrypto));

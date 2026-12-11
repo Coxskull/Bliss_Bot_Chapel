@@ -7,6 +7,12 @@ const ready = () => offer("PHP", "ACCEPTED");
 const url = "https://checkout.stripe.com/c/pay/cs_test_SYNTHETIC_NEVER_OPEN#provider-fragment";
 const staff = {authenticationEnabled: true, isAuthenticated: true, roles: ["bliss.operator"],
   email: "synthetic-staff@example.invalid", csrfToken: "synthetic-csrf"};
+function order(change = {}) {
+  return {...ready(), advertiserId: tenant, offerState: "ACCEPTED",
+    fulfillment: {stage: "PAYMENT_REVIEW", nextStep: "Review payment; do not pay again.", nextActor: "ALPHA", productionAuthorized: false},
+    capabilities: {reconcile: true, startProduction: false, resolvePaymentReview: true},
+    payment: {available: true, attempts: [{attempt: 1, bound: true, events: ["HELD_FOR_RECONCILIATION"]}], observations: ["MATCHED"]}, ...change};
+}
 function mock(overrides = {}, item = ready()) {
   const calls = [];
   const defaults = {
@@ -156,4 +162,49 @@ test("staff session switch, advertiser lane and malformed observations fail clos
   await assert.rejects(c.createAdapter({fetchImpl: n.fetchImpl}).reconcile({offerId: ready().offerId}));
   const malformed = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/reconcile": {recorded: [{paid: true}]}});
   await assert.rejects(c.createAdapter({fetchImpl: malformed.fetchImpl}).reconcile({offerId: ready().offerId}), /unverified/);
+});
+test("payment-initiated own list keeps recorded stages and refuses unauthorized checkout", async () => {
+  const item = {...ready(), fulfillment: {stage: "PAYMENT_REVIEW", nextStep: "Do not pay again.", nextActor: "ALPHA"},
+    capabilities: {acceptOffer: false, startCheckout: false, resumeCheckout: false}};
+  const m = mock({"/api/advertisers/my-custom-quotes": {items: [item], paymentInitiated: true}});
+  const a = c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant});
+  assert.deepEqual(await a.list(), [item]);
+  await assert.rejects(a.checkout(item), /not authorized checkout/);
+  assert.ok(m.calls.every(x => x.options.method !== "POST"));
+  assert.ok(c.offerProblem({...item, fulfillment: {stage: "PAID"}}));
+});
+test("customer service scope accepts only the documented cost kinds and a real placement line", () => {
+  const base = ready(), terms = {...base.terms, scope: "PLACEMENT_AND_SERVICES",
+    lines: [...base.terms.lines, {kind: "PRODUCTION", description: "Approved production"}]};
+  assert.equal(c.offerProblem({...base, terms}), null);
+  for (const bad of [{...terms, scope: "SINGLE_PLACEMENT_ONLY"}, {...terms, lines: [{kind: "PRODUCTION", description: "No placement"}]},
+    {...terms, lines: [...base.terms.lines, {kind: "UNSUPPORTED", description: "Bad kind"}]}]) assert.ok(c.offerProblem({...base, terms: bad}));
+});
+test("unpriced extra-cost refusal previews retain server evidence blockers", async () => {
+  const body = {quoteId: tenant, extraCosts: [{kind: "PRODUCTION", description: "Production", benchmarkObservationId: other, quantity: 1}]};
+  const value = {quoteId: tenant, status: "INFORMATION_REQUIRED", scope: "SINGLE_PLACEMENT_ONLY", customerBudget: "NOT_EVALUATED",
+    previewSha256: "a".repeat(64), offerVersion: 1, informationRequired: ["EXTRA_COST_EVIDENCE_REQUIRED:0"], issuanceBlockers: [],
+    offered: false, shownToCustomer: false, paymentInitiated: false};
+  const m = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/preview": {status: 200, body: value}});
+  assert.deepEqual(await c.createAdapter({fetchImpl: m.fetchImpl, staffEmail: staff.email}).preview(body), value);
+});
+test("staff orders recheck identity and read bounded recorded evidence without writes", async () => {
+  const m = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/orders": {schema: "PRESENT", items: [order()]}});
+  const a = c.createAdapter({fetchImpl: m.fetchImpl, staffEmail: staff.email});
+  const d = await a.orders(); assert.equal(d.items[0].fulfillment.productionAuthorized, false);
+  assert.deepEqual(m.calls.map(x => x.path), ["/api/auth/session", "/api/internal/custom-quote-desk/orders"]);
+  assert.ok(m.calls.every(x => x.options.method === "GET" && x.options.cache === "no-store" && x.options.redirect === "error"));
+  const switched = mock({"/api/auth/session": {...staff, email: "other@example.invalid"}});
+  await assert.rejects(c.createAdapter({fetchImpl: switched.fetchImpl, staffEmail: staff.email}).orders());
+  assert.equal(switched.calls.length, 1);
+});
+test("malformed, duplicate and falsely production-authorized staff orders fail closed", async () => {
+  for (const item of [order({fulfillment: {stage: "UNKNOWN"}}), order({capabilities: {reconcile: true, startProduction: true, resolvePaymentReview: true}}),
+    order({payment: {available: true, attempts: [{attempt: 6, bound: true, events: []}], observations: []}}),
+    order({payment: {available: true, attempts: [], observations: ["<img>"]}}), order({advertiserId: null})]) {
+    const m = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/orders": {schema: "PRESENT", items: [item]}});
+    await assert.rejects(c.createAdapter({fetchImpl: m.fetchImpl}).orders(), /incomplete/);
+  }
+  const m = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/orders": {schema: "PRESENT", items: [order(), order()]}});
+  await assert.rejects(c.createAdapter({fetchImpl: m.fetchImpl}).orders(), /incomplete/);
 });

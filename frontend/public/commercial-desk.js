@@ -7,19 +7,24 @@
   const previewButton = el("desk-preview"), issueButton = el("desk-issue"), retryButton = el("desk-issue-retry");
   const termsConsent = el("desk-terms-reviewed"), retryConsent = el("desk-retry-confirmed");
   const reconcileButton = el("desk-reconcile"), offerId = el("desk-offer-id"), observations = el("desk-observations");
-  const fields = ["desk-quote-id", "desk-margin", "desk-valid-days", "desk-tax-jurisdiction", "desk-tax-basis", "desk-tax-source", "desk-tax-verified"].map(el);
+  const ordersButton = el("desk-orders-refresh"), ordersPanel = el("desk-orders"), ordersStatus = el("desk-orders-status");
+  let orders = new Map();
+  const fields = ["desk-quote-id", "desk-margin", "desk-valid-days", "desk-tax-jurisdiction", "desk-tax-basis", "desk-tax-source", "desk-tax-verified", "desk-extra-costs"].map(el);
   let adapter = commercial.createAdapter();
   let generation = 0, authorized = false, busy = false, preview = null, exactTerms = null, issuance = null;
   const add = (parent, tag, text) => { const n = document.createElement(tag); n.textContent = text; parent.append(n); return n; };
   const notice = (node, text, error = false) => { node.textContent = text; node.classList.toggle("error", error); };
   function input() {
+    let extras;
+    try { extras = JSON.parse(el("desk-extra-costs").value.trim() || "[]"); } catch { extras = null; }
     return {quoteId: el("desk-quote-id").value.trim(), marginBasisPoints: Number(el("desk-margin").value),
       taxJurisdiction: el("desk-tax-jurisdiction").value.trim(), taxBasisPoints: Number(el("desk-tax-basis").value),
       taxSourceReference: el("desk-tax-source").value.trim(), taxVerified: el("desk-tax-verified").checked,
-      validDays: Number(el("desk-valid-days").value)};
+      validDays: Number(el("desk-valid-days").value), ...(Array.isArray(extras) && !extras.length ? {} : {extraCosts: extras})};
   }
   function restoreInputs(body) {
-    const values = [body.quoteId, body.marginBasisPoints, body.validDays, body.taxJurisdiction, body.taxBasisPoints, body.taxSourceReference, body.taxVerified];
+    const values = [body.quoteId, body.marginBasisPoints, body.validDays, body.taxJurisdiction, body.taxBasisPoints, body.taxSourceReference, body.taxVerified,
+      body.extraCosts ? JSON.stringify(body.extraCosts, null, 2) : ""];
     fields.forEach((f, i) => f.type === "checkbox" ? f.checked = values[i] : f.value = String(values[i]));
   }
   function controls() {
@@ -32,6 +37,8 @@
     retryConsent.disabled = !authorized || busy || !pending;
     retryButton.disabled = retryConsent.disabled || !retryConsent.checked || typeof adapter.issue !== "function";
     reconcileButton.disabled = !authorized || busy || typeof adapter.reconcile !== "function" || !commercial.uuid(offerId.value.trim());
+    if (orders.has(offerId.value.trim()) && !orders.get(offerId.value.trim()).capabilities.reconcile) reconcileButton.disabled = true;
+    ordersButton.disabled = !authorized || busy;
     offerId.disabled = !authorized || busy;
     el("desk-recovery").hidden = !pending;
     if (pending) el("desk-recovery-reference").textContent = "Saved quote: " + issuance.body.quoteId
@@ -46,6 +53,7 @@
     if (busy) return;
     const current = ++generation;
     authorized = false; workspace.hidden = true; clearPreview(); controls(); refresh.disabled = true;
+    orders.clear(); ordersPanel.replaceChildren(); notice(ordersStatus, "No staff orders requested.");
     el("desk-issued-result").replaceChildren(); observations.replaceChildren(); retryConsent.checked = false;
     notice(access, "Checking your secure staff session…");
     try {
@@ -86,12 +94,48 @@
       const row = add(dl, "div", ""); add(row, "dt", label); add(row, "dd", value == null ? "Not available" : String(value));
     }
   }
+  ordersButton.addEventListener("click", async () => {
+    if (!authorized || busy) return;
+    const current = generation;
+    busy = true; orders.clear(); ordersPanel.replaceChildren(); controls();
+    notice(ordersStatus, "Reading protected staff order evidence…");
+    try {
+      const d = await adapter.orders();
+      if (current !== generation) return;
+      for (const o of d.items) {
+        orders.set(o.offerId, o);
+        const card = add(ordersPanel, "article", ""); card.className = "commercial-card";
+        add(card, "h3", o.orderReference);
+        rows(card, [["Offer ID", o.offerId], ["Offer state", o.offerState], ["Amount", commercial.money(o.amountMinor, o.currency)],
+          ["Fulfillment stage", o.fulfillment.stage], ["Next step", o.fulfillment.nextStep], ["Next actor", o.fulfillment.nextActor],
+          ["Production authorized", o.fulfillment.productionAuthorized ? "Yes, gate only" : "No"],
+          ["Reconciliation available", o.capabilities.reconcile ? "Yes" : "No"],
+          ["Payment review required", o.capabilities.resolvePaymentReview ? "Yes" : "No"]]);
+        add(card, "p", o.payment.available ? "Recorded payment evidence available" : "Payment evidence schema unavailable");
+        for (const a of o.payment.attempts) add(card, "p", "Attempt " + a.attempt + " · " + (a.bound ? "Bound" : "Unbound") + " · " + a.events.join(", "));
+        for (const observation of o.payment.observations) add(card, "p", "Recorded observation: " + observation);
+        const select = add(card, "button", "Select offer for explicit reconciliation"); select.type = "button";
+        select.disabled = !o.capabilities.reconcile;
+        select.addEventListener("click", () => {
+          if (!authorized || busy || current !== generation || select.disabled) return;
+          offerId.value = o.offerId; observations.replaceChildren(); controls();
+          notice(el("desk-reconcile-status"), "Offer selected. Reconciliation requires a separate explicit action.");
+        });
+      }
+      notice(ordersStatus, d.schema === "ABSENT" ? "Custom-quotation schema unavailable. No order state inferred."
+        : d.items.length + " staff order(s) read. No reconciliation or manufacture requested.");
+      el("desk-list-availability").textContent = "Protected staff order readback is available above when supported by the server. Issuance alone never proves acceptance.";
+    } catch (e) { if (current === generation) notice(ordersStatus, e.message, true); }
+    finally { if (current === generation) { busy = false; controls(); } }
+  });
   async function renderPreview(d, body, current) {
     add(result, "h3", d.status === "READY" ? "Server preview ready" : "More evidence required");
-    add(result, "p", "Scope: one approved creator placement. Customer budget has not been evaluated.");
-    rows(result, [["Currency", d.currency], ["Placement cost", commercial.money(d.subtotalMinor, d.currency)],
+    add(result, "p", "Scope: " + d.scope + ". Customer budget: " + d.customerBudget + ". Budget does not change the price.");
+    rows(result, [["Currency", d.currency], ["Sourced cost subtotal", commercial.money(d.subtotalMinor, d.currency)],
       ["Margin", commercial.money(d.marginMinor, d.currency)], ["Tax", commercial.money(d.taxMinor, d.currency)],
       ["Total", commercial.money(d.totalMinor, d.currency)], ["Offer version", d.offerVersion], ["Preview integrity reference", d.previewSha256]]);
+    for (const cost of d.costs || []) rows(result, [["Cost kind", cost.kind], ["Description", cost.description],
+      ["Sourced cost", commercial.money(cost.amountMinor, d.currency)], ["Evidence reference", cost.evidence]]);
     for (const blocker of [...d.informationRequired, ...d.issuanceBlockers]) add(result, "p", blocker);
     try {
       const terms = await model.reviewTerms(d, body);
@@ -175,6 +219,7 @@
   refresh.addEventListener("click", load);
   window.addEventListener("pagehide", () => {
     generation++; authorized = false; workspace.hidden = true; clearPreview(); observations.replaceChildren(); el("desk-issued-result").replaceChildren();
+    orders.clear(); ordersPanel.replaceChildren();
   });
   window.addEventListener("pageshow", event => { if (event.persisted) { busy = false; load(); } });
   load();

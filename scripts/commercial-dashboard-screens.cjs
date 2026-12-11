@@ -101,6 +101,65 @@ async function preview(page, state) {
     assert.equal((await receipt(page)).accepts.length,before.accepts.length+1);
     assert.equal(await page.evaluate(() => Object.keys(sessionStorage).filter(k=>k.startsWith("alpha-custom-quote-request:")).length),0);
   });
+  for (const size of Object.keys(sizes)) await run("staff-evidence-backed-services", size, async page => {
+    await preview(page, "STAFF_READY");
+    await page.getByText("Optional evidence-backed production, coordination, media or third-party costs", {exact: true}).click();
+    const extras = [{kind: "PRODUCTION", description: "SYNTHETIC approved production", benchmarkObservationId: tenant, quantity: 2}];
+    await page.locator("#desk-extra-costs").fill(JSON.stringify(extras));
+    assert.equal(await page.locator("#desk-issue").isDisabled(), true);
+    await page.getByRole("button", {name: "Preview quotation", exact: true}).click();
+    await page.waitForFunction(() => !document.getElementById("desk-terms-reviewed").disabled);
+    assert.match(await page.locator("#desk-preview-result").innerText(), /PLACEMENT_AND_SERVICES/);
+    assert.match(await page.locator("#desk-preview-result").innerText(), /benchmark:/);
+    await page.locator("#desk-terms-reviewed").check(); await page.locator("#desk-issue").click();
+    await page.getByText("Offer issuance confirmed.", {exact: false}).waitFor();
+    assert.deepEqual((await receipt()).issues.at(-1).extraCosts, extras);
+    assert.equal(Object.hasOwn((await receipt()).issues.at(-1).extraCosts[0], "amountMinor"), false);
+  });
+  for (const size of Object.keys(sizes)) {
+    await run("staff-recorded-orders", size, async page => {
+      await configure(page, "staff", "STAFF_READY"); await page.goto(base + "/commercial-desk.html");
+      const read = page.getByRole("button", {name: "Read staff orders", exact: true});
+      await read.waitFor(); await page.waitForFunction(() => !document.getElementById("desk-orders-refresh").disabled);
+      const before = await receipt(); await read.click();
+      await page.getByText("1 staff order(s) read.", {exact: false}).waitFor();
+      assert.match(await page.locator("#desk-orders").innerText(), /PAID_READY_FOR_PRODUCTION/);
+      assert.match(await page.locator("#desk-orders").innerText(), /Yes, gate only/);
+      assert.equal(await page.getByRole("button", {name: "Select offer for explicit reconciliation", exact: true}).isDisabled(), true);
+      assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+    });
+  }
+  await run("staff-held-payment-readback", "mobile", async page => {
+    await configure(page, "staff", "STAFF_PAYMENT_REVIEW"); await page.goto(base + "/commercial-desk.html");
+    await page.waitForFunction(() => !document.getElementById("desk-orders-refresh").disabled);
+    const before = await receipt(); await page.locator("#desk-orders-refresh").click();
+    await page.getByText("1 staff order(s) read.", {exact: false}).waitFor();
+    assert.match(await page.locator("#desk-orders").innerText(), /PAYMENT_REVIEW/);
+    await page.getByRole("button", {name: "Select offer for explicit reconciliation", exact: true}).click();
+    assert.equal(await page.locator("#desk-offer-id").inputValue(), "00000000-0000-4000-8000-000000000891");
+    assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+    await page.locator("#desk-access-refresh").click();
+    await page.waitForFunction(() => !document.getElementById("desk-orders-refresh").disabled);
+    assert.equal(await page.locator("#desk-orders .commercial-card").count(), 0);
+  });
+  for (const state of ["PAYMENT_REVIEW", "PAID_READY"]) await run("customer-readback-" + state, "mobile", async page => {
+    await configure(page, "advertiser", state); const before = await receipt(); await quotes(page);
+    assert.match(await page.locator(".commercial-card").innerText(), new RegExp(state === "PAID_READY" ? "PAID_READY_FOR_PRODUCTION" : state));
+    assert.equal(await page.getByRole("button", {name: "Get payment instructions", exact: true}).isDisabled(), true);
+    assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+  });
+  await run("customer-services-exact-terms", "mobile", async page => {
+    await configure(page, "advertiser", "CUSTOMER_SERVICES"); const before = await receipt(); await quotes(page);
+    assert.match(await page.locator(".commercial-card").innerText(), /Approved placement and evidence-backed services/);
+    assert.match(await page.locator(".commercial-card").innerText(), /PRODUCTION: SYNTHETIC approved production service/);
+    assert.doesNotMatch(await page.locator(".commercial-card").innerText(), /Margin|benchmark:/);
+    assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+    await page.locator(".commercial-consent input").check();
+    await page.getByRole("button", {name: "Accept exact quotation", exact: true}).click();
+    await page.getByRole("button", {name: "Get payment instructions", exact: true}).click();
+    await page.getByText("Open secure Stripe checkout", {exact: true}).waitFor();
+    assert.match(await page.locator(".commercial-card").innerText(), /PRODUCTION: SYNTHETIC approved production service/);
+  });
   await run("unknown-checkout-same-attempt","mobile",async page => {
     await configure(page,"advertiser","CHECKOUT_UNKNOWN"); await quotes(page);
     const before = await receipt(page);

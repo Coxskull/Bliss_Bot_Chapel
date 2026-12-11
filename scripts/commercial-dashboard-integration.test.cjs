@@ -123,8 +123,8 @@ test("account switch and missing CSRF block POST even with offline write gate en
     assert.ok(m.calls.every(x => x.options.method !== "POST"));
   }
 });
-test("malformed, duplicate, payment-initiated and incomplete list envelopes fail closed", async () => {
-  for (const value of [{items: [offer()], paymentInitiated: true}, {items: [offer(), offer()], paymentInitiated: false},
+test("malformed, duplicate and incomplete list envelopes fail closed", async () => {
+  for (const value of [{items: [offer()], paymentInitiated: "true"}, {items: [offer(), offer()], paymentInitiated: false},
     {items: [{}], paymentInitiated: false}, {items: null, paymentInitiated: false}]) {
     const m = mock({"/api/advertisers/my-custom-quotes": value});
     await assert.rejects(c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant}).list());

@@ -15,6 +15,8 @@
 #commercial-desk input { box-sizing: border-box; max-width: 100%; min-width: 0; min-height: 44px; color: #14243a; background: #fff; border: 1px solid #8c9aac; border-radius: 6px; padding: 10px; font: inherit; }
 #commercial-desk label { color: #14243a; font-weight: 600; }
 #commercial-desk input:disabled { background: #f0f2f5; }
+#desk-extra-costs { display: block; width: 100%; max-width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid #8c9aac; border-radius: 6px; padding: 10px; font: .85rem monospace; color: #14243a; background: #fff; }
+#desk-extra-costs:disabled { background: #f0f2f5; }
 #commercial-desk input[type=checkbox] { flex: 0 0 auto; width: 20px; min-height: 20px; accent-color: #142d49; }
 #commercial-desk :focus-visible { outline: 3px solid #a47a20; outline-offset: 3px; }
 #commercial-desk .commercial-grid { gap: 20px; }
