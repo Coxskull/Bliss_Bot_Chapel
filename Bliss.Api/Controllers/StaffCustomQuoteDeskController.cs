@@ -83,6 +83,9 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 // Only for a READY composition; termsSha256 is inside previewSha256, so issuance binds what was reviewed.
                 terms = composition.Missing.Count == 0 ? System.Text.Json.JsonDocument.Parse(composition.TermsJson).RootElement.Clone() : (object?)null,
                 termsSha256 = composition.Missing.Count == 0 ? composition.TermsSha256 : null,
+                // The original document bytes (UTF-8 string) that termsSha256 hashes, so a client verifies the digest byte-exactly
+                // instead of reserializing the parsed object.
+                termsJson = composition.Missing.Count == 0 ? composition.TermsJson : null,
                 offered = false, shownToCustomer = false, paymentInitiated = false
             });
         }
