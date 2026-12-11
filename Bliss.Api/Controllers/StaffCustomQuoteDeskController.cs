@@ -109,7 +109,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 return snapshot is null ? null : new CustomQuoteOfferStore.IssueSource(
                     CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now)), snapshot.ApprovalDecisionId ?? Guid.Empty,
                     snapshot.VersionAuthor);
-            }, key, subject, request.IdempotencyKey.ToString("D"), request.PreviewSha256, ct);
+            }, key, subject, request.IdempotencyKey.ToString("D"), request.PreviewSha256, CustomQuoteDesk.InputSha256(request.QuoteId, input), ct);
             if (result.Offer is not { } o)
                 return result.RefusalCode == "QUOTE_NOT_FOUND" ? NotFound()
                     : Conflict(new { error = result.RefusalCode, offered = false, paymentInitiated = false });

@@ -60,9 +60,16 @@ reporting rules.
      - an issuer other than the plan author.
      **One READ COMMITTED transaction** runs, in this order:
      1. Take `commercial.lock_quote`.
-     2. Check for a replay under that lock. The same issuer and key return the stored offer **only if the stored reviewed `previewSha256` equals the request's**; anything else is refused with `IDEMPOTENCY_KEY_REUSED`.
+     2. Check for a replay under that lock. The same issuer and key return the stored offer **only if both the stored reviewed `previewSha256` and the stored issuer-input digest (`inputSha256`: margin, tax fields, validity) equal the request's**. Changed inputs presented with an old preview digest, or any other mismatch, are refused with `IDEMPOTENCY_KEY_REUSED`.
      3. Take a `FOR SHARE` lock on the source `Quotes` row. Every `QuoteService` revision, approval decision and outcome updates that row, so none can commit during the issuance.
-     4. **Re-read** the approved version, the approval decision, the market, the market profile and the rate evidence, then recompose for the next version.
+     4. **Re-read** the approved version, the approval decision, the market, the market profile and the rate evidence, then recompose for the next version. **Current placement eligibility** is re-checked with the placement desk's own rules:
+        - exactly one line, at the recommended target, in the recommendation's currency;
+        - a current approved match (`StaffPlacementQuoteController.CurrentApprovedMatchAsync`) for the same creator and opportunity;
+        - the reviewed plan digest still equal to `PlanSha256` of the current recommendation;
+        - the market in the opportunity's country;
+        - effectively available inventory.
+
+        Any failure is reported as `CURRENT_PLACEMENT_ELIGIBILITY_REQUIRED:<code>`. The preview digest also binds each line's `PlanSha256` and the market profile's id, version, verification and effective time, so a change to any of that evidence refuses with `PREVIEW_CHANGED`.
      5. Refuse if the issuer is the plan author, if information is missing, or if the recomputed preview differs (`PREVIEW_CHANGED`).
      6. Insert the offer. Database refusals such as `QUOTE_ALREADY_ACCEPTED` are returned as conflicts.
 

@@ -56,7 +56,10 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
 
     // Same current-approval rule as the commercial-proposal POST: verified active match whose newest evaluation is
     // approved by the newest completed review, under the active rule.
-    private async Task<BlissMatch?> CurrentApprovedMatch(Guid matchId, CancellationToken ct)
+    private Task<BlissMatch?> CurrentApprovedMatch(Guid matchId, CancellationToken ct) => CurrentApprovedMatchAsync(db, matchId, ct);
+
+    // Shared with the custom-quote Commercial Desk (issue #891), which re-checks the same eligibility at issuance.
+    public static async Task<BlissMatch?> CurrentApprovedMatchAsync(BlissDbContext db, Guid matchId, CancellationToken ct)
     {
         var m = await db.BlissMatches.AsNoTracking().Include(x => x.Creator).Include(x => x.RuleVersion)
             .Include(x => x.AdvertiserOpportunity).ThenInclude(x => x.AdvertiserProgram).SingleOrDefaultAsync(x => x.Id == matchId, ct);

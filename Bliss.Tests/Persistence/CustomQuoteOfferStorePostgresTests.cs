@@ -61,8 +61,10 @@ public sealed class CustomQuoteOfferStorePostgresTests
             // Each issuance runs in its own READ COMMITTED transaction, as the controller does; the loader stands in for
             // the controller's source-row lock and re-read of the approved source at write time.
             async Task<CustomQuoteOfferStore.IssueResult> Issue(string key, string preview,
-                Func<int, CustomQuoteDesk.DeskSnapshot>? source = null, Guid? quote = null, string issuer = "issuer-subject")
+                Func<int, CustomQuoteDesk.DeskSnapshot>? source = null, Guid? quote = null, string issuer = "issuer-subject",
+                CustomQuoteDesk.DeskInput? typed = null)
             {
+                var used = typed ?? input;
                 await using var c = new NpgsqlConnection(target);
                 await c.OpenAsync();
                 await using var tx = await c.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
@@ -70,8 +72,8 @@ public sealed class CustomQuoteOfferStorePostgresTests
                 {
                     var s = (source ?? (_ => snapshot))(v);
                     return Task.FromResult<CustomQuoteOfferStore.IssueSource?>(new CustomQuoteOfferStore.IssueSource(
-                        CustomQuoteDesk.Compose(s, input, v, Now), s.ApprovalDecisionId ?? Guid.Empty, s.VersionAuthor));
-                }, Key, issuer, key, preview, default);
+                        CustomQuoteDesk.Compose(s, used, v, Now), s.ApprovalDecisionId ?? Guid.Empty, s.VersionAuthor));
+                }, Key, issuer, key, preview, CustomQuoteDesk.InputSha256(quote ?? snapshot.QuoteId, used), default);
             }
 
             // A preview that differs from what is recomputed at issuance is refused; nothing is written.
@@ -104,6 +106,9 @@ public sealed class CustomQuoteOfferStorePostgresTests
             Assert.Equal(o.Id, replay.Offer!.Id);
             Assert.Equal("IDEMPOTENCY_KEY_REUSED", (await Issue("k1", Compose(2).PreviewSha256)).RefusalCode);
             Assert.Equal("IDEMPOTENCY_KEY_REUSED", (await Issue("k1", Compose(1).PreviewSha256, quote: Guid.NewGuid())).RefusalCode);
+            // Changed inputs presented with the OLD reviewed preview digest never replay the old offer.
+            Assert.Equal("IDEMPOTENCY_KEY_REUSED", (await Issue("k1", Compose(1).PreviewSha256, typed: CustomQuoteDeskTests.Input(margin: 2500))).RefusalCode);
+            Assert.Equal("IDEMPOTENCY_KEY_REUSED", (await Issue("k1", Compose(1).PreviewSha256, typed: CustomQuoteDeskTests.Input(days: 7))).RefusalCode);
             Assert.Equal("1", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
 
             // Missing information never issues.

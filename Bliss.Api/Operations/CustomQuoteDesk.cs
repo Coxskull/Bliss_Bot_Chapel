@@ -34,8 +34,10 @@ public static class CustomQuoteDesk
         catch (FormatException) { return null; }
     }
 
+    // PlanSha256: the placement desk's canonical digest of the recommendation evidence (match, slot, market, currency,
+    // target, benchmark date, pricing rule, priced-at). Bound into the preview so any change to that evidence refuses.
     public sealed record DeskLine(Guid LineItemId, Guid RateRecommendationId, string Description, decimal LineAmount,
-        string CurrencyCode, bool EvidenceCurrent);
+        string CurrencyCode, bool EvidenceCurrent, string PlanSha256);
 
     // Everything the composer reads, loaded from server records (see LoadAsync). No field comes from the client.
     public sealed record DeskSnapshot(
@@ -43,8 +45,8 @@ public static class CustomQuoteDesk
         Guid? ApprovalDecisionId, string? ApprovalDecision, Guid? ApprovalVersionId,
         Guid? AdvertiserId, string? OpportunityCountry,
         Guid? MarketId, string? MarketCountry, string? MarketCurrency, bool MarketActive,
-        Guid? MarketProfileId, string? MarketProfileVerification, DateTime? MarketProfileEffectiveAt,
-        IReadOnlyList<DeskLine> Lines);
+        Guid? MarketProfileId, string? MarketProfileVerification, DateTime? MarketProfileEffectiveAt, int? MarketProfileVersion,
+        IReadOnlyList<DeskLine> Lines, IReadOnlyList<string> EligibilityFailures);
 
     // Staff decisions only: no amount, currency, timestamp or identity.
     public sealed record DeskInput(int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints, string? TaxSourceReference,
@@ -52,6 +54,15 @@ public static class CustomQuoteDesk
 
     public sealed record DeskComposition(IReadOnlyList<string> Missing, CustomQuoteRequest? Request, QuoteComputation? Computation,
         string PreviewSha256, string CostEvidenceJson);
+
+    // Digest of exactly what the issuer typed. Stored with the offer; a replay must present the same inputs, so an
+    // old preview digest can never replay an offer for changed margin, tax or validity.
+    public static string InputSha256(Guid quoteId, DeskInput input) => ControlledAiService.Hash(JsonSerializer.Serialize(new
+    {
+        schema = "alpha.custom-quote-input/v1", quoteId, margin = input.MarginBasisPoints, taxJurisdiction = input.TaxJurisdiction?.Trim(),
+        taxBasisPoints = input.TaxBasisPoints, taxSource = input.TaxSourceReference?.Trim(), taxVerified = input.TaxVerified,
+        validDays = input.ValidDays
+    }));
 
     public static string OrderReference(Guid quoteId, int offerVersion) =>
         "AQ-" + quoteId.ToString("N")[..12].ToUpperInvariant() + "-V" + offerVersion.ToString(CultureInfo.InvariantCulture);
@@ -79,6 +90,7 @@ public static class CustomQuoteDesk
         if (s.AdvertiserId is null || s.AdvertiserId == Guid.Empty) missing.Add("ADVERTISER_IDENTITY_REQUIRED");
         if (s.MarketId is null || !s.MarketActive) missing.Add("ACTIVE_MARKET_REQUIRED");
         else if (!string.Equals(s.MarketCountry, s.OpportunityCountry, StringComparison.Ordinal)) missing.Add("MARKET_COUNTRY_MISMATCH");
+        foreach (var failure in s.EligibilityFailures) missing.Add("CURRENT_PLACEMENT_ELIGIBILITY_REQUIRED:" + failure);
         if (!input.TaxVerified) missing.Add("TAX_BASIS_STAFF_VERIFICATION_REQUIRED");
         if (input.ValidDays is < 1 or > MaximumValidDays) missing.Add("VALIDITY_PERIOD_REQUIRED");
 
@@ -91,7 +103,7 @@ public static class CustomQuoteDesk
             costs.Add(new CostLine("CREATOR_PLACEMENT", line.Description, minor, line.CurrencyCode,
                 "rate-recommendation:" + line.RateRecommendationId.ToString("D"), line.EvidenceCurrent));
             evidence.Add(new { kind = "CREATOR_PLACEMENT", lineItemId = line.LineItemId, rateRecommendationId = line.RateRecommendationId,
-                amountMinor = minor, currency = line.CurrencyCode, evidenceCurrent = line.EvidenceCurrent });
+                amountMinor = minor, currency = line.CurrencyCode, evidenceCurrent = line.EvidenceCurrent, planSha256 = line.PlanSha256 });
         }
 
         var market = new MarketEvidence(s.MarketCountry ?? string.Empty, s.MarketCurrency ?? string.Empty, s.MarketProfileId,
@@ -111,8 +123,11 @@ public static class CustomQuoteDesk
         {
             schema = "alpha.custom-quote-preview/v1", quoteId = s.QuoteId, offerVersion, sourceQuoteVersionId = s.VersionId,
             approvalDecisionId = s.ApprovalDecisionId, advertiserId = s.AdvertiserId, currency = s.VersionCurrency,
-            marketId = s.MarketId, marketProfileId = s.MarketProfileId,
+            marketId = s.MarketId, marketProfileId = s.MarketProfileId, marketProfileVersion = s.MarketProfileVersion,
+            marketProfileVerification = s.MarketProfileVerification,
+            marketProfileEffectiveAt = s.MarketProfileEffectiveAt?.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", CultureInfo.InvariantCulture),
             costs = costs.Select(c => new { c.EvidenceReference, c.AmountMinor, c.Verified }),
+            plans = s.Lines.Select(l => l.PlanSha256),
             margin = input.MarginBasisPoints, taxJurisdiction = tax.Jurisdiction, taxBasisPoints = tax.RateBasisPoints,
             taxSource = tax.SourceReference, taxVerified = tax.Verified, validDays = input.ValidDays,
             total = computation.TotalMinor
@@ -120,7 +135,8 @@ public static class CustomQuoteDesk
         var costEvidence = JsonSerializer.Serialize(evidence.Select(x => (object)x).Append(new
         {
             kind = "PROVENANCE", sourceQuoteVersionId = s.VersionId, approvalDecisionId = s.ApprovalDecisionId, marketId = s.MarketId,
-            marketProfileId = s.MarketProfileId, previewSha256 = preview
+            marketProfileId = s.MarketProfileId, marketProfileVersion = s.MarketProfileVersion, previewSha256 = preview,
+            inputSha256 = InputSha256(s.QuoteId, input)
         }));
         return new DeskComposition(missing, missing.Count == 0 ? request : null, computation, preview, costEvidence);
     }
@@ -142,15 +158,44 @@ public static class CustomQuoteDesk
         var profile = market is null ? null : await db.MarketEconomicProfiles.AsNoTracking()
             .Where(x => x.GeographicMarketId == market.Id && x.EffectiveAt <= now && x.SupersededAt == null)
             .OrderByDescending(x => x.Version).ThenByDescending(x => x.EffectiveAt).FirstOrDefaultAsync(ct);
+        // Current eligibility, re-checked exactly as the placement desk checks it at approval: one line at the
+        // recommended target, a current approved match for the same creator and opportunity, the reviewed plan digest
+        // still equal to the current recommendation evidence, and effectively available inventory.
+        var failures = new List<string>();
+        var plans = new Dictionary<Guid, string>();
+        if (v is null || lines.Count != 1) failures.Add("PLACEMENT_SINGLE_LINE_REQUIRED");
+        else
+        {
+            var line = lines[0]; var rate = line.RateRecommendation;
+            var m = rate.BlissMatchId is Guid matchId ? await StaffPlacementQuoteController.CurrentApprovedMatchAsync(db, matchId, ct) : null;
+            if (m is null || rate.CreatorId != m.CreatorId || rate.AdvertiserOpportunityId != q.AdvertiserOpportunityId)
+                failures.Add("CURRENT_APPROVED_MATCH_REQUIRED");
+            else
+            {
+                var plan = StaffPlacementQuoteController.PlanSha256(m.Id, rate);
+                plans[line.Id] = plan;
+                if (rate.SourceSystem != StaffPlacementQuoteController.Source || v.RevisionReason != StaffPlacementQuoteController.PlanNote(plan))
+                    failures.Add("PLAN_EVIDENCE_CHANGED");
+                if (market is null || market.CountryCode != m.AdvertiserOpportunity.MarketCountryCode) failures.Add("OPPORTUNITY_MARKET_REQUIRED");
+                if (rate.AdInventorySlotId is not Guid slot
+                    || !await CommercialPlacementOffer.SlotEffectivelyAvailable(db, slot, m.CreatorId, rate.ContentItemId, now, ct))
+                    failures.Add("INVENTORY_UNAVAILABLE");
+            }
+            if (line.Quantity != 1 || line.UnitAmount != rate.RangeTarget || line.LineAmount != rate.RangeTarget
+                || v.TotalAmount != rate.RangeTarget || v.CurrencyCode != rate.CurrencyCode)
+                failures.Add("QUOTED_AMOUNT_NOT_RECOMMENDATION");
+        }
         return new DeskSnapshot(q.Id, q.Status, q.SourceSystem, v?.Id, v?.CurrencyCode ?? string.Empty, v?.CreatedBy ?? string.Empty,
             approval?.Id, approval?.Decision, approval?.QuoteVersionId,
             q.AdvertiserOpportunity?.AdvertiserProgram?.AdvertiserId, q.AdvertiserOpportunity?.MarketCountryCode,
             market?.Id, market?.CountryCode, market?.CurrencyCode, market?.IsActive == true,
-            profile?.Id, profile?.VerificationStatus, profile?.EffectiveAt,
+            profile?.Id, profile?.VerificationStatus, profile?.EffectiveAt, profile?.Version,
             lines.Select(l => new DeskLine(l.Id, l.RateRecommendationId, l.Description, l.LineAmount, l.CurrencyCode,
                 l.RateRecommendation.SourceSystem == StaffPlacementQuoteController.Source
                 && l.RateRecommendation.ConfidenceLevel != "UNKNOWN"
-                && StaffPlacementQuoteController.Fresh(l.RateRecommendation, now))).ToList());
+                && StaffPlacementQuoteController.Fresh(l.RateRecommendation, now),
+                plans.TryGetValue(l.Id, out var p) ? p : string.Empty)).ToList(),
+            failures);
     }
 }
 
@@ -198,27 +243,32 @@ public static class CustomQuoteOfferStore
     // source-row lock, for the version being issued.
     public sealed record IssueSource(CustomQuoteDesk.DeskComposition Composition, Guid ApprovalDecisionId, string PlanAuthor);
 
-    public static async Task<string?> StoredPreviewAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, Guid offerId, CancellationToken ct)
+    // The reviewed preview digest and the issuer-input digest stored with an offer (its PROVENANCE evidence entry).
+    public static async Task<(string? Preview, string? Input)> StoredReviewAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, Guid offerId,
+        CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("""
-            SELECT e->>'previewSha256' FROM commercial.custom_quote_offers o, jsonb_array_elements(o.cost_evidence) e
+            SELECT e->>'previewSha256', e->>'inputSha256' FROM commercial.custom_quote_offers o, jsonb_array_elements(o.cost_evidence) e
             WHERE o.id=@id AND e->>'kind'='PROVENANCE'
             """, connection, tx);
         command.Parameters.AddWithValue("id", offerId);
-        return (await command.ExecuteScalarAsync(ct)) as string;
+        await using var r = await command.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct)) return (null, null);
+        return (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1));
     }
 
     // Issues the next version of one quote in the caller's READ COMMITTED transaction (committed here on success):
     // 1. take commercial.lock_quote, so concurrent issuances, retries and acceptances of this quote serialize;
-    // 2. replay check under that lock: the same issuer and key return the stored offer ONLY when the stored reviewed
-    //    preview digest equals this request's, otherwise refuse (no second write, no silent term change);
+    // 2. replay check under that lock: the same issuer and key return the stored offer ONLY when both the stored
+    //    reviewed preview digest and the stored issuer-input digest equal this request's, otherwise refuse (no second
+    //    write, no silent term change, even if an old preview digest is presented with changed inputs);
     // 3. the caller locks and re-reads the server-owned source (approval, current version, market, evidence) and
     //    composes for the next version; the issuer must not be the plan author; missing information or a preview
     //    that no longer matches the recomputed one refuses;
     // 4. insert; database refusals (QUOTE_*) are returned as codes.
     public static async Task<IssueResult> IssueAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Guid quoteId,
         Func<int, Task<IssueSource?>> loadSource, byte[] bindingKey, string issuedBySubject, string idempotencyKey,
-        string expectedPreviewSha256, CancellationToken ct)
+        string expectedPreviewSha256, string requestInputSha256, CancellationToken ct)
     {
         await using (var lockQuote = new NpgsqlCommand("SELECT commercial.lock_quote(@q)", connection, tx))
         {
@@ -227,9 +277,12 @@ public static class CustomQuoteOfferStore
         }
         var prior = await FindByIdempotencyAsync(connection, tx, issuedBySubject, idempotencyKey, ct);
         if (prior is not null)
-            return prior.QuoteId == quoteId
-                && string.Equals(await StoredPreviewAsync(connection, tx, prior.Id, ct), expectedPreviewSha256, StringComparison.Ordinal)
+        {
+            var stored = prior.QuoteId == quoteId ? await StoredReviewAsync(connection, tx, prior.Id, ct) : (null, null);
+            return string.Equals(stored.Preview, expectedPreviewSha256, StringComparison.Ordinal)
+                && string.Equals(stored.Input, requestInputSha256, StringComparison.Ordinal)
                 ? new IssueResult(prior, true, null) : new IssueResult(null, false, "IDEMPOTENCY_KEY_REUSED");
+        }
         var version = await NextVersionAsync(connection, tx, quoteId, ct);
         var source = await loadSource(version);
         if (source is null) return new IssueResult(null, false, "QUOTE_NOT_FOUND");
@@ -239,6 +292,8 @@ public static class CustomQuoteOfferStore
         if (composition.Request is null) return new IssueResult(null, false, "INFORMATION_REQUIRED");
         if (!string.Equals(composition.PreviewSha256, expectedPreviewSha256, StringComparison.Ordinal))
             return new IssueResult(null, false, "PREVIEW_CHANGED");
+        if (!composition.CostEvidenceJson.Contains("\"inputSha256\":\"" + requestInputSha256 + "\"", StringComparison.Ordinal))
+            return new IssueResult(null, false, "INPUT_DIGEST_MISMATCH");
         var request = composition.Request;
         var offer = QuoteBinding.Issue(request);
         var c = composition.Computation!;

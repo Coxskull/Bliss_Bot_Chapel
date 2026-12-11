@@ -64,6 +64,29 @@ public sealed class CustomQuoteDeskHttpTests
             Assert.NotEqual(HttpStatusCode.OK, (await anonymous.PostAsJsonAsync(route, Body)).StatusCode);
     }
 
+    // With the desk enabled for an authorized operator (issuance still off), the antiforgery check alone decides:
+    // without the token 400, with it the request reaches the controller, which refuses issuance as disabled (409).
+    [Fact]
+    public async Task Enabled_desk_for_authorized_staff_is_guarded_by_csrf_and_issuance_stays_off()
+    {
+        await using var factory = new AdvertiserPrivacyHttpFactory(operatorReviewEnabled: true, extraSettings: new Dictionary<string, string>
+        {
+            ["Authentication:StaffCreativeReadinessRequested"] = "true",
+            ["Authentication:StaffCreativePreparationRequested"] = "true",
+            ["Runtime:CustomQuoteDesk:Enabled"] = "true",
+        });
+        using var staff = Client(factory, "fixture-operator", "operator");
+        Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(Routes[1], Body)).StatusCode);
+        staff.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(staff));
+        using var disabled = await staff.PostAsJsonAsync(Routes[1], Body);
+        Assert.Equal(HttpStatusCode.Conflict, disabled.StatusCode);
+        Assert.Contains("CUSTOM_QUOTE_ISSUANCE_DISABLED", await disabled.Content.ReadAsStringAsync());
+        // A customer with a valid token on the enabled desk is still refused.
+        using var applicant = Client(factory, "fixture-b", "pending");
+        applicant.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(applicant));
+        Assert.Equal(HttpStatusCode.Forbidden, (await applicant.PostAsJsonAsync(Routes[1], Body)).StatusCode);
+    }
+
     [Fact]
     public void Restricted_preview_edge_gate_does_not_expose_the_desk()
     {

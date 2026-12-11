@@ -12,7 +12,9 @@ public sealed class CustomQuoteDeskTests
 
     internal static CustomQuoteDesk.DeskSnapshot Snapshot(Guid? quoteId = null, string status = "APPROVED", bool sameVersionApproval = true,
         Guid? advertiser = null, string marketCountry = "PH", string marketCurrency = "PHP", string versionCurrency = "PHP",
-        string? profileVerification = "VERIFIED", bool evidenceCurrent = true, decimal amount = 10000.00m)
+        string? profileVerification = "VERIFIED", bool evidenceCurrent = true, decimal amount = 10000.00m,
+        string plan = "1111111111111111111111111111111111111111111111111111111111111111", int profileVersion = 3,
+        string[]? eligibilityFailures = null)
     {
         var version = Guid.Parse("11111111-1111-4111-8111-111111111111");
         return new CustomQuoteDesk.DeskSnapshot(quoteId ?? Guid.Parse("22222222-2222-4222-8222-222222222222"), status,
@@ -21,9 +23,10 @@ public sealed class CustomQuoteDeskTests
             advertiser ?? Guid.Parse("44444444-4444-4444-8444-444444444444"), "PH",
             Guid.Parse("55555555-5555-4555-8555-555555555555"), marketCountry, marketCurrency, true,
             profileVerification is null ? null : Guid.Parse("66666666-6666-4666-8666-666666666666"), profileVerification,
-            new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc),
+            new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), profileVerification is null ? null : profileVersion,
             [new CustomQuoteDesk.DeskLine(Guid.Parse("77777777-7777-4777-8777-777777777777"), Guid.Parse("88888888-8888-4888-8888-888888888888"),
-                "Creator placement", amount, versionCurrency, evidenceCurrent)]);
+                "Creator placement", amount, versionCurrency, evidenceCurrent, plan)],
+            eligibilityFailures ?? []);
     }
 
     internal static CustomQuoteDesk.DeskInput Input(int margin = 2000, bool taxVerified = true, int days = 14) =>
@@ -93,6 +96,9 @@ public sealed class CustomQuoteDeskTests
         Assert.Contains("VERIFIED_COST_EVIDENCE_REQUIRED:0", Missing(Snapshot(evidenceCurrent: false)));
         Assert.Contains("COST_AMOUNT_NOT_EXACT_MINOR_UNITS:0", Missing(Snapshot(amount: 10.005m)));
         Assert.Contains("TAX_BASIS_STAFF_VERIFICATION_REQUIRED", Missing(Snapshot(), Input(taxVerified: false)));
+        foreach (var failure in new[] { "PLACEMENT_SINGLE_LINE_REQUIRED", "CURRENT_APPROVED_MATCH_REQUIRED", "PLAN_EVIDENCE_CHANGED",
+                     "OPPORTUNITY_MARKET_REQUIRED", "INVENTORY_UNAVAILABLE", "QUOTED_AMOUNT_NOT_RECOMMENDATION" })
+            Assert.Contains("CURRENT_PLACEMENT_ELIGIBILITY_REQUIRED:" + failure, Missing(Snapshot(eligibilityFailures: [failure])));
         Assert.Contains("VALIDITY_PERIOD_REQUIRED", Missing(Snapshot(), Input(days: 31)));
         Assert.Contains("STAFF_MARGIN_DECISION_REQUIRED", Missing(Snapshot(), Input(margin: 10_001)));
         Assert.Null(CustomQuoteDesk.Compose(Snapshot(status: "DRAFT"), Input(), 1, Now).Request);
@@ -107,6 +113,22 @@ public sealed class CustomQuoteDeskTests
         Assert.NotEqual(a, CustomQuoteDesk.Compose(Snapshot(), Input(days: 15), 1, Now).PreviewSha256);
         Assert.NotEqual(a, CustomQuoteDesk.Compose(Snapshot(), Input(), 2, Now).PreviewSha256);
         Assert.NotEqual(a, CustomQuoteDesk.Compose(Snapshot(amount: 10000.01m), Input(), 1, Now).PreviewSha256);
+        // Mutable evidence: a changed recommendation (plan digest) or a new market profile version changes the preview.
+        Assert.NotEqual(a, CustomQuoteDesk.Compose(Snapshot(plan: new string('2', 64)), Input(), 1, Now).PreviewSha256);
+        Assert.NotEqual(a, CustomQuoteDesk.Compose(Snapshot(profileVersion: 4), Input(), 1, Now).PreviewSha256);
+    }
+
+    [Fact]
+    public void Input_digest_is_stored_with_the_offer_and_tracks_every_typed_field()
+    {
+        var quote = Guid.Parse("22222222-2222-4222-8222-222222222222");
+        var a = CustomQuoteDesk.InputSha256(quote, Input());
+        Assert.Equal(a, CustomQuoteDesk.InputSha256(quote, Input()));
+        Assert.NotEqual(a, CustomQuoteDesk.InputSha256(quote, Input(margin: 2001)));
+        Assert.NotEqual(a, CustomQuoteDesk.InputSha256(quote, Input(days: 13)));
+        Assert.NotEqual(a, CustomQuoteDesk.InputSha256(quote, Input(taxVerified: false)));
+        Assert.NotEqual(a, CustomQuoteDesk.InputSha256(Guid.NewGuid(), Input()));
+        Assert.Contains("\"inputSha256\":\"" + a + "\"", CustomQuoteDesk.Compose(Snapshot(), Input(), 1, Now).CostEvidenceJson);
     }
 
     [Fact]
