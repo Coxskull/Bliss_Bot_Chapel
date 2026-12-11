@@ -129,6 +129,78 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
     // server-owned evidence and arrive in a follow-up. No cost is invented.
     public const string Scope = "SINGLE_PLACEMENT_ONLY";
 
+    public sealed record ReconcileRequest(Guid OfferId);
+
+    // Issue #891 stage 5: reconciles one offer's payment attempts from a provider READ into the append-only evidence.
+    // Settlement is never taken from a webhook payload or a customer return; the database refuses MATCHED without the
+    // pre-recorded Checkout Session and a verified PaymentIntent linkage. Default-off with the payment switch.
+    [HttpPost("reconcile")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(256)]
+    public async Task<IActionResult> Reconcile([FromBody] ReconcileRequest request, [FromServices] CustomQuoteCheckoutService checkout,
+        [FromServices] ICustomQuoteCheckoutProvider provider, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!Allowed() || !CustomQuoteCheckout.Enabled(config)) return StatusCode(403);
+        var key = CustomQuoteDesk.BindingKey(config);
+        if (request.OfferId == Guid.Empty) return BadRequest();
+        if (key is null || !provider.Configured) return StatusCode(503, new { error = "PAYMENT_RECONCILIATION_NOT_CONFIGURED" });
+        try
+        {
+            var result = await checkout.ReconcileAsync(db.Database.GetConnectionString()!, request.OfferId, key,
+                config.GetValue("Runtime:CustomQuotePayments:RequireLiveMode", true), ct);
+            return result.Outcome == "RECONCILED" ? Ok(new { recorded = result.Recorded }) : result.Outcome == "NOT_FOUND" ? NotFound()
+                : Conflict(new { error = result.Outcome });
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
+    // Issue #891 stage 6: role-safe staff readback of custom-quote orders: derived fulfillment stage, the actions staff
+    // may take now (reconcile, start production only after one verified MATCHED settlement, resolve a review), and a
+    // payment evidence summary (attempt and observation codes; no provider secrets, customer contact data or terms).
+    [HttpGet("orders")]
+    public async Task<IActionResult> Orders([FromServices] ICustomQuoteCheckoutProvider provider, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!Allowed()) return StatusCode(403);
+        try
+        {
+            await using var connection = new NpgsqlConnection(ConnectionString());
+            await connection.OpenAsync(ct);
+            if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct)) return Ok(new { items = Array.Empty<object>(), schema = "ABSENT" });
+            var orders = await CustomQuoteFulfillmentReader.StaffOrdersAsync(connection, DateTimeOffset.UtcNow, CustomQuoteFulfillmentReader.MaximumOffers, ct);
+            var evidence = await CustomQuoteFulfillmentReader.LoadAsync(connection, null, orders.Select(o => o.Offer.Id).ToList(), ct);
+            var reconciliation = CustomQuoteCheckout.Enabled(config) && provider.Configured && CustomQuoteDesk.BindingKey(config) is not null;
+            return Ok(new
+            {
+                items = orders.Select(o =>
+                {
+                    var e = evidence[o.Offer.Id];
+                    var facts = new CustomQuoteFulfillment.Evidence(o.State, e.PaymentsAvailable, e.Attempts, e.Observations);
+                    var stage = CustomQuoteFulfillment.Derive(facts);
+                    var can = CustomQuoteFulfillment.ForStaff(stage, facts, reconciliation);
+                    return new
+                    {
+                        offerId = o.Offer.Id, quoteId = o.Offer.QuoteId, offerVersion = o.Offer.VersionNumber, orderReference = o.Offer.OrderReference,
+                        advertiserId = o.Offer.AdvertiserId, amountMinor = o.Offer.AmountMinor, currency = o.Offer.CurrencyCode,
+                        amountFormatted = Iso4217.Format(o.Offer.AmountMinor, o.Offer.CurrencyCode), issuedAt = o.Offer.IssuedAt,
+                        expiresAt = o.Offer.ExpiresAt, acceptedAt = o.AcceptedAt, offerState = o.State,
+                        fulfillment = new { stage = stage.Code, nextStep = stage.NextStep, nextActor = stage.NextActor, productionAuthorized = stage.ProductionAuthorized },
+                        capabilities = new { reconcile = can.Reconcile, startProduction = can.StartProduction, resolvePaymentReview = can.ResolvePaymentReview },
+                        payment = new
+                        {
+                            available = e.PaymentsAvailable,
+                            attempts = e.Attempts.Select(a => new { attempt = a.Number, bound = a.Bound, events = a.Events.Select(AttemptEvents.Code).OrderBy(x => x) }),
+                            observations = e.Observations
+                        }
+                    };
+                }),
+                schema = "PRESENT"
+            });
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
     private static List<string> IssuanceBlockers(bool schemaPresent, CustomQuoteDesk.DeskSnapshot snapshot)
     {
         var blockers = new List<string>();
