@@ -60,6 +60,36 @@ public sealed class Phase7CampaignPlacementTests
         Assert.Equal(1, await db.CampaignPlacementRuns.CountAsync());
     }
 
+    [Theory]
+    [InlineData("match")]
+    [InlineData("campaign")]
+    [InlineData("content")]
+    [InlineData("slot")]
+    public async Task Conflicting_replay_is_refused_without_mutation(string field)
+    {
+        await using var db = await SeedAsync();
+        var service = new CampaignPlacementService(db);
+        var command = Command("conflicting-replay");
+        var first = await service.BindAsync(command);
+        var placements = await db.CampaignPlacements.CountAsync();
+        var changed = field switch
+        {
+            "match" => command with { BlissMatchId = Guid.NewGuid() },
+            "campaign" => command with { CampaignId = Guid.NewGuid() },
+            "content" => command with { ContentItemId = Guid.NewGuid() },
+            _ => command with { AdInventorySlotId = Guid.NewGuid() }
+        };
+
+        await Assert.ThrowsAsync<PlacementIdempotencyConflictException>(() => service.BindAsync(changed));
+
+        var replay = await service.BindAsync(command with { SourceSystem = " controlledfixture ", OperatorLabel = "OTHER_OPERATOR" });
+        Assert.True(replay.IsReplay);
+        Assert.Equal(first.RunId, replay.RunId);
+        Assert.Equal(first.OperatorLabel, replay.OperatorLabel);
+        Assert.Equal(placements, await db.CampaignPlacements.CountAsync());
+        Assert.Equal(1, await db.CampaignPlacementRuns.CountAsync());
+    }
+
     [Fact]
     public async Task Different_keys_allow_multiple_placements_for_same_match_and_content()
     {

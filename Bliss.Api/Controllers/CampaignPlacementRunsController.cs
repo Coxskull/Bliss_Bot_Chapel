@@ -47,6 +47,10 @@ public sealed class CampaignPlacementsController : ControllerBase
                     request.AdInventorySlotId),
                 cancellationToken);
         }
+        catch (PlacementIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message, inventoryReserved = false });
+        }
         catch (InventorySlotUnavailableException ex)
         {
             // AGM-015 T04: the slot cannot take this plan; nothing was written.
