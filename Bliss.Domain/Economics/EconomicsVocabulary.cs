@@ -80,5 +80,7 @@ public static class EconomicsResearchCandidateStatuses
 public static class EconomicsResearchReviewDecisions
 {
     public const string Accept = "ACCEPT";
+    // Promotes as VERIFIED: complete evidence profile, independent reviewer, source approved (AGM-015 section 05).
+    public const string AcceptVerified = "ACCEPT_VERIFIED";
     public const string Reject = "REJECT";
 }

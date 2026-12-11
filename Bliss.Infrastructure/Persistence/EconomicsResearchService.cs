@@ -160,6 +160,22 @@ public sealed class EconomicsResearchService
         }
         ValidateDates(command.PublicationDate, command.RetrievedAt);
         var rawPayload = ValidateJson(command.RawPayloadJson);
+        // AGM-015 section 05: a canonical Supplier Research document is validated strictly and must agree with this row.
+        if (BenchmarkEvidenceProfile.Declares(rawPayload))
+        {
+            var (_, facts, errors) = BenchmarkEvidenceProfile.Parse(rawPayload);
+            if (facts is null)
+                throw new InvalidOperationException("Supplier Research benchmark document refused: " + string.Join(", ", errors));
+            var mismatches = new List<string>();
+            if (!Uri.TryCreate(facts.SourceUrl, UriKind.Absolute, out var documentUri) || documentUri.AbsoluteUri != url) mismatches.Add("sourceUrl");
+            if (!string.Equals(facts.Publisher, command.SourceName?.Trim(), StringComparison.Ordinal)) mismatches.Add("publisher");
+            if (!string.Equals(facts.Currency, Optional(command.CurrencyCode, 8)?.ToUpperInvariant(), StringComparison.Ordinal)) mismatches.Add("currency");
+            if (facts.Value != command.NumericValue) mismatches.Add("value");
+            if (facts.RangeLow != command.RangeLow) mismatches.Add("rangeLow");
+            if (facts.RangeHigh != command.RangeHigh) mismatches.Add("rangeHigh");
+            if (mismatches.Count > 0)
+                throw new InvalidOperationException("Supplier Research benchmark document disagrees with the candidate: " + string.Join(", ", mismatches));
+        }
 
         var now = DateTime.UtcNow;
         var candidate = new EconomicsResearchCandidate
@@ -235,13 +251,31 @@ public sealed class EconomicsResearchService
         var decisionCode = Required(command.Decision, nameof(command.Decision), 32)
             .ToUpperInvariant();
         if (decisionCode is not EconomicsResearchReviewDecisions.Accept
+            and not EconomicsResearchReviewDecisions.AcceptVerified
             and not EconomicsResearchReviewDecisions.Reject)
         {
-            throw new InvalidOperationException("Decision must be ACCEPT or REJECT.");
+            throw new InvalidOperationException("Decision must be ACCEPT, ACCEPT_VERIFIED or REJECT.");
+        }
+        // AGM-015 section 05: the only path to a VERIFIED benchmark. It needs a canonical Supplier Research document whose
+        // evidence profile is complete, and a reviewer independent of whoever requested the research. The same audited
+        // decision approves the research source, so verified evidence always comes from an approved source.
+        var verify = decisionCode == EconomicsResearchReviewDecisions.AcceptVerified;
+        if (verify)
+        {
+            var reviewer = Required(command.ReviewerLabel, nameof(command.ReviewerLabel), 128);
+            if (string.Equals(reviewer.Trim(), candidate.EconomicsResearchRun.RequestedBy.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("REVIEWER_NOT_INDEPENDENT: the reviewer must differ from the research requester.");
+            if (!BenchmarkEvidenceProfile.Declares(candidate.RawPayloadJson))
+                throw new InvalidOperationException("EVIDENCE_PROFILE_INCOMPLETE: no canonical Supplier Research document.");
+            var (profile, _, errors) = BenchmarkEvidenceProfile.Parse(candidate.RawPayloadJson);
+            var missing = profile is null ? errors
+                : profile.MissingForVerified(candidate.NumericValue, candidate.RangeLow, candidate.RangeHigh, candidate.CurrencyCode, candidate.RetrievedAt);
+            if (missing.Count > 0)
+                throw new InvalidOperationException("EVIDENCE_PROFILE_INCOMPLETE: " + string.Join(", ", missing));
         }
 
         MarketBenchmarkObservation? observation = null;
-        if (decisionCode == EconomicsResearchReviewDecisions.Accept)
+        if (decisionCode is EconomicsResearchReviewDecisions.Accept or EconomicsResearchReviewDecisions.AcceptVerified)
         {
             var researchSource = await _db.ResearchSources
                 .SingleOrDefaultAsync(
@@ -276,14 +310,16 @@ public sealed class EconomicsResearchService
                 PublicationDate = candidate.PublicationDate,
                 RetrievedAt = candidate.RetrievedAt,
                 ConfidenceLevel = candidate.ConfidenceLevel,
-                VerificationStatus = candidate.VerificationStatus,
+                VerificationStatus = verify ? ObservationVerificationStatuses.Verified : candidate.VerificationStatus,
                 Notes = Truncate(
                     $"Promoted from research run {candidate.EconomicsResearchRunId}; "
                     + $"candidate {candidate.Id}; extraction model {candidate.ExtractionModel}; "
+                    + (verify ? "verified by an independent reviewer with a complete Supplier Research evidence profile; " : "")
                     + $"human rationale: {Required(command.Rationale, nameof(command.Rationale), 2000)}",
                     4000),
                 CreatedAt = DateTime.UtcNow
             };
+            if (verify) researchSource.IsApproved = true;   // audited by this review decision (reviewer, rationale, candidate)
             _db.MarketBenchmarkObservations.Add(observation);
             candidate.Status = EconomicsResearchCandidateStatuses.Promoted;
             candidate.PromotedObservationId = observation.Id;

@@ -1,6 +1,7 @@
 using Bliss.Api.Contracts;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
+using Bliss.Domain.Economics;
 using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -124,6 +125,52 @@ public sealed class EconomicsController : ControllerBase
 
         return Ok(await ProjectObservations(query.OrderByDescending(x => x.RetrievedAt))
             .ToListAsync(cancellationToken));
+    }
+
+    // AGM-015 section 05: benchmark observations with their Supplier Research evidence profile (from the canonical document
+    // of the candidate that promoted them) and whether that profile is complete. Read-only; bounded; for downstream
+    // pricing, matchmaking and Mission Control. An observation without a canonical document reports evidenceComplete=false.
+    [HttpGet("benchmark-evidence")]
+    public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, CancellationToken cancellationToken)
+    {
+        var query = _db.MarketBenchmarkObservations.AsNoTracking().AsQueryable();
+        if (marketId.HasValue) query = query.Where(x => x.GeographicMarketId == marketId);
+        var rows = await query.OrderByDescending(x => x.RetrievedAt).Take(500)
+            .Select(x => new
+            {
+                Observation = x,
+                MarketCode = x.GeographicMarket == null ? null : x.GeographicMarket.MarketCode,
+                SourceName = x.ResearchSource == null ? null : x.ResearchSource.Name,
+                SourceUrl = x.ResearchSource == null ? null : x.ResearchSource.SourceUrl,
+                SourceApproved = x.ResearchSource != null && x.ResearchSource.IsApproved,
+                Document = _db.EconomicsResearchCandidates.Where(c => c.PromotedObservationId == x.Id).Select(c => c.RawPayloadJson).FirstOrDefault()
+            })
+            .ToListAsync(cancellationToken);
+        var items = rows.Select(r =>
+        {
+            var o = r.Observation;
+            var profile = BenchmarkEvidenceProfile.Declares(r.Document) ? BenchmarkEvidenceProfile.Parse(r.Document!).Profile : null;
+            var missing = profile?.MissingForVerified(o.NumericValue, o.RangeLow, o.RangeHigh, o.CurrencyCode, o.RetrievedAt)
+                ?? ["NO_SUPPLIER_RESEARCH_DOCUMENT"];
+            return new
+            {
+                observationId = o.Id, marketId = o.GeographicMarketId, marketCode = r.MarketCode, metric = o.Metric,
+                value = o.NumericValue, rangeLow = o.RangeLow, rangeHigh = o.RangeHigh, currency = o.CurrencyCode,
+                currencyExponent = Bliss.Domain.Commercial.Iso4217.TryExponent(o.CurrencyCode, out var exponent) ? exponent : (int?)null,
+                publicationDate = o.PublicationDate, retrievedAt = o.RetrievedAt, confidenceLevel = o.ConfidenceLevel,
+                verificationStatus = o.VerificationStatus,
+                source = new { name = r.SourceName, url = r.SourceUrl, approved = r.SourceApproved },
+                evidenceProfile = profile is null ? null : new
+                {
+                    profile.MediaChannel, profile.DurationSeconds, profile.PriceDenominator, profile.ObservationStart, profile.ObservationEnd,
+                    profile.SampleSize, profile.UncertaintyKind, profile.UncertaintyValue, profile.CalibrationVersion
+                },
+                evidenceComplete = missing.Count == 0, evidenceMissing = missing
+            };
+        })
+        .Where(x => mediaChannel is null || x.evidenceProfile?.MediaChannel == mediaChannel)
+        .ToList();
+        return Ok(new { items, schema = BenchmarkEvidenceProfile.Schema });
     }
 
     [HttpGet("observations/{id:guid}")]
