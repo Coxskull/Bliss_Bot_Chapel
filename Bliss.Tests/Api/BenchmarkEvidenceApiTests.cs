@@ -102,12 +102,13 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
             {
                 found.Add(item.GetProperty("observationId").GetGuid());
                 Assert.False(item.GetProperty("quoteAuthority").GetBoolean());
-                Assert.Equal("DOWNLOADS", item.GetProperty("evidenceProfile").GetProperty("denominator").GetProperty("unit").GetString());
+                // Record-typed profile: property casing follows the API's serializer settings.
+                Assert.Equal("DOWNLOADS", Prop(Prop(item.GetProperty("evidenceProfile"), "denominator"), "unit").GetString());
                 Assert.True(item.GetProperty("evidenceComplete").GetBoolean());
                 Assert.Equal(2, item.GetProperty("currencyExponent").GetInt32());
             }
-            var next = page.RootElement.GetProperty("nextAfter");
-            after = next.ValueKind == JsonValueKind.Null ? null : next.GetGuid();
+            // The API omits null fields (WhenWritingNull): no nextAfter means the scan is exhausted.
+            after = page.RootElement.TryGetProperty("nextAfter", out var next) && next.ValueKind != JsonValueKind.Null ? next.GetGuid() : null;
             pages++;
         }
         while (after is not null && pages < 10);
@@ -116,4 +117,7 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
     }
 
     private Guid marketId;
+
+    private static JsonElement Prop(JsonElement e, string name) =>
+        e.EnumerateObject().Single(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Value;
 }
