@@ -48,23 +48,27 @@ public static class CustomQuoteDesk
         Guid? MarketId, string? MarketCountry, string? MarketCurrency, bool MarketActive,
         Guid? MarketProfileId, string? MarketProfileVerification, DateTime? MarketProfileEffectiveAt, int? MarketProfileVersion,
         IReadOnlyList<DeskLine> Lines, IReadOnlyList<string> EligibilityFailures,
-        IReadOnlyList<BenchmarkEvidence>? Benchmarks = null);
+        IReadOnlyList<BenchmarkEvidence>? Benchmarks = null, CustomerBudget? Budget = null);
+
+    // The customer's own stated budget, from a server record of what the customer submitted (never a staff or request
+    // field). Evaluated only in the quote's own currency; it never changes the price or the customer terms.
+    public sealed record CustomerBudget(Guid RecordId, decimal Amount, string CurrencyCode, string Source);
 
     // A market benchmark observation (Economics) as stored: the only evidence an extra cost line may cite.
     public sealed record BenchmarkEvidence(Guid Id, Guid? MarketId, string? CurrencyCode, decimal? Value, decimal? RangeLow, decimal? RangeHigh,
         string VerificationStatus, bool SourceApproved, DateTime RetrievedAt, string Metric, Guid? ResearchSourceId);
 
-    // A staff-entered cost beyond the placement: production, coordination, media or third party. The unit amount must lie
-    // inside the cited benchmark's verified range (or equal its value) in the quote's own currency and market.
-    public sealed record ExtraCostInput(string? Kind, string? Description, Guid BenchmarkObservationId, decimal UnitAmount, int Quantity);
+    // A staff-selected cost beyond the placement: production, coordination, media or third party. Staff choose the kind,
+    // description, cited benchmark and quantity only; the unit amount is the benchmark's own observed value (no client
+    // amount), in the quote's own currency and market.
+    public sealed record ExtraCostInput(string? Kind, string? Description, Guid BenchmarkObservationId, int Quantity);
 
     // Staff decisions only: no amount, currency, timestamp or identity.
-    // ExtraCosts and the customer's stated budget are optional; absent, every digest is byte-identical to before.
+    // ExtraCosts are optional; absent, every digest is byte-identical to before.
     public sealed record DeskInput(int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints, string? TaxSourceReference,
-        bool TaxVerified, int ValidDays, IReadOnlyList<ExtraCostInput>? ExtraCosts = null, decimal? CustomerBudget = null,
-        string? CustomerBudgetSource = null)
+        bool TaxVerified, int ValidDays, IReadOnlyList<ExtraCostInput>? ExtraCosts = null)
     {
-        public bool HasExtras => ExtraCosts is { Count: > 0 } || CustomerBudget is not null || CustomerBudgetSource is not null;
+        public bool HasExtras => ExtraCosts is { Count: > 0 };
     }
 
     public static readonly string[] ExtraCostKinds = ["PRODUCTION", "COORDINATION", "MEDIA", "THIRD_PARTY"];
@@ -79,8 +83,8 @@ public static class CustomQuoteDesk
         string PreviewSha256, string CostEvidenceJson, string TermsJson, string TermsSha256);
 
     // NOT_EVALUATED (no budget given), WITHIN_BUDGET or EXCEEDS_BUDGET; staff-only, never part of the customer terms.
-    public static string BudgetFitCode(DeskComposition c, DeskInput input) =>
-        input.CustomerBudget is null || c.Computation is not { Status: QuoteComputationStatus.Ready } computation ? "NOT_EVALUATED"
+    public static string BudgetFitCode(DeskComposition c, DeskSnapshot s) =>
+        s.Budget is null || c.Computation is not { Status: QuoteComputationStatus.Ready } computation ? "NOT_EVALUATED"
         : computation.BudgetFit == BudgetFit.WithinBudget ? "WITHIN_BUDGET" : "EXCEEDS_BUDGET";
 
     public static string Terms(DeskSnapshot s, CustomQuoteRequest request, QuoteComputation c, DeskInput input) => JsonSerializer.Serialize(new
@@ -111,10 +115,8 @@ public static class CustomQuoteDesk
             schema = "alpha.custom-quote-input/v2", v1,
             extraCosts = (input.ExtraCosts ?? []).Select(x => new
             {
-                kind = x.Kind, description = x.Description?.Trim(), benchmark = x.BenchmarkObservationId,
-                unitAmount = x.UnitAmount.ToString(CultureInfo.InvariantCulture), quantity = x.Quantity
-            }),
-            customerBudget = input.CustomerBudget?.ToString(CultureInfo.InvariantCulture), customerBudgetSource = input.CustomerBudgetSource?.Trim()
+                kind = x.Kind, description = x.Description?.Trim(), benchmark = x.BenchmarkObservationId, quantity = x.Quantity
+            })
         }));
     }
 
@@ -167,9 +169,12 @@ public static class CustomQuoteDesk
         }
 
         // Extra costs: each cites one verified, fresh benchmark observation of THIS market and currency from an approved
-        // research source; the unit amount must lie inside its range (or equal its value). Never converted or defaulted.
+        // research source, priced at its own observed value x quantity. Never converted, defaulted or picked from a range.
+        // If any extra cost does not qualify, nothing is priced (a partial total would understate the quote).
         var extras = input.ExtraCosts ?? [];
-        if (extras.Count > MaximumExtraCosts) missing.Add("EXTRA_COSTS_LIMIT");
+        var extraRefused = extras.Count > MaximumExtraCosts;
+        if (extraRefused) missing.Add("EXTRA_COSTS_LIMIT");
+        var before = missing.Count;
         for (var i = 0; i < extras.Count && i < MaximumExtraCosts; i++)
         {
             var x = extras[i];
@@ -185,22 +190,20 @@ public static class CustomQuoteDesk
             if (!string.Equals(b.CurrencyCode, s.VersionCurrency, StringComparison.Ordinal)) { missing.Add($"EXTRA_COST_LOCAL_CURRENCY_REQUIRED:{i}"); continue; }
             if (now.UtcDateTime - DateTime.SpecifyKind(b.RetrievedAt, DateTimeKind.Utc) > MaximumBenchmarkAge || b.RetrievedAt > now.UtcDateTime)
                 { missing.Add($"EXTRA_COST_EVIDENCE_STALE:{i}"); continue; }
-            var inRange = b.RangeLow is decimal low && b.RangeHigh is decimal high ? x.UnitAmount >= low && x.UnitAmount <= high
-                : b.Value is decimal value && x.UnitAmount == value;
-            if (!inRange) { missing.Add($"EXTRA_COST_OUTSIDE_EVIDENCE:{i}"); continue; }
-            if (!TryMinorUnits(x.UnitAmount, s.VersionCurrency, out var unitMinor)) { missing.Add($"COST_AMOUNT_NOT_EXACT_MINOR_UNITS:extra:{i}"); continue; }
+            if (b.Value is not decimal unit) { missing.Add($"EXTRA_COST_POINT_VALUE_REQUIRED:{i}"); continue; }
+            if (!TryMinorUnits(unit, s.VersionCurrency, out var unitMinor)) { missing.Add($"COST_AMOUNT_NOT_EXACT_MINOR_UNITS:extra:{i}"); continue; }
             var minor = checked(unitMinor * x.Quantity);
             costs.Add(new CostLine(x.Kind, description, minor, s.VersionCurrency, "benchmark:" + b.Id.ToString("D"), true));
             evidence.Add(new { kind = x.Kind, description, benchmarkObservationId = b.Id, researchSourceId = b.ResearchSourceId, metric = b.Metric,
                 unitAmountMinor = unitMinor, quantity = x.Quantity, amountMinor = minor, currency = s.VersionCurrency,
                 retrievedAt = DateTime.SpecifyKind(b.RetrievedAt, DateTimeKind.Utc) });
         }
+        extraRefused |= missing.Count > before;
         long? budgetMinor = null;
-        if (input.CustomerBudget is not null || input.CustomerBudgetSource is not null)
+        if (s.Budget is { } stated)
         {
-            var source = input.CustomerBudgetSource?.Trim();
-            if (source is not { Length: > 0 and <= 200 } || source.Any(char.IsControl)) missing.Add("CUSTOMER_BUDGET_SOURCE_REQUIRED");
-            if (input.CustomerBudget is not decimal budget || !TryMinorUnits(budget, s.VersionCurrency, out var bm)) missing.Add("CUSTOMER_BUDGET_INVALID");
+            if (!string.Equals(stated.CurrencyCode, s.VersionCurrency, StringComparison.Ordinal)) missing.Add("CUSTOMER_BUDGET_CURRENCY_MISMATCH");
+            else if (!TryMinorUnits(stated.Amount, s.VersionCurrency, out var bm)) missing.Add("CUSTOMER_BUDGET_INVALID");
             else budgetMinor = bm;
         }
 
@@ -215,6 +218,12 @@ public static class CustomQuoteDesk
             TimeSpan.FromDays(Math.Clamp(input.ValidDays, 0, MaximumValidDays + 1)));
         var computation = CustomQuoteCalculator.Compute(request);
         foreach (var code in computation.Missing) if (!missing.Contains(code, StringComparer.Ordinal)) missing.Add(code);
+        if (extraRefused)
+            computation = computation with
+            {
+                Status = QuoteComputationStatus.InformationRequired, Missing = missing.ToList(), SubtotalMinor = null, MarginMinor = null,
+                TaxMinor = null, TotalMinor = null, BudgetFit = BudgetFit.NotProvided, ExpiresAt = null
+            };
 
         var terms = Terms(s, request, computation, input);
         var termsSha = ControlledAiService.Hash(terms);
@@ -234,11 +243,11 @@ public static class CustomQuoteDesk
             total = computation.TotalMinor, termsSha256 = termsSha
         }));
         // The customer's stated budget changes no amount; bound to the preview only when given (v1 unchanged otherwise).
-        if (input.CustomerBudget is not null || input.CustomerBudgetSource is not null)
+        if (s.Budget is { } budgetRecord)
             preview = ControlledAiService.Hash(JsonSerializer.Serialize(new
             {
-                schema = "alpha.custom-quote-preview/v2", v1 = preview, budgetMinor, budgetSource = input.CustomerBudgetSource?.Trim(),
-                budgetFit = computation.BudgetFit.ToString()
+                schema = "alpha.custom-quote-preview/v2", v1 = preview, budgetRecordId = budgetRecord.RecordId, budgetMinor,
+                budgetCurrency = budgetRecord.CurrencyCode, budgetFit = computation.BudgetFit.ToString()
             }));
         var costEvidence = JsonSerializer.Serialize(evidence.Select(x => (object)x).Append(new
         {
@@ -249,14 +258,18 @@ public static class CustomQuoteDesk
             kind = "PROVENANCE", sourceQuoteVersionId = s.VersionId, approvalDecisionId = s.ApprovalDecisionId, marketId = s.MarketId,
             marketProfileId = s.MarketProfileId, marketProfileVersion = s.MarketProfileVersion, previewSha256 = preview,
             inputSha256 = InputSha256(s.QuoteId, input)
-        }).Concat(BudgetEvidence(budgetMinor, s.VersionCurrency, input.CustomerBudgetSource, computation)));
+        }).Concat(BudgetEvidence(budgetMinor, s, computation)));
         return new DeskComposition(missing, missing.Count == 0 ? request : null, computation, preview, costEvidence, terms, termsSha);
     }
 
-    private static IEnumerable<object> BudgetEvidence(long? budgetMinor, string currency, string? source, QuoteComputation computation)
+    private static IEnumerable<object> BudgetEvidence(long? budgetMinor, DeskSnapshot s, QuoteComputation computation)
     {
-        if (budgetMinor is null) yield break;
-        yield return new { kind = "CUSTOMER_BUDGET", amountMinor = budgetMinor, currency, source = source?.Trim(), fit = computation.BudgetFit.ToString() };
+        if (budgetMinor is null || s.Budget is null) yield break;
+        yield return new
+        {
+            kind = "CUSTOMER_BUDGET", recordId = s.Budget.RecordId, amountMinor = budgetMinor, currency = s.Budget.CurrencyCode,
+            source = s.Budget.Source, fit = computation.BudgetFit.ToString()
+        };
     }
 
     public static async Task<DeskSnapshot?> LoadAsync(BlissDbContext db, Guid quoteId, DateTime now, CancellationToken ct,
@@ -314,7 +327,8 @@ public static class CustomQuoteDesk
                 && l.RateRecommendation.ConfidenceLevel != "UNKNOWN"
                 && StaffPlacementQuoteController.Fresh(l.RateRecommendation, now),
                 plans.TryGetValue(l.Id, out var p) ? p : string.Empty)).ToList(),
-            failures, await BenchmarksAsync(db, benchmarkIds, ct));
+            // No customer budget record exists yet (an advertiser-side budget entry is a follow-up), so none is evaluated.
+            failures, await BenchmarksAsync(db, benchmarkIds, ct), Budget: null);
     }
 
     // The cited benchmark observations exactly as stored (bounded); the composer decides whether each one qualifies.

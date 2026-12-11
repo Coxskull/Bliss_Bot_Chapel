@@ -22,14 +22,13 @@ namespace Bliss.Api.Controllers;
 [Route("api/internal/custom-quote-desk")]
 public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthenticationOptions auth, IConfiguration config) : ControllerBase
 {
-    // ExtraCosts / CustomerBudget / CustomerBudgetSource are optional and additive (stage 3b): each extra cost cites a
-    // verified market benchmark observation; the budget is the customer's stated amount in the quote currency.
+    // ExtraCosts is optional and additive (stage 3b): each line names a kind, description, cited verified market benchmark
+    // observation and quantity. No amount, currency or budget comes from the request.
     public sealed record PreviewRequest(Guid QuoteId, int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints,
-        string? TaxSourceReference, bool TaxVerified, int ValidDays, IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null,
-        decimal? CustomerBudget = null, string? CustomerBudgetSource = null);
+        string? TaxSourceReference, bool TaxVerified, int ValidDays, IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null);
     public sealed record IssueRequest(Guid QuoteId, int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints,
         string? TaxSourceReference, bool TaxVerified, int ValidDays, string? PreviewSha256, Guid IdempotencyKey, bool TermsReviewed,
-        IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null, decimal? CustomerBudget = null, string? CustomerBudgetSource = null);
+        IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? ExtraCosts = null);
 
     private static List<Guid> BenchmarkIds(IReadOnlyList<CustomQuoteDesk.ExtraCostInput>? extras) =>
         (extras ?? []).Select(x => x.BenchmarkObservationId).Where(x => x != Guid.Empty).Distinct().ToList();
@@ -62,7 +61,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
             var schema = await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct);
             var version = schema ? await CustomQuoteOfferStore.NextVersionAsync(connection, null, request.QuoteId, ct) : 1;
             var input = new CustomQuoteDesk.DeskInput(request.MarginBasisPoints, request.TaxJurisdiction, request.TaxBasisPoints,
-                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts, request.CustomerBudget, request.CustomerBudgetSource);
+                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts);
             var composition = CustomQuoteDesk.Compose(snapshot, input, version, new DateTimeOffset(now));
             var blockers = IssuanceBlockers(schema, snapshot);
             if (!CustomQuoteDesk.IssuanceEnabled(config)) blockers.Add("CUSTOM_QUOTE_ISSUANCE_DISABLED");
@@ -79,7 +78,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 previewSha256 = composition.PreviewSha256,
                 scope = composition.Request?.Costs.Any(x => x.Kind != "CREATOR_PLACEMENT") == true ? CustomQuoteDesk.ScopeWithServices : Scope,
                 costs = composition.Request?.Costs.Select(x => new { kind = x.Kind, description = x.Description, amountMinor = x.AmountMinor, evidence = x.EvidenceReference }),
-                customerBudget = CustomQuoteDesk.BudgetFitCode(composition, input),
+                customerBudget = CustomQuoteDesk.BudgetFitCode(composition, snapshot),
                 offered = false, shownToCustomer = false, paymentInitiated = false
             });
         }
@@ -105,7 +104,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
         {
             if ((request.ExtraCosts?.Count ?? 0) > CustomQuoteDesk.MaximumExtraCosts) return BadRequest();
             var input = new CustomQuoteDesk.DeskInput(request.MarginBasisPoints, request.TaxJurisdiction, request.TaxBasisPoints,
-                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts, request.CustomerBudget, request.CustomerBudgetSource);
+                request.TaxSourceReference, request.TaxVerified, request.ValidDays, request.ExtraCosts);
             var benchmarkIds = BenchmarkIds(request.ExtraCosts);
             // One READ COMMITTED transaction for the whole issuance: the quote lock, the source-row lock, the re-read of
             // the approved source and its evidence, and the insert share this connection and transaction.
@@ -132,7 +131,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 amountMinor = o.AmountMinor, currency = o.CurrencyCode, amountFormatted = Iso4217.Format(o.AmountMinor, o.CurrencyCode),
                 issuedAt = o.IssuedAt, expiresAt = o.ExpiresAt, replay = result.Replay,
                 scope = input.ExtraCosts is { Count: > 0 } ? CustomQuoteDesk.ScopeWithServices : Scope,
-                customerBudget = input.CustomerBudget is null ? "NOT_EVALUATED" : "RECORDED",
+                customerBudget = "NOT_EVALUATED",
                 shownToCustomer = false, paymentInitiated = false
             });
         }
