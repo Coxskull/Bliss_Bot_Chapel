@@ -56,7 +56,7 @@ CREATE UNIQUE INDEX custom_quote_one_payment_link_per_instruction ON commercial.
 -- unexpired; currency and expiry derive from it; attempts are sequential; a new attempt requires the previous one to
 -- have terminal unpaid evidence and no payment linkage anywhere on the offer.
 CREATE FUNCTION commercial.check_payment_instruction() RETURNS trigger LANGUAGE plpgsql AS $$
-DECLARE o commercial.custom_quote_offers%ROWTYPE; prev commercial.custom_quote_payment_instructions%ROWTYPE;
+DECLARE o commercial.custom_quote_offers%ROWTYPE; prev commercial.custom_quote_payment_instructions%ROWTYPE; s jsonb;
 BEGIN
  SELECT * INTO o FROM commercial.custom_quote_offers WHERE id = NEW.offer_id;
  IF o.id IS NULL THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_OFFER_REQUIRED'; END IF;
@@ -65,8 +65,31 @@ BEGIN
   THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_NOT_CURRENT_VERSION'; END IF;
  IF NEW.prepared_at >= o.expires_at OR NEW.session_expires_at > o.expires_at THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_OUTSIDE_VALIDITY'; END IF;
  IF NEW.provider_currency <> lower(o.currency_code) THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_CURRENCY_MISMATCH'; END IF;
- IF position(o.id::text IN NEW.request_snapshot) = 0 OR position(o.binding_digest IN NEW.request_snapshot) = 0
-  THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_SNAPSHOT_NOT_BOUND'; END IF;
+ -- Configured provider currencies use the ISO exponent, so the provider amount is exactly the offer amount; a currency
+ -- whose provider exponent differs needs its own reviewed migration.
+ IF NEW.provider_amount <> o.amount_minor THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_AMOUNT_MISMATCH'; END IF;
+ -- The persisted request must be exactly the typed canonical request for THIS instruction and offer: exact key set,
+ -- and every value equal to the authoritative column or offer value (amount, currency, actual expiry, key, identity,
+ -- metadata on both the session and the PaymentIntent).
+ BEGIN s := NEW.request_snapshot::jsonb; EXCEPTION WHEN others THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_SNAPSHOT_MISMATCH'; END;
+ IF jsonb_typeof(s) <> 'object'
+    OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(s) k) IS DISTINCT FROM ARRAY['cancel_url','client_reference_id','currency',
+        'expires_at','idempotency_key','metadata','mode','payment_intent_metadata','product_name','provider','quantity','schema','success_url',
+        'unit_amount']
+    OR s->>'schema' IS DISTINCT FROM 'alpha.custom-quote-checkout-request/v1' OR s->>'mode' IS DISTINCT FROM 'payment'
+    OR jsonb_typeof(s->'quantity') IS DISTINCT FROM 'number' OR s->>'quantity' IS DISTINCT FROM '1'
+    OR s->>'provider' IS DISTINCT FROM NEW.provider OR s->>'idempotency_key' IS DISTINCT FROM NEW.provider_idempotency_key
+    OR s->>'client_reference_id' IS DISTINCT FROM o.id::text OR s->>'currency' IS DISTINCT FROM NEW.provider_currency
+    OR jsonb_typeof(s->'unit_amount') IS DISTINCT FROM 'number' OR s->>'unit_amount' IS DISTINCT FROM NEW.provider_amount::text
+    OR jsonb_typeof(s->'expires_at') IS DISTINCT FROM 'number'
+    OR s->>'expires_at' IS DISTINCT FROM extract(epoch FROM NEW.session_expires_at)::bigint::text
+    OR s->>'product_name' IS DISTINCT FROM 'ALPHA GLOBAL MEDIA order ' || o.order_reference
+    OR s->'metadata' IS DISTINCT FROM jsonb_build_object('alpha_offer_id', o.id::text, 'alpha_quote_id', o.quote_id::text,
+        'alpha_quote_version', o.version_number::text, 'alpha_order_reference', o.order_reference, 'alpha_binding_digest', o.binding_digest::text)
+    OR s->'payment_intent_metadata' IS DISTINCT FROM s->'metadata'
+    OR s->>'success_url' NOT LIKE 'https://%/advertiser-dashboard.html?custom\_quote\_checkout=returned'
+    OR s->>'cancel_url' NOT LIKE 'https://%/advertiser-dashboard.html?custom\_quote\_checkout=cancelled'
+  THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_SNAPSHOT_MISMATCH'; END IF;
  IF NEW.provider_idempotency_key <> 'alpha-cq-' || replace(o.id::text, '-', '') || '-a' || NEW.attempt
   THEN RAISE EXCEPTION 'PAYMENT_INSTRUCTION_KEY_MISMATCH'; END IF;
  SELECT * INTO prev FROM commercial.custom_quote_payment_instructions WHERE offer_id = NEW.offer_id ORDER BY attempt DESC LIMIT 1;
@@ -89,6 +112,10 @@ DECLARE i commercial.custom_quote_payment_instructions%ROWTYPE;
 BEGIN
  SELECT * INTO i FROM commercial.custom_quote_payment_instructions WHERE id = NEW.instruction_id;
  IF i.id IS NULL OR i.provider <> NEW.provider THEN RAISE EXCEPTION 'PAYMENT_BINDING_PROVIDER_MISMATCH'; END IF;
+ -- Same serialization as attempt allocation; re-read under the lock.
+ PERFORM commercial.lock_quote((SELECT quote_id FROM commercial.custom_quote_offers WHERE id = i.offer_id));
+ IF EXISTS(SELECT 1 FROM commercial.custom_quote_payment_instructions x WHERE x.offer_id = i.offer_id AND x.attempt > i.attempt)
+  THEN RAISE EXCEPTION 'PAYMENT_BINDING_NOT_LATEST_ATTEMPT'; END IF;
  IF EXISTS(SELECT 1 FROM commercial.custom_quote_payment_events e WHERE e.instruction_id = i.id
            AND e.event IN ('CREATION_FAILED_CONFIRMED','HELD_FOR_RECONCILIATION'))
   THEN RAISE EXCEPTION 'PAYMENT_BINDING_ATTEMPT_CLOSED'; END IF;
@@ -97,13 +124,22 @@ END $$;
 CREATE TRIGGER custom_quote_payment_bindings_check BEFORE INSERT ON commercial.custom_quote_payment_bindings
  FOR EACH ROW EXECUTE FUNCTION commercial.check_payment_binding();
 
--- Lifecycle: only for this instruction's provider; session and payment events need a recorded binding; a confirmed
--- creation failure needs no binding; nothing follows a payment linkage except holds; expiry never follows a linkage.
+-- Lifecycle, serialized with attempt allocation and bindings under the same per-quote lock: only for this instruction's
+-- provider; session and payment events need a recorded binding; a confirmed creation failure needs no binding; expiry
+-- never follows a pending or linked payment. LATE EVENTS: a pending or linked payment for an attempt that is already
+-- closed (expired unpaid / creation failed) or superseded by a later attempt is refused with
+-- PAYMENT_EVENT_LATE_HOLD_REQUIRED; the caller records HELD_FOR_RECONCILIATION instead (always accepted) for staff.
 CREATE FUNCTION commercial.check_payment_event() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE i commercial.custom_quote_payment_instructions%ROWTYPE; bound boolean;
 BEGIN
  SELECT * INTO i FROM commercial.custom_quote_payment_instructions WHERE id = NEW.instruction_id;
  IF i.id IS NULL OR i.provider <> NEW.provider THEN RAISE EXCEPTION 'PAYMENT_EVENT_PROVIDER_MISMATCH'; END IF;
+ PERFORM commercial.lock_quote((SELECT quote_id FROM commercial.custom_quote_offers WHERE id = i.offer_id));
+ IF NEW.event IN ('PAYMENT_PENDING','PAYMENT_LINKED') AND (
+      EXISTS(SELECT 1 FROM commercial.custom_quote_payment_events e WHERE e.instruction_id = i.id
+             AND e.event IN ('SESSION_EXPIRED_UNPAID','CREATION_FAILED_CONFIRMED'))
+   OR EXISTS(SELECT 1 FROM commercial.custom_quote_payment_instructions x WHERE x.offer_id = i.offer_id AND x.attempt > i.attempt))
+  THEN RAISE EXCEPTION 'PAYMENT_EVENT_LATE_HOLD_REQUIRED'; END IF;
  bound := EXISTS(SELECT 1 FROM commercial.custom_quote_payment_bindings b WHERE b.instruction_id = i.id);
  IF NEW.event = 'CREATION_FAILED_CONFIRMED' AND bound THEN RAISE EXCEPTION 'PAYMENT_EVENT_CREATION_ALREADY_BOUND'; END IF;
  IF NEW.event IN ('SESSION_EXPIRED_UNPAID','PAYMENT_PENDING','PAYMENT_LINKED') AND NOT bound THEN RAISE EXCEPTION 'PAYMENT_EVENT_BINDING_REQUIRED'; END IF;
@@ -132,6 +168,7 @@ DECLARE o commercial.custom_quote_offers%ROWTYPE; a commercial.custom_quote_acce
 BEGIN
  IF NEW.outcome<>'MATCHED' THEN RETURN NEW; END IF;
  SELECT * INTO o FROM commercial.custom_quote_offers WHERE id=NEW.offer_id;
+ PERFORM commercial.lock_quote(o.quote_id);
  SELECT * INTO a FROM commercial.custom_quote_acceptances WHERE offer_id=NEW.offer_id;
  IF NEW.amount_minor<>o.amount_minor OR NEW.currency_code<>o.currency_code
     OR NEW.provider_paid_at<a.accepted_at OR NEW.provider_paid_at>=o.expires_at

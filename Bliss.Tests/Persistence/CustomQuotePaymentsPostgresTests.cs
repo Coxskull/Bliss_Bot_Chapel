@@ -15,11 +15,13 @@ public sealed class CustomQuotePaymentsPostgresTests
     {
         var loopback = string.Equals(builder.Host, "localhost", StringComparison.OrdinalIgnoreCase)
             || IPAddress.TryParse(builder.Host, out var address) && IPAddress.IsLoopback(address);
-        if (!loopback || builder.Database is not ("campaign_test" or "bliss_ci"))
+        // bliss_ci (PostgreSQL 16) and the PostgreSQL 18 job's own disposable loopback database.
+        if (!loopback || builder.Database is not ("campaign_test" or "bliss_ci" or "task3b_disposable_ci"))
             throw new InvalidOperationException("Custom quote payment tests require a loopback campaign_test or bliss_ci fixture.");
     }
 
     private static readonly Guid OfferId = Guid.Parse("11111111-1111-4111-8111-111111111111");
+    private static readonly Guid QuoteId = Guid.Parse("22222222-2222-4222-8222-222222222222");
     private static readonly string Digest = new('d', 64);
 
     [CampaignAuthorityPostgresFact]
@@ -60,36 +62,47 @@ public sealed class CustomQuotePaymentsPostgresTests
                 INSERT INTO commercial.custom_quote_offers(id,quote_id,version_number,advertiser_id,order_reference,market_country,market_profile_id,
                  currency_code,subtotal_minor,margin_basis_points,margin_minor,tax_jurisdiction,tax_basis_points,tax_source_reference,tax_minor,amount_minor,
                  cost_evidence,issued_at,expires_at,binding_digest,issued_by_subject,approval_decision_id,idempotency_key)
-                VALUES(@id,gen_random_uuid(),1,'33333333-3333-4333-8333-333333333333','AQ-TEST-V1','PH',gen_random_uuid(),'PHP',100000,0,0,'PH',0,'synthetic',0,
+                VALUES(@id,@q,1,'33333333-3333-4333-8333-333333333333','AQ-TEST-V1','PH',gen_random_uuid(),'PHP',100000,0,0,'PH',0,'synthetic',0,
                  100000,'[{}]',@iss,@exp,@dig,'staff-test',gen_random_uuid(),'k1')
-                """, ("id", OfferId), ("iss", now.AddHours(-1).UtcDateTime), ("exp", now.AddDays(10).UtcDateTime), ("dig", Digest));
+                """, ("id", OfferId), ("q", QuoteId), ("iss", now.AddHours(-1).UtcDateTime), ("exp", now.AddDays(10).UtcDateTime), ("dig", Digest));
             await Exec("""
                 INSERT INTO commercial.custom_quote_acceptances(offer_id,advertiser_id,accepted_by_subject,presented_digest,idempotency_key)
                 VALUES(@id,'33333333-3333-4333-8333-333333333333','customer-test',@dig,'a1')
                 """, ("id", OfferId), ("dig", Digest));
 
-            var offer = new QuoteOffer(Guid.NewGuid(), 1, Guid.Parse("33333333-3333-4333-8333-333333333333"), "AQ-TEST-V1", 100000, "PHP",
+            var offer = new QuoteOffer(QuoteId, 1, Guid.Parse("33333333-3333-4333-8333-333333333333"), "AQ-TEST-V1", 100000, "PHP",
                 now.AddHours(-1), now.AddDays(10));
-            string Snapshot(int attempt) => CustomQuotePayment.RequestSnapshot(CustomQuotePayment.Plan(offer, OfferId, Digest, now.AddMinutes(-5), 1, now, attempt));
+            PaymentInstructionPlan Plan(int attempt) => CustomQuotePayment.Plan(offer, OfferId, Digest, now.AddMinutes(-5), 1, DateTimeOffset.UtcNow, attempt);
             const string Insert = """
                 INSERT INTO commercial.custom_quote_payment_instructions(id,offer_id,attempt,provider,provider_idempotency_key,provider_amount,provider_currency,
                  session_expires_at,request_snapshot,request_sha256,prepared_by)
-                VALUES(@id,@offer,@n,'STRIPE',@key,100000,@cur,@exp,@snap,@sha,'staff-test')
+                VALUES(@id,@offer,@n,'STRIPE',@key,@amt,@cur,@exp,@snap,@sha,'staff-test')
                 """;
-            (string, object)[] Args(Guid id, int n, string? key = null, string cur = "php", string? snap = null, string? sha = null, TimeSpan? ttl = null)
+            // Columns default to the plan's own values; a test overrides one to model a mismatch with the persisted request.
+            (string, object)[] Args(Guid id, int n, string? key = null, string? cur = null, long? amount = null, string? snap = null, string? sha = null,
+                DateTimeOffset? expires = null)
             {
-                var text = snap ?? Snapshot(n);
-                return [("id", id), ("offer", OfferId), ("n", n), ("key", key ?? CustomQuotePayment.IdempotencyKey(OfferId, n)), ("cur", cur),
-                    ("exp", QuoteBinding.WholeSeconds(DateTimeOffset.UtcNow.Add(ttl ?? TimeSpan.FromHours(2))).UtcDateTime), ("snap", text),
+                var plan = Plan(n);
+                var text = snap ?? CustomQuotePayment.RequestSnapshot(plan);
+                return [("id", id), ("offer", OfferId), ("n", n), ("key", key ?? plan.ProviderIdempotencyKey), ("cur", cur ?? plan.ProviderCurrency),
+                    ("amt", amount ?? plan.ProviderAmount), ("exp", (expires ?? plan.ProviderSessionExpiresAt).UtcDateTime), ("snap", text),
                     ("sha", sha ?? CustomQuotePayment.Sha256(text))];
             }
+            // A typed request snapshot that differs from the authoritative offer in one field.
+            string Tampered(Func<string, string> edit) => edit(CustomQuotePayment.RequestSnapshot(Plan(1)));
 
             await Refused("CURRENCY_MISMATCH", Insert, Args(Guid.NewGuid(), 1, cur: "usd"));
-            await Refused("SNAPSHOT_NOT_BOUND", Insert, Args(Guid.NewGuid(), 1, snap: "{\"unbound\":true}"));
-            await Refused("KEY_MISMATCH", Insert, Args(Guid.NewGuid(), 1, key: CustomQuotePayment.IdempotencyKey(OfferId, 2)));
+            await Refused("AMOUNT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, amount: 1));
+            // Factory reproducers: stored 100000/php while the request says 1/usd; request expiry != column expiry.
+            await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1,
+                snap: Tampered(x => x.Replace("\"unit_amount\":100000", "\"unit_amount\":1").Replace("\"currency\":\"php\"", "\"currency\":\"usd\""))));
+            await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, expires: QuoteBinding.WholeSeconds(DateTimeOffset.UtcNow.AddHours(2))));
+            await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, snap: Tampered(x => x.Replace("\"alpha_quote_version\":\"1\"", "\"alpha_quote_version\":\"2\""))));
+            await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, snap: Tampered(x => x.Replace("{\"cancel_url\"", "{\"discount\":1,\"cancel_url\""))));
+            await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, snap: "{\"unbound\":true}"));
+            await Refused("SNAPSHOT_MISMATCH", Insert, Args(Guid.NewGuid(), 1, key: CustomQuotePayment.IdempotencyKey(OfferId, 2)));
             await Refused("ATTEMPT_NOT_SEQUENTIAL", Insert, Args(Guid.NewGuid(), 2));
             await Refused("custom_quote_payment_instructions_check", Insert, Args(Guid.NewGuid(), 1, sha: new string('0', 64)));   // snapshot hash
-            await Refused("custom_quote_payment_instructions_check1", Insert, Args(Guid.NewGuid(), 1, ttl: TimeSpan.FromMinutes(10)));   // < 30 min
 
             Guid first = Guid.NewGuid(), second = Guid.NewGuid();
             await Exec(Insert, Args(first, 1));
@@ -103,6 +116,28 @@ public sealed class CustomQuotePaymentsPostgresTests
             await Exec(Insert, Args(second, 2));
             await Refused("custom_quote_payment_bindings_provider_checkout_session_id_key", Bind, ("i", second), ("p", "STRIPE"), ("s", "cs_1"));
             await Exec(Bind, ("i", second), ("p", "STRIPE"), ("s", "cs_2"));
+
+            // Serialization: a lifecycle writer for attempt 2 waits for an uncommitted expiry on the same quote, then
+            // re-reads under the lock (late events are refused for HELD instead).
+            await using (var holder = new NpgsqlConnection(target))
+            {
+                await holder.OpenAsync();
+                await using var holdTx = await holder.BeginTransactionAsync();
+                await using (var lockIt = new NpgsqlCommand("SELECT commercial.lock_quote(@q)", holder, holdTx))
+                {
+                    lockIt.Parameters.AddWithValue("q", QuoteId);
+                    await lockIt.ExecuteNonQueryAsync();
+                }
+                var waiting = Exec(Event, ("i", second), ("e", "evt_wait"), ("kind", "PAYMENT_PENDING"), ("pi", DBNull.Value));
+                await Task.Delay(750);
+                Assert.False(waiting.IsCompleted, "lifecycle writers serialize on the quote lock");
+                await holdTx.RollbackAsync();
+                await waiting;
+            }
+            // A late payment event for the closed first attempt is refused; the hold is always recordable.
+            await Refused("LATE_HOLD_REQUIRED", Event, ("i", first), ("e", "evt_late"), ("kind", "PAYMENT_LINKED"), ("pi", "pi_late"));
+            await Exec(Event, ("i", first), ("e", "evt_hold"), ("kind", "HELD_FOR_RECONCILIATION"), ("pi", DBNull.Value));
+            await Refused("NOT_LATEST_ATTEMPT", Bind, ("i", first), ("p", "STRIPE"), ("s", "cs_late"));
 
             const string Settle = """
                 INSERT INTO commercial.custom_quote_receipt_outcomes(id,offer_id,provider,provider_event_id,receipt_id,outcome,provider_payment_reference,
@@ -118,7 +153,7 @@ public sealed class CustomQuotePaymentsPostgresTests
             await Exec(Settle, ("o", OfferId), ("e", "r_3"), ("s", "cs_2"), ("pi", "pi_2"));
             await Refused("EXPIRY_AFTER_PAYMENT", Event, ("i", second), ("e", "evt_4"), ("kind", "SESSION_EXPIRED_UNPAID"), ("pi", DBNull.Value));
             await Refused("PAYMENT_IN_PROGRESS", Insert, Args(Guid.NewGuid(), 3));
-            await Refused("custom_quote_one_payment_link_per_intent", Event, ("i", first), ("e", "evt_5"), ("kind", "PAYMENT_LINKED"), ("pi", "pi_2"));
+            await Refused("custom_quote_one_payment_link_per_instruction", Event, ("i", second), ("e", "evt_5"), ("kind", "PAYMENT_LINKED"), ("pi", "pi_3"));
 
             foreach (var sql in new[] { "UPDATE commercial.custom_quote_payment_bindings SET checkout_session_id='x'",
                          "DELETE FROM commercial.custom_quote_payment_events", "TRUNCATE commercial.custom_quote_payment_instructions CASCADE" })
@@ -130,6 +165,19 @@ public sealed class CustomQuotePaymentsPostgresTests
             await check.OpenAsync();
             await using var count = new NpgsqlCommand("SELECT count(*) FROM commercial.custom_quote_payment_instructions", check);
             Assert.Equal(2L, (long)(await count.ExecuteScalarAsync())!);
+
+            // The guarded runner verifies the installed step by definition: exact catalog lines and exact function bodies.
+            await Exec("CREATE TABLE public.\"__EFMigrationsHistory\"(\"MigrationId\" varchar(150) PRIMARY KEY, \"ProductVersion\" varchar(32) NOT NULL)");
+            await Exec("INSERT INTO public.\"__EFMigrationsHistory\" VALUES (@a,'10.0.0'),(@b,'10.0.0')",
+                ("a", Bliss.Api.Runtime.CustomQuoteIncrementalMigration.MigrationId), ("b", Bliss.Api.Runtime.CustomQuoteIncrementalMigration.PaymentsMigrationId));
+            Assert.True(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: false));
+            Assert.True(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: false));
+            await Exec("CREATE INDEX unreviewed_extra ON commercial.custom_quote_payment_events(observed_at)");
+            Assert.False(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: false));
+            await Exec("DROP INDEX commercial.unreviewed_extra");
+            Assert.True(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: false));
+            await Exec("CREATE OR REPLACE FUNCTION commercial.check_payment_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$");
+            Assert.False(await Bliss.Api.Runtime.CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: false));
         }
         finally
         {

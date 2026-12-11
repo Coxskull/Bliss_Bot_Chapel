@@ -181,6 +181,12 @@ jobs:
           dotnet restore Bliss.Tests/Bliss.Tests.csproj
           dotnet test Bliss.Tests/Bliss.Tests.csproj --configuration Release --no-restore             --filter 'FullyQualifiedName~AdvertiserRegistrationPrivacyHttpPipelineTests|FullyQualifiedName~AdvertiserPrivacyRequestSecurityTests'             --logger 'trx;LogFileName=task3b-relational-pg18.trx'             --results-directory Task3bPg18Results
           echo "TASK3B_PG18_RELATIONAL_HTTP_SOURCE_ACCEPTANCE_PASS"
+      - name: Commercial custom-quote payment schema and catalog definition on disposable PostgreSQL 18 (issue #891)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet test Bliss.Tests/Bliss.Tests.csproj --configuration Release --no-restore             --filter 'FullyQualifiedName~CustomQuotePaymentsPostgresTests'             --logger 'trx;LogFileName=custom-quote-payments-pg18.trx'             --results-directory Task3bPg18Results
+          echo "CUSTOM_QUOTE_PAYMENTS_PG18_SCHEMA_AND_CATALOG_PASS"
       - name: Preserve exact-head test evidence
         if: always()
         uses: actions/upload-artifact@v4
