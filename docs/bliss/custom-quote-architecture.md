@@ -47,9 +47,20 @@ reporting rules.
    The existing `decimal` `QuoteVersion` history is not rewritten. The binding key is server configuration, never in code or the database. Production application is a separate reviewed step, because RestrictedPreview production does not auto-migrate.
 
    **Required of the wiring stages:** issue and accept inside one transaction each, at READ COMMITTED. Record every provider event as its own observation, keyed by `(provider, provider_event_id)`, with the provider payment reference. Never infer settlement from a missing or held observation.
-2. **Staff Commercial Desk.** Compose a quote from the existing `MarketEconomicProfile`, `InventoryRateBenchmark` and
-   creator-placement evidence. Staff see `InformationRequired` codes, enter margin and tax basis, and issue an offer
-   that is human-approved through the existing `QuoteApprovalDecision`.
+2. **Staff Commercial Desk (delivered, default-off: `StaffCustomQuoteDeskController`, `CustomQuoteDesk`).**
+   - The source is one **approved single-placement quote** from the existing placement desk: an evidence-backed rate, an author, and a different reviewer's `APPROVED` decision on the current version. The cost line is that version's line amount, converted to minor units **exactly** (a fractional result is refused, never rounded). It counts as evidence only while the rate recommendation is from the placement desk, has a known confidence and is within the desk's freshness policy.
+   - Server-owned: the advertiser (opportunity, then program, then advertiser), the market (the recommendation's active market, which must be in the opportunity's country), the latest effective non-superseded `MarketEconomicProfile` (must be `VERIFIED`), the currency (the quote version's, which must be the market's local currency), the approval decision, the order reference (`AQ-<quote>-V<n>`), the issue time and the next offer version.
+   - Staff supply only the margin in basis points, the tax jurisdiction, rate and source reference with their own verification, and the validity period in days (at most 30). The request types have no amount, currency, identity, budget or timestamp field, and a test pins this.
+   - `POST /api/internal/custom-quote-desk/preview` returns the computation, the `InformationRequired` codes, any issuance blockers and a `previewSha256` over the reviewed terms. It writes nothing.
+   - `POST /api/internal/custom-quote-desk/issue` additionally requires all of the following:
+     - `Runtime:CustomQuoteDesk:IssuanceEnabled`;
+     - the server binding key `CustomQuotes:BindingKey` (base64, at least 32 bytes);
+     - the stage 2 schema;
+     - `TermsReviewed`, an idempotency key, and the exact `previewSha256`, recomputed at issuance;
+     - an issuer other than the plan author.
+     It inserts one offer in a READ COMMITTED transaction holding `commercial.lock_quote`. Replays return the stored offer; database refusals such as `QUOTE_ALREADY_ACCEPTED` are returned as conflicts. The customer sees nothing and no payment exists until stages 3–4 below.
+   - Both switches are off by default: `Runtime:CustomQuoteDesk:Enabled` and `Runtime:CustomQuoteDesk:IssuanceEnabled`.
+   - Additional cost kinds (production, coordination, media, third party) need their own server-owned evidence records before they can be composed. They are not typed in by hand.
 3. **Customer acceptance.** The advertiser dashboard shows the issued offer (amount formatted in its own currency) and
    accepts with CSRF and an idempotency key. The tenant is bound to the ACTIVE membership.
 4. **Payment instructions.** These are generated per accepted offer, carrying the quote ID, version and digest in
