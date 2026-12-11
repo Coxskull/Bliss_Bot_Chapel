@@ -565,7 +565,7 @@ function appendAskAlphaMessage(who, body, actions = []) {
   heading.textContent = who === "visitor" ? "You" :
     who === "ai" ? "Ask Alpha · AI response (informational)" : "Ask Alpha · guided answer";
   const text = document.createElement("span");
-  text.textContent = body;
+  text.textContent = who === "ai" ? body.replace(/\*\*(.+?)\*\*/gs, "$1") : body;
   bubble.append(heading, text);
   if (who === "guide" || who === "ai") for (const action of actions) {
     if (!Object.values(askAlphaActions).includes(action) && !Object.values(askAlphaStarterMarketActions).includes(action)) continue;

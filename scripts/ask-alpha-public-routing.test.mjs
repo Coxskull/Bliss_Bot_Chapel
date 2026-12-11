@@ -47,6 +47,34 @@ test("ordinary consented Starter, creator, placement and service questions use A
   }
 });
 
+test("AI emphasis renders as plain text without changing visitor text or receipt history", async () => {
+  const answer = "ALPHA evaluates **brand and creator fit**.\n**Human\nreview** is required. Keep *literal* text and unmatched ** markers.";
+  const { calls, nodes, send } = widget({provider: () =>
+    new Response(JSON.stringify({status:"ANSWERED",answer,
+      receipt_id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),{status:200})});
+  await send("Explain **brand fit**");
+  const bubbles = nodes["#ask-alpha-thread"].children;
+  assert.equal(bubbles[0].children[1].textContent,"Explain **brand fit**");
+  assert.equal(bubbles[1].children[1].textContent,
+    "ALPHA evaluates brand and creator fit.\nHuman\nreview is required. Keep *literal* text and unmatched ** markers.");
+  assert.match(nodes["#ask-alpha-ai-status"].textContent,/AI request recorded/);
+  await send("Explain creators");
+  assert.equal(calls[1].history[1].content,answer);
+  assert.equal(calls.length,2);
+});
+
+test("AI reply rendering keeps HTML inert and preserves ordinary plain text", async () => {
+  for (const answer of ["Already plain text.", "**<img src=x onerror=alert(1)>**"]) {
+    const { nodes, send } = widget({provider: () =>
+      new Response(JSON.stringify({status:"ANSWERED",answer,
+        receipt_id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}),{status:200})});
+    await send("Explain creators");
+    const text = nodes["#ask-alpha-thread"].children[1].children[1];
+    assert.equal(text.textContent,answer.replaceAll("**",""));
+    assert.equal(text.children.length,0);
+  }
+});
+
 test("prices, own-account/order facts, human help and refunds stay authoritative", async () => {
   for (const question of ["What is the Starter Package price?", "What is my creator account status?",
     "Where is the creator login?", "As a creator, how much can I earn?", "What placements are available?",

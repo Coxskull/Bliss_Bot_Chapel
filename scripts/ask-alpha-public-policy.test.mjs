@@ -174,4 +174,19 @@ apply(migration);
 apply(hardening);
 settle(reserve(randomUUID(), hash("reapplied")).receipt_id);
 pass("versioned migration re-applies after data-preserving rollback");
+const retentionKeys = Array.from({length:4}, () => randomUUID());
+const retention = JSON.parse(sql(`begin;
+ insert into public.alpha_ask_alpha_turns(request_key,session_hash,ip_hash,input_hash,audience,notice_version,state,created_at,actual_usd,input_tokens,output_tokens,provider_request_id,output_hash)
+ values
+ ('${retentionKeys[0]}','${session}','${ip}','${input}','general','AGM-ASK-ALPHA-AI-2026-11-08','SETTLED',now()-interval '91 days',0,0,0,'resp_retention','${input}'),
+ ('${retentionKeys[1]}','${session}','${ip}','${input}','general','AGM-ASK-ALPHA-AI-2026-11-08','UNKNOWN',now()-interval '91 days',null,null,null,null,null),
+ ('${retentionKeys[2]}','${session}','${ip}','${input}','general','AGM-ASK-ALPHA-AI-2026-11-08','RESERVED',now()-interval '91 days',null,null,null,null,null),
+ ('${retentionKeys[3]}','${session}','${ip}','${input}','general','AGM-ASK-ALPHA-AI-2026-11-08','SETTLED',now()-interval '89 days',0,0,0,'resp_retention','${input}');
+ DELETE FROM public.alpha_ask_alpha_turns
+ WHERE state = 'SETTLED' AND created_at < now() - interval '90 days';
+ select json_agg(request_key order by request_key) from public.alpha_ask_alpha_turns
+ where request_key in (${retentionKeys.map(key => "'" + key + "'").join(",")});
+ rollback;`));
+assert.deepEqual(retention.sort(),retentionKeys.slice(1).sort());
+pass("observed daily cleanup SQL deletes aged SETTLED only, preserving unresolved and fresh receipts");
 console.log(`ASK_ALPHA_PUBLIC_POLICY_PASS checks=${checks}; provider_calls=0; database=${database}`);
