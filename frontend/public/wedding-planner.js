@@ -721,3 +721,61 @@ if (askAlphaInput && askAlphaSend && askAlphaThread) {
     button.addEventListener("click", () => sendAskAlpha(button.dataset.askAlphaPrompt || ""));
   });
 }
+
+// Keep the inline guide usable when progressive enhancement is unavailable.
+(function askAlphaWidget(root) {
+  const doc = root?.document;
+  const widget = doc?.querySelector?.("[data-ask-alpha-widget]");
+  const launcher = widget?.querySelector(".ask-alpha-launcher");
+  const dialog = widget?.querySelector(".ask-alpha-dialog");
+  if (!widget || !launcher || !dialog || widget.dataset.widgetReady === "true") return;
+  widget.dataset.widgetReady = "true";
+  const mode = widget.querySelector("#ask-alpha-mode");
+  if (mode) mode.textContent = widget.dataset.askAlphaAi === "true"
+    ? "Guided help · optional AI only with your consent" : "Guided answers · No live AI";
+  const title = widget.querySelector("#ask-alpha-title");
+  const input = widget.querySelector("#ask-alpha-input");
+  const wide = () => !root.matchMedia || root.matchMedia("(min-width: 601px)").matches;
+  const setOpen = open => {
+    dialog.hidden = !open;
+    widget.classList.toggle("is-open", open);
+    launcher.setAttribute("aria-expanded", String(open));
+    launcher.setAttribute("aria-label", open ? "Minimize Ask Alpha" : "Open Ask Alpha guided help");
+    doc.documentElement.classList.toggle("ask-alpha-sheet-open", open);
+    if (open) (wide() && input && !input.disabled ? input : title || dialog).focus();
+    else launcher.focus();
+  };
+  widget.classList.add("is-floating");
+  doc.documentElement.classList.add("has-ask-alpha-widget");
+  dialog.hidden = true;
+  launcher.hidden = false;
+  launcher.addEventListener("click", () => setOpen(dialog.hidden));
+  widget.querySelectorAll("[data-ask-alpha-dismiss]").forEach(button => button.addEventListener("click", () => setOpen(false)));
+  dialog.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    setOpen(false);
+  });
+  doc.querySelectorAll('a[href="#ask-alpha"]').forEach(link => link.addEventListener("click", event => {
+    event.preventDefault();
+    setOpen(true);
+  }));
+  if (root.location?.hash === "#ask-alpha") setOpen(true);
+})(typeof window === "undefined" ? null : window);
+
+// Scroll reveal is progressive: content is hidden only after support is confirmed, and never under reduced motion.
+(function agxReveal(root) {
+  const doc = root?.document;
+  const items = doc?.querySelectorAll?.(".agx-reveal");
+  if (!items?.length) return;
+  const reduced = root.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  if (reduced || typeof root.IntersectionObserver !== "function") return;
+  const observer = new root.IntersectionObserver(entries => {
+    for (const entry of entries) if (entry.isIntersecting) {
+      entry.target.classList.add("is-visible");
+      observer.unobserve(entry.target);
+    }
+  }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
+  items.forEach(item => observer.observe(item));
+  doc.documentElement.classList.add("agx-js");
+})(typeof window === "undefined" ? null : window);

@@ -2,104 +2,218 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#071c3c">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#050f22">
   <title>Alpha Bliss Chapel · Ideas. Partners. Profits.</title>
   <meta name="description" content="Explore ALPHA advertiser and creator accounts, Ask Alpha guided information, and human-reviewed advertising proposals.">
-  <link rel="stylesheet" href="/wedding-planner.css">
   <link rel="stylesheet" href="/bliss-ui.css">
+  <link rel="stylesheet" href="/wedding-planner.css">
   <link rel="icon" href="/favicon.ico" sizes="any">
 <script src="/launch-navigation.js" defer></script>
 </head>
-<body class="bliss-ui bliss-home">
-  <a class="skip-link" href="#wedding-planner">Skip to Ask Alpha</a>
+<body class="bliss-ui agm-cinematic agm-app-home">
+  <a class="skip-link agx-skip" href="#main-content">Skip to main content</a>
 
-  <header class="site-header bliss-header">
-    <a class="alpha-brand" href="/" aria-label="Alpha Bliss Chapel home">
-      <span class="alpha-mark">A</span>
-      <span><strong>ALPHA</strong><small>PEOPLE · AI · OPPORTUNITY</small></span>
-    </a>
-    <nav aria-label="Main navigation">
-      <a class="active" href="#home">Home</a>
-      <a href="/advertiser-login.html">Advertiser Login</a>
-      <a href="/creator-login.html">Creator Login</a>
-      <a href="/advertiser-registration.html">Advertiser Registration</a>
-      <a href="/creator-registration.html">Creator Registration</a>
-      <a href="#creators">For Creators</a>
-      <a href="#how-it-works">How It Works</a>
-      <a href="/source-media.html">Source Media access</a>
-      <a href="/acquisition.html">Acquisition access</a>
-      <a href="/workspace-access.html">Workspace access</a>
-      <a href="#advertisers">About our accounts</a>
-      <a href="/services.html">Services</a>
-      <a href="/contact.html">Contact</a>
-    </nav>
-    <a class="header-cta" href="/advertiser-registration.html">Create advertiser account <span>→</span></a>
-    <button class="menu-button" type="button" aria-label="Open menu" aria-expanded="false">☰</button>
+  <header class="site-header bliss-header agx-header" id="top">
+    <div class="agx-wrap agx-header-inner">
+      <a class="alpha-brand" href="/" aria-label="Alpha Bliss Chapel home">
+        <span class="alpha-mark">A</span>
+        <span><strong>ALPHA</strong><small>PEOPLE · AI · OPPORTUNITY</small></span>
+      </a>
+      <p class="agx-tagline">The Intelligent Advertising Platform</p>
+      <button class="menu-button" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="primary-navigation">Menu</button>
+      <nav aria-label="Main navigation" id="primary-navigation">
+        <a href="/" aria-current="page">Home</a>
+        <a href="#platform">Platform</a>
+        <a href="/services.html">Services</a>
+        <a href="#accounts">Marketplace</a>
+        <a href="#resources">Resources</a>
+        <a href="/contact.html">Company</a>
+        <div class="agx-account">
+          <details class="agx-signin">
+            <summary class="agx-btn agx-btn--ghost agx-btn--sm">Sign In</summary>
+            <div class="agx-signin-menu">
+              <a href="/advertiser-login.html">Advertiser Login</a>
+              <a href="/creator-login.html">Creator Login</a>
+              <small>Sign-in uses your verified email. New accounts are reviewed manually.</small>
+            </div>
+          </details>
+          <a class="agx-btn agx-btn--gold agx-btn--sm" href="#accounts">Get Started</a>
+        </div>
+      </nav>
+    </div>
   </header>
 
-  <main>
-    <section class="hero" id="home" aria-labelledby="hero-title">
-      <h1 id="hero-title" class="visually-hidden">BLISS CHAPEL — where creators and brands are meant together. Match, create, grow.</h1>
-      <img
-        class="hero-art"
-        src="/assets/bliss-chapel-hero.jpg"
-        width="1400"
-        height="1279"
-        fetchpriority="high"
-        alt="Alpha Bliss Chapel: a bride, a groom, and the Alpha AI planner celebrating outside a chapel. Creators turn passion into income, brands find real people, and every match moves through discover, create, make the match, and deliver results.">
-    </section>
-
-    <section class="promise-strip" id="how-it-works" aria-label="How Bliss Chapel helps">
-      <article><span>◯</span><strong>DISCOVER</strong><small>The Right Partners</small></article>
-      <article><span>▤</span><strong>CREATE</strong><small>Amazing Campaigns</small></article>
-      <article><span>♡</span><strong>MAKE THE MATCH</strong><small>Powered by AI</small></article>
-      <article><span>▥</span><strong>DELIVER RESULTS</strong><small>For a Brighter World</small></article>
-    </section>
-
-    <section class="planner-section" id="wedding-planner" aria-labelledby="planner-title">
-      <div class="planner-heading">
-        <p>MEET ASK ALPHA · ADVERTISING GUIDE</p>
-        <h2 id="planner-title">Welcome to Bliss Chapel</h2>
-        <span>Ask general questions here, or submit a public advertiser inquiry with your budget, market, goals, preferred media and languages. A human must confirm the service scope, capacity, price and terms before any paid work begins.</span>
+  <main id="main-content">
+    <section class="agx-hero agx-hero--compact" id="home" aria-labelledby="hero-title">
+      <div class="agx-wrap agx-hero-grid">
+        <div>
+          <p class="agx-eyebrow">MATCH · CREATE · COLLABORATE · GROW</p>
+          <h1 id="hero-title"><span>Brands Meet Creators.</span> <span>Ideas Become Campaigns.</span> <span class="agx-gold-text">Grow With Alpha.</span></h1>
+          <p class="agx-lede">Bliss Bot Chapel is ALPHA's marketplace for advertisers and creators. Create an account, introduce your business or channel, and work with our team on reviewed, written campaign proposals.</p>
+          <div class="hero-actions" role="group" aria-label="Choose an account next step">
+            <a class="agx-btn agx-btn--gold" href="/advertiser-registration.html">Create advertiser account <span aria-hidden="true">→</span></a>
+            <a class="agx-btn agx-btn--ghost" href="/creator-registration.html">Creator Registration</a>
+            <a class="agx-text-link" href="#ask-alpha">Ask Alpha guided help <span aria-hidden="true">↘</span></a>
+          </div>
+          <p class="agx-hero-note">Registration requires a verified email and manual review. Opening an account does not purchase, book or activate a campaign; paid work starts only after a written offer you accept.</p>
+        </div>
+        <figure class="agx-visual" aria-label="Original illustration of advertisers and creators connecting worldwide">
+          <svg viewBox="0 0 560 560" aria-hidden="true" focusable="false">
+            <defs>
+              <radialGradient id="agx-globe" cx="38%" cy="32%" r="75%"><stop offset="0" stop-color="#3f86ff"/><stop offset=".45" stop-color="#123f91"/><stop offset="1" stop-color="#04112a"/></radialGradient>
+              <radialGradient id="agx-glow" cx="50%" cy="50%" r="50%"><stop offset=".55" stop-color="#3f86ff" stop-opacity=".32"/><stop offset="1" stop-color="#3f86ff" stop-opacity="0"/></radialGradient>
+              <linearGradient id="agx-gold-stroke" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbe39a"/><stop offset=".5" stop-color="#e9bd52"/><stop offset="1" stop-color="#e9bd52" stop-opacity=".1"/></linearGradient>
+              <clipPath id="agx-globe-clip"><circle cx="280" cy="280" r="170"/></clipPath>
+            </defs>
+            <circle cx="280" cy="280" r="262" fill="url(#agx-glow)"/>
+            <circle cx="280" cy="280" r="170" fill="url(#agx-globe)"/>
+            <g clip-path="url(#agx-globe-clip)" fill="none" stroke="#a9ccff" stroke-opacity=".22" stroke-width="1">
+              <ellipse cx="280" cy="280" rx="170" ry="34"/><ellipse cx="280" cy="220" rx="160" ry="30"/><ellipse cx="280" cy="340" rx="160" ry="30"/>
+              <ellipse cx="280" cy="164" rx="122" ry="22"/><ellipse cx="280" cy="396" rx="122" ry="22"/>
+              <ellipse cx="280" cy="280" rx="44" ry="170"/><ellipse cx="280" cy="280" rx="96" ry="170"/><ellipse cx="280" cy="280" rx="142" ry="170"/>
+            </g>
+            <circle cx="280" cy="280" r="170" fill="none" stroke="#cfe2ff" stroke-opacity=".35"/>
+            <g fill="none" stroke="url(#agx-gold-stroke)" stroke-width="1.6" stroke-linecap="round">
+              <path class="agx-arc" d="M196 214Q280 120 372 236"/>
+              <path class="agx-arc" d="M210 352Q300 300 388 330"/>
+            </g>
+            <g fill="#fbe39a">
+              <circle class="agx-pulse" cx="196" cy="214" r="4"/><circle class="agx-pulse" cx="372" cy="236" r="4"/>
+              <circle class="agx-pulse" cx="210" cy="352" r="3.5"/><circle class="agx-pulse" cx="388" cy="330" r="3.5"/>
+            </g>
+            <g class="agx-orbit agx-orbit--a"><ellipse cx="280" cy="280" rx="250" ry="84" transform="rotate(-18 280 280)" fill="none" stroke="url(#agx-gold-stroke)" stroke-width="1.8"/><circle cx="520" cy="206" r="6" fill="#fbe39a"/><circle cx="58" cy="368" r="4" fill="#6ea8ff"/></g>
+            <g class="agx-orbit agx-orbit--b"><ellipse cx="280" cy="280" rx="226" ry="66" transform="rotate(24 280 280)" fill="none" stroke="#6ea8ff" stroke-opacity=".45" stroke-width="1.2"/><circle cx="82" cy="196" r="4" fill="#fbe39a"/></g>
+          </svg>
+          <span class="agx-chip agx-chip--1" aria-hidden="true">Advertisers</span>
+          <span class="agx-chip agx-chip--2" aria-hidden="true">Creators</span>
+          <span class="agx-chip agx-chip--3" aria-hidden="true">Creative briefs</span>
+          <span class="agx-chip agx-chip--4" aria-hidden="true">Reviewed matches</span>
+          <figcaption class="agx-visual-caption">Original illustration · not live activity, inventory or performance data.</figcaption>
+        </figure>
       </div>
+    </section>
 
-      <div class="planner-layout">
-        <aside class="planner-profile">
-          <div class="planner-avatar"><span>⌁</span></div>
-          <h3>Ask Alpha™ · Advertising Guide</h3>
-          <p class="online">Guided information available · No live AI</p>
-          <ul>
-            <li>Budget-first advertiser inquiry</li>
-            <li>Human review of requested scope</li>
-            <li>Written quote before paid work</li>
-            <li>No campaign or placement promise</li>
-            <li>No payment through this guide</li>
+    <div class="agx-wrap" id="how-it-works">
+      <ul class="agx-capabilities agx-reveal" aria-label="How Bliss Chapel works">
+        <li><span class="agx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg></span><span><strong>Discover</strong><small>Introduce your business or channel</small></span></li>
+        <li><span class="agx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h5"/></svg></span><span><strong>Create</strong><small>Confirm brand direction and briefs</small></span></li>
+        <li><span class="agx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="12" r="4.5"/><circle cx="16" cy="12" r="4.5"/></svg></span><span><strong>Make the match</strong><small>Human-reviewed advertiser–creator fit</small></span></li>
+        <li><span class="agx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg></span><span><strong>Approve in writing</strong><small>Scope and price confirmed before paid work</small></span></li>
+      </ul>
+    </div>
+
+    <section class="agx-section" id="accounts" aria-labelledby="accounts-title">
+      <div class="agx-wrap">
+        <div class="agx-section-head agx-reveal">
+          <div><p class="agx-eyebrow">YOUR ACCOUNT</p><h2 id="accounts-title">Two ways into the marketplace.</h2></div>
+          <p class="agx-lede">Advertiser and creator accounts are separate, each with verified email and manual review. Public inquiries without an account remain available on our corporate website.</p>
+        </div>
+        <div class="agx-bento">
+          <article class="agx-panel agx-panel--gold agx-span-3 agx-reveal" id="advertisers">
+            <span class="agx-card-tag">For Advertisers</span>
+            <h3>Build thoughtful campaigns.</h3>
+            <p>Preserve your approved brand direction, review written offers, and meet compatible creator opportunities.</p>
+            <ul class="agx-checks"><li>Campaign drafts and Starter orders in your dashboard</li><li>Written offers before any payment</li><li>Creator placement offers when matched</li></ul>
+            <p class="agm-actions"><a class="agx-btn agx-btn--gold" href="/advertiser-registration.html">Advertiser Registration</a> <a class="agx-btn agx-btn--ghost" href="/advertiser-login.html">Advertiser Login</a></p>
+          </article>
+          <article class="agx-panel agx-span-3 agx-reveal" id="creators">
+            <span class="agx-card-tag">For Creators</span>
+            <h3>Turn your audience into partnerships.</h3>
+            <p>Introduce your voice and audience to responsible partnership opportunities without losing what makes you original.</p>
+            <ul class="agx-checks"><li>Podcasts, livestreams, video and publishing</li><li>Manual review before any match</li><li>Placements only with your agreement</li></ul>
+            <p class="agm-actions"><a class="agx-btn agx-btn--gold" href="/creator-registration.html">Creator Registration</a> <a class="agx-btn agx-btn--ghost" href="/creator-login.html">Creator Login</a></p>
+          </article>
+        </div>
+        <p class="agx-note">Prefer to talk first? <a href="https://alphacreativecontent.com/join-advertiser.html">Request an advertising review</a> or <a href="https://alphacreativecontent.com/join-creator.html">send a creator inquiry</a> on our corporate website.</p>
+      </div>
+    </section>
+
+    <section class="agx-section" id="platform" aria-labelledby="platform-title">
+      <div class="agx-wrap">
+        <div class="agx-section-head agx-reveal">
+          <div><p class="agx-eyebrow">INSIDE THE PLATFORM</p><h2 id="platform-title">Private workspaces, opened by your account.</h2></div>
+          <p class="agx-lede">Each workspace has a clear role and opens only with the right account permissions. These pages explain exactly what each one requires.</p>
+        </div>
+        <div class="agx-grid-3">
+          <article class="agx-card agx-reveal"><span class="agx-card-tag">Brand</span><h3>Your brand direction</h3><p>Save your business details, return to your draft, and confirm your brand direction in your private planning workspace.</p><div class="agx-card-foot"><a class="agx-card-link" href="/workspace-access.html#brand">Review brand-workspace requirements</a><span class="agx-circle" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg></span></div></article>
+          <article class="agx-card agx-reveal"><span class="agx-card-tag">Creative</span><h3>Your creative workspace</h3><p>Turn confirmed brand direction into a saved production brief, submit candidate revisions, and follow human assessments.</p><div class="agx-card-foot"><a class="agx-card-link" href="/workspace-access.html#academy">Review Creative Academy access</a><span class="agx-circle" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg></span></div></article>
+          <article class="agx-card agx-reveal"><span class="agx-card-tag">AI planning</span><h3>Your AI planning workspace</h3><p>Request bounded suggestions and image drafts when a provider and usage budget are configured, with human review at every step.</p><div class="agx-card-foot"><a class="agx-card-link" href="/workspace-access.html#ai">Review AI workspace requirements</a><span class="agx-circle" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg></span></div></article>
+          <article class="agx-card agx-reveal"><span class="agx-card-tag">Handoff</span><h3>Your campaign handoff</h3><p>Review creative approvals, confirm inventory fit, and connect accepted Economics quotes to a planned placement.</p><div class="agx-card-foot"><a class="agx-card-link" href="/workspace-access.html#handoff">Review campaign handoff requirements</a><span class="agx-circle" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg></span></div></article>
+          <article class="agx-card agx-reveal"><span class="agx-card-tag">Evidence</span><h3>Your campaign evidence</h3><p>Keep sourced observations connected to approved creative and review proposed experiments.</p><div class="agx-card-foot"><a class="agx-card-link" href="/workspace-access.html#measurement">Review campaign measurement requirements</a><span class="agx-circle" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg></span></div></article>
+          <article class="agx-card agx-reveal"><span class="agx-card-tag">Placements</span><h3>Advertising real estate</h3><p>See defined on-stream placement formats with exact screen geometry from the live catalog. Pricing and availability are quoted individually.</p><div class="agx-card-foot"><a class="agx-card-link" href="/services.html#public-placement-catalog">View the live placement catalog</a><span class="agx-circle" aria-hidden="true"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M11 5l5 5-5 5"/></svg></span></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="agx-section" id="resources" aria-labelledby="resources-title">
+      <div class="agx-wrap agx-two">
+        <div class="agx-reveal"><p class="agx-eyebrow">RESOURCES</p><h2 id="resources-title" class="agx-h2">Access, clearly explained.</h2><p class="agx-lede">Source Media, Acquisition and staff workspaces are restricted. Each guide lists the exact account and review requirements.</p></div>
+        <div class="agx-panel agx-reveal">
+          <ul class="agx-checks">
+            <li><a href="/source-media.html">Source Media access</a></li>
+            <li><a href="/acquisition.html">Acquisition access</a></li>
+            <li><a href="/workspace-access.html">Workspace access</a></li>
+            <li><a href="/services.html">Services and quotation process</a></li>
+            <li><a href="/contact.html">Contact</a></li>
           </ul>
-          <div class="profile-note"><span>♥</span><p>Patient. Creative.<br>Experienced. Here for you.</p></div>
-        </aside>
+        </div>
+      </div>
+    </section>
 
-        <section class="conversation-card" aria-label="Ask Alpha guided information">
-          <div class="message-row">
-            <div class="mini-bot">⌁</div>
-            <div class="message">
-              <strong>Welcome to Bliss Chapel.</strong>
-              <b>I am Ask Alpha, your guided introduction. 💒</b>
-              <p>I can explain how advertiser and creator partnerships work at Alpha. I provide general information, not personal account advice or an approved campaign.</p>
-              <p>What would you like to know about advertising, creators, pricing or next steps?</p>
-              <p>I’m here to listen! 💜</p>
-              <time>3:25 PM</time>
-            </div>
-          </div>
-          <div class="phase-notice">
-            <span>ASK ALPHA · GUIDED INFORMATION ACTIVE</span>
-            <p>Ask a general question below. This is a scripted guide, not a live AI model. Account registration and secure login are available through the links above. Public inquiries are hosted on our corporate website. This guide does not issue quotes, take payments or launch campaigns.</p>
-          </div>
-          <div id="ask-alpha-thread" class="ask-alpha-thread" role="log" aria-label="Ask Alpha guided conversation" aria-live="polite" aria-relevant="additions"></div>
-          <div class="message-composer ask-alpha-composer" id="ask-alpha-composer">
-            <input id="ask-alpha-input" maxlength="400" autocomplete="off" aria-label="Ask Alpha a general question" placeholder="Ask a question or request an illustration">
-            <button class="send" id="ask-alpha-send" type="button" aria-label="Send question to guided Ask Alpha">Send</button>
-          </div>
+    <div class="agx-wrap">
+      <section class="agx-cta agx-reveal" aria-labelledby="cta-title">
+        <div>
+          <p class="agx-eyebrow">READY WHEN YOU ARE</p>
+          <h2 id="cta-title">Start your advertiser account.</h2>
+          <p>Register with a verified email. Our team reviews every new account before campaign work begins.</p>
+        </div>
+        <div class="agx-cta-actions">
+          <a class="agx-btn agx-btn--gold" href="/advertiser-registration.html">Create advertiser account <span aria-hidden="true">→</span></a>
+          <a class="agx-btn agx-btn--ghost" href="https://alphacreativecontent.com/join-advertiser.html">Request advertising review</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="bliss-footer">
+    <div class="agx-wrap">
+      <div class="agx-footer-grid">
+        <div><span class="agx-footer-brand" role="img" aria-label="ALPHA GLOBAL MEDIA"></span><p>Bliss Bot Chapel is operated by ALPHA GLOBAL MEDIA LLC.</p></div>
+        <div><h2>Advertisers</h2><ul><li><a href="/advertiser-registration.html">Registration</a></li><li><a href="/advertiser-login.html">Login</a></li><li><a href="https://alphacreativecontent.com/join-advertiser.html">Advertising review</a></li></ul></div>
+        <div><h2>Creators</h2><ul><li><a href="/creator-registration.html">Registration</a></li><li><a href="/creator-login.html">Login</a></li><li><a href="https://alphacreativecontent.com/join-creator.html">Creator inquiry</a></li></ul></div>
+        <div><h2>Platform</h2><ul><li><a href="/services.html">Services</a></li><li><a href="/workspace-access.html">Workspace access</a></li><li><a href="#ask-alpha">Ask Alpha</a></li></ul></div>
+        <div><h2>Company</h2><ul><li><a href="/contact.html">Contact</a></li><li><a href="https://alphacreativecontent.com/support.html">Support</a></li><li><a href="https://alphacreativecontent.com/alpha-privacy.html">Privacy</a></li><li><a href="https://alphacreativecontent.com/">ALPHA GLOBAL MEDIA</a></li></ul></div>
+      </div>
+      <div class="agx-legal"><span>© 2026 ALPHA GLOBAL MEDIA LLC.</span><span>Guided information available · No live AI</span></div>
+    </div>
+  </footer>
+
+  <section id="ask-alpha" class="ask-alpha-widget" data-ask-alpha-widget data-ask-alpha-ai="false" aria-labelledby="ask-alpha-title">
+    <button class="ask-alpha-launcher" type="button" aria-expanded="false" aria-controls="ask-alpha-dialog" aria-label="Open Ask Alpha guided help" hidden><span class="ask-alpha-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M12 8l.9 1.9 2.1.3-1.5 1.5.4 2.1-1.9-1-1.9 1 .4-2.1L9 10.2l2.1-.3z"/></svg></span><span class="ask-alpha-launcher-label">Ask Alpha</span></button>
+    <div class="ask-alpha-dialog" id="ask-alpha-dialog" role="dialog" aria-labelledby="ask-alpha-title" aria-describedby="ask-alpha-mode">
+      <div class="ask-alpha-head">
+        <span class="ask-alpha-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M12 8l.9 1.9 2.1.3-1.5 1.5.4 2.1-1.9-1-1.9 1 .4-2.1L9 10.2l2.1-.3z"/></svg></span>
+        <div class="ask-alpha-titles"><h2 id="ask-alpha-title" tabindex="-1">Ask Alpha™ · Advertising Guide</h2><span id="ask-alpha-mode">Guided information available · No live AI</span></div>
+        <div class="ask-alpha-head-actions">
+          <button class="ask-alpha-icon-button" type="button" data-ask-alpha-dismiss="minimize" aria-label="Minimize Ask Alpha (the conversation stays in this tab)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 10h10"/></svg></button>
+          <button class="ask-alpha-icon-button" type="button" data-ask-alpha-dismiss="close" aria-label="Close Ask Alpha"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+        </div>
+      </div>
+      <div class="ask-alpha-body">
+        <p class="ask-alpha-welcome">Welcome to Bliss Chapel. I can explain how advertiser and creator partnerships work at Alpha: general information, not personal account advice or an approved campaign.</p>
+        <div id="ask-alpha-thread" class="ask-alpha-thread" role="log" aria-label="Ask Alpha guided conversation" aria-live="polite" aria-relevant="additions">
+          <p class="ask-alpha-bubble ask-alpha-guide"><strong>Ask Alpha · guided answer</strong><span>What would you like to know about advertising, creators, pricing or next steps?</span></p>
+        </div>
+        <div class="ask-alpha-suggestions" aria-label="Suggested questions">
+          <button type="button" data-ask-alpha-prompt="How does advertising with Alpha work?">Advertising services</button>
+          <button type="button" data-ask-alpha-prompt="How do creators join Alpha?">Join as a creator</button>
+          <button type="button" data-ask-alpha-prompt="What is the Starter Package?">$149 Starter Package</button>
+          <button type="button" data-ask-alpha-prompt="Can I talk to a human?">Support &amp; human help</button>
+          <button type="button" data-ask-alpha-prompt="Can Alpha guarantee results?">Campaign expectations</button>
+          <button type="button" data-ask-alpha-prompt="What happens to my chat message?">Privacy and data</button>
+          <button type="button" data-ask-alpha-prompt="I would like to request an illustration">Request an illustration</button>
+        </div>
 <section id="ask-alpha-illustration" data-image-enabled="false" hidden aria-labelledby="illustration-title">
   <h3 id="illustration-title">Create an illustration</h3>
   <p id="illustration-intro">Prepare a creative brief for review. Preparing a brief alone makes no paid API call.</p>
@@ -125,49 +239,15 @@
     <small>Inquiries are free. No image, chat prompt, payment or order is submitted by opening these links. Save your draft PNG if you want to discuss it with our team. Creator placements and campaign publication require separate agreement.</small>
   </div>
 </section>
-          <small class="privacy-note">Guided answers only · No live AI · Messages stay in this tab and are not submitted.</small>
-        </section>
-
-        <aside class="suggestions">
-          <section>
-            <h3><span>💡</span> Try These Examples</h3>
-            <button type="button" data-ask-alpha-prompt="I would like to request an illustration">Request an illustration</button>
-          <button type="button" data-ask-alpha-prompt="How does advertising with Alpha work?">How advertising works <b>›</b></button>
-            <button type="button" data-ask-alpha-prompt="How do creators join Alpha?">For content creators <b>›</b></button>
-            <button type="button" data-ask-alpha-prompt="How much does an ad cost?">Pricing and quotes <b>›</b></button>
-            <button type="button" data-ask-alpha-prompt="Can Alpha guarantee results?">Campaign expectations <b>›</b></button>
-            <button type="button" data-ask-alpha-prompt="Can I talk to a human?">Human assistance <b>›</b></button>
-            <button type="button" data-ask-alpha-prompt="What happens to my chat message?">Privacy and data <b>›</b></button>
-          </section>
-          <section class="also">
-            <h3><span>✦</span> You Can Also:</h3>
-            <p><i>▧</i> Upload existing images</p>
-            <p><i>↗</i> Share your website</p>
-            <p><i>◎</i> Tell us your goals</p>
-            <p><i>◔</i> Ask questions anytime</p>
-          </section>
-        </aside>
+        <p class="ask-alpha-limit">This is a scripted guide, not a live AI model. Account registration and secure login are available through the links on this page. Public inquiries are hosted on our corporate website. This guide does not issue quotes, take payments or launch campaigns.</p>
+        <p class="ask-alpha-disclosure">Guided answers only · No live AI · Messages stay in this tab and are not submitted.</p>
       </div>
-    </section>
-
-    <section class="audience-panels">
-      <article><span>✎</span><h2>Your brand direction</h2><p>Save your business details, return to your draft, and confirm your brand direction in your private planning workspace.</p><a href="/workspace-access.html#brand">Review brand-workspace requirements →</a></article>
-      <article><span>✦</span><h2>Your creative workspace</h2><p>Turn confirmed brand direction into a saved production brief, submit candidate revisions, and follow human assessments.</p><a href="/workspace-access.html#academy">Review Creative Academy access →</a></article>
-      <article><span>⌁</span><h2>Your AI planning workspace</h2><p>Request bounded suggestions and image drafts when a provider and usage budget are configured, with human review at every step.</p><a href="/workspace-access.html#ai">Review AI workspace requirements →</a></article>
-      <article><span>✓</span><h2>Your campaign handoff</h2><p>Review creative approvals, confirm inventory fit, and connect accepted Economics quotes to a planned placement.</p><a href="/workspace-access.html#handoff">Review campaign handoff requirements →</a></article>
-      <article><span>◉</span><h2>Your campaign evidence</h2><p>Keep sourced observations connected to approved creative and review proposed experiments.</p><a href="/workspace-access.html#measurement">Review campaign measurement requirements →</a></article>
-      <article id="advertisers"><span>◎</span><h2>For Advertisers</h2><p>Build thoughtful campaigns, preserve your approved brand direction, and meet compatible creator opportunities.</p></article>
-      <article id="creators"><span>✦</span><h2>For Creators</h2><p>Turn your voice and audience into responsible partnership opportunities without losing what makes you original.</p></article>
-    </section>
-  </main>
-
-  <footer class="bliss-footer">
-    <div><span>♧</span><strong>Real People</strong><small>Real Opportunities</small></div>
-    <div><span>⌁</span><strong>AI-Powered</strong><small>Creative Solutions</small></div>
-    <div><span>▥</span><strong>Proven Results</strong><small>For Growing Businesses</small></div>
-    <div><span>♡</span><strong>A Brighter World</strong><small>Through Partnership</small></div>
-    <a href="https://alphacreativecontent.com/join-advertiser.html">Request advertising review <span>→</span></a>
-  </footer>
+      <div class="message-composer ask-alpha-composer" id="ask-alpha-composer">
+        <input id="ask-alpha-input" maxlength="400" autocomplete="off" aria-label="Ask Alpha a general question" placeholder="Ask a question or request an illustration">
+        <button class="send" id="ask-alpha-send" type="button" aria-label="Send question to guided Ask Alpha">Send</button>
+      </div>
+    </div>
+  </section>
 
   <script src="/invitation-entry.js" defer></script>
   <script src="/wedding-planner.js" defer></script>
