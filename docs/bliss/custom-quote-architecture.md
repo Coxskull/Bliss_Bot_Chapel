@@ -78,8 +78,19 @@ reporting rules.
    - The new paths are not on the restricted-preview edge allowlist (`PublicAdvertiserRegistrationGate`), so production does not expose them even before the switches are checked. Adding them is part of a reviewed enablement. HTTP tests confirm that a request without the CSRF token is refused (400), and that with it neither a customer nor an operator reaches preview or issue while the desk is off (403).
    - Both switches are off by default: `Runtime:CustomQuoteDesk:Enabled` and `Runtime:CustomQuoteDesk:IssuanceEnabled`.
    - Additional cost kinds (production, coordination, media, third party) need their own server-owned evidence records before they can be composed. They are not typed in by hand.
-3. **Customer acceptance.** The advertiser dashboard shows the issued offer (amount formatted in its own currency) and
-   accepts with CSRF and an idempotency key. The tenant is bound to the ACTIVE membership.
+3. **Customer acceptance (delivered, default-off: `AdvertiserCustomQuotesController`, `CustomQuoteAcceptance`).**
+   - The advertiser is resolved from the active business membership, as for the existing placement offers.
+   - `GET /api/advertisers/my-custom-quotes` lists only the advertiser's own offers whose stored digest verifies under the server key, newest first and at most 20. Each shows the amount in its own currency, the validity and the state: `AWAITING_ACCEPTANCE`, `SUPERSEDED`, `EXPIRED` or `ACCEPTED`.
+   - `POST /api/advertisers/my-custom-quotes/accept` takes `{ offerId, offerDigest, idempotencyKey, acceptedExactTerms }`, with no amount, currency, identity or time. It runs in one READ COMMITTED transaction:
+     1. Read the offer within the advertiser's own scope. A foreign offer is `NOT_FOUND` and is never disclosed.
+     2. Take `commercial.lock_quote`, shared with issuance.
+     3. Verify the stored digest under the server key.
+     4. Refuse if the accepting person is the issuing staff member.
+     5. Apply `QuoteAcceptance.Evaluate`: integrity and identity first on every request, then replay, current version and expiry.
+     6. Insert, with the database clock as the acceptance time; the stage 2 trigger re-checks everything.
+
+     A retry by the same person with the same key and digest replays. Anything else against an accepted offer is `ALREADY_ACCEPTED`.
+   - Switches: `Runtime:CustomQuoteAcceptance:Enabled` (default off), plus `CustomQuotes:BindingKey` and the schema. The paths are not on the restricted-preview edge allowlist. Responses state `paymentInitiated: false` and `paymentInstructions: NOT_AVAILABLE`.
 4. **Payment instructions.** These are generated per accepted offer, carrying the quote ID, version and digest in
    provider metadata. **They stay disabled until stage 5 is verified.** No automatic charging and no amount supplied
    by the client.

@@ -225,19 +225,25 @@ public static class CustomQuoteOfferStore
     public static async Task<StoredOffer?> FindByIdempotencyAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, string subject, string key,
         CancellationToken ct)
     {
-        await using var command = new NpgsqlCommand("""
-            SELECT id,quote_id,version_number,advertiser_id,order_reference,amount_minor,currency_code,issued_at,expires_at,binding_digest,
-                   issued_by_subject,idempotency_key
-            FROM commercial.custom_quote_offers WHERE issued_by_subject=@s AND idempotency_key=@k
-            """, connection, tx);
+        await using var command = new NpgsqlCommand("SELECT " + OfferColumns + " FROM commercial.custom_quote_offers WHERE issued_by_subject=@s AND idempotency_key=@k",
+            connection, tx);
         command.Parameters.AddWithValue("s", subject);
         command.Parameters.AddWithValue("k", key);
         await using var r = await command.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct)) return null;
-        return new StoredOffer(r.GetGuid(0), r.GetGuid(1), r.GetInt32(2), r.GetGuid(3), r.GetString(4), r.GetInt64(5), r.GetString(6).Trim(),
+        return await r.ReadAsync(ct) ? ReadOffer(r) : null;
+    }
+
+    public const string OfferColumns =
+        "id,quote_id,version_number,advertiser_id,order_reference,amount_minor,currency_code,issued_at,expires_at,binding_digest,issued_by_subject,idempotency_key";
+
+    // Reads one row selected with OfferColumns (in that order) starting at column 0.
+    public static StoredOffer ReadOffer(NpgsqlDataReader r) =>
+        new(r.GetGuid(0), r.GetGuid(1), r.GetInt32(2), r.GetGuid(3), r.GetString(4), r.GetInt64(5), r.GetString(6).Trim(),
             new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(7), DateTimeKind.Utc)),
             new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(8), DateTimeKind.Utc)), r.GetString(9).Trim(), r.GetString(10), r.GetString(11));
-    }
+
+    public static QuoteOffer ToQuoteOffer(StoredOffer o) =>
+        new(o.QuoteId, o.VersionNumber, o.AdvertiserId, o.OrderReference, o.AmountMinor, o.CurrencyCode, o.IssuedAt, o.ExpiresAt);
 
     // What the caller re-reads from server records INSIDE the issuing transaction, after the quote lock and the
     // source-row lock, for the version being issued.
