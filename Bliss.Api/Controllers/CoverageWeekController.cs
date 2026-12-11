@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class CoverageWeekController(CoverageWeekService weeks) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await weeks.ReadAsync(cancellationToken);

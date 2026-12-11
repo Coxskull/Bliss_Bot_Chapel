@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class HostedAcceptanceController(HostedAcceptanceService readings) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await readings.ReadAsync(cancellationToken);

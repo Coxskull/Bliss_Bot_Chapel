@@ -1,3 +1,4 @@
+using Bliss.Api.Security;
 using Bliss.Api.Demonstrations;
 using Bliss.Domain.Demonstrations;
 using Microsoft.AspNetCore.Authorization;
@@ -10,7 +11,7 @@ namespace Bliss.Api.Controllers;
 public sealed class SourceMediaCoverageController(ProspectDemonstrationService demonstrations) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public ActionResult Read()
     {
         var library = demonstrations.Library();

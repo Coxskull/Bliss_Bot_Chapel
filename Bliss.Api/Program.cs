@@ -405,6 +405,10 @@ builder.Services.AddAuthorization(options =>
         policy => policy.RequireAssertion(context =>
             BlissAuthorization.CanWrite(context.User, authentication)));
     options.AddPolicy(
+        BlissAuthorization.StaffReadPolicy,
+        policy => policy.RequireAssertion(context =>
+            BlissAuthorization.CanReadOperations(context.User, authentication)));
+    options.AddPolicy(
         BlissAuthorization.ReviewPolicy,
         policy => policy.RequireAssertion(context =>
             BlissAuthorization.CanReview(context.User, authentication)));

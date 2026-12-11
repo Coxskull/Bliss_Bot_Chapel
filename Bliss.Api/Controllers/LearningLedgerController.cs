@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class LearningLedgerController(LearningLedgerService learning) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read([FromQuery] string? prospect, CancellationToken cancellationToken)
     {
         var board = await learning.ReadAsync(prospect, cancellationToken);

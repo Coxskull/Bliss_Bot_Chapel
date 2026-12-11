@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class RotationPeriodController(RotationPeriodService periods) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await periods.ReadAsync(cancellationToken);

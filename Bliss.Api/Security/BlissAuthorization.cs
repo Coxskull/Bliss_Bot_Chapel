@@ -6,6 +6,8 @@ public static class BlissAuthorization
 {
     public const string WritePolicy = "BlissWrite";
     public const string ReviewPolicy = "BlissReview";
+    // Mission Control read feeds: any staff role (operator, reviewer or admin); never customers or visitors.
+    public const string StaffReadPolicy = "BlissStaffRead";
 
     // An issuer-stamped pending-applicant cookie may outlive the enrollment
     // feature flag. Recognize it independently of that flag so closing signup
@@ -80,6 +82,12 @@ public static class BlissAuthorization
     public static bool CanWrite(ClaimsPrincipal user, BlissAuthenticationOptions options) =>
         !options.Enabled
         || user.IsInRole(options.OperatorRole)
+        || user.IsInRole(options.AdminRole);
+
+    public static bool CanReadOperations(ClaimsPrincipal user, BlissAuthenticationOptions options) =>
+        !options.Enabled
+        || user.IsInRole(options.OperatorRole)
+        || user.IsInRole(options.ReviewerRole)
         || user.IsInRole(options.AdminRole);
 
     public static bool CanReview(ClaimsPrincipal user, BlissAuthenticationOptions options) =>
