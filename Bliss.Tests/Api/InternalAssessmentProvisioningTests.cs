@@ -151,12 +151,14 @@ public sealed class InternalAssessmentProvisioningTests
     [Fact]
     public void Every_allowlisted_pending_migration_touches_no_t02_contract_table()
     {
-        var sql = new Dictionary<string, string> { ["20261205010000_CreatorIndustryEvidence"] = Bliss.Infrastructure.Migrations.CreatorIndustryEvidence.UpSql };
+        var sql = new Dictionary<string, string> { ["20261205010000_CreatorIndustryEvidence"] = Bliss.Infrastructure.Migrations.CreatorIndustryEvidence.UpSql,
+            ["20261211060000_CustomQuotePersistence"] = Bliss.Infrastructure.Migrations.CustomQuotePersistence.UpSql };
         Assert.Equal(InternalAssessmentProvisioning.UnrelatedPendingMigrations.Order(), sql.Keys.Order());
         foreach (var (id, text) in sql)
             foreach (var table in InternalAssessmentProvisioning.SchemaContractColumns.Keys)
                 Assert.False(text.Contains("\"" + table + "\"", StringComparison.Ordinal), $"{id} touches {table}");
-        Assert.Contains(sql.Keys.Single(), File.ReadAllText(FindMigration("20261205010000_CreatorIndustryEvidence.cs")));
+        Assert.Contains("20261205010000_CreatorIndustryEvidence", File.ReadAllText(FindMigration("20261205010000_CreatorIndustryEvidence.cs")));
+        Assert.Contains("20261211060000_CustomQuotePersistence", File.ReadAllText(FindMigration("20261211060000_CustomQuotePersistence.cs")));
     }
 
     private static string FindMigration(string file)

@@ -47,7 +47,7 @@ public sealed class InternalAssessmentProvisioningRehearsalTests
                 .MigrateAsync("20261204170000_GeminiMcpConsumedCodes");
         var production = await Run("INSPECT");
         Assert.Equal(("INSPECT_ABSENT", "PRESENT", true), (production.Outcome, production.SchemaContract, production.PendingUnrelatedToT02Only));
-        Assert.Equal(["20261205010000_CreatorIndustryEvidence"], production.PendingMigrations);
+        Assert.Equal(["20261205010000_CreatorIndustryEvidence", "20261211060000_CustomQuotePersistence"], production.PendingMigrations);
         await using (var db = new BlissDbContext(options)) await db.Database.MigrateAsync();
 
         var inspected = await Run("INSPECT");

@@ -35,9 +35,18 @@ reporting rules.
 
 ## Later stages (each a separate reviewed PR; none enabled before its own acceptance)
 
-1. **Persistence.** Add minor-unit amount columns to `QuoteVersion` (alongside the existing `decimal` columns, without
-   rewriting history), plus `QuoteOffer` (binding fields, digest, expiry) and `QuoteAcceptance` (idempotency key unique
-   per quote). The binding key is server configuration, never in code or the database.
+1. **Persistence (delivered: `20261211060000_CustomQuotePersistence`, schema `commercial`, append-only).**
+   - `custom_quote_offers`: one row per quote version, with the minor-unit breakdown, an `amount = subtotal + margin + tax` CHECK, an uppercase ISO currency, whole-second validity of at most 30 days, a unique binding digest, the approving decision, and idempotency. An insert trigger requires sequential versions, keeps the advertiser across versions, and refuses a new version once any version is accepted (`QUOTE_VERSION_NOT_SEQUENTIAL`, `QUOTE_ADVERTISER_CHANGED`, `QUOTE_ALREADY_ACCEPTED`).
+   - `custom_quote_acceptances`: one per offer. A trigger enforces the same advertiser, the exact digest, the validity window and the current version only.
+   - **Issue and acceptance are serialized in the database.** Both triggers take one transaction-scoped advisory lock per quote (`commercial.lock_quote`) before their checks, so a new version cannot race past an acceptance, or the reverse. Callers must use READ COMMITTED (the default), so each check reads committed state after the lock.
+   - `custom_quote_receipt_outcomes`: append-only provider observations, each with its own id, provider, provider event id (unique per provider), receipt id, provider payment reference and observation time. An asynchronous payment is recorded as a `NOT_PAID` hold and later as a new `MATCHED` observation; nothing is rewritten. **At most one `MATCHED` per offer, per provider payment reference and per provider receipt.** A trigger re-checks the exact amount, currency and settlement window, and `MATCHED` requires live mode, a payment reference and a paid time.
+   - `custom_quote_settled_by_currency`: a per-currency view, with no cross-currency total.
+   - **Rollback is scoped.** `CREATE SCHEMA commercial` (no `IF NOT EXISTS`) fails if the schema already exists. `Down` refuses while any evidence exists. Otherwise it drops exactly the objects it created, by name, children before parents and without CASCADE; an unrelated dependent object fails the whole rollback. The schema is dropped only if it is then empty.
+   - Behaviour is tested on real PostgreSQL in `Bliss.Tests/Persistence/CustomQuotePersistencePostgresTests.cs`, using a throwaway database on the loopback CI fixture.
+
+   The existing `decimal` `QuoteVersion` history is not rewritten. The binding key is server configuration, never in code or the database. Production application is a separate reviewed step, because RestrictedPreview production does not auto-migrate.
+
+   **Required of the wiring stages:** issue and accept inside one transaction each, at READ COMMITTED. Record every provider event as its own observation, keyed by `(provider, provider_event_id)`, with the provider payment reference. Never infer settlement from a missing or held observation.
 2. **Staff Commercial Desk.** Compose a quote from the existing `MarketEconomicProfile`, `InventoryRateBenchmark` and
    creator-placement evidence. Staff see `InformationRequired` codes, enter margin and tax basis, and issue an offer
    that is human-approved through the existing `QuoteApprovalDecision`.
