@@ -12,10 +12,17 @@ Frontend new legacy offer acceptance and staff offer/checkout issuance are retir
 
 ## Backend coordination and live-link limits
 
-Claude owns the separate backend retirement gate and individualized quote/payment architecture. Frontend removal alone cannot prevent direct calls to old APIs. Release must include the reviewed server gate before claiming no new legacy issuance. Quote-specific checkout remains unavailable until exact quote/customer/order/version/amount/currency/expiry and provider receipt integrity are verified.
+Server-side retirement shipped separately in [#895](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/895) (main `5cf14a8`). `LegacyStarterIssuanceRetired` defaults to true and returns 410 `LEGACY_FIXED_PRICE_RETIRED` only for a NEW staff offer, a NEW customer acceptance or NEW checkout instructions. Existing offers, identical acceptance replays, recovery of already issued instructions, STATUS, receipts, reconciliation and fulfillment are unchanged. This matches the frontend here: only STATUS and the historical package actions are sent. Rollback is the configuration flag. Hosted gate verification belongs to Claude. The individualized quote contract ([#893](https://github.com/Coxskull/Bliss_Bot_Chapel/pull/893)) has no runtime wiring, and quote-specific checkout stays unavailable.
 
-The old reusable Stripe link is referenced in legacy backend receipt/readback code. No Stripe object is deleted or deactivated here. Previously distributed links may remain reachable externally, even after new issuance is blocked; owners must reconcile genuine prior orders before any separate safe retirement. This change does not prove external link deactivation or make a charge.
+The old reusable Stripe link is still referenced in legacy receipt/readback code. No Stripe object is deleted or deactivated here. Previously distributed links may remain reachable. Owners must reconcile genuine prior orders before any separate safe retirement.
 
+## Release paths (owner-controlled)
+
+1. **Apex website (`alphacreativecontent.com`, Vercel):** built from `main` by `scripts/build-vercel-portal.mjs` with `BLISS_APPLICATION_ORIGIN=https://app.alphacreativecontent.com`. The merge produces a production deployment, which must be READY and aliased to apex/www.
+2. **App website and API (`app.alphacreativecontent.com`, Railway):** deploys the merged `main` commit. It serves `frontend/public` and the #895 gate.
+3. **Edge `alpha-public-intake`:** not deployed by a merge. Build with `node scripts/ask-alpha-chat-edge-bundle.mjs <empty-dir>`. The bundle uses the v61 baseline, and only `ask-alpha.mjs` differs (sha256 `c669b36f…a6f9503a`). Production v62 (ACTIVE since 2026-12-11T02:02Z) contains main's prior `ask-alpha.mjs`: it still has the old fixed-price fact and the 149-only amount filter. So the Edge release is required before claiming that AI answers are retired. Deploy only that bundle, not the whole directory. No migration, secret or flag change is needed, and no paid acceptance call is required.
+
+Pre-merge readback (2026-12-11): the live apex `services.html` and app `advertiser-dashboard.html` still show the fixed price. This is expected until release.
 ## Validation and release
 
 Run `node --test scripts/country-native-public-pricing.test.mjs`, current Ask Alpha routing/offline receipt tests, public portal build, and adjacent historical order/save/cost checks. Browser checks must cover desktop/mobile public pages, customized and legacy inquiry URLs, country/currency prefill, explicit consent, guided pricing, and accepted-order versus unaccepted-offer readback with synthetic responses only. CI, independent review and owner-controlled deployment are required. No Factory merge/deploy, customer writes, live payment, outreach, new infrastructure, spend or STOP change.
