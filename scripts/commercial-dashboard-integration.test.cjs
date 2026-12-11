@@ -9,7 +9,7 @@ const key = "00000000-0000-4000-8000-000000000001";
 function offer(currency = "PHP", state = "AWAITING_ACCEPTANCE") {
   const amountMinor = currency === "PHP" ? 115500 : 11550;
   const taxMinor = currency === "PHP" ? 10500 : 1050;
-  return {offerId: "00000000-0000-4000-8000-000000000891", offerDigest: "a".repeat(64), termsSha256: "c".repeat(64),
+  return {offerId: "00000000-0000-4000-8000-000000000891", quoteId: tenant, offerDigest: "a".repeat(64), termsSha256: "c".repeat(64),
     offerVersion: 1, currentVersion: 1, currency, amountMinor, amountFormatted: "UNTRUSTED DISPLAY",
     orderReference: "AQ-TEST-V1", issuedAt: "2026-12-11T06:00:00Z", expiresAt: "2026-12-13T06:00:00Z", state,
     acceptedAt: state === "ACCEPTED" ? "2026-12-11T07:00:00Z" : null,
@@ -186,15 +186,17 @@ test("staff preview requires exact staff lane and CSRF and refuses unexpected ef
     await assert.rejects(c.createAdapter({fetchImpl: altered.fetchImpl}).preview(body));
   }
 });
-test("production entrypoints are disconnected from synthetic fixtures, payments and unsafe rendering", () => {
+test("production entrypoints have no synthetic fallback, browser activation or unsafe rendering", () => {
   const js = fs.readFileSync("frontend/public/commercial-quotes.js", "utf8");
   for (const file of ["commercial-quotes.js", "advertiser-custom-quotes.js", "commercial-desk.js"]) {
     const source = fs.readFileSync("frontend/public/" + file, "utf8");
-    assert.doesNotMatch(source, /innerHTML|localStorage|syntheticOffer|fixtures\.mjs|\/pay|\/checkout|Authorization:/);
+    assert.doesNotMatch(source, /innerHTML|localStorage|syntheticOffer|fixtures\.mjs|\/__fixture|Authorization:/);
     assert.doesNotMatch(source, /transactionsEnabled:\s*true/);
   }
   assert.match(js, /const TRANSACTIONS_ENABLED = false/);
   assert.match(js, /credentials: "same-origin"/); assert.match(js, /redirect: "error"/);
+  assert.match(js, /request\("\/api\/advertisers\/my-custom-quotes\/checkout"/);
+  assert.match(js, /body: \{offerId: offer\.offerId\}/);
   assert.match(fs.readFileSync("frontend/public/commercial-desk.html", "utf8"), /id="desk-issue" type="button" disabled/);
   const html = fs.readFileSync("frontend/public/advertiser-dashboard.html", "utf8");
   assert.match(html, /id="custom-quotes"[^>]*hidden/); assert.match(html, /\/advertiser-custom-quotes\.js/);

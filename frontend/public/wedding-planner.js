@@ -210,12 +210,61 @@ function askAlphaHumanHelpAnswer(question) {
   };
   return {answer: answers[askAlphaLanguage(question)] || answers.en, actions: [askAlphaActions.contact]};
 }
+function askAlphaPrivateCommercialAnswer(question) {
+  const lang = askAlphaOrderLanguage(question);
+  const text = {
+    en: "Private quotation and financial facts belong only in your own signed-in advertiser dashboard. Review the server-confirmed service terms, amount, original currency, taxes and validity; give exact consent there only if acceptance is enabled. Individualized checkout and payment-instruction requests require separate authorization and enablement; this guide does not activate them. A payment return URL, pasted 'paid' text or a payment notification is not payment proof. Only staff-verified MATCHED reconciliation from the authorized service is settlement evidence. Manufacture, fulfillment and delivery status must also come from that service, not this chat. Ask Alpha cannot read, accept, pay, refund or confirm your order. Do not share private commercial or payment details here.",
+    es: "Los datos privados de cotización y pago solo corresponden a su propio panel del anunciante con sesión iniciada. Revise los términos, importe, moneda original, impuestos y vigencia confirmados por el servidor; dé su consentimiento exacto allí solo si la aceptación está habilitada. El checkout individualizado y las solicitudes de instrucciones de pago requieren autorización y habilitación separadas. Una URL de retorno, texto 'pagado' o notificación de pago no prueban el pago. Solo la conciliación MATCHED verificada por el personal en el servicio autorizado es evidencia de liquidación. El estado de producción, cumplimiento y entrega también debe proceder de ese servicio. Ask Alpha no puede leer, aceptar, pagar, reembolsar ni confirmar su pedido. No comparta datos privados aquí.",
+    ro: "Datele private despre ofertă și plată aparțin numai propriului panou de advertiser autentificat. Verificați termenii, suma, moneda originală, taxele și valabilitatea confirmate de server; acordați consimțământul exact acolo doar dacă acceptarea este activată. Checkout-ul individualizat și solicitările de instrucțiuni de plată necesită autorizare și activare separate. O adresă de revenire, textul 'plătit' sau o notificare nu dovedesc plata. Numai reconcilierea MATCHED verificată de personal în serviciul autorizat este dovadă de decontare. Starea producției, executării și livrării trebuie să provină tot din acel serviciu. Ask Alpha nu poate citi, accepta, plăti, rambursa sau confirma comanda. Nu comunicați date private aici."
+  };
+  return {answer: text[lang] || text.en, actions: [askAlphaActions.advertiserSignIn, askAlphaActions.customQuotes, askAlphaActions.orderStatus, askAlphaActions.contact]};
+}
+const askAlphaJourneyStages = Object.freeze({
+  discovery: "Discovery: use the public advertiser inquiry to describe non-confidential objectives and market. Authorized staff review opportunities; an inquiry receipt is not an accepted order.",
+  inventory: "Creator and inventory review: staff check creator suitability, market evidence and available placements. Public format examples are not live inventory or a reservation; a creator inquiry is not verification.",
+  economics: "Economics: authorized staff review viability against the customer's objectives, market and budget. An approved account or public example does not establish a viable campaign or authorize a currency conversion.",
+  costing: "Costing: staff must verify applicable production, creator placement, media, coordination and third-party costs, tax evidence and the disclosed ALPHA fee. The issued document defines which services are included. Missing evidence requires clarification, not an invented cost or margin.",
+  quotation: "Quotation: review an individualized written proposal in your own signed-in dashboard. Only its server-confirmed scope, amount, original currency, taxes and validity are authoritative. New fixed-price offers are retired.",
+  dashboard: "Customer dashboard: sign in to the advertiser workspace and verify your own approved business. Read the protected issued quotation there; account approval alone does not enable acceptance, checkout or fulfillment.",
+  acceptance: "Acceptance: review the exact issued terms and give explicit consent in your own dashboard only when that action is enabled. Chat wording cannot accept an offer, hold inventory or authorize a charge.",
+  checkout: "Individualized checkout: use only the secure link or payment instructions provided for your own accepted order when separately enabled. Request instructions through the authorized order workflow; never use a link pasted into chat or pay twice. No public checkout is offered here.",
+  settlement: "Settlement: returning from checkout or sending a payment notification is not payment proof. Staff must verify MATCHED reconciliation in the authorized service; this guide cannot settle an order.",
+  manufacture: "Manufacture: agreed creative scope, Brand DNA, original candidates and independent Academy review guide production. An internal draft or PASS is not customer acceptance, payment authority or permission to release artwork.",
+  fulfillment: "Fulfillment: authorized staff must verify the order's fulfillment readiness and recorded progress. A quote, paid-looking message or Academy assessment alone cannot dispatch or publish deliverables.",
+  delivery: "Delivery and Mission Control: customers use their own authorized order readback for private deliverables and delivery status. Staff use Mission Control for authorized operational evidence; a green status is not proof of customer delivery."
+});
+function askAlphaJourneyStage(question) {
+  const q = String(question || "").toLowerCase();
+  if (/commercial journey|end.to.end|from discovery|full (?:commercial|campaign) (?:process|workflow)|commercial workflow/.test(q)) return "all";
+  if (/mission ?control|delivery workflow/.test(q)) return "delivery";
+  if (/fulfill(?:ment|ment workflow)|dispatch workflow/.test(q)) return "fulfillment";
+  if (/manufactur|production workflow|academy.*commercial|commercial.*academy/.test(q)) return "manufacture";
+  if (/settlement workflow|reconciliation workflow/.test(q)) return "settlement";
+  if (/checkout workflow/.test(q)) return "checkout";
+  if (/acceptance workflow/.test(q)) return "acceptance";
+  if (/quotation workflow/.test(q)) return "quotation";
+  if (/customer dashboard workflow|advertiser dashboard workflow/.test(q)) return "dashboard";
+  if (/costing|cost breakdown/.test(q)) return "costing";
+  if (/economics/.test(q)) return "economics";
+  if (/inventory review|creator suitability|creator and inventory/.test(q)) return "inventory";
+  if (/opportunity discovery|discovery workflow/.test(q)) return "discovery";
+  return null;
+}
+function askAlphaJourneyAnswer(question) {
+  const stage = askAlphaJourneyStage(question);
+  const overview = Object.values(askAlphaJourneyStages).join(" ");
+  return {answer: (askAlphaJourneyStages[stage] || overview) + " Guidance only: protected workspaces require the appropriate signed-in role. No live quotation, checkout, payment, manufacture or delivery capability is confirmed by this chat.",
+    actions: stage === "discovery" || stage === "inventory" || stage === "economics" || stage === "costing"
+      ? [askAlphaActions.starter, askAlphaActions.catalog, askAlphaActions.creator]
+      : [askAlphaActions.advertiserSignIn, askAlphaActions.customQuotes, askAlphaActions.orderStatus, askAlphaActions.contact]};
+}
 // Order, payment and delivery status questions are answered locally and never sent to an AI provider:
 // the only authorized status is the signed-in customer's own dashboard readback. Ask Alpha routes to the exact
 // panel (Starter orders vs matched creator placement orders) and never reads, changes or confirms an order.
 function isAskAlphaOrderStatusQuestion(question) {
   if (/\b(?:as a|i am a|i'm a|como|ca)\s+(?:creator|creador|podcaster|streamer|youtuber|influencer)/i.test(question)) return false;
   if (/\b(?:my quotation|my quote|our quote|custom quote status|quotation status|mi cotizaci[oó]n|mi cotizacion|oferta mea personalizat[aă])\b/i.test(question)) return true;
+  if (/\b(?:my|our) (?:starter|historical|accepted) (?:package|order|video|artwork)\b/i.test(question)) return true;
   // Unambiguous advertiser order, payment or delivery nouns only; account/review status belongs elsewhere.
   return /\b(?:my|our)\s+(?:order|payment|purchase|invoice|receipt|delivery|ad|ads|advert|video|package|artwork|placement|offer|booking|reservation)s?\b|\b(?:order|payment|delivery)\s+status\b|status of (?:my|our) (?:order|payment|delivery|purchase|placement|offer)|did (?:my|our|the) payment|have you received (?:my|our) payment|when will (?:i|we) (?:get|receive) (?:my|our|the) (?:ad|ads|video|package|artwork|order|delivery)|track (?:my|our) (?:order|delivery)|accepted (?:an? |the |my )?(?:offer|placement)|is (?:my|our) (?:placement|offer|slot) (?:held|reserved|booked|confirmed)|estado de mi (?:pedido|pago|oferta)|mi pedido|mi oferta|mi reserva|starea comenzii|comanda mea|plata mea|oferta mea|rezervarea mea|plasarea mea/i.test(question);
 }
@@ -260,7 +309,7 @@ const askAlphaOrderText = Object.freeze({
 function askAlphaOrderLanguage(question) {
   const q = String(question||"").toLowerCase();
   if (/\b(?:comanda mea|plata mea|oferta mea|rezervarea mea|plasarea mea|starea comenzii|vreau|rambursare|anulare|anula|taxat|plângere|plangere|reclamați[ea]|reclamatie|nu am primit|nu a sosit)\b/.test(q)) return "ro";
-  if (/\b(?:mi (?:pedido|pago|oferta|reserva|entrega)|estado de mi|mis pedidos|quiero|reembolso|devoluci[oó]n|cancelar|anular|cobro|queja|reclamaci[oó]n|no (?:lleg[oó]|recib[ií]))\b/.test(q)) return "es";
+  if (/\b(?:mi (?:pedido|pago|oferta|reserva|entrega|cotizaci[oó]n|cotizacion)|estado de mi|mis pedidos|quiero|reembolso|devoluci[oó]n|cancelar|anular|cobro|queja|reclamaci[oó]n|no (?:lleg[oó]|recib[ií]))\b/.test(q)) return "es";
   return askAlphaLanguage(q);
 }
 // Ask Alpha does not know whether the visitor is signed in (a page path is not authentication), so the guidance is
@@ -586,8 +635,12 @@ function appendAskAlphaMessage(who, body, actions = []) {
 }
 
 function isAskAlphaAuthoritativeQuestion(question) {
-  return ["starter", "pricing"].includes(askAlphaCommercialIntent(question)) || ["review", "signin", "earnings"].includes(askAlphaCreatorTopic(question))
+  return isAskAlphaPrivateCommercialQuestion(question) || ["starter", "pricing"].includes(askAlphaCommercialIntent(question)) || ["review", "signin", "earnings"].includes(askAlphaCreatorTopic(question))
     || /privacy|personal data|chat (?:message|history|data)|password|passcode|\b(?:retention|consent|price|pricing|cost|quote|pay|payment|buy|purchase|checkout|earnings|earn|income|availability|available|inventory|book|booking|reserve|reserved|status|login|sign in|account|exact|dimensions|coverage)\b|precio|preț|pretul|pago|plata|ganar|câștig|mi cuenta|contul meu/i.test(question);
+}
+// A forged return URL or a pasted financial instruction is not an authenticated service readback.
+function isAskAlphaPrivateCommercialQuestion(question) {
+  return /\b(?:quotation|custom(?:ized)? quote|my quote|our quote|checkout|payment|paid|invoice|receipt|settlement|reconciliation|matched|bank transfer|acceptance|delivered|fulfilled|accept (?:my|the|this) (?:quote|offer)|terms and consent)\b|(?:payment_status|session_id|redirect_status|return_url)\s*=|cotizaci[oó]n|cotizacion|\bpago\b|\bpagado\b|\bplata\b|\bplătit\b|\bplatit\b|oferta personalizat[aă]/i.test(String(question || ""));
 }
 function askAlphaCanExplainWithAi(question) {
   return askAlphaLive && askAlphaAiConsent?.checked && Boolean(askAlphaSessionId)
@@ -614,16 +667,33 @@ async function sendAskAlpha(question) {
     const result = askAlphaHumanHelpAnswer(cleaned);
     appendAskAlphaMessage("guide", result.answer, result.actions);
     if (askAlphaAiStatus) askAlphaAiStatus.textContent = "Answered locally. No AI provider call or support case was made.";
+  } else if (/privacy|personal data|chat (?:history|data)|privacidad|datos personales|confidențialitate|date personale/i.test(cleaned)) {
+    appendAskAlphaMessage("guide", askAlphaAnswer("privacy"), [askAlphaActions.privacy, askAlphaActions.privacyRequest]);
+    if (askAlphaAiStatus) askAlphaAiStatus.textContent = "Answered locally. No AI provider call or private lookup was made.";
+  } else if (isAskAlphaPrivateCommercialQuestion(cleaned)) {
+    const result = askAlphaPrivateCommercialAnswer(cleaned);
+    if (isAskAlphaOrderStatusQuestion(cleaned) && !/quotation|quote|cotizaci[oó]n|cotizacion|oferta personalizat[aă]/i.test(cleaned)) {
+      const order = askAlphaOrderStatusAnswer(cleaned);
+      result.answer = order.answer + " " + result.answer;
+      result.actions = order.actions;
+    }
+    if (askAlphaJourneyStage(cleaned)) result.answer = askAlphaJourneyAnswer(cleaned).answer + " " + result.answer;
+    appendAskAlphaMessage("guide", result.answer, result.actions);
+    if (askAlphaAiStatus) askAlphaAiStatus.textContent = "Answered locally. No AI provider call, private lookup, acceptance or payment action was made.";
+  } else if (isAskAlphaOrderStatusQuestion(cleaned) && !/refund|dispute|complaint|cancel|charged twice|reembolso|rambursare/i.test(cleaned)) {
+    const result=askAlphaOrderStatusAnswer(cleaned);
+    appendAskAlphaMessage("guide",result.answer,result.actions);
+    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
   } else if (isAskAlphaIllustrationRequest(cleaned)) {
     const imagePanel=document.querySelector("#ask-alpha-illustration");
     const instant=imagePanel?.dataset.imageEnabled==="true"&&Boolean(askAlphaSessionId);
     appendAskAlphaMessage("guide",instant?"I can generate an illustration directly here. Review your description, choose the style and format, consent to image processing and press Generate illustration.":"I can prepare an illustration request for creative review. No image has been generated or paid API request made.",instant?[]:[askAlphaActions.illustration]);
     openAskAlphaIllustration(cleaned);
     if(askAlphaAiStatus)askAlphaAiStatus.textContent=instant?"Illustration generator ready for your consent and request.":"Illustration brief mode — no AI provider request sent.";
-  } else if (isAskAlphaOrderStatusQuestion(cleaned) && !/refund|dispute|complaint|cancel|charged twice|reembolso|rambursare/i.test(cleaned)) {
-    const result=askAlphaOrderStatusAnswer(cleaned);
-    appendAskAlphaMessage("guide",result.answer,result.actions);
-    if(askAlphaAiStatus) askAlphaAiStatus.textContent="Answered locally. No AI provider call, order lookup or payment action was made.";
+  } else if (askAlphaJourneyStage(cleaned)) {
+    const result = askAlphaJourneyAnswer(cleaned);
+    appendAskAlphaMessage("guide", result.answer, result.actions);
+    if (askAlphaAiStatus) askAlphaAiStatus.textContent = "Local journey guidance only. No private lookup, provider request or commercial action was made.";
   } else if (isAskAlphaLatentDemandQuestion(cleaned) && !askAlphaCanExplainWithAi(cleaned)) {
     const result=askAlphaLatentDemandAnswer(askAlphaLanguage(cleaned));
     appendAskAlphaMessage("guide",result.answer,result.actions);

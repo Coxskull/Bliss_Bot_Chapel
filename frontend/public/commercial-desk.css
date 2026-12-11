@@ -1,0 +1,46 @@
+#commercial-desk { max-width: 1120px; margin: 0 auto; padding: 32px 24px 56px; }
+#commercial-desk .welcome { background: #0c2038; color: #f5f7fa; border: 1px solid #b79b5c; border-radius: 18px; padding: 32px; margin-bottom: 24px; }
+#commercial-desk .welcome h1 { color: #fff; font-size: clamp(2rem, 5vw, 3.3rem); margin: 8px 0 16px; }
+#commercial-desk .welcome p { max-width: 78ch; }
+#commercial-desk .eyebrow, #commercial-desk .kicker { color: #775b24; font-size: .78rem; font-weight: 700; letter-spacing: .11em; }
+#commercial-desk .welcome .eyebrow { color: #e5c786; }
+.desk-steps { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 24px; }
+#commercial-desk .desk-steps a { color: #f5e4bd; border: 1px solid #788494; border-radius: 8px; padding: 10px 12px; text-decoration: none; }
+#commercial-desk .commercial-panel { border: 1px solid #c8ced7; border-top: 3px solid #ad8b49; border-radius: 12px; margin: 0 0 24px; padding: 26px; background: #fff; color: #14243a; }
+#commercial-desk h2, #commercial-desk h3 { color: #14243a; }
+#commercial-desk a { color: #285781; text-underline-offset: 3px; }
+#commercial-desk button, #commercial-desk .secondary { min-height: 44px; border-radius: 7px; }
+#commercial-desk button { background: #142d49; color: #fff; border: 1px solid #142d49; padding: 11px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+#commercial-desk button:disabled { background: #e5e9ee; color: #536174; border-color: #b8c2ce; cursor: not-allowed; }
+#commercial-desk input { box-sizing: border-box; max-width: 100%; min-width: 0; min-height: 44px; color: #14243a; background: #fff; border: 1px solid #8c9aac; border-radius: 6px; padding: 10px; font: inherit; }
+#commercial-desk label { color: #14243a; font-weight: 600; }
+#commercial-desk input:disabled { background: #f0f2f5; }
+#commercial-desk input[type=checkbox] { flex: 0 0 auto; width: 20px; min-height: 20px; accent-color: #142d49; }
+#commercial-desk :focus-visible { outline: 3px solid #a47a20; outline-offset: 3px; }
+#commercial-desk .commercial-grid { gap: 20px; }
+#commercial-desk .commercial-consent { align-items: start; gap: 12px; margin: 20px 0; }
+#commercial-desk .status { border-left: 3px solid #8394a8; background: #f0f4f8; padding: 12px 14px; overflow-wrap: anywhere; }
+#commercial-desk .error { border-left-color: #a33434; color: #7c2424; }
+#commercial-desk .commercial-boundary { background: #f6f0e3; border-left: 3px solid #ad8b49; color: #463818; padding: 14px; }
+#desk-issuance { margin-top: 28px; border-top: 1px solid #c8ced7; padding-top: 24px; }
+#desk-recovery { background: #fff8e7; border: 1px solid #c0a162; border-radius: 8px; margin-top: 20px; padding: 20px; }
+#commercial-desk dl > div { display: grid; grid-template-columns: minmax(130px, 1fr) 2fr; gap: 16px; padding: 9px 0; border-bottom: 1px solid #e2e7ec; }
+#commercial-desk dt { font-weight: 600; } #commercial-desk dd { margin: 0; overflow-wrap: anywhere; }
+#commercial-desk pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; background: #f0f4f8; border-radius: 8px; padding: 16px; font-size: .85rem; }
+#commercial-desk summary { cursor: pointer; padding: 12px 0; font-weight: 600; }
+#desk-reconcile-form { display: flex; gap: 16px; align-items: end; flex-wrap: wrap; }
+#desk-reconcile-form label { flex: 1 1 320px; display: grid; gap: 8px; }
+#commercial-desk .commercial-links { display: grid; gap: 12px; }
+#commercial-desk [hidden] { display: none !important; }
+@media (max-width: 600px) {
+  #commercial-desk { padding: 18px 14px 36px; }
+  #commercial-desk .welcome, #commercial-desk .commercial-panel { padding: 20px 16px; }
+  #commercial-desk .commercial-grid { grid-template-columns: 1fr; }
+  #commercial-desk .commercial-wide { grid-column: auto; }
+  #commercial-desk dl > div { grid-template-columns: 1fr; gap: 5px; }
+  #commercial-desk button { width: 100%; margin-bottom: 8px; }
+  .desk-steps { display: grid; grid-template-columns: 1fr; }
+  #desk-recovery { padding: 16px; }
+  body > .topbar { flex-wrap: wrap; gap: 14px; }
+  body > .topbar nav { display: flex; gap: 12px; flex-wrap: wrap; }
+}

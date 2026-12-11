@@ -1,0 +1,159 @@
+"use strict";
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const c = require("../frontend/public/commercial-quotes.js");
+const {offer, tenant, other} = require("./commercial-dashboard-fixture.cjs");
+const ready = () => offer("PHP", "ACCEPTED");
+const url = "https://checkout.stripe.com/c/pay/cs_test_SYNTHETIC_NEVER_OPEN#provider-fragment";
+const staff = {authenticationEnabled: true, isAuthenticated: true, roles: ["bliss.operator"],
+  email: "synthetic-staff@example.invalid", csrfToken: "synthetic-csrf"};
+function mock(overrides = {}, item = ready()) {
+  const calls = [];
+  const defaults = {
+    "/api/auth/session": {authenticationEnabled: true, isAuthenticated: true, roles: [], csrfToken: "synthetic-csrf"},
+    "/api/advertisers/me": {advertiserId: tenant, authorityStatus: "VERIFIED"},
+    "/api/advertisers/my-custom-quotes": {items: [item], paymentInitiated: false},
+    "/api/advertisers/my-custom-quotes/checkout": {checkoutUrl: url, attempt: 1, reused: false},
+    "/api/advertisers/my-custom-quotes/accept": {offer: ready(), replay: false, paymentInitiated: false}
+  };
+  return {calls, fetchImpl: async (path, options) => {
+    calls.push({path, options});
+    let value = Object.hasOwn(overrides, path) ? overrides[path] : defaults[path];
+    if (typeof value === "function") value = await value();
+    if (value instanceof Error) throw value;
+    const status = value?.status || 200, body = value?.body || value;
+    return {ok: status === 200, status, json: async () => body};
+  }};
+}
+function storage() {
+  const values = new Map();
+  return {values, getItem: k => values.get(k) ?? null, setItem: (k,v) => values.set(k,v), removeItem: k => values.delete(k)};
+}
+test("protected own list authorizes exact acceptance and checkout without a browser enable switch", async () => {
+  const m = mock({}, offer()), a = c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant});
+  assert.equal(a.transactionsEnabled, false);
+  const items = await a.list();
+  assert.equal(a.transactionsEnabled, true);
+  assert.equal(m.calls.filter(x => x.options.method === "POST").length, 0);
+  const accepted = await a.accept(c.acceptanceBody(items[0], other));
+  await a.checkout(accepted.offer);
+  const post = m.calls.at(-1);
+  assert.equal(post.path, "/api/advertisers/my-custom-quotes/checkout");
+  assert.deepEqual(JSON.parse(post.options.body), {offerId: ready().offerId});
+  assert.equal(post.options.headers["X-CSRF-TOKEN"], "synthetic-csrf");
+  assert.deepEqual(m.calls.slice(-3).map(x => x.path), ["/api/auth/session", "/api/advertisers/me", post.path]);
+  assert.equal(post.options.redirect, "error");
+  assert.equal(post.options.credentials, "same-origin");
+});
+test("failed list revokes earlier customer authority and never sends checkout", async () => {
+  let reads = 0;
+  const m = mock({"/api/advertisers/my-custom-quotes": () => ++reads === 1
+    ? {items: [ready()], paymentInitiated: false} : {status: 403, body: {}}});
+  const a = c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant});
+  await a.list(); await assert.rejects(a.list()); assert.equal(a.transactionsEnabled, false);
+  await assert.rejects(a.checkout(ready())); assert.ok(m.calls.every(x => x.options.method !== "POST"));
+});
+test("forged accepted state and unlisted offer cannot acquire payment instructions", async () => {
+  const m = mock({}, offer()), a = c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant});
+  await a.list();
+  await assert.rejects(a.checkout(ready()), /own accepted/);
+  await assert.rejects(a.checkout({...ready(), offerId: other}), /own accepted/);
+  assert.ok(m.calls.every(x => x.options.method !== "POST"));
+});
+test("checkout rechecks own business and current CSRF before POST", async () => {
+  let checks = 0;
+  const m = mock({"/api/advertisers/me": () => ({advertiserId: ++checks === 1 ? tenant : other, authorityStatus: "VERIFIED"})});
+  const a = c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant});
+  await a.list(); await assert.rejects(a.checkout(ready()));
+  assert.ok(m.calls.every(x => x.options.method !== "POST"));
+  let sessions = 0;
+  const n = mock({"/api/auth/session": () => ({authenticationEnabled: true, isAuthenticated: true,
+    csrfToken: ++sessions === 1 ? "synthetic-csrf" : null})});
+  const b = c.createAdapter({fetchImpl: n.fetchImpl, advertiserId: tenant});
+  await b.list(); await assert.rejects(b.checkout(ready()));
+  assert.ok(n.calls.every(x => x.options.method !== "POST"));
+});
+test("only secure Stripe checkout URLs are exposed, including legitimate fragments", () => {
+  assert.equal(c.checkoutUrl(url), url);
+  for (const value of ["http://checkout.stripe.com/c/pay/cs_test_fake", "https://checkout.stripe.com.evil.test/c/pay/a",
+    "https://evil.test/c/pay/a", "https://user:password@checkout.stripe.com/c/pay/a",
+    "https://checkout.stripe.com/c/pay/", "javascript:alert(1)", "https://checkout.stripe.com:444/c/pay/a"])
+    assert.equal(c.checkoutUrl(value), null);
+});
+test("malformed checkout responses never count as received instructions", async () => {
+  for (const body of [{checkoutUrl: "https://evil.test/c/pay/a", attempt: 1, reused: false},
+    {checkoutUrl: url, attempt: 0, reused: false}, {checkoutUrl: url, attempt: 6, reused: false},
+    {checkoutUrl: url, attempt: 1}, {checkoutUrl: url, attempt: 1, reused: false, paid: true}]) {
+    const m = mock({"/api/advertisers/my-custom-quotes/checkout": body});
+    const a = c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant});
+    await a.list(); await assert.rejects(a.checkout(ready()), /unverified/);
+  }
+});
+test("unknown checkout persists only original identity and digests, then explicitly reuses after reload", async () => {
+  const saved = storage(), requests = []; let calls = 0;
+  const adapter = {transactionsEnabled: true, checkout: async o => {
+    requests.push(o.offerId); assert.equal(saved.values.size, 1);
+    if (++calls === 1) throw Error("lost response"); return {checkoutUrl: url, attempt: 1, reused: true};
+  }};
+  const s = c.createCheckoutSession(ready(), {adapter, storage: saved, advertiserId: tenant});
+  await assert.rejects(s.submit(), /unknown/); assert.equal(s.pending, true);
+  assert.deepEqual(Object.keys(JSON.parse([...saved.values.values()][0])).sort(), ["offerDigest","offerId","termsSha256"]);
+  const next = c.createCheckoutSession(ready(), {adapter, storage: saved, advertiserId: tenant});
+  assert.equal(calls, 1); assert.equal((await next.submit()).reused, true);
+  assert.deepEqual(requests, [ready().offerId, ready().offerId]); assert.equal(saved.values.size, 0);
+  await assert.rejects(next.submit()); assert.equal(calls, 2);
+});
+test("checkout overlap, changed terms, expired acceptance and denied storage dispatch nothing extra", async () => {
+  const saved = storage(); let finish, calls = 0;
+  const adapter = {transactionsEnabled: true, checkout: () => {calls++; return new Promise(resolve => {finish = resolve;});}};
+  const s = c.createCheckoutSession(ready(), {adapter, storage: saved, advertiserId: tenant});
+  const first = s.submit(); await assert.rejects(s.submit()); assert.equal(calls, 1);
+  const changed = c.createCheckoutSession({...ready(), offerDigest: "b".repeat(64)}, {adapter, storage: saved, advertiserId: tenant});
+  await assert.rejects(changed.submit(), /changed/); assert.equal(calls, 1);
+  finish({checkoutUrl: url, attempt: 1, reused: false}); await first;
+  const denied = {getItem: () => null, setItem: () => {throw Error("blocked");}};
+  await assert.rejects(c.createCheckoutSession(ready(), {adapter, storage: denied, advertiserId: tenant}).submit(), /No request was sent/);
+  await assert.rejects(c.createCheckoutSession({...ready(), expiresAt: "2026-12-11T06:01:00Z"},
+    {adapter, storage: saved, advertiserId: tenant}).submit(), /expired/);
+  assert.equal(calls, 1);
+});
+test("authoritative accepted read resolves matching saved acceptance without another POST", async () => {
+  const saved = storage(), adapter = {accept: async () => {throw Error("lost");}};
+  const first = c.createAcceptanceSession(offer(), {adapter, storage: saved, advertiserId: tenant, newKey: () => other});
+  await assert.rejects(first.submit(true)); assert.equal(saved.values.size, 1);
+  const resolved = c.createAcceptanceSession(ready(), {adapter, storage: saved, advertiserId: tenant});
+  assert.equal(resolved.complete, true); assert.equal(resolved.pending, false); assert.equal(saved.values.size, 0);
+  await assert.rejects(resolved.submit(true));
+});
+test("server hold codes use bounded safe guidance, never arbitrary response text", async () => {
+  const m = mock({"/api/advertisers/my-custom-quotes/checkout":
+    {status: 409, body: {error: "PAYMENT_LINKED_OR_SETTLED", details: "<img src=x> private text"}}});
+  const a = c.createAdapter({fetchImpl: m.fetchImpl, advertiserId: tenant});
+  await a.list();
+  await assert.rejects(a.checkout(ready()), e => /do not request another checkout/.test(e.message) && !/private text|<img/.test(e.message));
+});
+test("staff issuance and reconciliation use exact reviewed bodies and fresh CSRF", async () => {
+  const body = {quoteId: tenant, idempotencyKey: other, previewSha256: "b".repeat(64), marginBasisPoints: 500,
+    taxBasisPoints: 1000, taxJurisdiction: "SYNTHETIC", taxSourceReference: "x".repeat(200),
+    taxVerified: true, termsReviewed: true, validDays: 2};
+  const issued = {...offer(), replay: false, scope: "SINGLE_PLACEMENT_ONLY", shownToCustomer: false, paymentInitiated: false};
+  const m = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/issue": issued,
+    "/api/internal/custom-quote-desk/reconcile": {recorded: ["PENDING", "CURRENCY_MISMATCH"]}});
+  const a = c.createAdapter({fetchImpl: m.fetchImpl, staffEmail: staff.email});
+  await a.issue(body); await a.reconcile({offerId: issued.offerId});
+  const posts = m.calls.filter(x => x.options.method === "POST");
+  assert.deepEqual(JSON.parse(posts[0].options.body), body);
+  assert.deepEqual(JSON.parse(posts[1].options.body), {offerId: issued.offerId});
+  assert.ok(posts.every(x => x.options.headers["X-CSRF-TOKEN"] === staff.csrfToken));
+  await assert.rejects(a.issue({...body, amountMinor: 1})); await assert.rejects(a.reconcile({offerId: issued.offerId, paid: true}));
+  assert.equal(m.calls.filter(x => x.options.method === "POST").length, 2);
+});
+test("staff session switch, advertiser lane and malformed observations fail closed", async () => {
+  const m = mock({"/api/auth/session": {...staff, email: "different@example.invalid"}});
+  await assert.rejects(c.createAdapter({fetchImpl: m.fetchImpl, staffEmail: staff.email}).reconcile({offerId: ready().offerId}));
+  assert.ok(m.calls.every(x => x.options.method !== "POST"));
+  const n = mock({"/api/auth/session": {...staff, advertiserId: tenant}});
+  await assert.rejects(c.createAdapter({fetchImpl: n.fetchImpl}).reconcile({offerId: ready().offerId}));
+  const malformed = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/reconcile": {recorded: [{paid: true}]}});
+  await assert.rejects(c.createAdapter({fetchImpl: malformed.fetchImpl}).reconcile({offerId: ready().offerId}), /unverified/);
+});

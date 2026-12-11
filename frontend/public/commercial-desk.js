@@ -1,70 +1,181 @@
 (() => {
   "use strict";
-  const el = id => document.getElementById(id), commercial = window.AlphaCommercial;
+  const el = id => document.getElementById(id), commercial = window.AlphaCommercial, model = window.AlphaCommercialDesk;
   const access = el("desk-access-status"), workspace = el("desk-workspace"), refresh = el("desk-access-refresh");
-  if (!commercial || !access || !workspace) return;
-  const form = el("commercial-preview-form"), result = el("desk-preview-result"), status = el("desk-preview-status"), button = el("desk-preview");
-  let generation = 0, previewFlight = 0, authorized = false, busy = false;
-  const adapter = commercial.createAdapter();
+  if (!commercial || !model || !access || !workspace) return;
+  const form = el("commercial-preview-form"), result = el("desk-preview-result"), status = el("desk-preview-status");
+  const previewButton = el("desk-preview"), issueButton = el("desk-issue"), retryButton = el("desk-issue-retry");
+  const termsConsent = el("desk-terms-reviewed"), retryConsent = el("desk-retry-confirmed");
+  const reconcileButton = el("desk-reconcile"), offerId = el("desk-offer-id"), observations = el("desk-observations");
   const fields = ["desk-quote-id", "desk-margin", "desk-valid-days", "desk-tax-jurisdiction", "desk-tax-basis", "desk-tax-source", "desk-tax-verified"].map(el);
+  let adapter = commercial.createAdapter();
+  let generation = 0, authorized = false, busy = false, preview = null, exactTerms = null, issuance = null;
   const add = (parent, tag, text) => { const n = document.createElement(tag); n.textContent = text; parent.append(n); return n; };
-  function clear() {
-    generation++; previewFlight++; authorized = false; busy = false; workspace.hidden = true; result.replaceChildren();
-    fields.forEach(f => f.type === "checkbox" ? f.checked = false : f.value = "");
-    status.textContent = "No preview requested."; button.disabled = true;
+  const notice = (node, text, error = false) => { node.textContent = text; node.classList.toggle("error", error); };
+  function input() {
+    return {quoteId: el("desk-quote-id").value.trim(), marginBasisPoints: Number(el("desk-margin").value),
+      taxJurisdiction: el("desk-tax-jurisdiction").value.trim(), taxBasisPoints: Number(el("desk-tax-basis").value),
+      taxSourceReference: el("desk-tax-source").value.trim(), taxVerified: el("desk-tax-verified").checked,
+      validDays: Number(el("desk-valid-days").value)};
+  }
+  function restoreInputs(body) {
+    const values = [body.quoteId, body.marginBasisPoints, body.validDays, body.taxJurisdiction, body.taxBasisPoints, body.taxSourceReference, body.taxVerified];
+    fields.forEach((f, i) => f.type === "checkbox" ? f.checked = values[i] : f.value = String(values[i]));
+  }
+  function controls() {
+    const pending = issuance?.pending === true;
+    fields.forEach(f => f.disabled = !authorized || busy || pending);
+    previewButton.disabled = !authorized || busy;
+    refresh.disabled = busy;
+    termsConsent.disabled = !authorized || busy || !exactTerms || pending || issuance?.complete === true;
+    issueButton.disabled = termsConsent.disabled || !termsConsent.checked || !issuance || typeof adapter.issue !== "function";
+    retryConsent.disabled = !authorized || busy || !pending;
+    retryButton.disabled = retryConsent.disabled || !retryConsent.checked || typeof adapter.issue !== "function";
+    reconcileButton.disabled = !authorized || busy || typeof adapter.reconcile !== "function" || !commercial.uuid(offerId.value.trim());
+    offerId.disabled = !authorized || busy;
+    el("desk-recovery").hidden = !pending;
+    if (pending) el("desk-recovery-reference").textContent = "Saved quote: " + issuance.body.quoteId
+      + " · Preview: " + issuance.body.previewSha256 + " · Request key: " + issuance.body.idempotencyKey;
+  }
+  function clearPreview() {
+    preview = null; exactTerms = null; termsConsent.checked = false;
+    result.replaceChildren(); el("desk-exact-terms").replaceChildren();
+    notice(el("desk-terms-status"), "Exact server terms have not been verified. Issuance is unavailable.");
   }
   async function load() {
-    clear(); const current = generation; refresh.disabled = true; access.textContent = "Checking your secure staff session…";
+    if (busy) return;
+    const current = ++generation;
+    authorized = false; workspace.hidden = true; clearPreview(); controls(); refresh.disabled = true;
+    el("desk-issued-result").replaceChildren(); observations.replaceChildren(); retryConsent.checked = false;
+    notice(access, "Checking your secure staff session…");
     try {
       const options = {credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000)};
-      const sessionResponse = await fetch("/api/auth/session", options);
-      const s = sessionResponse.ok ? await sessionResponse.json() : null;
+      const response = await fetch("/api/auth/session", options), s = response.ok ? await response.json() : null;
       if (current !== generation) return;
       if (s?.authenticationEnabled !== true || s.isAuthenticated !== true) throw Error("Sign in with your authorized staff account.");
       if (!Array.isArray(s.roles) || s.roles.length !== 1 || !["bliss.operator", "bliss.admin"].includes(s.roles[0]) || s.advertiserId)
         throw Error("This account is not authorized for the staff Commercial Desk.");
       const r = await fetch("/api/internal/creative-readiness", options);
-      if (current !== generation) return;
       if (!r.ok) throw Error("Staff access is disabled or unavailable. No commercial data was loaded.");
       const readiness = await r.json();
       if (current !== generation) return;
       if (readiness?.commercialConfiguration?.staffPreparation !== true) throw Error("Staff commercial preparation is not enabled.");
-      authorized = true; workspace.hidden = false; button.disabled = false;
-      el("desk-margin").value = "500"; el("desk-valid-days").value = "2";
-      access.textContent = "Protected staff access confirmed. Preview availability remains subject to the server's commercial gates; issuance stays disabled.";
-    } catch (e) { if (current === generation) access.textContent = e.message; }
-    finally { if (current === generation) refresh.disabled = false; }
+      authorized = true; workspace.hidden = false; issuance = null;
+      adapter = commercial.createAdapter({staffEmail: s.email});
+      try {
+        const key = await model.staffStorageKey(s);
+        if (current !== generation) return;
+        issuance = model.createIssuanceSession({adapter, storage: window.sessionStorage, storageKey: key});
+        if (issuance.pending) {
+          restoreInputs(issuance.body);
+          notice(el("desk-issue-status"), "An issuance is unconfirmed. The saved request is frozen; refresh reads safely or explicitly retry that same request.", true);
+        } else notice(el("desk-issue-status"), "No issuance requested.");
+      } catch (e) {
+        if (current !== generation) return;
+        notice(el("desk-issue-status"), e.message + " Preview and explicit reconciliation remain separate.", true);
+      }
+      notice(access, "Protected staff access confirmed. Every action remains subject to fresh server authorization and commercial gates.");
+      notice(status, issuance?.pending ? "Saved inputs restored. Preview is a separate read and does not retry issuance." : "No preview requested.");
+      notice(el("desk-reconcile-status"), typeof adapter.reconcile === "function" ? "No reconciliation requested." : "Supported reconciliation is not available in this frontend adapter. No request was sent.");
+    } catch (e) { if (current === generation) notice(access, e.message, true); }
+    finally { if (current === generation) { controls(); refresh.disabled = false; } }
   }
-  form.addEventListener("input", () => { generation++; result.replaceChildren(); status.textContent = "Inputs changed. Request a fresh server preview."; });
+  function rows(parent, values) {
+    const dl = add(parent, "dl", "");
+    for (const [label, value] of values) {
+      const row = add(dl, "div", ""); add(row, "dt", label); add(row, "dd", value == null ? "Not available" : String(value));
+    }
+  }
+  async function renderPreview(d, body, current) {
+    add(result, "h3", d.status === "READY" ? "Server preview ready" : "More evidence required");
+    add(result, "p", "Scope: one approved creator placement. Customer budget has not been evaluated.");
+    rows(result, [["Currency", d.currency], ["Placement cost", commercial.money(d.subtotalMinor, d.currency)],
+      ["Margin", commercial.money(d.marginMinor, d.currency)], ["Tax", commercial.money(d.taxMinor, d.currency)],
+      ["Total", commercial.money(d.totalMinor, d.currency)], ["Offer version", d.offerVersion], ["Preview integrity reference", d.previewSha256]]);
+    for (const blocker of [...d.informationRequired, ...d.issuanceBlockers]) add(result, "p", blocker);
+    try {
+      const terms = await model.reviewTerms(d, body);
+      if (current !== generation) return;
+      exactTerms = terms;
+      const parent = el("desk-exact-terms");
+      add(parent, "h3", terms.orderReference);
+      for (const line of terms.lines) add(parent, "p", line.description);
+      rows(parent, [["Services", commercial.money(terms.servicesMinor, terms.currency)], ["Tax", commercial.money(terms.taxMinor, terms.currency)],
+        ["Total", commercial.money(terms.totalMinor, terms.currency)], ["Tax jurisdiction", terms.taxJurisdiction],
+        ["Tax basis", terms.taxBasisPoints + " basis points"], ["Validity", terms.validDays + " days"], ["Offer version", terms.offerVersion]]);
+      const details = add(parent, "details", ""); add(details, "summary", "Exact server document and verified integrity reference");
+      add(details, "pre", d.termsJson); add(details, "p", "Terms SHA-256: " + d.termsSha256);
+      notice(el("desk-terms-status"), "Exact server document integrity verified against its SHA-256; amounts, scope, tax and validity match this preview. Agreement only; no payment instructions.");
+    } catch (e) { if (current === generation) notice(el("desk-terms-status"), e.message, true); }
+  }
+  form.addEventListener("input", () => {
+    if (busy || issuance?.pending) return;
+    generation++; clearPreview(); notice(status, "Inputs changed. Request a fresh server preview."); controls();
+  });
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (!authorized || busy) return;
-    const body = {quoteId: el("desk-quote-id").value.trim(), marginBasisPoints: Number(el("desk-margin").value),
-      taxJurisdiction: el("desk-tax-jurisdiction").value.trim(), taxBasisPoints: Number(el("desk-tax-basis").value),
-      taxSourceReference: el("desk-tax-source").value.trim(), taxVerified: el("desk-tax-verified").checked,
-      validDays: Number(el("desk-valid-days").value)};
-    if (!commercial.uuid(body.quoteId) || !body.taxJurisdiction || !body.taxSourceReference
-        || ![body.marginBasisPoints, body.taxBasisPoints, body.validDays].every(Number.isInteger) || !body.taxVerified) {
-      status.textContent = "Enter an approved quote reference and reviewed margin, tax evidence and validity."; return;
-    }
-    const current = ++generation, flight = ++previewFlight; busy = true; button.disabled = true; result.replaceChildren(); status.textContent = "Requesting the evidence-backed preview…";
+    const body = input(), problem = model.inputProblem(body);
+    if (problem) { notice(status, problem, true); return; }
+    const current = ++generation;
+    busy = true; clearPreview(); controls(); notice(status, "Requesting the evidence-backed preview…");
     try {
       const d = await adapter.preview(body);
       if (current !== generation) return;
-      add(result, "h3", d.status === "READY" ? "Server preview ready" : "More evidence required");
-      add(result, "p", "Scope: one approved creator placement. Customer budget has not been evaluated.");
-      const dl = add(result, "dl", "");
-      for (const [label, value] of [["Currency", d.currency], ["Placement cost", commercial.money(d.subtotalMinor, d.currency)],
-        ["Margin", commercial.money(d.marginMinor, d.currency)], ["Tax", commercial.money(d.taxMinor, d.currency)],
-        ["Total", commercial.money(d.totalMinor, d.currency)], ["Offer version", d.offerVersion], ["Preview integrity reference", d.previewSha256]]) {
-        const row = add(dl, "div", ""); add(row, "dt", label); add(row, "dd", value == null ? "Not available" : String(value));
+      preview = d; await renderPreview(d, body, current);
+      if (current === generation) notice(status, "Preview only. No offer issued or shown to the customer. No payment initiated.");
+    } catch (e) { if (current === generation) notice(status, e.message, true); }
+    finally { if (current === generation) { busy = false; controls(); } }
+  });
+  async function issue(retry) {
+    if (!authorized || busy || !issuance || (retry ? retryButton.disabled : issueButton.disabled)) return;
+    const current = generation;
+    busy = true; controls(); notice(el("desk-issue-status"), retry ? "Retrying only the saved issuance request…" : "Saving the exact reviewed request before issuance…");
+    try {
+      const d = await issuance.submit({input: input(), preview, reviewed: termsConsent.checked, retryConfirmed: retry && retryConsent.checked});
+      if (current !== generation) return;
+      const parent = el("desk-issued-result"); parent.replaceChildren();
+      add(parent, "h3", d.replay ? "Server confirmed the same issued offer" : "Server confirmed issuance");
+      rows(parent, [["Issued offer ID", d.offerId], ["Quote ID", d.quoteId], ["Order reference", d.orderReference],
+        ["Offer version", d.offerVersion], ["Amount", commercial.money(d.amountMinor, d.currency)],
+        ["Issued (UTC)", d.issuedAt], ["Expires (UTC)", d.expiresAt], ["Replay", d.replay ? "Yes" : "No"]]);
+      offerId.value = d.offerId;
+      notice(el("desk-issue-status"), "Offer issuance confirmed. No customer acceptance or payment is implied. Refresh staff access before preparing another issuance.");
+      clearPreview();
+      issuance.acknowledgeDisplayed();
+    } catch (e) { if (current === generation) notice(el("desk-issue-status"), e.message, true); }
+    finally { if (current === generation) { busy = false; retryConsent.checked = false; controls(); } }
+  }
+  issueButton.addEventListener("click", () => issue(false));
+  retryButton.addEventListener("click", () => issue(true));
+  termsConsent.addEventListener("change", controls); retryConsent.addEventListener("change", controls);
+  offerId.addEventListener("input", () => {
+    observations.replaceChildren(); notice(el("desk-reconcile-status"), "Offer ID changed. Request a fresh explicit reconciliation."); controls();
+  });
+  el("desk-reconcile-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!authorized || busy || reconcileButton.disabled) return;
+    const id = offerId.value.trim(), current = generation;
+    busy = true; observations.replaceChildren(); controls();
+    notice(el("desk-reconcile-status"), "Requesting explicit server reconciliation for " + id + "…");
+    try {
+      const d = await adapter.reconcile({offerId: id});
+      if (current !== generation) return;
+      if (!Array.isArray(d?.recorded)) throw Error("No verified recorded observations returned.");
+      add(observations, "h3", "Recorded server observations for " + id);
+      for (const record of d.recorded) {
+        const card = add(observations, "article", "");
+        add(card, "h4", "Server observation"); add(card, "pre", JSON.stringify(record, null, 2));
       }
-      for (const blocker of [...d.informationRequired, ...d.issuanceBlockers]) add(result, "p", blocker);
-      status.textContent = "Preview only. No offer issued or shown to the customer. No payment initiated.";
-    } catch (e) { if (current === generation) status.textContent = e.message; }
-    finally { if (flight === previewFlight) { busy = false; button.disabled = !authorized; } }
+      notice(el("desk-reconcile-status"), d.recorded.length ? d.recorded.length + " server observation(s) recorded. No fulfillment state is inferred."
+        : "The server recorded no new observations. This is not confirmation of payment or non-payment.");
+    } catch (e) { if (current === generation) notice(el("desk-reconcile-status"), e.message + " No payment or fulfillment outcome inferred.", true); }
+    finally { if (current === generation) { busy = false; controls(); } }
   });
   refresh.addEventListener("click", load);
-  window.addEventListener("pagehide", clear);
+  window.addEventListener("pagehide", () => {
+    generation++; authorized = false; workspace.hidden = true; clearPreview(); observations.replaceChildren(); el("desk-issued-result").replaceChildren();
+  });
+  window.addEventListener("pageshow", event => { if (event.persisted) { busy = false; load(); } });
   load();
 })();

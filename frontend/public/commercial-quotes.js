@@ -8,6 +8,7 @@
   const TRANSACTIONS_ENABLED = false;
   const uuid = value => typeof value === "string" && UUID.test(value) && value !== "00000000-0000-0000-0000-000000000000";
   const minor = value => Number.isSafeInteger(value) && value >= 0;
+  const label = value => typeof value === "string" && value.trim().length > 0 && value.length <= 128;
   function checkoutReturnNotice(search) {
     const values = new URLSearchParams(search).getAll("custom_quote_checkout");
     if (values.length !== 1 || !["returned", "cancelled"].includes(values[0])) return null;
@@ -23,7 +24,7 @@
     } catch { return null; }
   }
   function offerProblem(offer) {
-    if (!offer || !uuid(offer.offerId) || !HEX.test(offer.offerDigest || "") || !HEX.test(offer.termsSha256 || "")
+    if (!offer || !uuid(offer.offerId) || !uuid(offer.quoteId) || !HEX.test(offer.offerDigest || "") || !HEX.test(offer.termsSha256 || "")
         || !Object.hasOwn(states, offer.state) || !Number.isInteger(offer.offerVersion) || offer.offerVersion < 1
         || !Number.isInteger(offer.currentVersion) || offer.currentVersion < offer.offerVersion
         || typeof offer.orderReference !== "string" || !offer.orderReference.trim()
@@ -61,23 +62,58 @@
     return Object.freeze({offerId: offer.offerId, offerDigest: offer.offerDigest, termsSha256: offer.termsSha256,
       idempotencyKey: key, acceptedExactTerms: true});
   }
+  function checkoutProblem(offer, now = Date.now()) {
+    const invalid = offerProblem(offer);
+    if (invalid) return invalid;
+    if (offer.state !== "ACCEPTED") return "Accept the exact quotation before requesting payment instructions.";
+    if (offer.offerVersion !== offer.currentVersion) return "This quotation has been revised. Request the current quotation.";
+    if (!Number.isFinite(now) || now >= Date.parse(offer.expiresAt)) return "This quotation has expired. Request an updated quotation.";
+    return null;
+  }
+  function checkoutUrl(value) {
+    if (typeof value !== "string" || value.length > 4096) return null;
+    try {
+      const url = new URL(value);
+      return url.origin === "https://checkout.stripe.com" && !url.username && !url.password
+        && url.pathname.startsWith("/c/pay/") && url.pathname.length > "/c/pay/".length ? url.href : null;
+    } catch { return null; }
+  }
   class RequestError extends Error {
-    constructor(status) {
-      super(status === 401 ? "Your session expired. Sign in again."
+    constructor(status, code) {
+      const messages = {
+        CHECKOUT_IN_PROGRESS: "A checkout request is already in progress. Keep this quotation and retry after it completes.",
+        PROVIDER_OUTCOME_UNKNOWN: "Payment instruction outcome is unknown. Retry this quotation only; do not start a different checkout.",
+        PAYMENT_LINKED_OR_SETTLED: "Payment evidence already exists. Ask ALPHA for the verified payment status; do not request another checkout.",
+        RETURN_ORIGIN_NOT_AUTHORIZED: "The payment return destination is not authorized. ALPHA must correct the service configuration.",
+        SESSION_WINDOW_TOO_SHORT: "This quotation has too little time remaining for checkout. Request an updated quotation.",
+        PROVIDER_CURRENCY_NOT_CONFIGURED: "Payment instructions are not available for this quotation currency. No currency conversion was made.",
+        MERCHANT_NOT_VERIFIED: "The service could not verify the merchant. No payment confirmation is available.",
+        PAYMENT_PROVIDER_NOT_CONFIGURED: "Individualized checkout is not available from the service."
+      };
+      super(messages[code] || (status === 401 ? "Your session expired. Sign in again."
         : status === 403 ? "This commercial feature is disabled or your account is not authorized."
         : status === 404 ? "This quotation is not available to your account."
         : status === 429 ? "Please wait before trying again."
-        : "Commercial service unavailable. Try again later.");
-      this.status = status;
+        : "Commercial service unavailable. Try again later."));
+      this.status = status; this.code = code || null;
     }
   }
-  function createAdapter({fetchImpl = root.fetch.bind(root), advertiserId, transactionsEnabled = TRANSACTIONS_ENABLED} = {}) {
+  function createAdapter({fetchImpl = root.fetch.bind(root), advertiserId, staffEmail, transactionsEnabled = TRANSACTIONS_ENABLED} = {}) {
+    let customerAuthorized = transactionsEnabled;
+    const knownOffers = new Map();
     async function request(path, {method = "GET", body, csrf} = {}) {
       const response = await fetchImpl(path, {method, credentials: "same-origin", cache: "no-store", redirect: "error",
         signal: AbortSignal.timeout(15000), headers: {Accept: "application/json",
           ...(body ? {"Content-Type": "application/json", "X-CSRF-TOKEN": csrf} : {})},
         ...(body ? {body: JSON.stringify(body)} : {})});
-      if (!response.ok) throw new RequestError(response.status);
+      if (!response.ok) {
+        let code;
+        try {
+          const d = await response.json();
+          if (typeof d?.error === "string" && /^[A-Z][A-Z0-9_]{0,95}$/.test(d.error)) code = d.error;
+        } catch {}
+        throw new RequestError(response.status, code);
+      }
       return response.json();
     }
     async function session(staff = false) {
@@ -85,6 +121,7 @@
       if (s?.authenticationEnabled !== true || s.isAuthenticated !== true) throw new RequestError(401);
       if (staff && (!Array.isArray(s.roles) || s.roles.length !== 1
           || !["bliss.operator", "bliss.admin"].includes(s.roles[0]) || s.advertiserId)) throw new RequestError(403);
+      if (staff && staffEmail !== undefined && s.email !== staffEmail) throw new RequestError(403);
       return s;
     }
     async function customer() {
@@ -96,20 +133,27 @@
     }
     return {
       async list() {
+        customerAuthorized = transactionsEnabled; knownOffers.clear();
         await customer();
         const d = await request("/api/advertisers/my-custom-quotes");
         if (!Array.isArray(d?.items) || d.items.length > 20 || d.paymentInitiated !== false
             || !d.items.every(o => !offerProblem(o)) || new Set(d.items.map(o => o.offerId)).size !== d.items.length)
           throw Error("Unable to verify the quotation response.");
+        // Mine is itself guarded by the server acceptance switch, binding key and active business.
+        customerAuthorized = true;
+        for (const offer of d.items) knownOffers.set(offer.offerId, structuredClone(offer));
         return d.items;
       },
-      get transactionsEnabled() { return transactionsEnabled; },
+      get transactionsEnabled() { return customerAuthorized; },
       async accept(body) {
-        if (!transactionsEnabled) throw Error("Quotation acceptance is not enabled. No request was sent.");
+        if (!customerAuthorized) throw Error("Quotation acceptance is not enabled. No request was sent.");
         if (!uuid(body?.offerId) || !uuid(body.idempotencyKey) || !HEX.test(body.offerDigest || "")
             || !HEX.test(body.termsSha256 || "") || body.acceptedExactTerms !== true
             || Object.keys(body).sort().join(",") !== "acceptedExactTerms,idempotencyKey,offerDigest,offerId,termsSha256")
           throw Error("Invalid acceptance request.");
+        const known = knownOffers.get(body.offerId);
+        if (!transactionsEnabled && (!known || known.offerDigest !== body.offerDigest || known.termsSha256 !== body.termsSha256))
+          throw Error("Refresh and review your own quotation before accepting.");
         const s = await customer();
         if (typeof s.csrfToken !== "string" || !s.csrfToken) throw new RequestError(403);
         const d = await request("/api/advertisers/my-custom-quotes/accept", {method: "POST", body, csrf: s.csrfToken});
@@ -117,7 +161,25 @@
             || d.offer.state !== "ACCEPTED" || d.offer.offerId !== body.offerId
             || d.offer.offerDigest !== body.offerDigest || d.offer.termsSha256 !== body.termsSha256)
           throw Error("Acceptance outcome is not confirmed. Retry only the same request.");
+        knownOffers.set(d.offer.offerId, structuredClone(d.offer));
         return d;
+      },
+      async checkout(offer) {
+        if (!customerAuthorized) throw Error("Read your protected quotation before requesting payment instructions. No request was sent.");
+        const invalid = checkoutProblem(offer);
+        if (invalid) throw Error(invalid);
+        const known = knownOffers.get(offer.offerId);
+        if (!transactionsEnabled && (!known || checkoutProblem(known) || known.offerDigest !== offer.offerDigest
+          || known.termsSha256 !== offer.termsSha256 || known.amountMinor !== offer.amountMinor || known.currency !== offer.currency))
+          throw Error("Refresh your own accepted quotation before requesting payment instructions.");
+        const s = await customer();
+        if (typeof s.csrfToken !== "string" || !s.csrfToken) throw new RequestError(403);
+        const d = await request("/api/advertisers/my-custom-quotes/checkout", {method: "POST", body: {offerId: offer.offerId}, csrf: s.csrfToken});
+        const url = checkoutUrl(d?.checkoutUrl);
+        if (!url || !Number.isInteger(d.attempt) || d.attempt < 1 || d.attempt > 5 || typeof d.reused !== "boolean"
+          || Object.keys(d).sort().join(",") !== "attempt,checkoutUrl,reused")
+          throw Error("Payment instruction outcome is unverified. Retry this quotation only.");
+        return {...d, checkoutUrl: url};
       },
       async preview(body) {
         const s = await session(true);
@@ -135,12 +197,45 @@
               || d.subtotalMinor + d.marginMinor + d.taxMinor !== d.totalMinor)))
           throw Error("Unable to verify the server preview.");
         return d;
+      },
+      async issue(body) {
+        const keys = "idempotencyKey,marginBasisPoints,previewSha256,quoteId,taxBasisPoints,taxJurisdiction,taxSourceReference,taxVerified,termsReviewed,validDays";
+        if (!body || Object.keys(body).sort().join(",") !== keys || !uuid(body.quoteId) || !uuid(body.idempotencyKey)
+          || !HEX.test(body.previewSha256 || "") || body.termsReviewed !== true || body.taxVerified !== true
+          || typeof body.taxJurisdiction !== "string" || !body.taxJurisdiction.trim() || body.taxJurisdiction.length > 40
+          || typeof body.taxSourceReference !== "string" || !body.taxSourceReference.trim() || body.taxSourceReference.length > 200
+          || /[\u0000-\u001f\u007f]/.test(body.taxJurisdiction + body.taxSourceReference)
+          || !Number.isInteger(body.marginBasisPoints) || body.marginBasisPoints < 0 || body.marginBasisPoints > 10000
+          || !Number.isInteger(body.taxBasisPoints) || body.taxBasisPoints < 0 || body.taxBasisPoints > 10000
+          || !Number.isInteger(body.validDays) || body.validDays < 1 || body.validDays > 30)
+          throw Error("Invalid reviewed issuance request. No request was sent.");
+        const s = await session(true);
+        if (typeof s.csrfToken !== "string" || !s.csrfToken) throw new RequestError(403);
+        const d = await request("/api/internal/custom-quote-desk/issue", {method: "POST", body, csrf: s.csrfToken});
+        if (!uuid(d?.offerId) || d.quoteId !== body.quoteId || !Number.isInteger(d.offerVersion) || d.offerVersion < 1
+          || !label(d.orderReference) || !money(d.amountMinor, d.currency) || d.amountMinor <= 0
+          || !Number.isFinite(Date.parse(d.issuedAt)) || !Number.isFinite(Date.parse(d.expiresAt))
+          || Date.parse(d.expiresAt) <= Date.parse(d.issuedAt) || typeof d.replay !== "boolean"
+          || d.shownToCustomer !== false || d.paymentInitiated !== false || d.scope !== "SINGLE_PLACEMENT_ONLY")
+          throw Error("Issuance outcome is unverified. Retry only the original reviewed request.");
+        return d;
+      },
+      async reconcile(body) {
+        if (!body || Object.keys(body).join(",") !== "offerId" || !uuid(body.offerId))
+          throw Error("Invalid reconciliation reference. No request was sent.");
+        const s = await session(true);
+        if (typeof s.csrfToken !== "string" || !s.csrfToken) throw new RequestError(403);
+        const d = await request("/api/internal/custom-quote-desk/reconcile", {method: "POST", body, csrf: s.csrfToken});
+        if (!Array.isArray(d?.recorded) || d.recorded.length > 100
+          || !d.recorded.every(v => typeof v === "string" && /^[A-Z][A-Z0-9_]{0,95}$/.test(v)))
+          throw Error("Payment observation response is unverified. No payment or fulfillment was inferred.");
+        return d;
       }
     };
   }
   function createAcceptanceSession(offer, {adapter, storage, advertiserId, newKey = () => root.crypto.randomUUID()} = {}) {
     const storageKey = "alpha-custom-quote-request:" + advertiserId + ":" + offer.offerId;
-    let body = null, pending = false, busy = false, complete = false;
+    let body = null, pending = false, busy = false, complete = offer.state === "ACCEPTED";
     try {
       const saved = JSON.parse(storage?.getItem(storageKey) || "null");
       if (saved) {
@@ -149,6 +244,10 @@
             || Object.keys(saved).sort().join(",") !== "acceptedExactTerms,idempotencyKey,offerDigest,offerId,termsSha256")
           throw Error("Saved request is invalid.");
         body = Object.freeze(saved); pending = true;
+        if (complete && body.offerDigest === offer.offerDigest && body.termsSha256 === offer.termsSha256) {
+          pending = false;
+          try { storage.removeItem(storageKey); } catch {}
+        } else if (complete) complete = false;
       }
     } catch { throw Error("A saved acceptance request cannot be verified. Do not start another acceptance; contact ALPHA."); }
     return {
@@ -170,8 +269,49 @@
           try { storage.removeItem(storageKey); } catch { /* A retained key can only replay the confirmed acceptance. */ }
           return result;
         } catch (error) {
-          if (error instanceof RequestError && [400, 401, 403, 404, 409, 429].includes(error.status)) throw error;
+          if (error instanceof RequestError && [400, 401, 403, 404, 409, 429].includes(error.status)) {
+            pending = false;
+            throw error;
+          }
           throw Error("Acceptance outcome unknown. Retry the same request; do not start another acceptance.");
+        } finally { busy = false; }
+      }
+    };
+  }
+  function createCheckoutSession(offer, {adapter, storage, advertiserId} = {}) {
+    if (!uuid(advertiserId) || offerProblem(offer)) throw Error("A verified business and complete quotation are required for checkout recovery.");
+    const storageKey = "alpha-custom-quote-checkout:" + advertiserId + ":" + offer.offerId;
+    let reference = null, pending = false, busy = false, complete = false;
+    try {
+      const saved = JSON.parse(storage?.getItem(storageKey) || "null");
+      if (saved) {
+        if (Object.keys(saved).sort().join(",") !== "offerDigest,offerId,termsSha256" || saved.offerId !== offer.offerId
+          || !uuid(saved.offerId) || !HEX.test(saved.offerDigest || "") || !HEX.test(saved.termsSha256 || ""))
+          throw Error("Invalid saved checkout reference.");
+        reference = Object.freeze(saved); pending = true;
+      }
+    } catch { throw Error("The prior checkout reference cannot be verified. Contact ALPHA before requesting another checkout."); }
+    return {
+      get pending() { return pending; }, get busy() { return busy; }, get complete() { return complete; }, get reference() { return reference; },
+      async submit() {
+        if (busy || complete) throw Error("This checkout request is already in progress or confirmed.");
+        if (reference && (reference.offerDigest !== offer.offerDigest || reference.termsSha256 !== offer.termsSha256))
+          throw Error("The quotation changed while checkout was unresolved. Contact ALPHA; no different checkout was requested.");
+        const invalid = checkoutProblem(offer);
+        if (invalid) throw Error(invalid);
+        if (!storage || !adapter.transactionsEnabled) throw Error("Safe checkout recovery or protected quotation access is unavailable. No request was sent.");
+        reference ??= Object.freeze({offerId: offer.offerId, offerDigest: offer.offerDigest, termsSha256: offer.termsSha256});
+        try { storage.setItem(storageKey, JSON.stringify(reference)); }
+        catch { throw Error("Safe checkout recovery storage could not be saved. No request was sent."); }
+        busy = true; pending = true;
+        try {
+          const d = await adapter.checkout(offer);
+          complete = true; pending = false;
+          try { storage.removeItem(storageKey); } catch {}
+          return d;
+        } catch (e) {
+          if (e instanceof RequestError) throw e;
+          throw Error("Payment instruction outcome unknown. Retry this quotation only; do not create a different checkout.");
         } finally { busy = false; }
       }
     };
@@ -188,7 +328,7 @@
     const invalid = offerProblem(offer);
     if (invalid) { add(card, "p", invalid, "status error"); return card; }
     add(card, "p", money(offer.amountMinor, offer.currency), "commercial-total");
-    add(card, "h4", "One creator placement");
+    add(card, "h4", "One approved creator placement");
     for (const line of offer.terms.lines) add(card, "p", line.description);
     const dl = add(card, "dl", "");
     const t = offer.terms;
@@ -204,11 +344,11 @@
     add(details, "pre", JSON.stringify(t, null, 2));
     add(details, "p", "Terms SHA-256: " + offer.termsSha256, "muted");
     add(details, "p", "Offer integrity reference: " + offer.offerDigest, "muted");
-    add(card, "p", "Agreement only. No payment is initiated. Payment instructions and fulfillment are not available for this quotation.", "commercial-boundary");
+    add(card, "p", "Acceptance records agreement only. Payment instructions and fulfillment are separate steps; only authorized service evidence confirms their state.", "commercial-boundary");
     return card;
   }
   const exports = {TRANSACTIONS_ENABLED, states, uuid, money, checkoutReturnNotice, offerProblem, acceptanceProblem, acceptanceBody,
-    RequestError, createAdapter, createAcceptanceSession, renderOffer};
+    checkoutProblem, checkoutUrl, RequestError, createAdapter, createAcceptanceSession, createCheckoutSession, renderOffer};
   if (typeof module !== "undefined") module.exports = exports;
   if (root) root.AlphaCommercial = exports;
 })(typeof window === "undefined" ? null : window);
