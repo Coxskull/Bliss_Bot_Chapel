@@ -132,6 +132,71 @@ async function main() {
       await context.close();
     }
   }
+  // Ask Alpha widget behaviour (AGM-UI-360-003) on both homepages, desktop and mobile. Never types or sends.
+  report.widget = [];
+  for (const origin of [APP, APEX]) for (const [vpName, viewport] of Object.entries(VIEWPORTS)) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(1200);
+    const w = { url: origin + "/", viewport: vpName };
+    const launcher = page.locator("[data-ask-alpha-widget] .ask-alpha-launcher");
+    w.present = await launcher.count() > 0 && await launcher.first().isVisible();
+    if (w.present) {
+      const before = await page.evaluate(() => ({
+        expanded: document.querySelector(".ask-alpha-launcher").getAttribute("aria-expanded"),
+        dialogHidden: document.querySelector(".ask-alpha-dialog").hidden,
+        ai: document.querySelector("[data-ask-alpha-widget]").dataset.askAlphaAi,
+        mode: document.querySelector("#ask-alpha-mode")?.textContent?.trim() ?? "",
+        badge: [...document.querySelectorAll("[data-ask-alpha-widget] [class*=unread], [data-ask-alpha-widget] [class*=badge]")]
+          .some(e => /\d/.test(e.textContent)) }));
+      w.startsCollapsed = before.expanded === "false" && before.dialogHidden === true;
+      w.truthfulMode = before.ai === "true" || /no live ai/i.test(before.mode);
+      w.noInventedUnread = !before.badge;
+      await launcher.first().click();
+      await page.waitForTimeout(400);
+      const opened = await page.evaluate(() => {
+        const d = document.querySelector(".ask-alpha-dialog"), r = d.getBoundingClientRect();
+        return { expanded: document.querySelector(".ask-alpha-launcher").getAttribute("aria-expanded"), hidden: d.hidden,
+          focusInside: document.querySelector("[data-ask-alpha-widget]").contains(document.activeElement),
+          heightRatio: r.height / window.innerHeight, overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+          inViewport: r.left >= -1 && r.right <= window.innerWidth + 1 && r.bottom <= window.innerHeight + 1 };
+      });
+      w.opens = opened.expanded === "true" && opened.hidden === false;
+      w.focusMovesIn = opened.focusInside;
+      w.panelInViewport = opened.inViewport && !opened.overflowX;
+      if (vpName === "mobile") w.mobileSheet = opened.heightRatio >= 0.8;
+      await page.screenshot({ path: path.join(out, `widget-open-${vpName}-${new URL(origin).host}.png`) });
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
+      const closed = await page.evaluate(() => ({ hidden: document.querySelector(".ask-alpha-dialog").hidden,
+        focusOnLauncher: document.activeElement === document.querySelector(".ask-alpha-launcher") }));
+      w.escapeCloses = closed.hidden === true;
+      w.focusReturns = closed.focusOnLauncher;
+      const checks = ["startsCollapsed", "truthfulMode", "noInventedUnread", "opens", "focusMovesIn", "panelInViewport", "escapeCloses", "focusReturns"]
+        .concat(vpName === "mobile" ? ["mobileSheet"] : []);
+      for (const c of checks) if (w[c] !== true) report.hardFailures.push(`widget ${origin}/ [${vpName}] ${c} failed`);
+    } else report.launchFailures.push(`widget ${origin}/ [${vpName}] launcher not visible`);
+    report.widget.push(w);
+    await context.close();
+  }
+  // Ask Alpha must never cover sign-in controls.
+  for (const p of ["/advertiser-login.html", "/creator-login.html"]) for (const [vpName, viewport] of Object.entries(VIEWPORTS)) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    await page.goto(APP + p, { waitUntil: "domcontentloaded" });
+    await page.waitForTimeout(800);
+    const covered = await page.evaluate(() => {
+      const a = document.querySelector('a[href*="/api/auth/login"]'); if (!a) return "no-signin";
+      a.scrollIntoView({ block: "center" });
+      const r = a.getBoundingClientRect(); const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return top && (top === a || a.contains(top)) ? "clear" : "covered";
+    });
+    if (covered === "covered") report.hardFailures.push(`${APP}${p} [${vpName}] sign-in control is covered`);
+    report.widget.push({ url: APP + p, viewport: vpName, signInControl: covered });
+    await context.close();
+  }
+
   // Sign-in click-through: stop at the IdP; never type credentials.
   for (const [p, label] of [["/advertiser-login.html", "advertiser"], ["/creator-login.html", "creator"]]) {
     const context = await browser.newContext({ viewport: VIEWPORTS.desktop });
@@ -165,6 +230,7 @@ async function main() {
     `banner_pages=${report.pages.filter(pg => pg.banner).length} hard_failures=${report.hardFailures.length} launch_failures=${report.launchFailures.length}`);
   for (const f of report.hardFailures) console.log(`HARD ${f}`);
   for (const f of report.launchFailures) console.log(`${mode === "launch" ? "FAIL" : "NOTE"} ${f}`);
+  for (const w of report.widget) console.log(`WIDGET ${w.url} ${w.viewport} ` + Object.entries(w).filter(([k]) => !["url", "viewport"].includes(k)).map(([k, v]) => `${k}=${v}`).join(" "));
   for (const s of report.signIn) console.log(`SIGNIN ${s.flow} ok=${s.ok} idp=${s.idpHost ?? "-"} redirect_uri=${s.redirectUri ?? "-"} pkce=${s.pkce ?? "-"}`);
   const failed = report.hardFailures.length > 0 || (mode === "launch" && report.launchFailures.length > 0);
   process.exitCode = failed ? 1 : 0;
