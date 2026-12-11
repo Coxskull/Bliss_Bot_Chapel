@@ -6,9 +6,18 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const read=p=>readFileSync(resolve(root,p),"utf8");
 const pub=".vercel-portal/";
 const css=read(pub+"alpha-brand-system.css");
-assert.match(css,/--agm-navy:#071c3c/);
-assert.match(css,/--agm-gold:#d5a333/);
+assert.match(css,/--agm-navy:\s*#071c3c/);
+assert.match(css,/--agm-gold:\s*#d5a333/);
+assert.match(css,/--agm-radius-md/);
+assert.match(css,/\.agm-app-shell/);
+assert.match(css,/\.agm-table/);
+assert.match(css,/prefers-reduced-motion:\s*reduce/);
 assert.match(css,/alpha-global-media-logo\.svg/);
+const shell=read(pub+"bliss-ui.css");
+for(const token of ["navy","navy-mid","gold","gold-deep","gold-light","paper","white","text","muted","line","shadow","font","logo"]){
+  const pattern=new RegExp("--agm-"+token+":\\s*([^;]+);");
+  assert.equal(shell.match(pattern)?.[1],css.match(pattern)?.[1],"standalone shell token: "+token);
+}
 const asset=read(pub+"assets/alpha-global-media-logo.svg");
 const encoded=asset.match(/data:image\/webp;base64,([A-Za-z0-9+/=]+)"/)?.[1];
 assert.ok(encoded,"supplied wordmark must be embedded");

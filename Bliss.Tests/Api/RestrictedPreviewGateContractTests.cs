@@ -70,6 +70,7 @@ public sealed class RestrictedPreviewGateContractTests
     [InlineData("/acquisition.html")]
     [InlineData("/workspace-access.html")]
     [InlineData("/launch-status.js")]
+    [InlineData("/public-catalog.js")]
     [InlineData("/creator-account.html")]
     [InlineData("/launch-navigation.js/other")]
     [InlineData("/login.html")]

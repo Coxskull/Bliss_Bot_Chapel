@@ -34,10 +34,11 @@ for (const route of ['/', '/production.html', '/brand-intake.html', '/login.html
 html = html.replaceAll('href="/global-media.html"', 'href="/"');
 // Owner-authorized fictional, browser-only advertising trial. Never expose protected
 // Creative Academy, registered accounts, campaigns, payment, or live creator inventory.
-if (!html.includes('</main>') || html.includes('id="alpha-demo-heading"')) {
+const demoSlot = html.includes('<!-- public-demo-slot -->') ? '<!-- public-demo-slot -->' : '</main>';
+if (!html.includes(demoSlot) || html.includes('id="alpha-demo-heading"')) {
   throw new Error('Public demo placement missing or duplicate');
 }
-html = html.replace('</main>', '<section class="journey" aria-labelledby="alpha-demo-heading"><div><p class="eyebrow">FICTIONAL ADVERTISING DEMONSTRATION</p><h2 id="alpha-demo-heading">Try our 2, 4 and 6-space creative layout.</h2><p>Preview original fictional advertisement frames in your browser. This is not a creator booking, paid campaign, or available placement.</p></div><div><p>Generate an original PNG draft or a short fictional WebM illustration. Zero AI credits and no account required; nothing is uploaded or delivered.</p><p><a href="/real-estate-showcase.html">Open the free fictional ad composer</a></p></div></section>\n</main>');
+html = html.replace(demoSlot, '<section class="journey" aria-labelledby="alpha-demo-heading"><div><p class="eyebrow">FICTIONAL ADVERTISING DEMONSTRATION</p><h2 id="alpha-demo-heading">Try our 2, 4 and 6-space creative layout.</h2><p>Preview original fictional advertisement frames in your browser. This is not a creator booking, paid campaign, or available placement.</p></div><div><p>Generate an original PNG draft or a short fictional WebM illustration. Zero AI credits and no account required; nothing is uploaded or delivered.</p><p><a href="/real-estate-showcase.html">Open the free fictional ad composer</a></p></div></section>\n' + demoSlot);
 
 
 if (process.env.ALPHA_ASK_ALPHA_FRONTEND_ENABLED === 'true') {
@@ -76,6 +77,7 @@ await copyFile(resolve(source, 'bliss-ui.css'), resolve(output, 'bliss-ui.css'))
 await copyFile(resolve(source, 'favicon.ico'), resolve(output, 'favicon.ico'));
 await copyFile(resolve(source, 'launch-navigation.js'), resolve(output, 'launch-navigation.js'));
 await copyFile(resolve(source, 'launch-status.js'), resolve(output, 'launch-status.js'));
+await copyFile(resolve(source, 'public-catalog.js'), resolve(output, 'public-catalog.js'));
 await copyFile(resolve(source, 'assets/alpha-global-media-logo.svg'), resolve(output, 'assets/alpha-global-media-logo.svg'));
 
 // The two account-specific notices are READ-ONLY, effective-dated policy pages.

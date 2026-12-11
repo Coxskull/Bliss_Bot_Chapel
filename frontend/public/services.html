@@ -14,6 +14,8 @@
 <link rel="stylesheet" href="/bliss-ui.css">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <script src="/launch-navigation.js" defer></script>
+<script src="/wedding-planner.js" defer></script>
+<script src="/public-catalog.js" defer></script>
 </head>
 <body class="bliss-ui"><a class="skip" href="#services">Skip to services</a><header class="topbar bliss-header">
 <a class="brand" href="/">ALPHA <span>GLOBAL MEDIA™</span></a>
@@ -22,6 +24,21 @@
 <p class="form-kicker">ALPHA GLOBAL MEDIA LLC · BUSINESS SERVICES</p>
 <h1>Advertising and creator collaboration services</h1>
 <p>ALPHA GLOBAL MEDIA LLC helps businesses explore advertising and creator collaborations. We are open for <strong>human-reviewed advertiser inquiries and planning or creative-service proposals</strong>, subject to verified capacity, a separately approved written order and applicable terms. This website does not offer instant campaign purchase, live creator inventory booking, or a public payment checkout.</p>
+<section id="public-placement-catalog" class="agm-catalog" aria-labelledby="catalog-heading" aria-busy="false">
+<p class="agm-kicker">Advertising Real Estate · Public catalog</p>
+<h2 id="catalog-heading">Explore the actual placement formats</h2>
+<p>Read the existing ALPHA catalog and its verified layout geometry. These records describe formats, not live creator inventory, campaign performance, a price quote or booking availability.</p>
+<div class="agm-catalog-tools">
+<label class="agm-field" for="catalog-search">Search formats<input id="catalog-search" type="search" maxlength="100" placeholder="Product reference or tier" disabled></label>
+<label class="agm-field" for="catalog-tier">Tier<select id="catalog-tier" disabled><option value="all">All tiers</option><option value="PREMIUM">Premium</option><option value="ENTRY">Entry</option><option value="EXCLUSIVE">Exclusive</option></select></label>
+<label class="agm-field" for="catalog-sort">Sort by<select id="catalog-sort" disabled><option value="reference">Product reference</option><option value="tier">Tier, then reference</option></select></label>
+<button id="catalog-refresh" class="agm-button agm-button--primary" type="button">Refresh catalog</button>
+</div>
+<p id="catalog-status" role="status" aria-live="polite">The catalog has not been read yet. No availability is confirmed.</p>
+<p id="catalog-observed" class="agm-muted"></p>
+<div id="catalog-products" class="agm-grid"></div>
+<noscript><p>JavaScript is needed to read and filter the current catalog. <a href="https://app.alphacreativecontent.com/api/public/advertising-real-estate/catalog">Read the public catalog response</a>. This is not a booking or payment endpoint.</p></noscript>
+</section>
 <h2>What you can inquire about</h2>
 <ul><li><strong>Advertising planning:</strong> discuss campaign objectives, audiences, markets, channels and the kind of creator participation you seek.</li>
 <li><strong>Creator collaboration evaluation:</strong> review the intended creator format, audience fit and proposed campaign requirements. Any specific creator participation remains subject to verification, agreement and availability.</li>

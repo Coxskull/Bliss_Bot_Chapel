@@ -11,6 +11,12 @@ on:
       - 'frontend/public/preview-lock.js'
       - 'frontend/public/launch-navigation.js'
       - 'frontend/public/launch-status.js'
+      - 'frontend/public/public-catalog.js'
+      - 'frontend/public/services.html'
+      - 'frontend/public/alpha-brand-system.css'
+      - 'scripts/public-catalog.test.mjs'
+      - 'scripts/agm-ui360-inventory*.mjs'
+      - 'docs/bliss/agm-ui-360-coverage.csv'
       - 'frontend/public/wedding-planner.js'
       - 'frontend/public/source-media.html'
       - 'frontend/public/acquisition.html'
@@ -41,6 +47,7 @@ jobs:
       - run: node --test scripts/account-login.test.cjs scripts/account-setup.test.cjs
       - run: node --test scripts/preview-lock.test.cjs scripts/launch-navigation.test.cjs scripts/launch-status.test.cjs
       - run: node scripts/ask-alpha-task8.test.mjs
+      - run: node --test scripts/public-catalog.test.mjs scripts/agm-ui360-inventory.test.mjs
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: tools/supabase-login
       - run: npm run build

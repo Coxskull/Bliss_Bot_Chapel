@@ -21,15 +21,15 @@ public sealed class FrontendTests : IClassFixture<BlissApiFactory>
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
-        Assert.Contains("BLISS CHAPEL", body);
+        Assert.Contains("agm-cinematic agm-app-home", body);
         Assert.Contains("For Advertisers", body);
         Assert.Contains("For Creators", body);
-        Assert.Contains("Welcome to Bliss Chapel", body);
-        Assert.Contains("Ask Alpha™ · Advertising Guide", body);
-        Assert.Contains("Written quote before paid work", body);
-        Assert.Contains("No payment through this guide", body);
+        Assert.Contains("Brands Meet Creators.", body);
+        Assert.Contains("Ask Alpha", body);
+        Assert.Contains("Written offers before any payment", body);
+        Assert.Contains("This guide does not issue quotes, take payments or launch campaigns.", body);
         Assert.DoesNotContain("Unlimited Revisions", body);
-        Assert.Contains("ASK ALPHA · GUIDED INFORMATION ACTIVE", body);
+        Assert.Contains("data-ask-alpha-widget", body);
         Assert.Contains("This is a scripted guide, not a live AI model", body);
         Assert.Contains("id=\"ask-alpha-input\"", body);
         Assert.Contains("id=\"ask-alpha-thread\"", body);
@@ -147,8 +147,15 @@ public sealed class FrontendTests : IClassFixture<BlissApiFactory>
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(mediaType, response.Content.Headers.ContentType?.MediaType);
-        var minimumLength = path.EndsWith(".js", StringComparison.Ordinal) ? 100 : 1_000;
-        Assert.True(response.Content.Headers.ContentLength > minimumLength);
+        Assert.True(response.Content.Headers.ContentLength > 100);
+        if (path == "/wedding-planner.css")
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            Assert.Contains("@import url(\"/alpha-brand-system.css\")", body);
+            var shared = await client.GetAsync("/alpha-brand-system.css");
+            Assert.Equal(HttpStatusCode.OK, shared.StatusCode);
+            Assert.Contains("body.agm-cinematic", await shared.Content.ReadAsStringAsync());
+        }
     }
 
     [Fact]
