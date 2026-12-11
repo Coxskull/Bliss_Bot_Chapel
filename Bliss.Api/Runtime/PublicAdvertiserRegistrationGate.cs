@@ -178,7 +178,7 @@ public static class PublicAdvertiserRegistrationGate
         return false;
     }
 
-    // AGM-015 section 05: the staff economics research and benchmark-evidence routes, exact shapes only, opened by their own
+    // AGM-015 section 05: the staff-only economics research and benchmark-evidence routes, exact shapes only, opened by their own
     // default-off switch. Every route is still authorized by its controller (staff read, operator write, reviewer review)
     // and unsafe methods by the global CSRF check.
     public static bool EconomicsResearchStaffPath(string? method, string value)
@@ -186,7 +186,8 @@ public static class PublicAdvertiserRegistrationGate
         static bool Id(string x) => Guid.TryParseExact(x, "D", out var id) && id != Guid.Empty;
         var r = value.Split('/');
         if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
-            return value is "/api/economics/benchmark-evidence" or "/api/economics/markets" or "/api/economics/research-runs"
+            // Market lookup is deliberately not opened here (it is not staff-only); market ids appear in run and evidence reads.
+            return value is "/api/economics/benchmark-evidence" or "/api/economics/research-runs"
                 || (r.Length == 5 && r[1] == "api" && r[2] == "economics" && r[3] == "research-runs" && Id(r[4]) && r[0] == "");
         if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) return false;
         return value == "/api/economics/research-runs"
