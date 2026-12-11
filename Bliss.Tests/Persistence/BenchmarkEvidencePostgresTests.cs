@@ -158,6 +158,10 @@ public sealed class BenchmarkEvidencePostgresTests
             Task.Run(() => Attempt(EconomicsResearchReviewDecisions.Accept, "race-accept")),
             Task.Run(() => Attempt(EconomicsResearchReviewDecisions.Reject, "race-reject")));
         Assert.Single(outcomes, x => x is null);
+        // Serialized per run: the loser sees the committed decision (no deadlock, no unique-index race).
+        var loser = Assert.Single(outcomes, x => x is not null)!;
+        Assert.IsType<InvalidOperationException>(loser);
+        Assert.Contains("Only STAGED", loser.Message);
         await using var check = f.Context();
         var decision = await check.EconomicsResearchReviewDecisions.AsNoTracking().SingleAsync();
         var candidate = await check.EconomicsResearchCandidates.AsNoTracking().SingleAsync(x => x.Id == candidateId);
@@ -172,6 +176,26 @@ public sealed class BenchmarkEvidencePostgresTests
             Assert.Equal(EconomicsResearchCandidateStatuses.Rejected, candidate.Status);
             Assert.Empty(observations);
         }
+    }
+
+    [Fact]
+    public async Task Concurrent_same_key_reviews_record_one_decision_and_the_other_replays()
+    {
+        await using var f = await Fixture.CreateAsync();
+        if (f is null) return;
+        var candidateId = await StagedCandidateAsync(f, "review-replay");
+        async Task<EconomicsResearchRunResult> Attempt()
+        {
+            await using var db = f.Context();
+            return await new EconomicsResearchService(db).ReviewCandidateAsync(
+                Review(candidateId, EconomicsResearchReviewDecisions.Accept, "INDEPENDENT_REVIEWER", "same-review-key"));
+        }
+        var results = await Task.WhenAll(Task.Run(Attempt), Task.Run(Attempt), Task.Run(Attempt));
+        Assert.Single(results, x => !x.IsReplay);
+        Assert.Equal(1, results.Select(x => x.ActionId).Distinct().Count());
+        await using var check = f.Context();
+        Assert.Equal(1, await check.EconomicsResearchReviewDecisions.CountAsync());
+        Assert.Equal(1, await check.MarketBenchmarkObservations.CountAsync(x => x.Metric == Metric));
     }
 
     [Fact]

@@ -275,6 +275,18 @@ public sealed class EconomicsResearchService
         ReviewEconomicsResearchCandidateCommand command,
         CancellationToken cancellationToken)
     {
+        // Reviews in one research run are serialized (ACCEPT and REJECT update the candidate and run rows in different
+        // orders, which deadlocked under concurrency). Lock order is always run, then source URL. Taken before the replay
+        // check so a concurrent same-key retry sees the committed decision and replays.
+        if (IsPostgres)
+        {
+            var runId = await _db.EconomicsResearchCandidates.AsNoTracking()
+                .Where(x => x.Id == command.EconomicsResearchCandidateId)
+                .Select(x => (Guid?)x.EconomicsResearchRunId).SingleOrDefaultAsync(cancellationToken);
+            if (runId is not null)
+                await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))",
+                    ["bliss:research-run:" + runId], cancellationToken);
+        }
         var source = Required(command.SourceSystem, nameof(command.SourceSystem), 64)
             .ToUpperInvariant();
         var key = Required(command.IdempotencyKey, nameof(command.IdempotencyKey), 128);

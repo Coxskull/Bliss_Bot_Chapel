@@ -53,7 +53,7 @@ public sealed class BenchmarkEvidenceTests
         var (profile, facts, errors) = BenchmarkEvidenceProfile.Parse(FactoryAdapterOutput);
         Assert.Empty(errors);
         Assert.Equal(new BenchmarkDenominator("DOWNLOADS", 1000, 30), profile!.Denominator);
-        Assert.Equal("hf-research-receipt:fixture", profile.CaptureReference);
+        Assert.Equal("hf215:fixture:fixture-card", profile.CaptureReference);
         Assert.Equal((1800.00m, 2400.50m, "USD"), (facts!.RangeLow!.Value, facts.RangeHigh!.Value, facts.Currency));
         Assert.Empty(profile.MissingForVerified("PH", facts.Value, facts.RangeLow, facts.RangeHigh));
     }
