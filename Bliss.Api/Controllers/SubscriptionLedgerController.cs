@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class SubscriptionLedgerController(SubscriptionLedgerService ledger) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await ledger.ReadAsync(cancellationToken);

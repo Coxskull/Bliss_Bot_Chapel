@@ -1,3 +1,4 @@
+using Bliss.Api.Security;
 using Bliss.Api.Operations;
 using Bliss.Domain.AdvertisingRealEstate;
 using Bliss.Domain.CreativeAcademy;
@@ -11,7 +12,7 @@ namespace Bliss.Api.Controllers;
 public sealed class BlueprintPhaseController(BlueprintPhaseService phases) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var reading = await phases.ReadAsync(cancellationToken);
@@ -20,12 +21,12 @@ public sealed class BlueprintPhaseController(BlueprintPhaseService phases) : Con
     }
 
     [HttpGet("joint-acceptance")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult<JointAcceptanceReading>> Joint(CancellationToken cancellationToken) =>
         Ok(await phases.ReadJointAsync(cancellationToken));
 
     [HttpPost("ask")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.WritePolicy)]
     public async Task<ActionResult> Ask([FromBody] BlueprintAskRequest? request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request?.Message))
@@ -47,7 +48,7 @@ public sealed class BlueprintPhaseController(BlueprintPhaseService phases) : Con
     }
 
     [HttpPost("adapt")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.WritePolicy)]
     public async Task<ActionResult> Adapt([FromBody] BlueprintAdaptRequest? request, CancellationToken cancellationToken)
     {
         try
@@ -76,15 +77,15 @@ public sealed class BlueprintPhaseController(BlueprintPhaseService phases) : Con
     }
 
     [HttpGet("references/{referenceId}/image")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public ActionResult ReferenceImage(string referenceId) => Image(phases.OpenReference(referenceId));
 
     [HttpGet("showcases/{showcaseId}/image")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public ActionResult ShowcaseImage(string showcaseId) => Image(phases.OpenShowcase(showcaseId));
 
     [HttpGet("unassigned/{*fileName}")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public ActionResult UnassignedImage(string fileName) => Image(phases.OpenUnassigned(fileName));
 
     private ActionResult Image(BlueprintFile? file)

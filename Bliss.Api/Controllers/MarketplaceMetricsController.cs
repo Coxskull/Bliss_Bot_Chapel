@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class MarketplaceMetricsController(MarketplaceMetricsService metrics) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await metrics.ReadAsync(cancellationToken);

@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class LaneTempoController(LaneTempoService tempos) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await tempos.ReadAsync(cancellationToken);
@@ -21,7 +21,7 @@ public sealed class LaneTempoController(LaneTempoService tempos) : ControllerBas
     }
 
     [HttpGet("fleets")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Fleets(CancellationToken cancellationToken)
     {
         try

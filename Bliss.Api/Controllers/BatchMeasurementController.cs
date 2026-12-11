@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class BatchMeasurementController(BatchMeasurementService measurements) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await measurements.ReadAsync(cancellationToken);

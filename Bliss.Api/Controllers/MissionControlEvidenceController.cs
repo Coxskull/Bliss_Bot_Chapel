@@ -14,7 +14,7 @@ public sealed class MissionControlEvidenceController(MissionControlEvidenceServi
 {
     private const int MaxEvidenceBase64Length = 26_666_668;
     [HttpGet("evidence")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken) =>
         Ok(new
         {
@@ -25,7 +25,7 @@ public sealed class MissionControlEvidenceController(MissionControlEvidenceServi
         });
 
     [HttpGet("evidence/{evidenceId}")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> ReadOne(string evidenceId, CancellationToken cancellationToken)
     {
         try
@@ -121,7 +121,7 @@ public sealed class MissionControlEvidenceController(MissionControlEvidenceServi
     }
 
     [HttpGet("validation-catalog")]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public ActionResult Catalog() =>
         Ok(new
         {

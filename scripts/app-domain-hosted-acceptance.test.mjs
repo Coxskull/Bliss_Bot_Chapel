@@ -130,7 +130,7 @@ test("report output never contains opaque cookie or redirect values", async () =
   assert.ok(/\.AspNetCore\.OpenIdConnect\.Nonce\.\*/.test(text));
 });
 
-test("anonymous /api/operations list matches every [AllowAnonymous] operations action in controller source", async () => {
+test("Mission Control feed list matches controller source, and none is anonymous", async () => {
   const { readdirSync, readFileSync } = await import("node:fs");
   const { ANON_OPERATIONS_GETS, ANON_OPERATIONS_POSTS, sampleRoute } = await import("./app-domain-hosted-acceptance.mjs");
   const dir = new URL("../Bliss.Api/Controllers/", import.meta.url);
@@ -139,8 +139,13 @@ test("anonymous /api/operations list matches every [AllowAnonymous] operations a
     const s = readFileSync(new URL(f, dir), "utf8");
     const route = s.match(/\[Route\("(api\/operations[^"]*)"\)\]\s*(?:\[[^\]]+\]\s*)*public\s+(?:sealed\s+)?class/);
     if (!route) continue;
-    for (const m of s.matchAll(/\[Http(Get|Post)(?:\("([^"]*)"\))?\]\s*\[AllowAnonymous\]/g))
-      (m[1] === "Get" ? gets : posts).push("/" + route[1] + (m[2] ? "/" + m[2] : ""));
+    // Mission Control feeds: formerly [AllowAnonymous], now staff policies. None may be anonymous again.
+    assert.ok(!/\[AllowAnonymous\]/.test(s), `${f}: no anonymous action may exist under /api/operations`);
+    for (const m of s.matchAll(/\[HttpGet(?:\("([^"]*)"\))?\]\s*\[(?:AllowAnonymous|Authorize\(Policy = BlissAuthorization\.StaffReadPolicy\))\]/g))
+      gets.push("/" + route[1] + (m[1] ? "/" + m[1] : ""));
+    // The two formerly anonymous POSTs are pinned to the operator/admin write policy.
+    for (const m of s.matchAll(/\[HttpPost\("(ask|adapt)"\)\]\s*\[(?:AllowAnonymous|Authorize\(Policy = BlissAuthorization\.WritePolicy\))\]/g))
+      if (route[1] === "api/operations/blueprint") posts.push("/" + route[1] + "/" + m[1]);
   }
   assert.deepEqual([...ANON_OPERATIONS_GETS].sort(), gets.sort(), "every anonymous operations GET is probed");
   assert.deepEqual([...ANON_OPERATIONS_POSTS].sort(), posts.sort(), "every anonymous operations POST is probed");

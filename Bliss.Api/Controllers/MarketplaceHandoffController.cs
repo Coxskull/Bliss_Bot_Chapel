@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class MarketplaceHandoffController(MarketplaceHandoffService handoffs) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read([FromQuery] string? tenant, CancellationToken cancellationToken)
     {
         var board = await handoffs.ReadAsync(tenant, cancellationToken);

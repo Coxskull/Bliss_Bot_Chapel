@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class ClosedModelsController(ClosedModelsService models) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read(CancellationToken cancellationToken)
     {
         var board = await models.ReadAsync(cancellationToken);

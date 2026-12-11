@@ -13,7 +13,7 @@ namespace Bliss.Api.Controllers;
 public sealed class CreativeApprovalController(CreativeApprovalService creative) : ControllerBase
 {
     [HttpGet]
-    [AllowAnonymous]
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     public async Task<ActionResult> Read([FromQuery] Guid? workspaceId, CancellationToken cancellationToken)
     {
         try
