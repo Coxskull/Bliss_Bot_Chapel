@@ -84,6 +84,14 @@ function roleOk(roles, role) {
   const want = EXACT_ROLES[EXPECTED_ROLE[role]];
   return roles.length === want.length && [...roles].sort().every((r, i) => r === [...want].sort()[i]);
 }
+// AdvertiserSelfSummaryDto(Guid AdvertiserId, Name, CountryCode, Website, AuthorityStatus): JSON advertiserId
+// (nonzero UUID) and authorityStatus "VERIFIED".
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function ownBusinessId(me) {
+  const id = me?.body?.advertiserId;
+  if (me?.status !== 200 || typeof id !== "string" || !UUID_RE.test(id) || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(id)) return null;
+  return me.body.authorityStatus === "VERIFIED" ? id : null;
+}
 // Advertiser lifecycle from the role-free registration lane. registration-status: 404 = not registered yet,
 // 200 = own receipt + membership status. Anything else is a contract failure.
 function advertiserState(statusResponse) {
@@ -91,7 +99,7 @@ function advertiserState(statusResponse) {
   if (statusResponse.status === 200 && typeof statusResponse.body?.status === "string") return statusResponse.body.status;
   return null;
 }
-module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES };
+module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES, ownBusinessId };
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -169,8 +177,9 @@ async function main() {
         draftKeys[id.role + "_state"] = state;
         const me = await api("/api/advertisers/me");
         if (state === "ACTIVE") {
-          rec(id.role, "approved membership resolves own business (200)", me.status === 200 && typeof me.body?.id === "string", `got ${me.status}`);
-          draftKeys[id.role + "_business"] = me.body?.id ?? null;
+          const business = ownBusinessId(me);
+          rec(id.role, "approved membership resolves own VERIFIED business (200)", business !== null, `got ${me.status}`);
+          draftKeys[id.role + "_business"] = business;
         } else {
           rec(id.role, "no business profile before approval (403)", me.status === 403, `got ${me.status}`);
           rec(id.role, "membership approved through operator review", "PENDING_APPROVAL", `state=${state}`);

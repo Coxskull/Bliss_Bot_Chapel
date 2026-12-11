@@ -82,3 +82,14 @@ test("a run with any skipped or unavailable check is never green acceptance", ()
   assert.equal(acceptanceVerdict({ pass: 30, fail: 0, skip: 0, intentional: 2, pendingApproval: 2 }), "NOT_ACCEPTANCE_APPROVAL_PENDING");
   assert.equal(acceptanceVerdict({ pass: 30, fail: 0, skip: 1, intentional: 2, pendingApproval: 2 }), "NOT_ACCEPTANCE_LANES_MISSING");
 });
+
+test("approved business check uses the real AdvertiserSelfSummaryDto field (advertiserId) and VERIFIED status", () => {
+  const { ownBusinessId } = require("./app-domain-signed-in-acceptance.cjs");
+  const dto = { advertiserId: "3f2b8c1e-0d4a-4c6e-9f10-2a7b5c9d1e44", name: "Fictional Test Co", countryCode: "US",
+    website: null, authorityStatus: "VERIFIED" };
+  assert.equal(ownBusinessId({ status: 200, body: dto }), dto.advertiserId);
+  assert.equal(ownBusinessId({ status: 200, body: { id: dto.advertiserId, authorityStatus: "VERIFIED" } }), null, "old 'id' field is not the contract");
+  assert.equal(ownBusinessId({ status: 200, body: { ...dto, advertiserId: "00000000-0000-0000-0000-000000000000" } }), null);
+  assert.equal(ownBusinessId({ status: 200, body: { ...dto, authorityStatus: "PENDING" } }), null);
+  assert.equal(ownBusinessId({ status: 403, body: dto }), null);
+});
