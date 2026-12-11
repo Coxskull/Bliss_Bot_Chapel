@@ -17,6 +17,8 @@ public sealed partial class CustomQuotePayments:Migration
    using var reader=new StreamReader(stream);return reader.ReadToEnd();
   }
  }
+ // PostgreSQL 18 also records NOT NULL as pg_constraint rows (contype 'n'); those are excluded because nullability is
+ // already pinned by each COL line (attnotnull), so the reviewed definition is identical on PostgreSQL 16 and 18.
  // The reviewed catalog definition of the installed objects (columns, constraints, indexes, trigger bindings), one line per
  // definition in the exact form produced by CatalogQuery; the guarded runner refuses any installed state that differs.
  public static string[] CatalogDefinition
@@ -37,7 +39,7 @@ SELECT line FROM (
  FROM t JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
  LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
  UNION ALL
- SELECT 'CON|' || t.relname || '|' || k.contype::text || '|' || pg_catalog.pg_get_constraintdef(k.oid) FROM t JOIN pg_catalog.pg_constraint k ON k.conrelid = t.oid
+ SELECT 'CON|' || t.relname || '|' || k.contype::text || '|' || pg_catalog.pg_get_constraintdef(k.oid) FROM t JOIN pg_catalog.pg_constraint k ON k.conrelid = t.oid AND k.contype <> 'n'
  UNION ALL
  SELECT 'IDX|' || pg_catalog.pg_get_indexdef(i.indexrelid) FROM t JOIN pg_catalog.pg_index i ON i.indrelid = t.oid
  UNION ALL
