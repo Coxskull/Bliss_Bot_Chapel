@@ -139,6 +139,8 @@ jobs:
         run: node scripts/task3b-guarded-railway-install-contract.test.mjs
       - name: Verify Task4 creator-only incremental migration and recovery controls (offline)
         run: node scripts/task4-creator-guarded-migration-contract.test.mjs
+      - name: Verify custom-quote one-migration guarded path and recovery controls (offline)
+        run: node scripts/custom-quote-guarded-migration-contract.test.mjs
       - name: Verify WSL2 Ubuntu PG18 recovery without Docker (offline)
         run: |
           bash -n scripts/task4-creator-wsl-pg18-restore.sh
