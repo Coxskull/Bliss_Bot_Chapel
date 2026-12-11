@@ -10,7 +10,7 @@ namespace Bliss.Api.Runtime;
 // Issue #891: applies (or, while empty, rolls back) the reviewed commercial schema steps ONE AT A TIME, in order,
 // without the EF migrator, so an unrelated pending migration (20261205010000_CreatorIndustryEvidence in production) is
 // never touched and stays pending. Steps: 20261211060000_CustomQuotePersistence (stage 2), then
-// 20261211120000_CustomQuotePayments (stage 5). Each invocation applies exactly the NEXT pending step or rolls back
+// 20261211120000_CustomQuotePayments (stage 5), then 20261212030000_CustomQuoteProduction (stage 7). Each invocation applies exactly the NEXT pending step or rolls back
 // exactly the LAST applied step. Everything is decided and verified inside ONE transaction holding a self-conflicting
 // lock on the EF history table, with every postcondition checked BEFORE COMMIT; a post-commit read-back failure is
 // reported separately and never as a refusal.
@@ -18,8 +18,9 @@ public static class CustomQuoteIncrementalMigration
 {
     public const string MigrationId = "20261211060000_CustomQuotePersistence";
     public const string PaymentsMigrationId = "20261211120000_CustomQuotePayments";
+    public const string ProductionMigrationId = "20261212030000_CustomQuoteProduction";
     // The ordered commercial steps this runner may apply.
-    public static readonly string[] Steps = [MigrationId, PaymentsMigrationId];
+    public static readonly string[] Steps = [MigrationId, PaymentsMigrationId, ProductionMigrationId];
     // The only other migration that may be pending alongside them; it is left exactly as it is.
     public const string ToleratedPendingId = MigrationCommand.CreatorIndustryMigrationId;
 
@@ -64,12 +65,26 @@ public static class CustomQuoteIncrementalMigration
     public static Task<Outcome> RollbackIfEmptyAsync(BlissDbContext db, string connectionString, CancellationToken ct = default) =>
         RunAsync(db.Database.GetMigrations().ToArray(), connectionString, apply: false, ct);
 
-    private static string UpSql(string step) => step == MigrationId ? CustomQuotePersistence.UpSql : CustomQuotePayments.UpSql;
-    private static string DownSql(string step) => step == MigrationId ? CustomQuotePersistence.DownSql : CustomQuotePayments.DownSql;
+    private static string UpSql(string step) => step switch
+    {
+        MigrationId => CustomQuotePersistence.UpSql, PaymentsMigrationId => CustomQuotePayments.UpSql,
+        ProductionMigrationId => CustomQuoteProduction.UpSql, _ => throw new InvalidOperationException("Unknown step.")
+    };
+
+    private static string DownSql(string step) => step switch
+    {
+        MigrationId => CustomQuotePersistence.DownSql, PaymentsMigrationId => CustomQuotePayments.DownSql,
+        ProductionMigrationId => CustomQuoteProduction.DownSql, _ => throw new InvalidOperationException("Unknown step.")
+    };
 
     private static Task<bool> VerifyStepAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, string step, CatalogState state, bool requireEmpty,
-        CancellationToken ct) =>
-        step == MigrationId ? VerifyPersistenceAsync(connection, tx, state, requireEmpty, ct) : VerifyPaymentsAsync(connection, tx, state, requireEmpty, ct);
+        CancellationToken ct) => step switch
+    {
+        MigrationId => VerifyPersistenceAsync(connection, tx, state, requireEmpty, ct),
+        PaymentsMigrationId => VerifyPaymentsAsync(connection, tx, state, requireEmpty, ct),
+        ProductionMigrationId => VerifyProductionAsync(connection, tx, state, requireEmpty, ct),
+        _ => throw new InvalidOperationException("Unknown step.")
+    };
 
     private static async Task<Outcome> RunAsync(string[] known, string connectionString, bool apply, CancellationToken ct)
     {
@@ -190,6 +205,54 @@ public static class CustomQuoteIncrementalMigration
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(ct);
         return await VerifyPaymentsAsync(connection, null, installed ? CatalogState.Installed : CatalogState.OwnedAbsent, requireEmpty, ct);
+    }
+
+    public static async Task<bool> VerifyProductionAsync(string connectionString, bool installed, bool requireEmpty, CancellationToken ct = default)
+    {
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync(ct);
+        return await VerifyProductionAsync(connection, null, installed ? CatalogState.Installed : CatalogState.OwnedAbsent, requireEmpty, ct);
+    }
+
+    public static readonly string[] ProductionRelations = ["custom_quote_production_orders", "custom_quote_production_events"];
+    public static readonly string[] ProductionFunctions = ["check_production_order", "check_production_event"];
+
+    // Stage 7 state. Installed: history row, and the two tables' columns, constraints, indexes and trigger bindings equal
+    // the reviewed catalog definition, both function bodies equal the migration text, and (when required) both tables
+    // are empty. Absent: no history row and none of the stage 7 tables or functions.
+    private static async Task<bool> VerifyProductionAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, CatalogState state, bool requireEmpty,
+        CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            WITH n AS (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname = 'commercial'),
+            history AS (SELECT EXISTS (SELECT 1 FROM public."__EFMigrationsHistory" WHERE "MigrationId" = @id) AS present),
+            owned AS (
+                SELECT (SELECT count(*) FROM pg_catalog.pg_class c, n WHERE c.relnamespace = n.oid AND c.relname = ANY(@relations))
+                     + (SELECT count(*) FROM pg_catalog.pg_proc p, n WHERE p.pronamespace = n.oid AND p.proname = ANY(@functions)) AS objects)
+            SELECT CASE @state
+              WHEN 'Installed' THEN (SELECT present FROM history) AND (SELECT objects FROM owned) = 4
+              ELSE NOT (SELECT present FROM history) AND (SELECT objects FROM owned) = 0
+            END
+            """, connection, tx) { CommandTimeout = 10 };
+        command.Parameters.AddWithValue("id", ProductionMigrationId);
+        command.Parameters.AddWithValue("state", state.ToString());
+        command.Parameters.AddWithValue("relations", ProductionRelations);
+        command.Parameters.AddWithValue("functions", ProductionFunctions);
+        if (!(bool)(await command.ExecuteScalarAsync(ct) ?? false)) return false;
+        if (state != CatalogState.Installed) return true;
+        await using (var catalog = new NpgsqlCommand(CustomQuoteProduction.CatalogQuery, connection, tx) { CommandTimeout = 10 })
+        {
+            var lines = new List<string>();
+            await using var reader = await catalog.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) lines.Add(reader.GetString(0));
+            if (!lines.SequenceEqual(CustomQuoteProduction.CatalogDefinition, StringComparer.Ordinal)) return false;
+        }
+        if (!await BodiesMatchAsync(connection, tx, CustomQuotePayments.FunctionBodies(CustomQuoteProduction.UpSql), ct)) return false;
+        if (!requireEmpty) return true;
+        await using var empty = new NpgsqlCommand("""
+            SELECT (SELECT count(*) FROM commercial.custom_quote_production_orders) + (SELECT count(*) FROM commercial.custom_quote_production_events) = 0
+            """, connection, tx) { CommandTimeout = 10 };
+        return (bool)(await empty.ExecuteScalarAsync(ct) ?? false);
     }
 
     public static readonly string[] OwnedRelations =

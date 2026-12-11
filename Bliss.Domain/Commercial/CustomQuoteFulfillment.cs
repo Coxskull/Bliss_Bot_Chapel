@@ -20,6 +20,7 @@ public static class CustomQuoteFulfillment
     [
         "AWAITING_ACCEPTANCE", "AWAITING_PAYMENT_INSTRUCTIONS", "AWAITING_CHECKOUT", "AWAITING_PAYMENT", "PAYMENT_PENDING",
         "PAYMENT_VERIFICATION", "PAYMENT_REVIEW", "PAID_READY_FOR_PRODUCTION", "SUPERSEDED", "EXPIRED", "REVIEW_REQUIRED",
+        "IN_PRODUCTION", "PRODUCTION_ON_HOLD", "DELIVERED", "COMPLETED",
     ];
 
     // Observations that are informational only: the provider reports the session unpaid, or a settled payment was
@@ -36,7 +37,9 @@ public static class CustomQuoteFulfillment
     /// <param name="PaymentsAvailable">The stage 5 payment schema is installed (evidence is readable).</param>
     /// <param name="Attempts">Every payment attempt of this offer with its lifecycle events.</param>
     /// <param name="Observations">Every settlement observation outcome recorded for this offer (MATCHED, AMOUNT_MISMATCH, ...).</param>
-    public sealed record Evidence(string OfferState, bool PaymentsAvailable, IReadOnlyList<Attempt> Attempts, IReadOnlyList<string> Observations);
+    /// <param name="Production">Stage 7: the production order's recorded lifecycle, or null when no order has been opened.</param>
+    public sealed record Evidence(string OfferState, bool PaymentsAvailable, IReadOnlyList<Attempt> Attempts, IReadOnlyList<string> Observations,
+        IReadOnlyList<CustomQuoteProductionLifecycle.Recorded>? Production = null);
 
     public sealed record Stage(string Code, string NextStep, string NextActor)
     {
@@ -45,7 +48,7 @@ public static class CustomQuoteFulfillment
 
     public sealed record AdvertiserCapabilities(bool AcceptOffer, bool StartCheckout, bool ResumeCheckout);
 
-    public sealed record StaffCapabilities(bool Reconcile, bool StartProduction, bool ResolvePaymentReview);
+    public sealed record StaffCapabilities(bool Reconcile, bool StartProduction, bool ResolvePaymentReview, bool RecordProduction = false);
 
     private static Stage Review => new("REVIEW_REQUIRED", "Order needs manual review. Contact ALPHA support before taking any action.", Alpha);
 
@@ -64,6 +67,8 @@ public static class CustomQuoteFulfillment
         if (matched > 1 || linkedAttempts > 1) return Review;
         if (matched == 1 && linkedAttempts != 1) return Review;
         if (!e.Attempts.Select(a => a.Number).OrderBy(n => n).SequenceEqual(Enumerable.Range(1, e.Attempts.Count))) return Review;
+        // A production order can only exist on a settled order (the database refuses it otherwise).
+        if (e.Production is not null && (matched != 1 || e.OfferState != "ACCEPTED")) return Review;
 
         switch (e.OfferState)
         {
@@ -79,6 +84,7 @@ public static class CustomQuoteFulfillment
         if (matched == 1)
             return held || blocking
                 ? new("PAYMENT_REVIEW", "ALPHA is reviewing a payment record on this order. Do not pay again.", Alpha)
+                : e.Production is { } history ? ProductionStage(history)
                 : new("PAID_READY_FOR_PRODUCTION", "Payment verified. ALPHA is preparing your production.", Alpha);
         if (held || blocking) return new("PAYMENT_REVIEW", "ALPHA is reviewing a payment record on this order. Do not pay again.", Alpha);
         if (linkedAttempts == 1) return new("PAYMENT_VERIFICATION", "Payment received. ALPHA is verifying it. Do not pay again.", Alpha);
@@ -92,6 +98,14 @@ public static class CustomQuoteFulfillment
         return new("AWAITING_CHECKOUT", "Start secure checkout for the exact accepted amount.", Customer);
     }
 
+    private static Stage ProductionStage(IReadOnlyList<CustomQuoteProductionLifecycle.Recorded> history) => CustomQuoteProductionLifecycle.FulfillmentStage(history) switch
+    {
+        "COMPLETED" => new("COMPLETED", "Your order is complete.", None),
+        "DELIVERED" => new("DELIVERED", "Your advertisement has been delivered. Please review it.", Customer),
+        "PRODUCTION_ON_HOLD" => new("PRODUCTION_ON_HOLD", "Production is paused. ALPHA will contact you.", Alpha),
+        _ => new("IN_PRODUCTION", "Your advertisement is in production.", Alpha),
+    };
+
     // An attempt is closed when its creation was confirmed not to happen, or its session expired unpaid.
     private static bool Terminal(Attempt a) =>
         a.Events.Contains(AttemptEvent.CreationFailedConfirmed) || a.Events.Contains(AttemptEvent.SessionExpiredUnpaid);
@@ -104,6 +118,7 @@ public static class CustomQuoteFulfillment
     public static StaffCapabilities ForStaff(Stage stage, Evidence e, bool reconciliationEnabled) => new(
         Reconcile: reconciliationEnabled && e.PaymentsAvailable && e.Attempts.Any(a => a.Bound)
             && stage.Code is "AWAITING_PAYMENT" or "PAYMENT_PENDING" or "PAYMENT_VERIFICATION" or "PAYMENT_REVIEW",
-        StartProduction: stage.ProductionAuthorized,
-        ResolvePaymentReview: stage.Code is "PAYMENT_REVIEW" or "REVIEW_REQUIRED");
+        StartProduction: stage.ProductionAuthorized && e.Production is null,
+        ResolvePaymentReview: stage.Code is "PAYMENT_REVIEW" or "REVIEW_REQUIRED",
+        RecordProduction: e.Production is not null && stage.Code is "IN_PRODUCTION" or "PRODUCTION_ON_HOLD" or "DELIVERED");
 }

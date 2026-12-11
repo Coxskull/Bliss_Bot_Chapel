@@ -10,8 +10,19 @@ public static class CustomQuoteFulfillmentReader
 {
     public const int MaximumOffers = 50;
 
+    /// <param name="ProductionOrderId">Stage 7: the offer's production order, when one exists.</param>
+    /// <param name="Production">Its recorded lifecycle in sequence order (null when no order exists).</param>
     public sealed record OfferPaymentEvidence(bool PaymentsAvailable, IReadOnlyList<CustomQuoteFulfillment.Attempt> Attempts,
-        IReadOnlyList<string> Observations);
+        IReadOnlyList<string> Observations, Guid? ProductionOrderId = null, IReadOnlyList<CustomQuoteProductionLifecycle.Recorded>? Production = null);
+
+    public static async Task<bool> ProductionSchemaPresentAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT to_regclass('commercial.custom_quote_production_orders') IS NOT NULL
+               AND to_regclass('commercial.custom_quote_production_events') IS NOT NULL
+            """, connection, tx) { CommandTimeout = 10 };
+        return (bool)(await command.ExecuteScalarAsync(ct))!;
+    }
 
     public static async Task<bool> PaymentsSchemaPresentAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, CancellationToken ct)
     {
@@ -76,8 +87,28 @@ public static class CustomQuoteFulfillmentReader
             }
         }
 
+        var orders = new Dictionary<Guid, (Guid Order, List<CustomQuoteProductionLifecycle.Recorded> Events)>();
+        if (payments && await ProductionSchemaPresentAsync(connection, tx, ct))
+        {
+            await using var read = new NpgsqlCommand("""
+                SELECT o.offer_id, o.id, e.event, e.artifact_sha256
+                FROM commercial.custom_quote_production_orders o
+                LEFT JOIN commercial.custom_quote_production_events e ON e.order_id = o.id
+                WHERE o.offer_id = ANY(@ids)
+                ORDER BY o.offer_id, e.sequence
+                """, connection, tx) { CommandTimeout = 10 };
+            read.Parameters.AddWithValue("ids", ids);
+            await using var r = await read.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                if (!orders.TryGetValue(r.GetGuid(0), out var order)) orders[r.GetGuid(0)] = order = (r.GetGuid(1), []);
+                if (!r.IsDBNull(2)) order.Events.Add(new(r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3).Trim()));
+            }
+        }
+
         return ids.ToDictionary(id => id, id => new OfferPaymentEvidence(payments,
-            attempts[id].Select(a => new CustomQuoteFulfillment.Attempt(a.Key, a.Value.Bound, a.Value.Events)).ToList(), observations[id]));
+            attempts[id].Select(a => new CustomQuoteFulfillment.Attempt(a.Key, a.Value.Bound, a.Value.Events)).ToList(), observations[id],
+            orders.TryGetValue(id, out var o) ? o.Order : null, orders.TryGetValue(id, out var p) ? p.Events : null));
     }
 
     public sealed record StaffOrder(CustomQuoteOfferStore.StoredOffer Offer, int CurrentVersion, DateTimeOffset? AcceptedAt, string State);

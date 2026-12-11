@@ -155,6 +155,67 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    // Issue #891 stage 7: opens the production order for an offer with exactly one verified MATCHED settlement and no held
+    // or contradicting payment evidence (the database enforces both), and records its production lifecycle. Default-off
+    // (Runtime:CustomQuoteProductionLifecycle:Enabled). Records production evidence only: nothing is manufactured, delivered,
+    // charged or sent to anyone here.
+    public sealed record ProductionOrderRequest(Guid OfferId, Guid IdempotencyKey);
+    public sealed record ProductionEventRequest(string? Event, string? ArtifactSha256, string? Reference, Guid IdempotencyKey);
+
+    [HttpPost("production-orders")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(256)]
+    public async Task<IActionResult> OpenProductionOrder([FromBody] ProductionOrderRequest request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!Allowed() || !CustomQuoteProductionStore.Enabled(config)) return StatusCode(403);
+        var subject = User.FindFirst("sub")?.Value;
+        if (string.IsNullOrWhiteSpace(subject) || subject.Length > 128) return StatusCode(403);
+        if (request.OfferId == Guid.Empty || request.IdempotencyKey == Guid.Empty) return BadRequest();
+        try
+        {
+            if (!await ProductionSchemaPresentAsync(ct)) return Conflict(new { error = "PRODUCTION_SCHEMA_ABSENT" });
+            var result = await CustomQuoteProductionStore.OpenAsync(ConnectionString()!, request.OfferId, subject, request.IdempotencyKey.ToString("D"), ct);
+            return result.Ok ? Ok(new { orderId = result.Id, replay = result.Replay })
+                : result.Outcome == "PRODUCTION_OFFER_NOT_FOUND" ? NotFound()
+                : Conflict(new { error = result.Outcome, orderId = result.Outcome == "PRODUCTION_ORDER_EXISTS" ? result.Id : null });
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
+    [HttpPost("production-orders/{orderId:guid}/events")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> RecordProductionEvent(Guid orderId, [FromBody] ProductionEventRequest request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!Allowed() || !CustomQuoteProductionStore.Enabled(config)) return StatusCode(403);
+        var subject = User.FindFirst("sub")?.Value;
+        if (string.IsNullOrWhiteSpace(subject) || subject.Length > 128) return StatusCode(403);
+        var reference = request.Reference?.Trim();
+        if (orderId == Guid.Empty || request.IdempotencyKey == Guid.Empty || request.Event is null
+            || !CustomQuoteProductionLifecycle.Events.Contains(request.Event, StringComparer.Ordinal)
+            || request.ArtifactSha256 is { } a && !(a.Length == 64 && a.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f'))
+            || reference is { } r && (r.Length is 0 or > 200 || r.Any(char.IsControl)))
+            return BadRequest();
+        try
+        {
+            if (!await ProductionSchemaPresentAsync(ct)) return Conflict(new { error = "PRODUCTION_SCHEMA_ABSENT" });
+            var result = await CustomQuoteProductionStore.RecordAsync(ConnectionString()!, orderId, request.Event, request.ArtifactSha256, reference,
+                subject, request.IdempotencyKey.ToString("D"), ct);
+            return result.Ok ? Ok(new { eventId = result.Id, replay = result.Replay })
+                : result.Outcome == "PRODUCTION_ORDER_NOT_FOUND" ? NotFound() : Conflict(new { error = result.Outcome });
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
+    private async Task<bool> ProductionSchemaPresentAsync(CancellationToken ct)
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString());
+        await connection.OpenAsync(ct);
+        return await CustomQuoteFulfillmentReader.ProductionSchemaPresentAsync(connection, null, ct);
+    }
+
     // Issue #891 stage 6: role-safe staff readback of custom-quote orders: derived fulfillment stage, the actions staff
     // may take now (reconcile, start production only after one verified MATCHED settlement, resolve a review), and a
     // payment evidence summary (attempt and observation codes; no provider secrets, customer contact data or terms).
@@ -176,7 +237,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 items = orders.Select(o =>
                 {
                     var e = evidence[o.Offer.Id];
-                    var facts = new CustomQuoteFulfillment.Evidence(o.State, e.PaymentsAvailable, e.Attempts, e.Observations);
+                    var facts = new CustomQuoteFulfillment.Evidence(o.State, e.PaymentsAvailable, e.Attempts, e.Observations, e.Production);
                     var stage = CustomQuoteFulfillment.Derive(facts);
                     var can = CustomQuoteFulfillment.ForStaff(stage, facts, reconciliation);
                     return new
@@ -186,7 +247,13 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                         amountFormatted = Iso4217.Format(o.Offer.AmountMinor, o.Offer.CurrencyCode), issuedAt = o.Offer.IssuedAt,
                         expiresAt = o.Offer.ExpiresAt, acceptedAt = o.AcceptedAt, offerState = o.State,
                         fulfillment = new { stage = stage.Code, nextStep = stage.NextStep, nextActor = stage.NextActor, productionAuthorized = stage.ProductionAuthorized },
-                        capabilities = new { reconcile = can.Reconcile, startProduction = can.StartProduction, resolvePaymentReview = can.ResolvePaymentReview },
+                        capabilities = new { reconcile = can.Reconcile, startProduction = can.StartProduction, resolvePaymentReview = can.ResolvePaymentReview,
+                            recordProduction = can.RecordProduction },
+                        production = e.ProductionOrderId is { } productionOrderId ? new
+                        {
+                            orderId = productionOrderId,
+                            events = (e.Production ?? []).Select(x => new { @event = x.Event, artifactSha256 = x.ArtifactSha256 })
+                        } : null,
                         payment = new
                         {
                             available = e.PaymentsAvailable,

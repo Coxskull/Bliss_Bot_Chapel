@@ -77,7 +77,7 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
             var views = items.Select(i =>
             {
                 var e = evidence[i.Offer.Id];
-                var stage = CustomQuoteFulfillment.Derive(new(i.State, e.PaymentsAvailable, e.Attempts, e.Observations));
+                var stage = CustomQuoteFulfillment.Derive(new(i.State, e.PaymentsAvailable, e.Attempts, e.Observations, e.Production));
                 var can = CustomQuoteFulfillment.ForAdvertiser(stage, acceptanceEnabled: true, checkoutEnabled && e.PaymentsAvailable);
                 return new
                 {

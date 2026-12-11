@@ -109,7 +109,7 @@ public sealed class CustomQuoteCheckoutPostgresTests
             await using (var c = new NpgsqlConnection(target))
             {
                 await c.OpenAsync();
-                foreach (var sql in new[] { CustomQuotePersistence.UpSql, CustomQuotePayments.UpSql })
+                foreach (var sql in new[] { CustomQuotePersistence.UpSql, CustomQuotePayments.UpSql, CustomQuoteProduction.UpSql })
                 {
                     await using var up = new NpgsqlCommand(sql, c);
                     await up.ExecuteNonQueryAsync();
@@ -318,6 +318,64 @@ public sealed class CustomQuoteCheckoutPostgresTests
                 var staff = await CustomQuoteFulfillmentReader.StaffOrdersAsync(c, DateTimeOffset.UtcNow, 50, default);
                 Assert.Contains(staff, x => x.Offer.Id == a.Id && x.State == "ACCEPTED");
             }
+
+            // 12. Production orders (stage 7): opened only for the cleanly settled offer, once, bound to its terms; every
+            //     other payment state is refused by the database; the lifecycle advances in order and fulfillment follows it.
+            Task<CustomQuoteProductionStore.Result> Open(CustomQuoteOfferStore.StoredOffer o, string key) =>
+                CustomQuoteProductionStore.OpenAsync(target, o.Id, "producer", key, default);
+            Assert.Equal("PRODUCTION_SETTLEMENT_NOT_MATCHED", (await Open(b, "o-b")).Outcome);          // AMOUNT_MISMATCH, never MATCHED
+            Assert.Equal("PRODUCTION_SETTLEMENT_NOT_MATCHED", (await Open(c3, "o-c3")).Outcome);        // held, never settled
+            Assert.Equal("PRODUCTION_SETTLEMENT_NOT_MATCHED", (await Open(e, "o-e")).Outcome);          // open session, unpaid
+            Assert.Equal("PRODUCTION_PAYMENT_HELD", (await Open(settled, "o-settled")).Outcome);        // refunded after MATCHED
+            var opened = await Open(a, "o-a");
+            Assert.Equal(("OPENED", false), (opened.Outcome, opened.Replay));
+            var replayed = await Open(a, "o-a");
+            Assert.Equal(("OPENED", true, opened.Id), (replayed.Outcome, replayed.Replay, replayed.Id));       // exact replay
+            Assert.Equal("IDEMPOTENCY_CONFLICT", (await Open(b, "o-a")).Outcome);                      // same key, other offer
+            Assert.Equal(("PRODUCTION_ORDER_EXISTS", opened.Id), ((await Open(a, "o-a2")).Outcome, (await Open(a, "o-a3")).Id));
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_production_orders WHERE offer_id='{a.Id}'"));
+
+            var order = opened.Id!.Value;
+            var art = new string('a', 64);
+            Task<CustomQuoteProductionStore.Result> Record(string ev, string key, string? artifact = null) =>
+                CustomQuoteProductionStore.RecordAsync(target, order, ev, artifact, "factory-job-1", "producer", key, default);
+            Assert.Equal("PRODUCTION_EVENT_OUT_OF_ORDER", (await Record("IN_PRODUCTION", "p0")).Outcome);
+            Assert.Equal("RECORDED", (await Record("BRIEF_RECORDED", "p1")).Outcome);
+            Assert.True((await Record("BRIEF_RECORDED", "p1")).Replay);
+            Assert.Equal("IDEMPOTENCY_CONFLICT", (await Record("IN_PRODUCTION", "p1")).Outcome);
+            Assert.Equal("RECORDED", (await Record("IN_PRODUCTION", "p2")).Outcome);
+            Assert.Equal("PRODUCTION_EVENT_INVALID", (await Record("QA_PASSED", "p3")).Outcome);      // QA needs the artifact digest
+            Assert.Equal("RECORDED", (await Record("QA_PASSED", "p4", art)).Outcome);
+            Assert.Equal("PRODUCTION_DELIVERY_NOT_QA_ARTIFACT", (await Record("DELIVERED", "p5", new string('b', 64))).Outcome);
+            Assert.Equal("RECORDED", (await Record("DELIVERED", "p6", art)).Outcome);
+            Assert.Equal("PRODUCTION_ORDER_NOT_FOUND", (await CustomQuoteProductionStore.RecordAsync(target, Guid.NewGuid(), "BRIEF_RECORDED", null, null,
+                "producer", "p7", default)).Outcome);
+
+            await using (var c = new NpgsqlConnection(target))
+            {
+                await c.OpenAsync();
+                var ev = (await CustomQuoteFulfillmentReader.LoadAsync(c, null, [a.Id], default))[a.Id];
+                Assert.Equal(order, ev.ProductionOrderId);
+                Assert.Equal(["BRIEF_RECORDED", "IN_PRODUCTION", "QA_PASSED", "DELIVERED"], ev.Production!.Select(x => x.Event));
+                var stage = CustomQuoteFulfillment.Derive(new("ACCEPTED", ev.PaymentsAvailable, ev.Attempts, ev.Observations, ev.Production));
+                Assert.Equal("DELIVERED", stage.Code);
+                Assert.False(CustomQuoteFulfillment.ForStaff(stage, new("ACCEPTED", true, ev.Attempts, ev.Observations, ev.Production), true).StartProduction);
+            }
+            Assert.Equal("RECORDED", (await Record("CUSTOMER_ACCEPTED", "p8")).Outcome);
+            Assert.Equal("PRODUCTION_EVENT_OUT_OF_ORDER", (await Record("ON_HOLD", "p9")).Outcome);
+            await using (var c = new NpgsqlConnection(target))
+            {
+                await c.OpenAsync();
+                var ev = (await CustomQuoteFulfillmentReader.LoadAsync(c, null, [a.Id], default))[a.Id];
+                Assert.Equal("COMPLETED", CustomQuoteFulfillment.Derive(new("ACCEPTED", true, ev.Attempts, ev.Observations, ev.Production)).Code);
+            }
+            await Assert.ThrowsAsync<PostgresException>(async () =>
+            {
+                await using var c = new NpgsqlConnection(target);
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand("UPDATE commercial.custom_quote_production_events SET reference='x'", c);
+                await cmd.ExecuteNonQueryAsync();
+            });
         }
         finally
         {

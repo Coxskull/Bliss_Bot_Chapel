@@ -29,5 +29,7 @@
     <EmbeddedResource Include="Migrations/CustomQuotePersistenceV1.sql" LogicalName="Bliss.CustomQuotePersistenceV1.sql" />
     <EmbeddedResource Include="Migrations/CustomQuotePaymentsV1.sql" LogicalName="Bliss.CustomQuotePaymentsV1.sql" />
     <EmbeddedResource Include="Migrations/CustomQuotePaymentsV1.catalog.txt" LogicalName="Bliss.CustomQuotePaymentsV1.catalog.txt" />
+    <EmbeddedResource Include="Migrations/CustomQuoteProductionV1.sql" LogicalName="Bliss.CustomQuoteProductionV1.sql" />
+    <EmbeddedResource Include="Migrations/CustomQuoteProductionV1.catalog.txt" LogicalName="Bliss.CustomQuoteProductionV1.catalog.txt" />
   </ItemGroup>
 </Project>
