@@ -42,11 +42,13 @@ public sealed class AppDomainRouteTests
             Assert.Equal(creatorEnabled ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, response.StatusCode);
         }
         var session = await client.GetFromJsonAsync<SessionResponse>("/api/auth/session");
-        foreach (var path in new[] { "/bliss-ui.css", "/alpha-brand-system.css", "/assets/alpha-global-media-logo.svg", "/favicon.ico", "/launch-navigation.js", "/launch-status.js" })
+        foreach (var path in new[] { "/bliss-ui.css", "/alpha-brand-system.css", "/assets/alpha-global-media-logo.svg", "/favicon.ico", "/launch-navigation.js", "/launch-status.js" }.Concat(Bliss.Api.Runtime.PublicArtwork.Paths))
         {
             using var response = await client.GetAsync(path);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.NotEmpty(await response.Content.ReadAsByteArrayAsync());
+            if (path.StartsWith("/assets/agx/", StringComparison.Ordinal))
+                Assert.Equal(path.EndsWith(".avif", StringComparison.Ordinal) ? "image/avif" : "image/webp", response.Content.Headers.ContentType?.MediaType);
         }
         Assert.NotNull(session);
         Assert.True(session.AuthenticationEnabled);
