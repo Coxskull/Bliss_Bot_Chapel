@@ -84,6 +84,25 @@ const ROLE_MATRIX = {
 // Exact role SET expected in /api/auth/session (any extra role, including bliss.admin for staff, is a failure).
 const EXACT_ROLES = { advertiser: [], creator: [], staff: ["bliss.operator"] };
 const EXPECTED_ROLE = { advertiser: "advertiser", advertiser_b: "advertiser", creator: "creator", staff: "staff" };
+// App-authored #status strings from tools/supabase-login/login.js. Only an EXACT match is ever reported;
+// anything else (including provider text) is reported as UNLISTED. Never contains credentials or user data.
+const LOGIN_STATUS_WHITELIST = new Set([
+  "Preparing secure sign in…", "Checking your session…", "Checking the Bliss Bot sign-in request…",
+  "Enter the email and password for your approved ALPHA account.", "Signing in…",
+  "Sign-in failed. Check your email and password, then try again.",
+  "Sign-in could not reach the account service. Check your connection and try again.",
+  "Sign-in could not be completed. Check your connection and try again.",
+  "Sign-in is taking too long. Check your connection and try again.",
+  "Signed in, but the session could not be confirmed. Try again or start again from Bliss Bot.",
+  "Signed in. Review the request below.", "Completing authorization…", "Returning to Bliss Bot…",
+  "Continuing to Bliss Bot…", "The authorization decision could not be completed.", "This application is not approved.",
+  "Unable to validate this sign-in request. Start again from Bliss Bot.", "Unexpected callback. Start again from Bliss Bot.",
+  "Start sign in from Bliss Bot to continue.", "Test sign in is not available yet.",
+  "Secure sign in could not load. Refresh this page or start again from Bliss Bot."]);
+function loginStatusClass(text) {
+  const t = String(text ?? "").trim();
+  return t === "" ? "EMPTY" : LOGIN_STATUS_WHITELIST.has(t) ? t : "UNLISTED";
+}
 // Fixed, value-free failure categories: never echo exception text (it can contain URLs, selectors or input).
 function failureCategory(e) {
   const m = String(e && e.message || "");
@@ -146,7 +165,7 @@ function advertiserState(statusResponse) {
   if (statusResponse.status === 200 && typeof statusResponse.body?.status === "string") return statusResponse.body.status;
   return null;
 }
-module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES, ownBusinessId, registrationBody, approvalFor, TEST_BUSINESS_PREFIX, TEST_EMAILS, dedicatedIdentitySet, authenticatedTestSession, writePermitted };
+module.exports = { fixtureKey, cookieFindings, ROLE_MATRIX, trustedCredentialPage, roleOk, failureCategory, EXPECTED_ROLE, advertiserState, EXACT_ROLES, ownBusinessId, registrationBody, approvalFor, TEST_BUSINESS_PREFIX, loginStatusClass, TEST_EMAILS, dedicatedIdentitySet, authenticatedTestSession, writePermitted };
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -182,6 +201,7 @@ async function main() {
     if (!id.email || !id.password) { rec(id.role, "identity provided", null, "secret not configured"); continue; }
     const role = id.role.startsWith("advertiser") ? "advertiser" : id.role;
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    let step = "start";
     const page = await context.newPage();
     try {
       // 1. Real sign-in through the production flow.
@@ -193,17 +213,22 @@ async function main() {
         && authorize.searchParams.get("redirect_uri") === APP + "/signin-oidc" && authorize.searchParams.get("code_challenge_method") === "S256";
       rec(id.role, "challenge: exact IdP, app redirect_uri, S256", challengeOk);
       if (!challengeOk) throw new Error("challenge not as expected; credentials not entered");
+      step = "await-credential-page";
       await page.waitForURL(u => u.origin === APP && u.pathname === "/login.html", { timeout: 30000 });
       if (!trustedCredentialPage(page.url())) throw new Error("credential page not trusted; credentials not entered");
       const form = page.locator("form#login");
+      step = "await-login-form";
       await form.waitFor({ state: "visible", timeout: 30000 });
       await form.locator('[name="email"]').fill(id.email);
       await form.locator('[name="password"]').fill(id.password);
       await form.locator("button").first().click();
+      step = "await-consent-after-sign-in";
       await page.locator("section#consent").waitFor({ state: "visible", timeout: 30000 });
       await page.locator("#approve").click();
+      step = "await-return-to-app";
       await page.waitForURL(u => u.host === appHost && !u.pathname.endsWith("/login.html") && !u.pathname.startsWith("/signin-oidc"), { timeout: 30000 });
       rec(id.role, "completed OIDC login back on app host", true);
+      step = "signed-in-checks";
 
       const api = (p, init = {}) => page.evaluate(async ([p, init]) => {
         const r = await fetch(p, { credentials: "same-origin", cache: "no-store", ...init });
@@ -355,7 +380,11 @@ async function main() {
       rec(id.role, "logout ends the session", after.body?.isAuthenticated === false);
       rec(id.role, "session cookie cleared after logout", !(await context.cookies(APP)).some(c => c.name === "__Host-Bliss-Session"));
     } catch (e) {
-      rec(id.role, "flow completed", false, failureCategory(e));
+      // Diagnostics: fixed step name, page path only (never the query), whitelisted app status text only.
+      let where = "unknown", statusText = "UNAVAILABLE";
+      try { where = new URL(page.url()).origin === APP ? new URL(page.url()).pathname : "off-app:" + new URL(page.url()).host; } catch {}
+      try { statusText = loginStatusClass(await page.locator("#status").first().textContent({ timeout: 2000 })); } catch {}
+      rec(id.role, "flow completed", false, `${failureCategory(e)} step=${step} path=${where} status=${JSON.stringify(statusText)}`);
     } finally { await context.close(); }
   }
   await browser.close();

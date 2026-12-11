@@ -140,3 +140,12 @@ test("dedicated identities and authenticated session prerequisites fail closed f
   assert.equal(writePermitted({...s,body:{...s.body,roles:["bliss.admin"]}},id,[]),false);
   assert.equal(writePermitted({...s,body:{...s.body,csrfToken:null}},id,[]),false);
 });
+
+test("login status diagnostics report only exact app-authored strings", () => {
+  const { loginStatusClass } = require("./app-domain-signed-in-acceptance.cjs");
+  assert.equal(loginStatusClass("Sign-in failed. Check your email and password, then try again."), "Sign-in failed. Check your email and password, then try again.");
+  assert.equal(loginStatusClass("  Signing in…  "), "Signing in…");
+  assert.equal(loginStatusClass("Invalid login credentials for bliss-accept-staff@alphacreativecontent.com"), "UNLISTED");
+  assert.equal(loginStatusClass(""), "EMPTY");
+  assert.equal(loginStatusClass(null), "EMPTY");
+});
