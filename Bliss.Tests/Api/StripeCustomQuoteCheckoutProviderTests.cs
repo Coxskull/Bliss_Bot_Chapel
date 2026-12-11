@@ -72,8 +72,9 @@ public sealed class StripeCustomQuoteCheckoutProviderTests
              "livemode":false,"client_reference_id":"aaaaaaaa-0000-4000-8000-000000000001","url":null,
              "metadata":{"alpha_offer_id":"aaaaaaaa-0000-4000-8000-000000000001"},
              "payment_intent":{"id":"pi_test_9","status":"succeeded","metadata":{"alpha_offer_id":"aaaaaaaa-0000-4000-8000-000000000001"},
-               "latest_charge":{"id":"ch_1","status":"succeeded","paid":true,"created":1765440000}}}
+               "latest_charge":{"id":"ch_1","status":"succeeded","paid":true,"created":1765440000,"disputed":false,"refunded":false,"amount_refunded":0}}}
             """);
+        Assert.Null(state.ReversalHold);
         Assert.True(state.Found);
         Assert.Equal(("complete", "paid", "pi_test_9", "succeeded"), (state.Status, state.PaymentStatus, state.PaymentIntentId, state.PaymentIntentStatus));
         Assert.Equal((1_344_000L, "php", false), (state.AmountTotal, state.Currency, state.LiveMode));
@@ -84,5 +85,30 @@ public sealed class StripeCustomQuoteCheckoutProviderTests
         Assert.Null(unpaid.PaymentIntentId);
         Assert.Equal(0L, unpaid.AmountTotal);
         Assert.Null(unpaid.PaidAt);
+    }
+
+    // Factory P1 (reversal evidence discarded): the Stripe Charge documents disputed, refunded and amount_refunded; a
+    // partial refund leaves refunded=false. Any reversal, or absent/malformed evidence, is a hold.
+    [Theory]
+    [InlineData("\"disputed\":false,\"refunded\":false,\"amount_refunded\":0", null)]
+    [InlineData("\"disputed\":false,\"refunded\":true,\"amount_refunded\":1344000", "REFUNDED")]
+    [InlineData("\"disputed\":false,\"refunded\":false,\"amount_refunded\":672000", "PARTIALLY_REFUNDED")]
+    [InlineData("\"disputed\":true,\"refunded\":false,\"amount_refunded\":0", "DISPUTED")]
+    [InlineData("\"disputed\":true,\"refunded\":true,\"amount_refunded\":1344000", "DISPUTED")]
+    [InlineData("\"refunded\":false,\"amount_refunded\":0", "REVERSAL_EVIDENCE_MISSING")]
+    [InlineData("\"disputed\":false,\"amount_refunded\":0", "REVERSAL_EVIDENCE_MISSING")]
+    [InlineData("\"disputed\":false,\"refunded\":false", "REVERSAL_EVIDENCE_MISSING")]
+    [InlineData("\"disputed\":\"false\",\"refunded\":false,\"amount_refunded\":0", "REVERSAL_EVIDENCE_MISSING")]
+    [InlineData("\"disputed\":false,\"refunded\":false,\"amount_refunded\":null", "REVERSAL_EVIDENCE_MISSING")]
+    [InlineData("\"disputed\":false,\"refunded\":false,\"amount_refunded\":-1", "REVERSAL_EVIDENCE_MISSING")]
+    public void Charge_reversal_evidence_is_preserved_and_fails_closed(string fields, string? expected)
+    {
+        var state = StripeCustomQuoteCheckoutProvider.ParseSession("""
+            {"object":"checkout.session","status":"complete","payment_status":"paid","amount_total":1344000,"currency":"php","livemode":true,
+             "payment_intent":{"id":"pi_1","status":"succeeded","latest_charge":{"id":"ch_1","status":"succeeded","paid":true,"created":1765440000,
+            """ + fields + "}}}");
+        Assert.Equal(expected, state.ReversalHold);
+        Assert.Equal("REVERSAL_EVIDENCE_MISSING", StripeCustomQuoteCheckoutProvider.ParseSession(
+            """{"object":"checkout.session","status":"complete","payment_status":"paid","payment_intent":"pi_1"}""").ReversalHold);
     }
 }

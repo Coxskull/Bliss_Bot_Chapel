@@ -60,7 +60,7 @@ public sealed class CustomQuoteCheckoutPostgresTests
             new Dictionary<string, string>(), new Dictionary<string, string>(), null, null, "https://checkout.example/" + session);
 
         // The provider's own record of a completed payment for a session: amounts and metadata exactly as requested.
-        public void Pay(string session, string intent, long? amountOverride = null, bool nameOffer = true)
+        public void Pay(string session, string intent, long? amountOverride = null, bool nameOffer = true, string? reversal = null)
         {
             using var json = JsonDocument.Parse(SnapshotBySession[session]);
             var root = json.RootElement;
@@ -68,7 +68,7 @@ public sealed class CustomQuoteCheckoutPostgresTests
             if (!nameOffer) metadata["alpha_offer_id"] = Guid.NewGuid().ToString("D");
             Sessions[session] = new(true, "complete", "paid", intent, amountOverride ?? root.GetProperty("unit_amount").GetInt64(),
                 root.GetProperty("currency").GetString(), true, root.GetProperty("client_reference_id").GetString(), metadata, metadata, "succeeded",
-                DateTimeOffset.UtcNow, null);
+                DateTimeOffset.UtcNow, null, reversal);
         }
 
         public void Expire(string session) => Sessions[session] = Sessions[session] with { Status = "expired", Url = null };
@@ -242,6 +242,50 @@ public sealed class CustomQuoteCheckoutPostgresTests
             Assert.Equal("RETURN_ORIGIN_NOT_AUTHORIZED", (await service.StartAsync(target, f.Id, f.AdvertiserId, "customer-a", Key, _ => Task.FromResult(true),
                 "https://attacker.example", default)).Outcome);
             Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_instructions WHERE offer_id='{f.Id}'"));
+
+            // 10b. Factory overlap reproducer: A commits attempt 1 and pauses inside its merchant check; B (a retry of the same
+            //      offer) is refused CHECKOUT_IN_PROGRESS instead of sending attempt 1; A then records the confirmed
+            //      non-creation truthfully; C allocates attempt 2. Exactly one provider session exists and it is bound.
+            var g = await IssueAndAccept();
+            var merchantEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var merchantAnswer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sessionsBefore = provider.Sessions.Count;
+            var paused = service.StartAsync(target, g.Id, g.AdvertiserId, "customer-a", Key, async token =>
+            {
+                merchantEntered.TrySetResult();
+                return await merchantAnswer.Task.WaitAsync(TimeSpan.FromSeconds(30), token);
+            }, CustomQuotePayment.DefaultReturnBaseUrl, default);
+            await merchantEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal("CHECKOUT_IN_PROGRESS", (await Start(g)).Outcome);
+            Assert.Equal(sessionsBefore, provider.Sessions.Count);                        // B never reached the provider
+            merchantAnswer.SetResult(false);
+            Assert.Equal("MERCHANT_NOT_VERIFIED", (await paused).Outcome);
+            var c2 = await Start(g);
+            Assert.Equal(("CHECKOUT_READY", 2), (c2.Outcome, c2.Attempt));
+            Assert.Equal(sessionsBefore + 1, provider.Sessions.Count);
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_bindings b JOIN commercial.custom_quote_payment_instructions i ON i.id=b.instruction_id WHERE i.offer_id='{g.Id}'"));
+
+            // 10c. Factory reversal reproducer: a refunded, partially refunded or disputed charge before the first
+            //      reconciliation is held, never linked or settled; a reversal after settlement puts the order on hold.
+            foreach (var reversal in new[] { "REFUNDED", "PARTIALLY_REFUNDED", "DISPUTED", "REVERSAL_EVIDENCE_MISSING" })
+            {
+                var r = await IssueAndAccept();
+                Assert.Equal("CHECKOUT_READY", (await Start(r)).Outcome);
+                var session = provider.SnapshotBySession.Where(x => x.Value.Contains(r.Id.ToString("D"))).Select(x => x.Key).Single();
+                provider.Pay(session, "pi_test_rev_" + reversal.ToLowerInvariant(), reversal: reversal);
+                Assert.Equal(["HELD_FOR_RECONCILIATION"], (await service.ReconcileAsync(target, r.Id, Key, true, default)).Recorded);
+                Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{r.Id}'"));
+                Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{r.Id}' AND e.event='PAYMENT_LINKED'"));
+                Assert.Equal("HELD_FOR_RECONCILIATION", (await Start(r)).Outcome);     // held: no new attempt, no second session
+            }
+            var settled = await IssueAndAccept();
+            Assert.Equal("CHECKOUT_READY", (await Start(settled)).Outcome);
+            var settledSession = provider.SnapshotBySession.Where(x => x.Value.Contains(settled.Id.ToString("D"))).Select(x => x.Key).Single();
+            provider.Pay(settledSession, "pi_test_settled");
+            Assert.Contains("MATCHED", (await service.ReconcileAsync(target, settled.Id, Key, true, default)).Recorded);
+            provider.Pay(settledSession, "pi_test_settled", reversal: "REFUNDED");
+            Assert.Equal(["HELD_FOR_RECONCILIATION"], (await service.ReconcileAsync(target, settled.Id, Key, true, default)).Recorded);
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{settled.Id}' AND e.event='HELD_FOR_RECONCILIATION'"));
 
             // 9. Unverified merchant: nothing is sent, the attempt is closed as not created.
             var d = await IssueAndAccept();
