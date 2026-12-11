@@ -16,9 +16,13 @@ public enum CheckoutCreationStatus { Created, Rejected, Unknown }
 // Rejected = the provider definitively refused and created nothing; Unknown = no definitive answer (timeout, 5xx).
 public sealed record CheckoutCreation(CheckoutCreationStatus Status, string? SessionId, string? Url, string? Detail);
 
+// ReversalHold: null only when the provider's charge evidence shows no refund (full or partial) and no dispute; otherwise
+// REFUNDED, PARTIALLY_REFUNDED, DISPUTED or REVERSAL_EVIDENCE_MISSING. A paid session with a reversal hold is never
+// linked or settled: it is held for staff (no automatic refund or correction).
 public sealed record CheckoutSessionState(bool Found, string? Status, string? PaymentStatus, string? PaymentIntentId,
     long AmountTotal, string? Currency, bool LiveMode, string? ClientReferenceId, IReadOnlyDictionary<string, string> Metadata,
-    IReadOnlyDictionary<string, string> PaymentIntentMetadata, string? PaymentIntentStatus, DateTimeOffset? PaidAt, string? Url);
+    IReadOnlyDictionary<string, string> PaymentIntentMetadata, string? PaymentIntentStatus, DateTimeOffset? PaidAt, string? Url,
+    string? ReversalHold = null);
 
 public interface ICustomQuoteCheckoutProvider
 {
@@ -414,6 +418,15 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
                     && s.PaymentIntentMetadata.GetValueOrDefault("alpha_binding_digest") == digest;
                 if (s.PaymentStatus == "paid" && s.PaymentIntentId is { Length: > 0 } pi && s.PaymentIntentStatus == "succeeded")
                 {
+                    // Refunded, partially refunded, disputed or unknown reversal state: held before any link or settlement,
+                    // and also after one (a reversal on a settled order puts it back under staff review).
+                    if (s.ReversalHold is { } reversal)
+                    {
+                        await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:held:" + session + ":reversal:" + reversal,
+                            AttemptEvent.HeldForReconciliation, null, DateTimeOffset.UtcNow, ct);
+                        recorded.Add("HELD_FOR_RECONCILIATION");
+                        continue;
+                    }
                     if (!namesThisOffer)
                     {
                         await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:held:" + session + ":identity",

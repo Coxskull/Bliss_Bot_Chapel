@@ -111,6 +111,22 @@ public sealed class StripeCustomQuoteCheckoutProvider(HttpClient client, IConfig
         return new(S(root, "object") == "checkout.session", S(root, "status"), S(root, "payment_status"), intentId,
             root.TryGetProperty("amount_total", out var amount) && amount.ValueKind == JsonValueKind.Number && amount.TryGetInt64(out var total) ? total : 0, S(root, "currency"),
             root.TryGetProperty("livemode", out var live) && live.ValueKind == JsonValueKind.True, S(root, "client_reference_id"), M(root), M(intent),
-            S(intent, "status"), paidAt, S(root, "url"));
+            S(intent, "status"), paidAt, S(root, "url"), Reversal(charge));
+    }
+
+    // Charge reversal evidence (Stripe Charge object): disputed, refunded and amount_refunded must all be present with the
+    // documented types. A partial refund leaves refunded=false, so amount_refunded is checked on its own. Absent or
+    // malformed evidence is a hold, never assumed clean.
+    public static string? Reversal(JsonElement charge)
+    {
+        if (charge.ValueKind != JsonValueKind.Object
+            || !charge.TryGetProperty("disputed", out var disputed) || disputed.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !charge.TryGetProperty("refunded", out var refunded) || refunded.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !charge.TryGetProperty("amount_refunded", out var amountRefunded) || amountRefunded.ValueKind != JsonValueKind.Number
+            || !amountRefunded.TryGetInt64(out var refundedMinor) || refundedMinor < 0)
+            return "REVERSAL_EVIDENCE_MISSING";
+        if (disputed.ValueKind == JsonValueKind.True) return "DISPUTED";
+        if (refunded.ValueKind == JsonValueKind.True) return "REFUNDED";
+        return refundedMinor > 0 ? "PARTIALLY_REFUNDED" : null;
     }
 }
