@@ -230,6 +230,12 @@ builder.Services.AddHttpClient<StarterLivePaymentReadback>(client =>
 {
     client.Timeout = Timeout.InfiniteTimeSpan;
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+// Issue #891 stage 5: custom-quote checkout. Inert without the owner-provisioned restricted key and the default-off switch.
+builder.Services.AddHttpClient<ICustomQuoteCheckoutProvider, StripeCustomQuoteCheckoutProvider>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(30);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddScoped<CustomQuoteCheckoutService>();
 builder.Services.AddScoped<CreativeGenerationService>();
 builder.Services.AddScoped<CreativeAcceptanceVoyageService>();
 builder.Services.AddScoped<MissionControlEvidenceService>();

@@ -129,6 +129,32 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
     // server-owned evidence and arrive in a follow-up. No cost is invented.
     public const string Scope = "SINGLE_PLACEMENT_ONLY";
 
+    public sealed record ReconcileRequest(Guid OfferId);
+
+    // Issue #891 stage 5: reconciles one offer's payment attempts from a provider READ into the append-only evidence.
+    // Settlement is never taken from a webhook payload or a customer return; the database refuses MATCHED without the
+    // pre-recorded Checkout Session and a verified PaymentIntent linkage. Default-off with the payment switch.
+    [HttpPost("reconcile")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(256)]
+    public async Task<IActionResult> Reconcile([FromBody] ReconcileRequest request, [FromServices] CustomQuoteCheckoutService checkout,
+        [FromServices] ICustomQuoteCheckoutProvider provider, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!Allowed() || !CustomQuoteCheckout.Enabled(config)) return StatusCode(403);
+        var key = CustomQuoteDesk.BindingKey(config);
+        if (request.OfferId == Guid.Empty) return BadRequest();
+        if (key is null || !provider.Configured) return StatusCode(503, new { error = "PAYMENT_RECONCILIATION_NOT_CONFIGURED" });
+        try
+        {
+            var result = await checkout.ReconcileAsync(db.Database.GetConnectionString()!, request.OfferId, key,
+                config.GetValue("Runtime:CustomQuotePayments:RequireLiveMode", true), ct);
+            return result.Outcome == "RECONCILED" ? Ok(new { recorded = result.Recorded }) : result.Outcome == "NOT_FOUND" ? NotFound()
+                : Conflict(new { error = result.Outcome });
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
     private static List<string> IssuanceBlockers(bool schemaPresent, CustomQuoteDesk.DeskSnapshot snapshot)
     {
         var blockers = new List<string>();
