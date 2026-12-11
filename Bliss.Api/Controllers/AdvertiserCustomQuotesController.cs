@@ -101,7 +101,8 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
             };
         }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
-    
+    }
+
     // Issue #891 stage 5: checkout for the advertiser's own ACCEPTED offer. Default-off (Runtime:CustomQuotePayments:Enabled)
     // and inert without the owner-provisioned provider key; requires live merchant identity before any provider request.
     // The amount, currency and expiry come only from the stored offer; the response carries only the provider's URL.

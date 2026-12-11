@@ -120,6 +120,27 @@ public static class CustomQuoteCheckout
 
     private static DateTimeOffset Utc(DateTime t) => new(DateTime.SpecifyKind(t, DateTimeKind.Utc));
 
+    // Records a lifecycle event inside a savepoint. A pending or linked payment that the database classifies as LATE
+    // (closed or superseded attempt) is not lost: it is recorded as HELD_FOR_RECONCILIATION for staff instead, and the
+    // method returns false so the caller does not treat it as a linkage.
+    public static async Task<bool> RecordEventOrHoldAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid instructionId, string provider,
+        string providerEventId, AttemptEvent e, string? paymentIntentId, DateTimeOffset observedAt, CancellationToken ct)
+    {
+        await tx.SaveAsync("alpha_event", ct);
+        try
+        {
+            await InsertEventAsync(c, tx, instructionId, provider, providerEventId, e, paymentIntentId, observedAt, ct);
+            await tx.ReleaseAsync("alpha_event", ct);
+            return true;
+        }
+        catch (PostgresException ex) when (ex.MessageText == "PAYMENT_EVENT_LATE_HOLD_REQUIRED")
+        {
+            await tx.RollbackAsync("alpha_event", ct);
+            await InsertEventAsync(c, tx, instructionId, provider, providerEventId + ":held", AttemptEvent.HeldForReconciliation, null, observedAt, ct);
+            return false;
+        }
+    }
+
     public static async Task InsertEventAsync(NpgsqlConnection c, NpgsqlTransaction tx, Guid instructionId, string provider, string providerEventId,
         AttemptEvent e, string? paymentIntentId, DateTimeOffset observedAt, CancellationToken ct)
     {
@@ -299,8 +320,8 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
             attempts = await CustomQuoteCheckout.LoadInstructionsAsync(c, null, offerId, ct);
         }
         var states = new List<(CustomQuoteCheckout.Instruction Attempt, CheckoutSessionState State)>();
-        foreach (var a in attempts.Where(a => a.SessionId is not null && !a.Events.Contains(AttemptEvent.SessionExpiredUnpaid)
-                     && !a.Events.Contains(AttemptEvent.HeldForReconciliation)))
+        // Closed attempts are read too, so a late provider payment on them is surfaced as a hold, never ignored.
+        foreach (var a in attempts.Where(a => a.SessionId is not null && !a.Events.Contains(AttemptEvent.HeldForReconciliation)))
             states.Add((a, await provider.ReadSessionAsync(a.SessionId!, ct)));
 
         var recorded = new List<string>();
@@ -328,9 +349,13 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
                         recorded.Add("HELD_FOR_RECONCILIATION");
                         continue;
                     }
-                    if (!a.Events.Contains(AttemptEvent.PaymentLinked))
-                        await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:linked:" + session + ":" + pi,
-                            AttemptEvent.PaymentLinked, pi, DateTimeOffset.UtcNow, ct);
+                    if (!a.Events.Contains(AttemptEvent.PaymentLinked)
+                        && !await CustomQuoteCheckout.RecordEventOrHoldAsync(c, tx, a.Id, provider.Provider, "alpha:linked:" + session + ":" + pi,
+                            AttemptEvent.PaymentLinked, pi, DateTimeOffset.UtcNow, ct))
+                    {
+                        recorded.Add("HELD_FOR_RECONCILIATION");   // late payment on a closed or superseded attempt: staff decide
+                        continue;
+                    }
                     var currency = (s.Currency ?? string.Empty).ToUpperInvariant();
                     var iso = StripeCurrencyRules.TryIsoAmount(s.AmountTotal, currency, out var isoMinor) ? isoMinor : -1;
                     var receipt = new ProviderReceipt(session, "paid", s.LiveMode, iso, currency,
@@ -367,7 +392,8 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
                     await observe.ExecuteNonQueryAsync(ct);
                     recorded.Add(stored);
                 }
-                else if (s.Status == "expired" && s.PaymentStatus != "paid" && !a.Events.Contains(AttemptEvent.PaymentPending))
+                else if (s.Status == "expired" && s.PaymentStatus != "paid" && !a.Events.Contains(AttemptEvent.PaymentPending)
+                    && !a.Events.Contains(AttemptEvent.SessionExpiredUnpaid))
                 {
                     await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:expired:" + session,
                         AttemptEvent.SessionExpiredUnpaid, null, DateTimeOffset.UtcNow, ct);
@@ -375,9 +401,8 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
                 }
                 else if (s.Status == "complete" && s.PaymentStatus == "unpaid" && !a.Events.Contains(AttemptEvent.PaymentPending))
                 {
-                    await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:pending:" + session,
-                        AttemptEvent.PaymentPending, null, DateTimeOffset.UtcNow, ct);
-                    recorded.Add("PAYMENT_PENDING");
+                    recorded.Add(await CustomQuoteCheckout.RecordEventOrHoldAsync(c, tx, a.Id, provider.Provider, "alpha:pending:" + session,
+                        AttemptEvent.PaymentPending, null, DateTimeOffset.UtcNow, ct) ? "PAYMENT_PENDING" : "HELD_FOR_RECONCILIATION");
                 }
             }
             await tx.CommitAsync(ct);

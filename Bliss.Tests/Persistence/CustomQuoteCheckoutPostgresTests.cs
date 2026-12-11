@@ -187,6 +187,18 @@ public sealed class CustomQuoteCheckoutPostgresTests
             Assert.Equal(["HELD_FOR_RECONCILIATION"], (await service.ReconcileAsync(target, c3.Id, Key, true, default)).Recorded);
             Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{c3.Id}' AND e.event='PAYMENT_LINKED'"));
 
+            // 9a. A late provider payment on an attempt that was already closed and superseded is held, never linked or settled.
+            var late = await IssueAndAccept();
+            Assert.Equal("CHECKOUT_READY", (await Start(late)).Outcome);
+            var lateFirst = provider.SnapshotBySession.Where(x => x.Value.Contains(late.Id.ToString("D"))).Select(x => x.Key).Single();
+            provider.Expire(lateFirst);
+            Assert.Equal(["SESSION_EXPIRED_UNPAID"], (await service.ReconcileAsync(target, late.Id, Key, true, default)).Recorded);
+            Assert.Equal("CHECKOUT_READY", (await Start(late)).Outcome);
+            provider.Pay(lateFirst, "pi_test_late");
+            Assert.Contains("HELD_FOR_RECONCILIATION", (await service.ReconcileAsync(target, late.Id, Key, true, default)).Recorded);
+            Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{late.Id}' AND outcome='MATCHED'"));
+            Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{late.Id}' AND e.event='PAYMENT_LINKED'"));
+
             // 9. Unverified merchant: nothing is sent, the attempt is closed as not created.
             var d = await IssueAndAccept();
             verified = false;
