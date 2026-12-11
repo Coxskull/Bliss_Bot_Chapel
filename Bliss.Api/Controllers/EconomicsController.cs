@@ -130,27 +130,36 @@ public sealed class EconomicsController : ControllerBase
     // AGM-015 section 05: benchmark observations with their Supplier Research evidence profile (from the canonical document
     // of the candidate that promoted them) and whether that profile is complete. Read-only; bounded; for downstream
     // pricing, matchmaking and Mission Control. An observation without a canonical document reports evidenceComplete=false.
+    // Promoted benchmarks with their Supplier Research evidence, for pricing, matchmaking and Mission Control. Stable keyset
+    // pages: each call scans at most PageScan observations in id order and returns the matching ones plus `nextAfter`
+    // whenever more remain, so a media filter never silently drops rows beyond a fixed cap.
+    private const int BenchmarkEvidencePageScan = 500;
+
     [HttpGet("benchmark-evidence")]
-    public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, CancellationToken cancellationToken)
+    public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, Guid? after, CancellationToken cancellationToken)
     {
         var query = _db.MarketBenchmarkObservations.AsNoTracking().AsQueryable();
         if (marketId.HasValue) query = query.Where(x => x.GeographicMarketId == marketId);
-        var rows = await query.OrderByDescending(x => x.RetrievedAt).Take(500)
+        if (after.HasValue) query = query.Where(x => x.Id.CompareTo(after.Value) > 0);
+        var rows = await query.OrderBy(x => x.Id).Take(BenchmarkEvidencePageScan + 1)
             .Select(x => new
             {
                 Observation = x,
                 MarketCode = x.GeographicMarket == null ? null : x.GeographicMarket.MarketCode,
+                MarketCountry = x.GeographicMarket == null ? null : x.GeographicMarket.CountryCode,
                 SourceName = x.ResearchSource == null ? null : x.ResearchSource.Name,
                 SourceUrl = x.ResearchSource == null ? null : x.ResearchSource.SourceUrl,
                 SourceApproved = x.ResearchSource != null && x.ResearchSource.IsApproved,
                 Document = _db.EconomicsResearchCandidates.Where(c => c.PromotedObservationId == x.Id).Select(c => c.RawPayloadJson).FirstOrDefault()
             })
             .ToListAsync(cancellationToken);
-        var items = rows.Select(r =>
+        var more = rows.Count > BenchmarkEvidencePageScan;
+        var scanned = rows.Take(BenchmarkEvidencePageScan).ToList();
+        var items = scanned.Select(r =>
         {
             var o = r.Observation;
             var profile = BenchmarkEvidenceProfile.Declares(r.Document) ? BenchmarkEvidenceProfile.Parse(r.Document!).Profile : null;
-            var missing = profile?.MissingForVerified(o.NumericValue, o.RangeLow, o.RangeHigh, o.CurrencyCode, o.RetrievedAt)
+            var missing = profile?.MissingForVerified(r.MarketCountry, o.NumericValue, o.RangeLow, o.RangeHigh)
                 ?? ["NO_SUPPLIER_RESEARCH_DOCUMENT"];
             return new
             {
@@ -160,17 +169,21 @@ public sealed class EconomicsController : ControllerBase
                 publicationDate = o.PublicationDate, retrievedAt = o.RetrievedAt, confidenceLevel = o.ConfidenceLevel,
                 verificationStatus = o.VerificationStatus,
                 source = new { name = r.SourceName, url = r.SourceUrl, approved = r.SourceApproved },
-                evidenceProfile = profile is null ? null : new
-                {
-                    profile.MediaChannel, profile.DurationSeconds, profile.PriceDenominator, profile.ObservationStart, profile.ObservationEnd,
-                    profile.SampleSize, profile.UncertaintyKind, profile.UncertaintyValue, profile.CalibrationVersion
-                },
-                evidenceComplete = missing.Count == 0, evidenceMissing = missing
+                evidenceProfile = profile,
+                evidenceComplete = missing.Count == 0, evidenceMissing = missing,
+                // Bliss checks the excerpt digest and that each price is quoted in it; it cannot re-fetch or authenticate the
+                // capture itself. A staff reviewer's independent check is the trust anchor.
+                sourceAuthenticity = profile is null ? null : "EXCERPT_DIGEST_AND_PRICE_BINDING_CHECKED_CAPTURE_NOT_AUTHENTICATED",
+                quoteAuthority = false
             };
         })
         .Where(x => mediaChannel is null || x.evidenceProfile?.MediaChannel == mediaChannel)
         .ToList();
-        return Ok(new { items, schema = BenchmarkEvidenceProfile.Schema });
+        return Ok(new
+        {
+            items, schema = BenchmarkEvidenceProfile.Schema, scanned = scanned.Count,
+            nextAfter = more ? scanned[^1].Observation.Id : (Guid?)null
+        });
     }
 
     [HttpGet("observations/{id:guid}")]
@@ -628,6 +641,15 @@ public sealed class EconomicsController : ControllerBase
                 ? Ok(dto)
                 : CreatedAtAction(nameof(GetResearchRun), new { id = dto.Id }, dto);
         }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { error = ex.Message });
@@ -665,6 +687,15 @@ public sealed class EconomicsController : ControllerBase
                 cancellationToken);
             return Ok(ToDto(result.Run, result.ActionId, result.IsReplay));
         }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { error = ex.Message });
@@ -691,6 +722,15 @@ public sealed class EconomicsController : ControllerBase
                     request.IdempotencyKey),
                 cancellationToken);
             return Ok(ToDto(result.Run, result.ActionId, result.IsReplay));
+        }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
         }
         catch (InvalidOperationException ex)
         {
