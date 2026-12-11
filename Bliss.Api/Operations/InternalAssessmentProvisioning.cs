@@ -47,7 +47,8 @@ public static class InternalAssessmentProvisioning
     public static readonly IReadOnlySet<string> UnrelatedPendingMigrations = new HashSet<string>(StringComparer.Ordinal)
     {
         "20261205010000_CreatorIndustryEvidence", // CREATE TABLE "CreatorIndustryEvidence" + unique index on "ContentItems" only
-        "20261211060000_CustomQuotePersistence" // new schema "commercial" only (issue #891); no T02 contract table touched
+        "20261211060000_CustomQuotePersistence", // new schema "commercial" only (issue #891); no T02 contract table touched
+        "20261211120000_CustomQuotePayments" // schema "commercial" only (issue #891 stage 5); no T02 contract table touched
     };
 
     // The exact schema T02 provisioning writes/reads and the Academy assessment path depends on (table -> columns).
