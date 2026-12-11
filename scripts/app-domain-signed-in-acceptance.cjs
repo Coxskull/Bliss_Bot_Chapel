@@ -237,8 +237,9 @@ async function main() {
           rec(id.role, "operator approved a test advertiser membership (200)", a.status === 200, `got ${a.status}`);
           if (a.status === 200) approved++;
         }
-        if (pendingReceipts.size === 0) rec(id.role, "operator approval", "INTENTIONAL", "no pending test receipts in this run");
-        else rec(id.role, "approved exactly this run's test receipts", approved === pendingReceipts.size, `${approved}/${pendingReceipts.size}`);
+        // Nothing pending (e.g. already ACTIVE from an earlier run) records nothing: it is neither a pass nor a skip.
+        if (pendingReceipts.size > 0)
+          rec(id.role, "approved exactly this run's test receipts", approved === pendingReceipts.size, `${approved}/${pendingReceipts.size}`);
       }
       if (role === "staff") {
         const r = await api("/api/internal/creative-readiness");
