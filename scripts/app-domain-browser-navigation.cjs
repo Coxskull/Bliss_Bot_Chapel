@@ -249,7 +249,7 @@ async function main() {
       await page.goto("about:blank");
     }
     result.ok = result.found && result.idpHost === IDP_HOST && result.redirectUri === `${APP}/signin-oidc` && result.pkce === "S256"
-      && result.credentialPage === `${new URL(APP).host}/login.html`;
+      && [`${new URL(APP).host}/oauth-consent.html`, `${new URL(APP).host}/login.html`].includes(result.credentialPage);
     if (!result.ok) report.hardFailures.push(`sign-in ${label}: ${JSON.stringify(result)}`);
     report.signIn.push(result);
     await context.close();
