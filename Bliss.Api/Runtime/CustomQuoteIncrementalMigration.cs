@@ -256,7 +256,12 @@ public static class CustomQuoteIncrementalMigration
         command.Parameters.AddWithValue("triggers", PaymentTriggers.OrderBy(x => x, StringComparer.Ordinal).ToArray());
         command.CommandTimeout = 10;
         if (!(bool)(await command.ExecuteScalarAsync(ct) ?? false)) return false;
-        if (state != CatalogState.Installed || !requireEmpty) return true;
+        if (state != CatalogState.Installed) return true;
+        // By definition, not by name: every column, constraint, index and trigger binding equals the reviewed catalog,
+        // and every function body equals the migration text exactly.
+        if (!(await CatalogLinesAsync(connection, tx, ct)).SequenceEqual(CustomQuotePayments.CatalogDefinition, StringComparer.Ordinal)) return false;
+        if (!await BodiesMatchAsync(connection, tx, CustomQuotePayments.FunctionBodies(CustomQuotePayments.UpSql), ct)) return false;
+        if (!requireEmpty) return true;
         await using var empty = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM commercial.custom_quote_payment_instructions) + (SELECT count(*) FROM commercial.custom_quote_payment_bindings)
                  + (SELECT count(*) FROM commercial.custom_quote_payment_events) = 0
@@ -311,13 +316,51 @@ public static class CustomQuoteIncrementalMigration
         command.Parameters.AddWithValue("triggers", OwnedTriggers.OrderBy(x => x, StringComparer.Ordinal).ToArray());
         command.CommandTimeout = 10;
         if (!(bool)(await command.ExecuteScalarAsync(ct) ?? false)) return false;
-        if (state != CatalogState.Installed || !requireEmpty) return true;
+        if (state != CatalogState.Installed) return true;
+        // Function bodies exactly as reviewed; check_settlement is the stage 2 body, or the stage 5 body once stage 5 replaced it.
+        var stage2 = CustomQuotePayments.FunctionBodies(CustomQuotePersistence.UpSql);
+        var stage5Settlement = CustomQuotePayments.FunctionBodies(CustomQuotePayments.UpSql)["check_settlement"];
+        var bodies = await BodiesAsync(connection, tx, stage2.Keys.ToArray(), ct);
+        foreach (var (name, body) in stage2)
+            if (!bodies.TryGetValue(name, out var actual) || actual != body && !(name == "check_settlement" && actual == stage5Settlement))
+                return false;
+        if (!requireEmpty) return true;
         await using var empty = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM commercial.custom_quote_offers) + (SELECT count(*) FROM commercial.custom_quote_acceptances)
                  + (SELECT count(*) FROM commercial.custom_quote_receipt_outcomes) = 0
             """, connection, tx);
         empty.CommandTimeout = 10;
         return (bool)(await empty.ExecuteScalarAsync(ct) ?? false);
+    }
+
+    private static async Task<string[]> CatalogLinesAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand(CustomQuotePayments.CatalogQuery, connection, tx) { CommandTimeout = 10 };
+        var lines = new List<string>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) lines.Add(reader.GetString(0));
+        return lines.ToArray();
+    }
+
+    private static async Task<Dictionary<string, string>> BodiesAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, string[] names, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT p.proname, p.prosrc FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = 'commercial' AND p.proname = ANY(@names)
+            """, connection, tx) { CommandTimeout = 10 };
+        command.Parameters.AddWithValue("names", names);
+        var bodies = new Dictionary<string, string>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            if (!bodies.TryAdd(reader.GetString(0), reader.GetString(1))) bodies[reader.GetString(0)] = "\u0000overloaded";
+        return bodies;
+    }
+
+    private static async Task<bool> BodiesMatchAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, IReadOnlyDictionary<string, string> expected,
+        CancellationToken ct)
+    {
+        var actual = await BodiesAsync(connection, tx, expected.Keys.ToArray(), ct);
+        return expected.All(e => actual.TryGetValue(e.Key, out var body) && body == e.Value);
     }
 
     private static async Task<long> PublicTableCountAsync(NpgsqlConnection connection, NpgsqlTransaction tx, CancellationToken ct)
