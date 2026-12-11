@@ -22,7 +22,9 @@ namespace Bliss.Api.Controllers;
 [Route("api/advertisers/my-custom-quotes")]
 public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAuthenticationOptions auth, IConfiguration config) : ControllerBase
 {
-    public sealed record AcceptRequest(Guid OfferId, string? OfferDigest, Guid IdempotencyKey, bool AcceptedExactTerms);
+    public sealed record AcceptRequest(Guid OfferId, string? OfferDigest, string? TermsSha256, Guid IdempotencyKey, bool AcceptedExactTerms);
+
+    private static bool Hex64(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private async Task<Guid?> Customer(string subject, CancellationToken ct)
     {
@@ -30,12 +32,15 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
         return advertiserId != Guid.Empty && await StarterServiceOffer.ActiveMember(db, advertiserId, subject, ct) ? advertiserId : null;
     }
 
-    private static object View(CustomQuoteOfferStore.StoredOffer o, string state, int currentVersion, DateTimeOffset? acceptedAt) => new
+    // The customer is shown the immutable terms document exactly as stored and bound (scope, line descriptions,
+    // services, tax and total in their own currency, validity), never a generic summary.
+    private static object View(CustomQuoteOfferStore.StoredOffer o, string state, int currentVersion, DateTimeOffset? acceptedAt,
+        string termsJson, string termsSha256) => new
     {
         offerId = o.Id, quoteId = o.QuoteId, offerVersion = o.VersionNumber, currentVersion, orderReference = o.OrderReference,
         amountMinor = o.AmountMinor, currency = o.CurrencyCode, amountFormatted = Iso4217.Format(o.AmountMinor, o.CurrencyCode),
         issuedAt = o.IssuedAt, expiresAt = o.ExpiresAt, offerDigest = o.BindingDigest, state, acceptedAt,
-        scope = StaffCustomQuoteDeskController.Scope
+        terms = System.Text.Json.JsonDocument.Parse(termsJson).RootElement.Clone(), termsSha256
     };
 
     [HttpGet]
@@ -54,7 +59,7 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
             var items = await CustomQuoteAcceptance.ListAsync(connection, advertiserId, key, DateTimeOffset.UtcNow, ct);
             return Ok(new
             {
-                items = items.Select(i => View(i.Offer, i.State, i.CurrentVersion, i.AcceptedAt)),
+                items = items.Select(i => View(i.Offer, i.State, i.CurrentVersion, i.AcceptedAt, i.TermsJson, i.TermsSha256)),
                 paymentInitiated = false, paymentInstructions = "NOT_AVAILABLE"
             });
         }
@@ -71,7 +76,7 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
         var key = CustomQuoteDesk.BindingKey(config);
         if (!CustomQuoteAcceptance.Enabled(config) || key is null || string.IsNullOrWhiteSpace(subject) || subject.Length > 128) return StatusCode(403);
         if (request.OfferId == Guid.Empty || request.IdempotencyKey == Guid.Empty || !request.AcceptedExactTerms
-            || request.OfferDigest is not { Length: 64 } || !request.OfferDigest.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+            || !Hex64(request.OfferDigest) || !Hex64(request.TermsSha256))
             return BadRequest();
         try
         {
@@ -80,12 +85,13 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
             var connection = (NpgsqlConnection)db.Database.GetDbConnection();
             if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct)) return NotFound();
             var result = await CustomQuoteAcceptance.AcceptAsync(connection, (NpgsqlTransaction)tx.GetDbTransaction(), request.OfferId,
-                advertiserId, subject, request.OfferDigest, request.IdempotencyKey.ToString("D"), key, ct);
+                advertiserId, subject, request.OfferDigest, request.TermsSha256, request.IdempotencyKey.ToString("D"), key, ct);
             return result.Outcome switch
             {
                 "ACCEPTED" or "REPLAYED" => Ok(new
                 {
-                    offer = View(result.Offer!, "ACCEPTED", result.Offer!.VersionNumber, result.AcceptedAt), replay = result.Outcome == "REPLAYED",
+                    offer = View(result.Offer!, "ACCEPTED", result.Offer!.VersionNumber, result.AcceptedAt, result.TermsJson!, result.TermsSha256!),
+                    replay = result.Outcome == "REPLAYED",
                     paymentInitiated = false, paymentInstructions = "NOT_AVAILABLE"
                 }),
                 "NOT_FOUND" => NotFound(),

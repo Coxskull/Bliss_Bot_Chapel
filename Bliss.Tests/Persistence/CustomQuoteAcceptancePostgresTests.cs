@@ -46,24 +46,29 @@ public sealed class CustomQuoteAcceptancePostgresTests
             }
             var now = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             var input = CustomQuoteDeskTests.Input();
-            async Task<CustomQuoteOfferStore.StoredOffer> Issue(CustomQuoteDesk.DeskSnapshot s, int version, DateTimeOffset at, string key)
+            var terms = new Dictionary<Guid, string>();
+            async Task<CustomQuoteOfferStore.StoredOffer> Issue(CustomQuoteDesk.DeskSnapshot s, int version, DateTimeOffset at, string key,
+                Func<CustomQuoteDesk.DeskComposition, CustomQuoteDesk.DeskComposition>? alter = null)
             {
                 await using var c = new NpgsqlConnection(target);
                 await c.OpenAsync();
                 await using var tx = await c.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
                 var preview = CustomQuoteDesk.Compose(s, input, version, at).PreviewSha256;
                 var result = await CustomQuoteOfferStore.IssueAsync(c, tx, s.QuoteId, v => Task.FromResult<CustomQuoteOfferStore.IssueSource?>(
-                    new(CustomQuoteDesk.Compose(s, input, v, at), s.ApprovalDecisionId!.Value, s.VersionAuthor)),
+                    new((alter ?? (x => x))(CustomQuoteDesk.Compose(s, input, v, at)), s.ApprovalDecisionId!.Value, s.VersionAuthor)),
                     Key, "issuer-subject", key, preview, CustomQuoteDesk.InputSha256(s.QuoteId, input), default);
-                return result.Offer ?? throw new InvalidOperationException(result.RefusalCode);
+                var offer = result.Offer ?? throw new InvalidOperationException(result.RefusalCode);
+                terms[offer.Id] = CustomQuoteDesk.Compose(s, input, version, at).TermsSha256;
+                return offer;
             }
             async Task<CustomQuoteAcceptance.AcceptResult> Accept(Guid offerId, Guid advertiser, string subject, string digest, string key,
-                byte[]? serverKey = null)
+                byte[]? serverKey = null, string? presentedTerms = null)
             {
                 await using var c = new NpgsqlConnection(target);
                 await c.OpenAsync();
                 await using var tx = await c.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted);
-                return await CustomQuoteAcceptance.AcceptAsync(c, tx, offerId, advertiser, subject, digest, key, serverKey ?? Key, default);
+                return await CustomQuoteAcceptance.AcceptAsync(c, tx, offerId, advertiser, subject, digest,
+                    presentedTerms ?? terms.GetValueOrDefault(offerId), key, serverKey ?? Key, default);
             }
             async Task<IReadOnlyList<CustomQuoteAcceptance.CustomerOffer>> List(Guid advertiser, byte[]? serverKey = null)
             {
@@ -79,11 +84,17 @@ public sealed class CustomQuoteAcceptancePostgresTests
 
             var listed = Assert.Single(await List(advertiser));
             Assert.Equal(("AWAITING_ACCEPTANCE", 1_344_000L, "PHP"), (listed.State, listed.Offer.AmountMinor, listed.Offer.CurrencyCode));
+            // The customer sees the immutable terms exactly as bound: scope, line description, services, tax and total.
+            Assert.Equal(terms[v1.Id], listed.TermsSha256);
+            Assert.Contains("SINGLE_PLACEMENT_ONLY", listed.TermsJson);
+            Assert.Contains("Creator placement", listed.TermsJson);
+            Assert.Contains("\"taxMinor\":144000", listed.TermsJson);
             Assert.Empty(await List(other));
             Assert.Empty(await List(advertiser, serverKey: Enumerable.Repeat((byte)7, 32).ToArray()));   // unverifiable: never shown
 
             Assert.Equal("NOT_FOUND", (await Accept(v1.Id, other, "customer-b", v1.BindingDigest, "a1")).Outcome);
             Assert.Equal("TERMS_CHANGED_OR_TAMPERED", (await Accept(v1.Id, advertiser, "customer-a", new string('0', 64), "a1")).Outcome);
+            Assert.Equal("TERMS_CHANGED_OR_TAMPERED", (await Accept(v1.Id, advertiser, "customer-a", v1.BindingDigest, "a1", presentedTerms: new string('e', 64))).Outcome);
             Assert.Equal("ISSUER_CANNOT_ACCEPT", (await Accept(v1.Id, advertiser, "issuer-subject", v1.BindingDigest, "a1")).Outcome);
             Assert.Equal("STORED_OFFER_INTEGRITY_FAILED",
                 (await Accept(v1.Id, advertiser, "customer-a", v1.BindingDigest, "a1", Enumerable.Repeat((byte)7, 32).ToArray())).Outcome);
@@ -107,6 +118,12 @@ public sealed class CustomQuoteAcceptancePostgresTests
             var expired = await Issue(stale, 1, now.AddDays(-20), "i3");
             Assert.Equal("EXPIRED", (await Accept(expired.Id, advertiser, "customer-a", expired.BindingDigest, "a4")).Outcome);
             Assert.Equal("EXPIRED", (await List(advertiser)).Single(x => x.Offer.Id == expired.Id).State);
+
+            // An offer whose stored terms text does not hash to its bound digest is never shown and cannot be accepted.
+            var altered = await Issue(CustomQuoteDeskTests.Snapshot(quoteId: Guid.NewGuid()), 1, now, "i4",
+                x => x with { CostEvidenceJson = x.CostEvidenceJson.Replace("Creator placement", "Altered placement") });
+            Assert.DoesNotContain(await List(advertiser), x => x.Offer.Id == altered.Id);
+            Assert.Equal("STORED_OFFER_INTEGRITY_FAILED", (await Accept(altered.Id, advertiser, "customer-a", altered.BindingDigest, "a5")).Outcome);
 
             await using var check = new NpgsqlConnection(target);
             await check.OpenAsync();

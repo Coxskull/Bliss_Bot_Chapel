@@ -90,6 +90,13 @@ reporting rules.
      6. Insert, with the database clock as the acceptance time; the stage 2 trigger re-checks everything.
 
      A retry by the same person with the same key and digest replays. Anything else against an accepted offer is `ALREADY_ACCEPTED`.
+   - **Immutable customer terms, bound to the offer and the acceptance.**
+     - At issuance the composer builds `alpha.custom-quote-terms/v1` from server records only: the scope (`SINGLE_PLACEMENT_ONLY`), each line's kind and description, the services amount (subtotal plus margin; the margin is never shown separately), the tax jurisdiction, rate and amount, the total in the offer's currency, the validity, `agreementOnly: true` and `paymentInstructionsIncluded: false`. No legal service terms are invented.
+     - Its exact text is stored, as a JSON string, with its SHA-256 in the offer's append-only evidence.
+     - The HMAC binding becomes **v2**, which includes that terms digest (v1 is unchanged for offers without terms). Acceptance presents the binding digest, so the trigger-checked acceptance is cryptographically bound to exactly these terms.
+     - The customer view shows the terms document exactly as stored. The accept request must also present the `termsSha256` it was shown.
+     - Stored terms that don't hash to their digest, or a binding that doesn't verify, are hidden from the list and refused as `STORED_OFFER_INTEGRITY_FAILED`.
+     - This limited API is not an end-to-end purchase: no payment, delivery or legal terms are represented.
    - Switches: `Runtime:CustomQuoteAcceptance:Enabled` (default off), plus `CustomQuotes:BindingKey` and the schema. The paths are not on the restricted-preview edge allowlist. Responses state `paymentInitiated: false` and `paymentInstructions: NOT_AVAILABLE`.
 4. **Payment instructions.** These are generated per accepted offer, carrying the quote ID, version and digest in
    provider metadata. **They stay disabled until stage 5 is verified.** No automatic charging and no amount supplied

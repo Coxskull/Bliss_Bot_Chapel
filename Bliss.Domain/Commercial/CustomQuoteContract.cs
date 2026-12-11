@@ -138,8 +138,10 @@ public static class CustomQuoteCalculator
 }
 
 /// <summary>An issued offer: one exact quote version, customer, order, amount, currency and validity window.</summary>
+/// <remarks>TermsSha256, when present (64 lowercase hex), is the digest of the immutable customer terms document; it is
+/// then part of the binding (v2), so accepting the binding digest accepts exactly those terms.</remarks>
 public sealed record QuoteOffer(Guid QuoteId, int VersionNumber, Guid AdvertiserId, string OrderReference,
-    long AmountMinor, string CurrencyCode, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt);
+    long AmountMinor, string CurrencyCode, DateTimeOffset IssuedAt, DateTimeOffset ExpiresAt, string TermsSha256 = "");
 
 public static class QuoteBinding
 {
@@ -153,11 +155,17 @@ public static class QuoteBinding
         if (key is null || key.Length < 32) throw new ArgumentException("Binding key must be at least 32 bytes.", nameof(key));
         if (o.IssuedAt != WholeSeconds(o.IssuedAt) || o.ExpiresAt != WholeSeconds(o.ExpiresAt))
             throw new ArgumentException("Offer timestamps must be whole UTC seconds (issue offers via QuoteBinding.Issue).", nameof(o));
-        var canonical = string.Join('|', "alpha-quote-binding-v1", o.QuoteId.ToString("D"),
+        var canonical = string.Join('|', string.IsNullOrEmpty(o.TermsSha256) ? "alpha-quote-binding-v1" : "alpha-quote-binding-v2", o.QuoteId.ToString("D"),
             o.VersionNumber.ToString(CultureInfo.InvariantCulture), o.AdvertiserId.ToString("D"), o.OrderReference,
             o.AmountMinor.ToString(CultureInfo.InvariantCulture), o.CurrencyCode,
             o.IssuedAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture),
             o.ExpiresAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture));
+        if (!string.IsNullOrEmpty(o.TermsSha256))
+        {
+            if (o.TermsSha256.Length != 64 || !o.TermsSha256.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                throw new ArgumentException("Terms digest must be 64 lowercase hex characters.", nameof(o));
+            canonical += "|" + o.TermsSha256;
+        }
         return Convert.ToHexString(HMACSHA256.HashData(key, Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
     }
 
@@ -170,13 +178,13 @@ public static class QuoteBinding
     /// Compute from this exact request and issue only if Ready. Timestamps are normalized to whole UTC seconds here,
     /// so the stored offer and its binding digest can never disagree on precision.
     /// </summary>
-    public static QuoteOffer Issue(CustomQuoteRequest r)
+    public static QuoteOffer Issue(CustomQuoteRequest r, string termsSha256 = "")
     {
         var c = CustomQuoteCalculator.Compute(r);
         if (c.Status != QuoteComputationStatus.Ready || c.TotalMinor is not long total || c.ExpiresAt is not DateTimeOffset exp)
             throw new InvalidOperationException("Only a Ready computation can be issued as an offer.");
         return new QuoteOffer(r.QuoteId, r.VersionNumber, r.AdvertiserId, r.OrderReference, total, c.CurrencyCode,
-            WholeSeconds(r.IssuedAt), WholeSeconds(exp));
+            WholeSeconds(r.IssuedAt), WholeSeconds(exp), termsSha256);
     }
 
     public static DateTimeOffset WholeSeconds(DateTimeOffset t) =>

@@ -17,12 +17,15 @@ public static class CustomQuoteAcceptance
     public static string State(bool accepted, int version, int currentVersion, DateTimeOffset expiresAt, DateTimeOffset now) =>
         accepted ? "ACCEPTED" : version != currentVersion ? "SUPERSEDED" : now >= expiresAt ? "EXPIRED" : "AWAITING_ACCEPTANCE";
 
-    public sealed record CustomerOffer(CustomQuoteOfferStore.StoredOffer Offer, int CurrentVersion, DateTimeOffset? AcceptedAt, string State);
+    public sealed record CustomerOffer(CustomQuoteOfferStore.StoredOffer Offer, int CurrentVersion, DateTimeOffset? AcceptedAt, string State,
+        string TermsJson, string TermsSha256);
 
-    public sealed record AcceptResult(string Outcome, CustomQuoteOfferStore.StoredOffer? Offer, DateTimeOffset? AcceptedAt);
+    public sealed record AcceptResult(string Outcome, CustomQuoteOfferStore.StoredOffer? Offer, DateTimeOffset? AcceptedAt,
+        string? TermsJson = null, string? TermsSha256 = null);
 
-    // The advertiser's own offers, newest first and bounded. An offer whose stored binding digest does not verify
-    // under the server key is never shown (it could not be accepted either).
+    // The advertiser's own offers, newest first and bounded, each with its immutable customer terms. An offer whose
+    // stored terms do not hash to their digest, or whose binding (which covers that digest) does not verify under the
+    // server key, is never shown (it could not be accepted either).
     public static async Task<IReadOnlyList<CustomerOffer>> ListAsync(NpgsqlConnection connection, Guid advertiserId, byte[] key,
         DateTimeOffset now, CancellationToken ct)
     {
@@ -34,15 +37,18 @@ public static class CustomQuoteAcceptance
             """, connection);
         command.Parameters.AddWithValue("adv", advertiserId);
         command.Parameters.AddWithValue("limit", MaximumListed);
+        var rows = new List<(CustomQuoteOfferStore.StoredOffer Offer, int Current, DateTimeOffset? AcceptedAt)>();
+        await using (var r = await command.ExecuteReaderAsync(ct))
+            while (await r.ReadAsync(ct))
+                rows.Add((CustomQuoteOfferStore.ReadOffer(r), r.GetInt32(12),
+                    r.IsDBNull(13) ? null : new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(13), DateTimeKind.Utc))));
         var items = new List<CustomerOffer>();
-        await using var r = await command.ExecuteReaderAsync(ct);
-        while (await r.ReadAsync(ct))
+        foreach (var (offer, current, acceptedAt) in rows)
         {
-            var offer = CustomQuoteOfferStore.ReadOffer(r);
-            if (!QuoteBinding.Matches(CustomQuoteOfferStore.ToQuoteOffer(offer), key, offer.BindingDigest)) continue;
-            var current = r.GetInt32(12);
-            DateTimeOffset? acceptedAt = r.IsDBNull(13) ? null : new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(13), DateTimeKind.Utc));
-            items.Add(new CustomerOffer(offer, current, acceptedAt, State(acceptedAt is not null, offer.VersionNumber, current, offer.ExpiresAt, now)));
+            if (await CustomQuoteOfferStore.ReadTermsAsync(connection, null, offer.Id, ct) is not { } terms
+                || !QuoteBinding.Matches(CustomQuoteOfferStore.ToQuoteOffer(offer, terms.Sha256), key, offer.BindingDigest)) continue;
+            items.Add(new CustomerOffer(offer, current, acceptedAt, State(acceptedAt is not null, offer.VersionNumber, current, offer.ExpiresAt, now),
+                terms.Document, terms.Sha256));
         }
         return items;
     }
@@ -56,7 +62,7 @@ public static class CustomQuoteAcceptance
     // presented digest are checked on every request including replays (QuoteAcceptance.Evaluate); the issuing staff
     // member cannot accept; the acceptance time is the database clock; database refusals are returned as codes.
     public static async Task<AcceptResult> AcceptAsync(NpgsqlConnection connection, NpgsqlTransaction tx, Guid offerId, Guid advertiserId,
-        string subject, string? presentedDigest, string idempotencyKey, byte[] key, CancellationToken ct)
+        string subject, string? presentedDigest, string? presentedTermsSha256, string idempotencyKey, byte[] key, CancellationToken ct)
     {
         CustomQuoteOfferStore.StoredOffer? offer;
         await using (var read = new NpgsqlCommand("SELECT " + CustomQuoteOfferStore.OfferColumns
@@ -73,8 +79,13 @@ public static class CustomQuoteAcceptance
             lockQuote.Parameters.AddWithValue("q", offer.QuoteId);
             await lockQuote.ExecuteNonQueryAsync(ct);
         }
-        var domainOffer = CustomQuoteOfferStore.ToQuoteOffer(offer);
+        // The stored terms must hash to their digest and that digest is part of the binding: accepting the binding
+        // digest accepts exactly these terms. The customer must also present the terms digest they were shown.
+        if (await CustomQuoteOfferStore.ReadTermsAsync(connection, tx, offer.Id, ct) is not { } terms)
+            return new AcceptResult("STORED_OFFER_INTEGRITY_FAILED", null, null);
+        var domainOffer = CustomQuoteOfferStore.ToQuoteOffer(offer, terms.Sha256);
         if (!QuoteBinding.Matches(domainOffer, key, offer.BindingDigest)) return new AcceptResult("STORED_OFFER_INTEGRITY_FAILED", null, null);
+        if (!string.Equals(presentedTermsSha256, terms.Sha256, StringComparison.Ordinal)) return new AcceptResult("TERMS_CHANGED_OR_TAMPERED", null, null);
         if (string.Equals(offer.IssuedBySubject, subject, StringComparison.Ordinal)) return new AcceptResult("ISSUER_CANNOT_ACCEPT", null, null);
 
         int currentVersion;
@@ -101,7 +112,7 @@ public static class CustomQuoteAcceptance
             idempotencyKey, existingKey);
         switch (outcome)
         {
-            case AcceptanceOutcome.Replayed: return new AcceptResult("REPLAYED", offer, existing!.Value.At);
+            case AcceptanceOutcome.Replayed: return new AcceptResult("REPLAYED", offer, existing!.Value.At, terms.Document, terms.Sha256);
             case AcceptanceOutcome.Accepted: break;
             default: return new AcceptResult(outcome switch
             {
@@ -126,7 +137,7 @@ public static class CustomQuoteAcceptance
             insert.Parameters.AddWithValue("key", idempotencyKey);
             var at = (DateTime)(await insert.ExecuteScalarAsync(ct))!;
             await tx.CommitAsync(ct);
-            return new AcceptResult("ACCEPTED", offer, new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)));
+            return new AcceptResult("ACCEPTED", offer, new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)), terms.Document, terms.Sha256);
         }
         catch (PostgresException e) when (e.MessageText.StartsWith("QUOTE_", StringComparison.Ordinal))
         {

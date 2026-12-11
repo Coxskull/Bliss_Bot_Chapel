@@ -53,8 +53,20 @@ public static class CustomQuoteDesk
     public sealed record DeskInput(int MarginBasisPoints, string? TaxJurisdiction, int TaxBasisPoints, string? TaxSourceReference,
         bool TaxVerified, int ValidDays);
 
+    // TermsJson: the immutable customer terms document, built only from server records (scope, line descriptions,
+    // amounts, tax basis, validity). Its exact text is stored with the offer and its SHA-256 is part of the binding.
     public sealed record DeskComposition(IReadOnlyList<string> Missing, CustomQuoteRequest? Request, QuoteComputation? Computation,
-        string PreviewSha256, string CostEvidenceJson);
+        string PreviewSha256, string CostEvidenceJson, string TermsJson, string TermsSha256);
+
+    public static string Terms(DeskSnapshot s, CustomQuoteRequest request, QuoteComputation c, DeskInput input) => JsonSerializer.Serialize(new
+    {
+        schema = "alpha.custom-quote-terms/v1", scope = StaffCustomQuoteDeskController.Scope, orderReference = request.OrderReference,
+        offerVersion = request.VersionNumber, currency = c.CurrencyCode,
+        lines = s.Lines.Select(l => new { kind = "CREATOR_PLACEMENT", description = l.Description }),
+        servicesMinor = c.SubtotalMinor is long sub && c.MarginMinor is long margin ? sub + margin : (long?)null,
+        taxJurisdiction = request.Tax?.Jurisdiction, taxBasisPoints = request.Tax?.RateBasisPoints, taxMinor = c.TaxMinor, totalMinor = c.TotalMinor,
+        validDays = input.ValidDays, agreementOnly = true, paymentInstructionsIncluded = false
+    });
 
     // Digest of exactly what the issuer typed. Stored with the offer; a replay must present the same inputs, so an
     // old preview digest can never replay an offer for changed margin, tax or validity.
@@ -125,6 +137,8 @@ public static class CustomQuoteDesk
         var computation = CustomQuoteCalculator.Compute(request);
         foreach (var code in computation.Missing) if (!missing.Contains(code, StringComparer.Ordinal)) missing.Add(code);
 
+        var terms = Terms(s, request, computation, input);
+        var termsSha = ControlledAiService.Hash(terms);
         // What the issuing staff member confirms. Recomputed from current records at issuance; timestamps excluded.
         var preview = ControlledAiService.Hash(JsonSerializer.Serialize(new
         {
@@ -138,15 +152,19 @@ public static class CustomQuoteDesk
             plans = s.Lines.Select(l => l.PlanSha256),
             margin = input.MarginBasisPoints, taxJurisdiction = tax.Jurisdiction, taxBasisPoints = tax.RateBasisPoints,
             taxSource = tax.SourceReference, taxVerified = tax.Verified, validDays = input.ValidDays,
-            total = computation.TotalMinor
+            total = computation.TotalMinor, termsSha256 = termsSha
         }));
         var costEvidence = JsonSerializer.Serialize(evidence.Select(x => (object)x).Append(new
+        {
+            // Stored as a JSON string so its exact bytes (and so its SHA-256) survive jsonb normalization.
+            kind = "CUSTOMER_TERMS", termsSha256 = termsSha, document = terms
+        }).Append(new
         {
             kind = "PROVENANCE", sourceQuoteVersionId = s.VersionId, approvalDecisionId = s.ApprovalDecisionId, marketId = s.MarketId,
             marketProfileId = s.MarketProfileId, marketProfileVersion = s.MarketProfileVersion, previewSha256 = preview,
             inputSha256 = InputSha256(s.QuoteId, input)
         }));
-        return new DeskComposition(missing, missing.Count == 0 ? request : null, computation, preview, costEvidence);
+        return new DeskComposition(missing, missing.Count == 0 ? request : null, computation, preview, costEvidence, terms, termsSha);
     }
 
     public static async Task<DeskSnapshot?> LoadAsync(BlissDbContext db, Guid quoteId, DateTime now, CancellationToken ct)
@@ -250,8 +268,24 @@ public static class CustomQuoteOfferStore
             new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(7), DateTimeKind.Utc)),
             new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(8), DateTimeKind.Utc)), r.GetString(9).Trim(), r.GetString(10), r.GetString(11));
 
-    public static QuoteOffer ToQuoteOffer(StoredOffer o) =>
-        new(o.QuoteId, o.VersionNumber, o.AdvertiserId, o.OrderReference, o.AmountMinor, o.CurrencyCode, o.IssuedAt, o.ExpiresAt);
+    public static QuoteOffer ToQuoteOffer(StoredOffer o, string termsSha256 = "") =>
+        new(o.QuoteId, o.VersionNumber, o.AdvertiserId, o.OrderReference, o.AmountMinor, o.CurrencyCode, o.IssuedAt, o.ExpiresAt, termsSha256);
+
+    // The stored customer terms of an offer: its exact document text, returned only when it hashes to the stored digest.
+    public static async Task<(string Document, string Sha256)?> ReadTermsAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, Guid offerId,
+        CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT e->>'document', e->>'termsSha256' FROM commercial.custom_quote_offers o, jsonb_array_elements(o.cost_evidence) e
+            WHERE o.id=@id AND e->>'kind'='CUSTOMER_TERMS'
+            """, connection, tx);
+        command.Parameters.AddWithValue("id", offerId);
+        await using var r = await command.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.IsDBNull(0) || r.IsDBNull(1)) return null;
+        var (document, sha) = (r.GetString(0), r.GetString(1));
+        if (await r.ReadAsync(ct)) return null;   // exactly one terms entry
+        return ControlledAiService.Hash(document) == sha ? (document, sha) : null;
+    }
 
     // What the caller re-reads from server records INSIDE the issuing transaction, after the quote lock and the
     // source-row lock, for the version being issued.
@@ -309,7 +343,7 @@ public static class CustomQuoteOfferStore
         if (!composition.CostEvidenceJson.Contains("\"inputSha256\":\"" + requestInputSha256 + "\"", StringComparison.Ordinal))
             return new IssueResult(null, false, "INPUT_DIGEST_MISMATCH");
         var request = composition.Request;
-        var offer = QuoteBinding.Issue(request);
+        var offer = QuoteBinding.Issue(request, composition.TermsSha256);
         var c = composition.Computation!;
         var digest = QuoteBinding.Digest(offer, bindingKey);
         var id = Guid.NewGuid();

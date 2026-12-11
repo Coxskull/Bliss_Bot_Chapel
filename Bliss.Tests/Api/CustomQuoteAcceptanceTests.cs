@@ -34,14 +34,39 @@ public sealed class CustomQuoteAcceptanceTests
     public void Accept_request_carries_no_amount_currency_identity_or_time()
     {
         var names = typeof(AdvertiserCustomQuotesController.AcceptRequest).GetProperties().Select(p => p.Name).ToArray();
-        Assert.Equal(["OfferId", "OfferDigest", "IdempotencyKey", "AcceptedExactTerms"], names);
+        Assert.Equal(["OfferId", "OfferDigest", "TermsSha256", "IdempotencyKey", "AcceptedExactTerms"], names);
+    }
+
+    [Fact]
+    public void Binding_v2_covers_the_terms_digest()
+    {
+        var key = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        var composition = CustomQuoteDesk.Compose(CustomQuoteDeskTests.Snapshot(), CustomQuoteDeskTests.Input(), 1, Now);
+        Assert.Matches("^[0-9a-f]{64}$", composition.TermsSha256);
+        Assert.Contains("SINGLE_PLACEMENT_ONLY", composition.TermsJson);
+        Assert.Contains("Creator placement", composition.TermsJson);
+        Assert.Contains("\"totalMinor\":1344000", composition.TermsJson);
+        Assert.Contains("\"servicesMinor\":1200000", composition.TermsJson);
+        Assert.DoesNotContain("margin", composition.TermsJson, StringComparison.OrdinalIgnoreCase);
+        var withTerms = Bliss.Domain.Commercial.QuoteBinding.Issue(composition.Request!, composition.TermsSha256);
+        var withoutTerms = Bliss.Domain.Commercial.QuoteBinding.Issue(composition.Request!);
+        var other = withTerms with { TermsSha256 = new string('f', 64) };
+        var digest = Bliss.Domain.Commercial.QuoteBinding.Digest(withTerms, key);
+        Assert.NotEqual(digest, Bliss.Domain.Commercial.QuoteBinding.Digest(withoutTerms, key));
+        Assert.NotEqual(digest, Bliss.Domain.Commercial.QuoteBinding.Digest(other, key));
+        Assert.False(Bliss.Domain.Commercial.QuoteBinding.Matches(other, key, digest));
+        Assert.Throws<ArgumentException>(() => Bliss.Domain.Commercial.QuoteBinding.Digest(withTerms with { TermsSha256 = "ABC" }, key));
+        // The terms digest is part of what the issuer previews.
+        Assert.NotEqual(composition.PreviewSha256,
+            CustomQuoteDesk.Compose(CustomQuoteDeskTests.Snapshot(), CustomQuoteDeskTests.Input(days: 13), 1, Now).PreviewSha256);
     }
 
     [Fact]
     public async Task Customer_endpoints_are_closed_while_off()
     {
         await using var factory = new AdvertiserPrivacyHttpFactory(operatorReviewEnabled: true);
-        var body = new { offerId = Guid.NewGuid(), offerDigest = new string('a', 64), idempotencyKey = Guid.NewGuid(), acceptedExactTerms = true };
+        var body = new { offerId = Guid.NewGuid(), offerDigest = new string('a', 64), termsSha256 = new string('b', 64), idempotencyKey = Guid.NewGuid(),
+            acceptedExactTerms = true };
         foreach (var (subject, mode) in new[] { ("fixture-b", "pending"), ("fixture-operator", "operator") })
         {
             using var client = factory.CreateSecureClient();
