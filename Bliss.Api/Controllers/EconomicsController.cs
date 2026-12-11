@@ -1,6 +1,7 @@
 using Bliss.Api.Contracts;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
+using Bliss.Domain.Economics;
 using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -124,6 +125,32 @@ public sealed class EconomicsController : ControllerBase
 
         return Ok(await ProjectObservations(query.OrderByDescending(x => x.RetrievedAt))
             .ToListAsync(cancellationToken));
+    }
+
+    // AGM-015 section 05: benchmark observations with their Supplier Research evidence profile (from the canonical document
+    // of the candidate that promoted them) and whether that profile is complete. Read-only; bounded; for downstream
+    // pricing, matchmaking and Mission Control. An observation without a canonical document reports evidenceComplete=false.
+    // Promoted benchmarks with their Supplier Research evidence, for pricing, matchmaking and Mission Control
+    // (stable keyset pages; see BenchmarkEvidenceReadback).
+    [HttpGet("benchmark-evidence")]
+    public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, Guid? after, CancellationToken cancellationToken)
+    {
+        var page = await BenchmarkEvidenceReadback.PageAsync(_db, marketId, mediaChannel, after, cancellationToken: cancellationToken);
+        var items = page.Items.Select(x => new
+        {
+            observationId = x.ObservationId, marketId = x.GeographicMarketId, marketCode = x.MarketCode, metric = x.Metric,
+            value = x.Value, rangeLow = x.RangeLow, rangeHigh = x.RangeHigh, currency = x.Currency, currencyExponent = x.CurrencyExponent,
+            publicationDate = x.PublicationDate, retrievedAt = x.RetrievedAt, confidenceLevel = x.ConfidenceLevel,
+            verificationStatus = x.VerificationStatus,
+            source = new { name = x.SourceName, url = x.SourceUrl, approved = x.SourceApproved },
+            evidenceProfile = x.EvidenceProfile,
+            evidenceComplete = x.EvidenceComplete, evidenceMissing = x.EvidenceMissing,
+            // Bliss checks the excerpt digest and that each price is quoted in it; it cannot re-fetch or authenticate the
+            // capture itself. A staff reviewer's independent check is the trust anchor.
+            sourceAuthenticity = x.EvidenceProfile is null ? null : "EXCERPT_DIGEST_AND_PRICE_BINDING_CHECKED_CAPTURE_NOT_AUTHENTICATED",
+            quoteAuthority = false
+        }).ToList();
+        return Ok(new { items, schema = BenchmarkEvidenceProfile.Schema, scanned = page.Scanned, nextAfter = page.NextAfter });
     }
 
     [HttpGet("observations/{id:guid}")]
@@ -581,6 +608,15 @@ public sealed class EconomicsController : ControllerBase
                 ? Ok(dto)
                 : CreatedAtAction(nameof(GetResearchRun), new { id = dto.Id }, dto);
         }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { error = ex.Message });
@@ -618,6 +654,15 @@ public sealed class EconomicsController : ControllerBase
                 cancellationToken);
             return Ok(ToDto(result.Run, result.ActionId, result.IsReplay));
         }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { error = ex.Message });
@@ -644,6 +689,15 @@ public sealed class EconomicsController : ControllerBase
                     request.IdempotencyKey),
                 cancellationToken);
             return Ok(ToDto(result.Run, result.ActionId, result.IsReplay));
+        }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
         }
         catch (InvalidOperationException ex)
         {
