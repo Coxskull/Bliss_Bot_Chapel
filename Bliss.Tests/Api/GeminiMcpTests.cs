@@ -176,8 +176,8 @@ public sealed class GeminiMcpTests
     [InlineData("https://oauth-redirect-2.googleusercontent.com/r/x", true)]
     [InlineData("https://evil.example/r/x", false)]
     [InlineData("http://oauth-redirect.googleusercontent.com/r/x", false)]
-    [InlineData("https://oauth-redirect.googleusercontent.com.evil.example/r", false)]
-    [InlineData("https://user@oauth-redirect.googleusercontent.com/r", false)]
+    [InlineData("https://oauth-redirect.googleusercontent.com.evil.example/r/x", false)]
+    [InlineData("https://user@oauth-redirect.googleusercontent.com/r/x", false)]
     [InlineData("https://sites.googleusercontent.com/r", false)]
     public void Only_the_Gemini_oauth_relay_may_receive_codes(string uri, bool allowed) =>
         Assert.Equal(allowed, GeminiMcpAuthority.ValidRedirect(uri));
@@ -412,5 +412,55 @@ public sealed class GeminiMcpTests
             GeminiInspectionTools.Observation("mission-control", "status", "UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), orders);
         Assert.Equal(("UNAVAILABLE", "EXISTING_CHANNEL_NOT_CONFIGURED"), (gap.Status, gap.Reason));
         Assert.Null(gap.Data!["factory_desk"]);
+    }
+
+    [Fact]
+    public async Task Two_max_bridge_demo_normalizes_status_and_isolates_execution_tools()
+    {
+        var tools = new GeminiInspectionTools
+        {
+            MissionControlStatus = _ => Task.FromResult(
+                GeminiInspectionTools.Observation(
+                    "mission-control",
+                    "status",
+                    "UNAVAILABLE",
+                    "EXISTING_CHANNEL_NOT_CONFIGURED",
+                    new JsonObject
+                    {
+                        ["bridge_demo"] = "gemini/two-max-bridge-demo",
+                        ["authority"] = new JsonObject
+                        {
+                            ["payment"] = false,
+                            ["outreach"] = false,
+                            ["fulfillment"] = false
+                        }
+                    }))
+        };
+
+        var callWithoutExecution = JsonNode.Parse("""{"jsonrpc":"2.0","id":"demo-1","method":"tools/call","params":{"name":"mission_control_status","arguments":{}}}""")!;
+        var reply = await GeminiMcpServer.HandleAsync(callWithoutExecution, tools, CancellationToken.None);
+        Assert.NotNull(reply);
+        Assert.Equal("demo-1", reply!["id"]!.GetValue<string>());
+
+        var result = reply["result"]!.AsObject();
+        Assert.False(result["isError"]!.GetValue<bool>());
+
+        var obs = result["structuredContent"]!["untrusted_observation"]!.AsObject();
+        Assert.Equal("UNAVAILABLE", obs["status"]!.GetValue<string>());
+        Assert.Equal("EXISTING_CHANNEL_NOT_CONFIGURED", obs["reason"]!.GetValue<string>());
+        Assert.Equal("gemini/two-max-bridge-demo", obs["data"]!["bridge_demo"]!.GetValue<string>());
+        Assert.False(obs["data"]!["authority"]!["payment"]!.GetValue<bool>());
+        Assert.False(obs["data"]!["authority"]!["outreach"]!.GetValue<bool>());
+        Assert.False(obs["data"]!["authority"]!["fulfillment"]!.GetValue<bool>());
+
+        var evidence = GeminiMcpController.ExecutionEvidence(callWithoutExecution, reply);
+        Assert.Equal("tools/call", evidence.Method);
+        Assert.Equal("mission_control_status", evidence.Tool);
+        Assert.Equal("UNAVAILABLE", evidence.Outcome);
+
+        var disallowedExecutionCall = JsonNode.Parse("""{"jsonrpc":"2.0","id":"demo-2","method":"tools/call","params":{"name":"create_branch","arguments":{}}}""")!;
+        var rejected = await GeminiMcpServer.HandleAsync(disallowedExecutionCall, tools, CancellationToken.None);
+        Assert.NotNull(rejected);
+        Assert.Equal(-32602, rejected!["error"]!["code"]!.GetValue<int>());
     }
 }
