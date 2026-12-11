@@ -35,9 +35,13 @@ reporting rules.
 
 ## Later stages (each a separate reviewed PR; none enabled before its own acceptance)
 
-1. **Persistence.** Add minor-unit amount columns to `QuoteVersion` (alongside the existing `decimal` columns, without
-   rewriting history), plus `QuoteOffer` (binding fields, digest, expiry) and `QuoteAcceptance` (idempotency key unique
-   per quote). The binding key is server configuration, never in code or the database.
+1. **Persistence (delivered: `20261211060000_CustomQuotePersistence`, schema `commercial`, append-only).**
+   - `custom_quote_offers`: one row per quote version, with the minor-unit breakdown, an `amount = subtotal + margin + tax` CHECK, an uppercase ISO currency, whole-second validity of at most 30 days, a unique binding digest, the approving decision, and idempotency.
+   - `custom_quote_acceptances`: one per offer. A trigger enforces the same advertiser, the exact digest, the validity window and the current version only.
+   - `custom_quote_receipt_outcomes`: every examined receipt once, with its matcher outcome. **At most one `MATCHED` per offer**, and a trigger re-checks the exact amount, currency and settlement window.
+   - `custom_quote_settled_by_currency`: a per-currency view, with no cross-currency total.
+
+   The existing `decimal` `QuoteVersion` history is not rewritten. The binding key is server configuration, never in code or the database.
 2. **Staff Commercial Desk.** Compose a quote from the existing `MarketEconomicProfile`, `InventoryRateBenchmark` and
    creator-placement evidence. Staff see `InformationRequired` codes, enter margin and tax basis, and issue an offer
    that is human-approved through the existing `QuoteApprovalDecision`.
