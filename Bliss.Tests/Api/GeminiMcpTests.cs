@@ -437,18 +437,7 @@ public sealed class GeminiMcpTests
                     }))
         };
 
-        var callWithoutExecution = JsonNode.Parse("""
-            {
-              "jsonrpc": "2.0",
-              "id": "demo-1",
-              "method": "tools/call",
-              "params": {
-                "name": "mission_control_status",
-                "arguments": {}
-              }
-            }
-            """)!;
-
+        var callWithoutExecution = JsonNode.Parse("""{"jsonrpc":"2.0","id":"demo-1","method":"tools/call","params":{"name":"mission_control_status","arguments":{}}}""")!;
         var reply = await GeminiMcpServer.HandleAsync(callWithoutExecution, tools, CancellationToken.None);
         Assert.NotNull(reply);
         Assert.Equal("demo-1", reply!["id"]!.GetValue<string>());
@@ -459,9 +448,7 @@ public sealed class GeminiMcpTests
         var obs = result["structuredContent"]!["untrusted_observation"]!.AsObject();
         Assert.Equal("UNAVAILABLE", obs["status"]!.GetValue<string>());
         Assert.Equal("EXISTING_CHANNEL_NOT_CONFIGURED", obs["reason"]!.GetValue<string>());
-        Assert.Equal(
-            "gemini/two-max-bridge-demo",
-            obs["data"]!["bridge_demo"]!.GetValue<string>());
+        Assert.Equal("gemini/two-max-bridge-demo", obs["data"]!["bridge_demo"]!.GetValue<string>());
         Assert.False(obs["data"]!["authority"]!["payment"]!.GetValue<bool>());
         Assert.False(obs["data"]!["authority"]!["outreach"]!.GetValue<bool>());
         Assert.False(obs["data"]!["authority"]!["fulfillment"]!.GetValue<bool>());
@@ -469,20 +456,9 @@ public sealed class GeminiMcpTests
         var evidence = GeminiMcpController.ExecutionEvidence(callWithoutExecution, reply);
         Assert.Equal("tools/call", evidence.Method);
         Assert.Equal("mission_control_status", evidence.Tool);
-        Assert.Equal("UNAVAILABLE", evidence.Status);
+        Assert.Equal("UNAVAILABLE", evidence.Outcome);
 
-        var disallowedExecutionCall = JsonNode.Parse("""
-            {
-              "jsonrpc": "2.0",
-              "id": "demo-2",
-              "method": "tools/call",
-              "params": {
-                "name": "create_branch",
-                "arguments": {}
-              }
-            }
-            """)!;
-
+        var disallowedExecutionCall = JsonNode.Parse("""{"jsonrpc":"2.0","id":"demo-2","method":"tools/call","params":{"name":"create_branch","arguments":{}}}""")!;
         var rejected = await GeminiMcpServer.HandleAsync(disallowedExecutionCall, tools, CancellationToken.None);
         Assert.NotNull(rejected);
         Assert.Equal(-32602, rejected!["error"]!["code"]!.GetValue<int>());
