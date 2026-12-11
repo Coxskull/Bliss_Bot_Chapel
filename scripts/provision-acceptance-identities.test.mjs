@@ -72,3 +72,53 @@ test("secret value goes over stdin, never argv", async () => {
   assert.ok(!seen.argv.join(" ").includes("s3cret-value"));
   assert.ok(password() !== password());
 });
+
+test("mid-run failure rolls back ONLY the users this run created and names written secrets", async () => {
+  const calls = []; let posts = 0;
+  const fetchImpl = async (u, init = {}) => {
+    const method = init.method || "GET"; calls.push({ url: String(u), method });
+    if (method === "GET") return { ok: true, status: 200, json: async () => ({ users: [{ email: "someone-else@test.example.com", id: "pre-existing" }] }) };
+    if (method === "DELETE") return { ok: true, status: 200 };
+    posts++;
+    if (posts === 3) return { ok: false, status: 500, json: async () => ({}) };
+    return { ok: true, status: 200, json: async () => ({ id: `created-${posts}` }) };
+  };
+  const written = [];
+  await assert.rejects(provision({ url: URL_OK, key: KEY, domain: "test.example.com", fetchImpl,
+    setSecret: async n => written.push(n), log: () => {} }), err => {
+      assert.match(err.message, /rolled back 2\/2 user\(s\) created by this run/);
+      assert.match(err.message, /BLISS_ACCEPT_ADVERTISER_B_PASSWORD/);
+      assert.ok(!/MANUAL CLEANUP/.test(err.message));
+      return true; });
+  const deletes = calls.filter(c => c.method === "DELETE").map(c => c.url.split("/").pop());
+  assert.deepEqual(deletes.sort(), ["created-1", "created-2"]);
+  assert.ok(!deletes.includes("pre-existing"), "never touches a pre-existing user");
+});
+
+test("a failed rollback is reported for manual cleanup by subject", async () => {
+  let posts = 0;
+  const fetchImpl = async (u, init = {}) => {
+    const method = init.method || "GET";
+    if (method === "GET") return { ok: true, status: 200, json: async () => ({ users: [] }) };
+    if (method === "DELETE") return { ok: false, status: 500 };
+    posts++;
+    return posts === 2 ? { ok: false, status: 422, json: async () => ({}) } : { ok: true, status: 200, json: async () => ({ id: "created-1" }) };
+  };
+  await assert.rejects(provision({ url: URL_OK, key: KEY, domain: "test.example.com", fetchImpl, setSecret: async () => {}, log: () => {} }),
+    /MANUAL CLEANUP NEEDED for subject\(s\) created-1/);
+});
+
+test("gh preflight requires admin on the repo; hidden prompt never echoes the key", async () => {
+  const { ghPreflight, promptHidden } = await import("./provision-acceptance-identities.mjs");
+  assert.throws(() => ghPreflight({ spawnSyncImpl: () => ({ status: 0, stdout: "false\n" }) }), /ADMIN permission/);
+  assert.throws(() => ghPreflight({ spawnSyncImpl: () => ({ status: 1, stdout: "" }) }), /ADMIN permission/);
+  ghPreflight({ spawnSyncImpl: () => ({ status: 0, stdout: "true\n" }) });
+  const input = new EventEmitter(); input.isTTY = true; input.setRawMode = () => {}; input.resume = () => {}; input.pause = () => {}; input.setEncoding = () => {};
+  let echoed = ""; const output = { write: s => { echoed += s; } };
+  const p = promptHidden("Key: ", { input, output });
+  input.emit("data", "sb_secret_abc"); input.emit("data", "x\u007f"); input.emit("data", "\r");
+  assert.equal(await p, "sb_secret_abc");
+  assert.ok(!echoed.includes("sb_secret"), "key is never echoed");
+  const nonTty = new EventEmitter(); nonTty.isTTY = false;
+  await assert.rejects(promptHidden("Key: ", { input: nonTty, output }), /interactive terminal/);
+});

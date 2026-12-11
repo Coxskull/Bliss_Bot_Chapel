@@ -77,4 +77,8 @@ test("a run with any skipped or unavailable check is never green acceptance", ()
   assert.equal(acceptanceVerdict({ pass: 0, fail: 0, skip: 0 }), "NOT_ACCEPTANCE_LANES_MISSING");
   assert.equal(acceptanceVerdict({ pass: 9, fail: 1, skip: 3 }), "FAILED");
   assert.equal(acceptanceVerdict({ pass: 20, fail: 0, skip: 0 }), "ACCEPTED");
+  // An operator's deliberate writes=false is distinct from a missing lane; approval pending is its own state.
+  assert.equal(acceptanceVerdict({ pass: 30, fail: 0, skip: 0, intentional: 2, pendingApproval: 0 }), "ACCEPTED_READ_ONLY");
+  assert.equal(acceptanceVerdict({ pass: 30, fail: 0, skip: 0, intentional: 2, pendingApproval: 2 }), "NOT_ACCEPTANCE_APPROVAL_PENDING");
+  assert.equal(acceptanceVerdict({ pass: 30, fail: 0, skip: 1, intentional: 2, pendingApproval: 2 }), "NOT_ACCEPTANCE_LANES_MISSING");
 });

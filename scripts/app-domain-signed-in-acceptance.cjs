@@ -104,8 +104,11 @@ async function main() {
     return { role, email: process.env[p + "_EMAIL"], password: process.env[p + "_PASSWORD"] };
   });
   const results = [];
-  const rec = (role, check, ok, detail = "") => { results.push({ role, check, status: ok === null ? "SKIP" : ok ? "PASS" : "FAIL", detail });
-    console.log(`${ok === null ? "SKIP" : ok ? "PASS" : "FAIL"} [${role}] ${check}${detail ? " — " + detail : ""}`); };
+  // ok: true PASS | false FAIL | null SKIP (missing/unavailable: never acceptance) |
+  // "INTENTIONAL" (operator chose writes=false) | "PENDING_APPROVAL" (identity fine, staff approval not yet done).
+  const statusOf = ok => ok === "INTENTIONAL" || ok === "PENDING_APPROVAL" ? ok : ok === null ? "SKIP" : ok ? "PASS" : "FAIL";
+  const rec = (role, check, ok, detail = "") => { const status = statusOf(ok); results.push({ role, check, status, detail });
+    console.log(`${status} [${role}] ${check}${detail ? " — " + detail : ""}`); };
   const { chromium } = require("playwright");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
   const appHost = new URL(APP).host;
@@ -170,7 +173,7 @@ async function main() {
           draftKeys[id.role + "_business"] = me.body?.id ?? null;
         } else {
           rec(id.role, "no business profile before approval (403)", me.status === 403, `got ${me.status}`);
-          rec(id.role, "membership approved through operator review", null, `state=${state}: approval pending; not acceptance`);
+          rec(id.role, "membership approved through operator review", "PENDING_APPROVAL", `state=${state}`);
         }
       }
       if (role === "creator") {
@@ -198,7 +201,7 @@ async function main() {
       await cross.close();
       // 7. Opt-in write + reload persistence (advertisers only, idempotent fixture draft).
       if (role === "advertiser" && draftKeys[id.role + "_state"] !== "ACTIVE") {
-        rec(id.role, "own campaign drafts", null, "requires an ACTIVE approved membership; not acceptance");
+        rec(id.role, "own campaign drafts", "PENDING_APPROVAL", "requires an ACTIVE approved membership");
       } else if (role === "advertiser") {
         const key = fixtureKey(id.email); draftKeys[id.role] = key;
         if (writes) {
@@ -208,7 +211,7 @@ async function main() {
             body: JSON.stringify({ requestKey: key, name: FIXTURE_NAME, brief: FIXTURE_BRIEF }) });
           rec(id.role, "fixture draft write accepted (201 new / 200 idempotent)", [200, 201].includes(w.status), `got ${w.status}`);
           await page.reload({ waitUntil: "networkidle" });
-        } else rec(id.role, "fixture draft write", null, "writes disabled for this run");
+        } else rec(id.role, "fixture draft write", "INTENTIONAL", "writes disabled for this run (read-only verification)");
         const list = await api("/api/advertisers/my-campaign-drafts");
         const listOk = list.status === 200 && Array.isArray(list.body);
         const ids = listOk ? list.body.map(d => d.campaignId) : null;
@@ -244,18 +247,25 @@ async function main() {
   }
   await browser.close();
   const summary = { at: new Date().toISOString(), writes, pass: results.filter(r => r.status === "PASS").length,
-    fail: results.filter(r => r.status === "FAIL").length, skip: results.filter(r => r.status === "SKIP").length, results };
+    fail: results.filter(r => r.status === "FAIL").length, skip: results.filter(r => r.status === "SKIP").length,
+    intentional: results.filter(r => r.status === "INTENTIONAL").length,
+    pendingApproval: results.filter(r => r.status === "PENDING_APPROVAL").length, results };
   await fs.writeFile(path.join(out, "signed-in-report.json"), JSON.stringify(summary, null, 2));
-  console.log(`SUMMARY pass=${summary.pass} fail=${summary.fail} skip=${summary.skip} writes=${writes}`);
+  console.log(`SUMMARY pass=${summary.pass} fail=${summary.fail} skip=${summary.skip} intentional=${summary.intentional} pending_approval=${summary.pendingApproval} writes=${writes}`);
   if (summary.pass === 0 && summary.fail === 0) console.log("NO IDENTITIES CONFIGURED — this run is not acceptance evidence.");
   // A skipped lane is never acceptance: the run must not finish green unless every lane was exercised.
   const verdict = acceptanceVerdict(summary);
   console.log(`VERDICT ${verdict}`);
-  process.exitCode = verdict === "ACCEPTED" ? 0 : verdict === "FAILED" ? 1 : 3;
+  process.exitCode = verdict === "ACCEPTED" || verdict === "ACCEPTED_READ_ONLY" ? 0 : verdict === "FAILED" ? 1 : 3;
+  console.log("SCOPE creator lane = role-free pending registration only; verified creator capability " +
+    "(bliss.creator + verified profile /api/creators/me) is NOT exercised and is not part of this verdict.");
 }
+// FAILED > lanes missing/unavailable > approval pending > read-only accepted > fully accepted.
 function acceptanceVerdict(summary) {
   if (summary.fail > 0) return "FAILED";
   if (summary.skip > 0 || summary.pass === 0) return "NOT_ACCEPTANCE_LANES_MISSING";
+  if ((summary.pendingApproval ?? 0) > 0) return "NOT_ACCEPTANCE_APPROVAL_PENDING";
+  if ((summary.intentional ?? 0) > 0) return "ACCEPTED_READ_ONLY";
   return "ACCEPTED";
 }
 module.exports.acceptanceVerdict = acceptanceVerdict;
