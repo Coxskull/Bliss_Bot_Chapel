@@ -262,4 +262,16 @@ public sealed class CustomQuoteDeskTests
         Assert.Contains("CUSTOMER_BUDGET_INVALID", CustomQuoteDesk.Compose(snapshot with { Budget = Budget(0m) }, WithExtras(), 1, Now).Missing);
         Assert.Contains("CUSTOMER_BUDGET_INVALID", CustomQuoteDesk.Compose(snapshot with { Budget = Budget(100.001m) }, WithExtras(), 1, Now).Missing);
     }
+
+    [Fact]
+    public void Staff_review_terms_are_the_exact_stored_document_bound_by_the_preview()
+    {
+        var c = CustomQuoteDesk.Compose(Snapshot() with { Benchmarks = [Evidence()] }, WithExtras(), 1, Now);
+        Assert.Empty(c.Missing);
+        Assert.Equal(c.TermsSha256, ControlledAiService.Hash(c.TermsJson));
+        Assert.Contains("\"termsSha256\":\"" + c.TermsSha256 + "\"", c.CostEvidenceJson);              // stored with the offer
+        var otherTerms = CustomQuoteDesk.Compose(Snapshot() with { Benchmarks = [Evidence()] }, WithExtras(quantity: 3), 1, Now);
+        Assert.NotEqual(c.TermsSha256, otherTerms.TermsSha256);
+        Assert.NotEqual(c.PreviewSha256, otherTerms.PreviewSha256);                                         // preview binds the terms
+    }
 }

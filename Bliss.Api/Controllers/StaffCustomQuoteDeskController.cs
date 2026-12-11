@@ -79,6 +79,10 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 scope = composition.Request?.Costs.Any(x => x.Kind != "CREATOR_PLACEMENT") == true ? CustomQuoteDesk.ScopeWithServices : Scope,
                 costs = composition.Request?.Costs.Select(x => new { kind = x.Kind, description = x.Description, amountMinor = x.AmountMinor, evidence = x.EvidenceReference }),
                 customerBudget = CustomQuoteDesk.BudgetFitCode(composition, snapshot),
+                // The exact customer terms document the server will store and bind, for staff review before termsReviewed.
+                // Only for a READY composition; termsSha256 is inside previewSha256, so issuance binds what was reviewed.
+                terms = composition.Missing.Count == 0 ? System.Text.Json.JsonDocument.Parse(composition.TermsJson).RootElement.Clone() : (object?)null,
+                termsSha256 = composition.Missing.Count == 0 ? composition.TermsSha256 : null,
                 offered = false, shownToCustomer = false, paymentInitiated = false
             });
         }
