@@ -80,12 +80,28 @@ reporting rules.
    - Additional cost kinds (production, coordination, media, third party) need their own server-owned evidence records before they can be composed. They are not typed in by hand.
 3. **Customer acceptance.** The advertiser dashboard shows the issued offer (amount formatted in its own currency) and
    accepts with CSRF and an idempotency key. The tenant is bound to the ACTIVE membership.
-4. **Payment instructions.** These are generated per accepted offer, carrying the quote ID, version and digest in
-   provider metadata. **They stay disabled until stage 5 is verified.** No automatic charging and no amount supplied
-   by the client.
-5. **Reconciliation.** Generalize the read-only provider readback from the fixed `14900`/`usd` checks to
-   `QuoteReceiptMatcher`. Settlement, artwork delivery and closure require `Matched`. Mission Control and the Factory
-   readback report per currency.
+4. **Payment instructions: domain plan delivered offline; schema and wiring PROPOSED for review.** No provider call exists.
+   - **Delivered: `Bliss.Domain/Commercial/CustomQuotePayment.cs`.** `Plan(offer, offerId, bindingDigest, acceptedAt, currentVersion, now, attempt)` plans one instruction only for an **accepted, current, unexpired** offer:
+     - the exact provider amount via `StripeCurrencyRules`; THB or any unconfigured currency is refused, never converted;
+     - a deterministic provider idempotency key per offer and attempt (`alpha-cq-<offer>-a<n>`, at most 5 attempts);
+     - a session expiry that never outlives the offer, within the provider's 30-minute to 24-hour window;
+     - metadata carrying offer, quote, version, order reference and the server binding digest.
+
+     Every refusal is named. `ObservationOutcome` maps matcher results exactly onto the stored observation vocabulary; a test cross-checks it against the migration SQL.
+   - **Proposed append-only schema** (a new reviewed migration; it would again need the guarded targeted runner and a fresh recovery receipt before production):
+     - `commercial.custom_quote_payment_instructions`: `id`; `offer_id` referencing `custom_quote_acceptances`; `attempt`, unique per offer; `provider`; `provider_idempotency_key`, unique; `provider_amount`; `provider_currency`; `session_expires_at`, no later than the offer's expiry; `metadata_sha256`; `prepared_by`; `prepared_at`. It is written **before** any provider request.
+     - `commercial.custom_quote_payment_bindings`: `instruction_id` as primary key; `provider`; `provider_payment_reference`, unique per provider; `recorded_at`. It is written with the provider's reference **before** the customer receives any link.
+     - `check_settlement` is replaced so a `MATCHED` observation also requires a binding row whose `provider_payment_reference` equals the observation's, for the same offer. The database then guarantees settlement only against a reference recorded in advance.
+   - **Proposed flow, all default-off** (`Runtime:CustomQuotePayments:Enabled`):
+     1. Plan.
+     2. Persist the instruction.
+     3. Check live merchant identity with the existing restricted readback, refusing if unverified.
+     4. Make the provider request with the idempotency key and metadata.
+     5. Persist the binding.
+     6. Return the link.
+
+     A lost response retries with the **same** attempt key, so the provider returns the same object. Expired or abandoned sessions are new attempts, and are never reused across offers.
+5. **Reconciliation (proposed).** The read-only provider readback gives each event to `QuoteReceiptMatcher`, with the expected reference taken from the binding row. Each event is recorded once as an append-only observation, keyed by `(provider, provider_event_id)`. Settlement, artwork delivery and closure require `MATCHED`. Mission Control and the Factory readback report per currency. Refunds, disputes and partial payments are held for staff and never auto-corrected.
 
 ## Legacy Starter path (kept, not extended)
 
