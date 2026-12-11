@@ -736,12 +736,16 @@ if (askAlphaInput && askAlphaSend && askAlphaThread) {
   const title = widget.querySelector("#ask-alpha-title");
   const input = widget.querySelector("#ask-alpha-input");
   const wide = () => !root.matchMedia || root.matchMedia("(min-width: 601px)").matches;
-  const setOpen = open => {
+  const setOpen = (open, clearDraft = false) => {
+    if (!open && clearDraft && input && !input.disabled) input.value = "";
     dialog.hidden = !open;
     widget.classList.toggle("is-open", open);
     launcher.setAttribute("aria-expanded", String(open));
     launcher.setAttribute("aria-label", open ? "Minimize Ask Alpha" : "Open Ask Alpha guided help");
     doc.documentElement.classList.toggle("ask-alpha-sheet-open", open);
+    // The narrow-screen sheet covers the page, so it behaves as a modal; the desktop panel stays non-modal.
+    if (open && !wide()) dialog.setAttribute("aria-modal", "true");
+    else dialog.removeAttribute("aria-modal");
     if (open) (wide() && input && !input.disabled ? input : title || dialog).focus();
     else launcher.focus();
   };
@@ -750,13 +754,22 @@ if (askAlphaInput && askAlphaSend && askAlphaThread) {
   dialog.hidden = true;
   launcher.hidden = false;
   launcher.addEventListener("click", () => setOpen(dialog.hidden));
-  widget.querySelectorAll("[data-ask-alpha-dismiss]").forEach(button => button.addEventListener("click", () => setOpen(false)));
+  widget.querySelectorAll("[data-ask-alpha-dismiss]").forEach(button => button.addEventListener("click", () =>
+    setOpen(false, button.dataset.askAlphaDismiss === "close")));
   dialog.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
-    event.preventDefault();
-    setOpen(false);
-  });
-  doc.querySelectorAll('a[href="#ask-alpha"]').forEach(link => link.addEventListener("click", event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+      return;
+    }
+    if (event.key !== "Tab" || dialog.getAttribute("aria-modal") !== "true") return;
+    const focusable = [...dialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+      .filter(el => !el.closest("[hidden]"));
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && (doc.activeElement === first || doc.activeElement === dialog || doc.activeElement === title)) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && doc.activeElement === last) { event.preventDefault(); first.focus(); }
+  });  doc.querySelectorAll('a[href="#ask-alpha"]').forEach(link => link.addEventListener("click", event => {
     event.preventDefault();
     setOpen(true);
   }));
@@ -778,4 +791,23 @@ if (askAlphaInput && askAlphaSend && askAlphaThread) {
   }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
   items.forEach(item => observer.observe(item));
   doc.documentElement.classList.add("agx-js");
+})(typeof window === "undefined" ? null : window);
+
+// Subtle pointer parallax on the hero artwork; skipped for touch, coarse pointers and reduced motion.
+(function agxParallax(root) {
+  const doc = root?.document;
+  const visual = doc?.querySelector?.(".agx-visual");
+  if (!visual || !root.matchMedia?.("(pointer: fine)").matches || root.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  let frame = 0;
+  visual.closest(".agx-hero")?.addEventListener("pointermove", event => {
+    if (frame) return;
+    frame = root.requestAnimationFrame(() => {
+      frame = 0;
+      const box = visual.getBoundingClientRect();
+      const x = (event.clientX - (box.left + box.width / 2)) / box.width;
+      const y = (event.clientY - (box.top + box.height / 2)) / box.height;
+      visual.style.setProperty("--agx-px", (Math.max(-1, Math.min(1, x)) * 8).toFixed(1) + "px");
+      visual.style.setProperty("--agx-py", (Math.max(-1, Math.min(1, y)) * 8).toFixed(1) + "px");
+    });
+  });
 })(typeof window === "undefined" ? null : window);

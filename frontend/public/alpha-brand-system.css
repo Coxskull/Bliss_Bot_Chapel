@@ -406,6 +406,24 @@ body.agm-cinematic > footer .agx-legal { display: flex; flex-wrap: wrap; justify
 @keyframes agx-pulse { 0%, 100% { opacity: .55; transform: scale(1); } 50% { opacity: 1; transform: scale(1.5); } }
 @keyframes agx-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
 
+/* Hero globe: optimized raster artwork with a lightweight SVG orbit overlay and optional pointer parallax. */
+body.agm-cinematic .agx-globe { position: absolute; inset: 2%; display: block; transform: translate3d(var(--agx-px, 0px), var(--agx-py, 0px), 0); transition: transform .6s var(--agx-ease); }
+body.agm-cinematic .agx-globe img {
+  display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 50%;
+  -webkit-mask-image: radial-gradient(closest-side, #000 86%, transparent 100%); mask-image: radial-gradient(closest-side, #000 86%, transparent 100%);
+  filter: saturate(1.06) drop-shadow(0 0 60px rgb(63 134 255 / 28%)); animation: agx-globe-drift 22s ease-in-out infinite;
+}
+body.agm-cinematic .agx-visual svg.agx-orbits { position: absolute; inset: 0; pointer-events: none; opacity: .5; transform: translate3d(calc(var(--agx-px, 0px) * -1.6), calc(var(--agx-py, 0px) * -1.6), 0); transition: transform .6s var(--agx-ease); }
+body.agm-cinematic .agx-visual .agx-chip { z-index: 1; }
+body.agm-cinematic .agx-visual-caption { position: absolute; left: 0; right: 0; bottom: -28px; }
+@keyframes agx-globe-drift { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-10px) scale(1.015); } }
+
+/* Image-led cards */
+body.agm-cinematic .agx-art--img { position: relative; display: block; height: auto; aspect-ratio: 16 / 9; margin: -6px -6px 6px; background: #071730; }
+body.agm-cinematic .agx-art--img img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .7s var(--agx-ease), filter .7s ease; }
+body.agm-cinematic .agx-art--img::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, transparent 55%, rgb(5 15 34 / 55%)); }
+body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); filter: brightness(1.08); }
+
 @media (max-width: 1180px) {
   body.agm-cinematic .agx-header .agx-tagline { display: none; }
 }
