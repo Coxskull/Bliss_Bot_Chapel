@@ -106,6 +106,13 @@ public sealed class CustomQuoteCheckoutPostgresTests
                 await using var cmd = new NpgsqlCommand(sql, c);
                 return Convert.ToInt64(await cmd.ExecuteScalarAsync());
             }
+            async Task<string?> Scalar(string sql)
+            {
+                await using var c = new NpgsqlConnection(target);
+                await c.OpenAsync();
+                await using var cmd = new NpgsqlCommand(sql, c);
+                return (await cmd.ExecuteScalarAsync())?.ToString();
+            }
             await using (var c = new NpgsqlConnection(target))
             {
                 await c.OpenAsync();
@@ -361,7 +368,16 @@ public sealed class CustomQuoteCheckoutPostgresTests
                 Assert.Equal("DELIVERED", stage.Code);
                 Assert.False(CustomQuoteFulfillment.ForStaff(stage, new("ACCEPTED", true, ev.Attempts, ev.Observations, ev.Production), true).StartProduction);
             }
-            Assert.Equal("RECORDED", (await Record("CUSTOMER_ACCEPTED", "p8")).Outcome);
+            // Delivery acceptance is the customer's own action, for the exact delivered artifact of their own offer.
+            Task<CustomQuoteProductionStore.Result> AcceptDelivery(Guid advertiser, string artifact, string key) =>
+                CustomQuoteProductionStore.CustomerAcceptDeliveryAsync(target, a.Id, advertiser, "customer-a", artifact, key, default);
+            Assert.Equal("PRODUCTION_ORDER_NOT_FOUND", (await AcceptDelivery(Guid.NewGuid(), art, "c0")).Outcome);   // another business
+            Assert.Equal("DELIVERY_ARTIFACT_MISMATCH", (await AcceptDelivery(a.AdvertiserId, new string('b', 64), "c1")).Outcome);
+            var acceptedDelivery = await AcceptDelivery(a.AdvertiserId, art, "c2");
+            Assert.Equal(("RECORDED", false), (acceptedDelivery.Outcome, acceptedDelivery.Replay));
+            Assert.True((await AcceptDelivery(a.AdvertiserId, art, "c2")).Replay);
+            Assert.Equal("customer-a", await Scalar($"SELECT recorded_by_subject FROM commercial.custom_quote_production_events WHERE order_id='{order}' AND event='CUSTOMER_ACCEPTED'"));
+            Assert.Equal("delivered:" + art, await Scalar($"SELECT reference FROM commercial.custom_quote_production_events WHERE order_id='{order}' AND event='CUSTOMER_ACCEPTED'"));
             Assert.Equal("PRODUCTION_EVENT_OUT_OF_ORDER", (await Record("ON_HOLD", "p9")).Outcome);
             await using (var c = new NpgsqlConnection(target))
             {

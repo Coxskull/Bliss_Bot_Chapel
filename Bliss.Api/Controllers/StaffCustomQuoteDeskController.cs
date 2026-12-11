@@ -198,6 +198,8 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
             || request.ArtifactSha256 is { } a && !(a.Length == 64 && a.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f'))
             || reference is { } r && (r.Length is 0 or > 200 || r.Any(char.IsControl)))
             return BadRequest();
+        // The customer's acceptance of the delivery is the customer's own action (advertiser endpoint), never staff's.
+        if (request.Event == CustomQuoteProductionLifecycle.CustomerAccepted) return StatusCode(403, new { error = "CUSTOMER_ACTION_ONLY" });
         try
         {
             if (!await ProductionSchemaPresentAsync(ct)) return Conflict(new { error = "PRODUCTION_SCHEMA_ABSENT" });

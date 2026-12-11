@@ -128,4 +128,33 @@ public static class CustomQuoteProductionStore
             return new(e.SqlState == PostgresErrorCodes.ForeignKeyViolation ? "PRODUCTION_ORDER_NOT_FOUND" : "PRODUCTION_EVENT_INVALID", null, false);
         }
     }
+    // The customer's own acceptance of the delivered advertisement: only for an order of an offer belonging to this
+    // advertiser, only when the latest progress stage is DELIVERED, and only for the exact delivered artifact digest the
+    // customer was shown (recorded in the event reference). Staff can never record this event.
+    public static async Task<Result> CustomerAcceptDeliveryAsync(string connectionString, Guid offerId, Guid advertiserId, string subject,
+        string artifactSha256, string idempotencyKey, CancellationToken ct)
+    {
+        Guid orderId;
+        await using (var c = new NpgsqlConnection(connectionString))
+        {
+            await c.OpenAsync(ct);
+            await using var read = new NpgsqlCommand("""
+                SELECT p.id,
+                       (SELECT e.artifact_sha256 FROM commercial.custom_quote_production_events e
+                        WHERE e.order_id = p.id AND e.event = 'DELIVERED' ORDER BY e.sequence DESC LIMIT 1)
+                FROM commercial.custom_quote_production_orders p JOIN commercial.custom_quote_offers o ON o.id = p.offer_id
+                WHERE p.offer_id = @offer AND o.advertiser_id = @advertiser
+                """, c) { CommandTimeout = 10 };
+            read.Parameters.AddWithValue("offer", offerId);
+            read.Parameters.AddWithValue("advertiser", advertiserId);
+            await using var r = await read.ExecuteReaderAsync(ct);
+            if (!await r.ReadAsync(ct)) return new("PRODUCTION_ORDER_NOT_FOUND", null, false);
+            orderId = r.GetGuid(0);
+            var delivered = r.IsDBNull(1) ? null : r.GetString(1).Trim();
+            if (delivered is null) return new("PRODUCTION_NOT_DELIVERED", null, false);
+            if (!string.Equals(delivered, artifactSha256, StringComparison.Ordinal)) return new("DELIVERY_ARTIFACT_MISMATCH", null, false);
+        }
+        return await RecordAsync(connectionString, orderId, CustomQuoteProductionLifecycle.CustomerAccepted, null, "delivered:" + artifactSha256,
+            subject, idempotencyKey, ct);
+    }
 }
