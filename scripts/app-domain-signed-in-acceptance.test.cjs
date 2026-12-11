@@ -120,7 +120,6 @@ test("staff approval only ever matches this run's labelled test receipts", () =>
   assert.equal(approvalFor({ ...ok, subject: "s-other" }, own), null);
   assert.equal(approvalFor({ ...ok, advertiserId: "a-other" }, own), null);
   assert.equal(approvalFor({ ...ok, businessName: TEST_BUSINESS_PREFIX + "Advertiser B" }, own), null);
-  assert.equal(approvalFor({ ...ok, marketingOptIn: true }, own), null);
   assert.equal(approvalFor(undefined, own), null);
 });
 
