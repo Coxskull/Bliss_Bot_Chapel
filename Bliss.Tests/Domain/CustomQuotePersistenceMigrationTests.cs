@@ -23,7 +23,11 @@ public sealed class CustomQuotePersistenceMigrationTests
         Assert.Equal("20261211060000_CustomQuotePersistence", id);
         var others = typeof(CustomQuotePersistence).Assembly.GetTypes()
             .Select(t => t.GetCustomAttribute<MigrationAttribute>()?.Id).Where(x => x is not null && x != id).ToArray();
-        Assert.All(others, other => Assert.True(string.CompareOrdinal(other, id) < 0, other + " must precede the quote migration"));
+        // Only the stage 5 payments and stage 7 production steps (which depend on it) follow the stage 2 migration.
+        Assert.All(others.Where(x => x is not ("20261211120000_CustomQuotePayments" or "20261212030000_CustomQuoteProduction")),
+            other => Assert.True(string.CompareOrdinal(other, id) < 0, other + " must precede the quote migration"));
+        Assert.True(string.CompareOrdinal(id, "20261211120000_CustomQuotePayments") < 0);
+        Assert.True(string.CompareOrdinal("20261211120000_CustomQuotePayments", "20261212030000_CustomQuoteProduction") < 0);
     }
 
     [Fact]

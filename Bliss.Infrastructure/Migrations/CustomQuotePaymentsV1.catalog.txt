@@ -1,0 +1,68 @@
+COL|custom_quote_payment_bindings|checkout_session_id|character varying(255)|true|
+COL|custom_quote_payment_bindings|instruction_id|uuid|true|
+COL|custom_quote_payment_bindings|provider|character varying(40)|true|
+COL|custom_quote_payment_bindings|recorded_at|timestamp with time zone|true|clock_timestamp()
+COL|custom_quote_payment_events|event|character varying(40)|true|
+COL|custom_quote_payment_events|id|uuid|true|
+COL|custom_quote_payment_events|instruction_id|uuid|true|
+COL|custom_quote_payment_events|observed_at|timestamp with time zone|true|
+COL|custom_quote_payment_events|payment_intent_id|character varying(255)|false|
+COL|custom_quote_payment_events|provider_event_id|character varying(255)|true|
+COL|custom_quote_payment_events|provider|character varying(40)|true|
+COL|custom_quote_payment_events|recorded_at|timestamp with time zone|true|clock_timestamp()
+COL|custom_quote_payment_instructions|attempt|integer|true|
+COL|custom_quote_payment_instructions|id|uuid|true|
+COL|custom_quote_payment_instructions|offer_id|uuid|true|
+COL|custom_quote_payment_instructions|prepared_at|timestamp with time zone|true|clock_timestamp()
+COL|custom_quote_payment_instructions|prepared_by|character varying(200)|true|
+COL|custom_quote_payment_instructions|provider_amount|bigint|true|
+COL|custom_quote_payment_instructions|provider_currency|character(3)|true|
+COL|custom_quote_payment_instructions|provider_idempotency_key|character varying(120)|true|
+COL|custom_quote_payment_instructions|provider|character varying(40)|true|
+COL|custom_quote_payment_instructions|request_sha256|character(64)|true|
+COL|custom_quote_payment_instructions|request_snapshot|text|true|
+COL|custom_quote_payment_instructions|session_expires_at|timestamp with time zone|true|
+CON|custom_quote_payment_bindings|c|CHECK ((length(btrim((checkout_session_id)::text)) > 0))
+CON|custom_quote_payment_bindings|f|FOREIGN KEY (instruction_id) REFERENCES commercial.custom_quote_payment_instructions(id)
+CON|custom_quote_payment_bindings|p|PRIMARY KEY (instruction_id)
+CON|custom_quote_payment_bindings|u|UNIQUE (provider, checkout_session_id)
+CON|custom_quote_payment_events|c|CHECK ((((event)::text = 'PAYMENT_LINKED'::text) = (payment_intent_id IS NOT NULL)))
+CON|custom_quote_payment_events|c|CHECK (((event)::text = ANY ((ARRAY['CREATION_FAILED_CONFIRMED'::character varying, 'SESSION_EXPIRED_UNPAID'::character varying, 'PAYMENT_PENDING'::character varying, 'PAYMENT_LINKED'::character varying, 'HELD_FOR_RECONCILIATION'::character varying])::text[])))
+CON|custom_quote_payment_events|c|CHECK (((payment_intent_id IS NULL) OR (length(btrim((payment_intent_id)::text)) > 0)))
+CON|custom_quote_payment_events|c|CHECK ((length(btrim((provider_event_id)::text)) > 0))
+CON|custom_quote_payment_events|f|FOREIGN KEY (instruction_id) REFERENCES commercial.custom_quote_payment_instructions(id)
+CON|custom_quote_payment_events|p|PRIMARY KEY (id)
+CON|custom_quote_payment_events|u|UNIQUE (provider, provider_event_id)
+CON|custom_quote_payment_instructions|c|CHECK (((attempt >= 1) AND (attempt <= 5)))
+CON|custom_quote_payment_instructions|c|CHECK (((length(request_snapshot) >= 2) AND (length(request_snapshot) <= 8000)))
+CON|custom_quote_payment_instructions|c|CHECK (((provider)::text ~ '^[A-Z][A-Z0-9_]{1,39}$'::text))
+CON|custom_quote_payment_instructions|c|CHECK (((provider_idempotency_key)::text ~ '^alpha-cq-[0-9a-f]{32}-a[1-5]$'::text))
+CON|custom_quote_payment_instructions|c|CHECK (((request_sha256)::text = encode(sha256(convert_to(request_snapshot, 'UTF8'::name)), 'hex'::text)))
+CON|custom_quote_payment_instructions|c|CHECK (((session_expires_at >= (prepared_at + '00:30:00'::interval)) AND (session_expires_at <= (prepared_at + '24:00:00'::interval))))
+CON|custom_quote_payment_instructions|c|CHECK ((date_trunc('second'::text, session_expires_at) = session_expires_at))
+CON|custom_quote_payment_instructions|c|CHECK ((length(btrim((prepared_by)::text)) > 0))
+CON|custom_quote_payment_instructions|c|CHECK ((provider_amount > 0))
+CON|custom_quote_payment_instructions|c|CHECK ((provider_currency ~ '^[a-z]{3}$'::text))
+CON|custom_quote_payment_instructions|c|CHECK ((request_sha256 ~ '^[0-9a-f]{64}$'::text))
+CON|custom_quote_payment_instructions|f|FOREIGN KEY (offer_id) REFERENCES commercial.custom_quote_acceptances(offer_id)
+CON|custom_quote_payment_instructions|p|PRIMARY KEY (id)
+CON|custom_quote_payment_instructions|u|UNIQUE (offer_id, attempt)
+CON|custom_quote_payment_instructions|u|UNIQUE (provider, provider_idempotency_key)
+IDX|CREATE UNIQUE INDEX custom_quote_one_payment_link_per_instruction ON commercial.custom_quote_payment_events USING btree (instruction_id) WHERE ((event)::text = 'PAYMENT_LINKED'::text)
+IDX|CREATE UNIQUE INDEX custom_quote_one_payment_link_per_intent ON commercial.custom_quote_payment_events USING btree (provider, payment_intent_id) WHERE ((event)::text = 'PAYMENT_LINKED'::text)
+IDX|CREATE UNIQUE INDEX custom_quote_payment_bindings_pkey ON commercial.custom_quote_payment_bindings USING btree (instruction_id)
+IDX|CREATE UNIQUE INDEX custom_quote_payment_bindings_provider_checkout_session_id_key ON commercial.custom_quote_payment_bindings USING btree (provider, checkout_session_id)
+IDX|CREATE UNIQUE INDEX custom_quote_payment_events_pkey ON commercial.custom_quote_payment_events USING btree (id)
+IDX|CREATE UNIQUE INDEX custom_quote_payment_events_provider_provider_event_id_key ON commercial.custom_quote_payment_events USING btree (provider, provider_event_id)
+IDX|CREATE UNIQUE INDEX custom_quote_payment_instruct_provider_provider_idempotency_key ON commercial.custom_quote_payment_instructions USING btree (provider, provider_idempotency_key)
+IDX|CREATE UNIQUE INDEX custom_quote_payment_instructions_offer_id_attempt_key ON commercial.custom_quote_payment_instructions USING btree (offer_id, attempt)
+IDX|CREATE UNIQUE INDEX custom_quote_payment_instructions_pkey ON commercial.custom_quote_payment_instructions USING btree (id)
+TRG|custom_quote_payment_bindings|custom_quote_payment_bindings_check|check_payment_binding|7|O
+TRG|custom_quote_payment_bindings|custom_quote_payment_bindings_no_mutation|reject_mutation|27|O
+TRG|custom_quote_payment_bindings|custom_quote_payment_bindings_no_truncate|reject_mutation|34|O
+TRG|custom_quote_payment_events|custom_quote_payment_events_check|check_payment_event|7|O
+TRG|custom_quote_payment_events|custom_quote_payment_events_no_mutation|reject_mutation|27|O
+TRG|custom_quote_payment_events|custom_quote_payment_events_no_truncate|reject_mutation|34|O
+TRG|custom_quote_payment_instructions|custom_quote_payment_instructions_check|check_payment_instruction|7|O
+TRG|custom_quote_payment_instructions|custom_quote_payment_instructions_no_mutation|reject_mutation|27|O
+TRG|custom_quote_payment_instructions|custom_quote_payment_instructions_no_truncate|reject_mutation|34|O
