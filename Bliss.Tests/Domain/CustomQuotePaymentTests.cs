@@ -51,7 +51,7 @@ public sealed class CustomQuotePaymentTests
         {
             "NOT_ACCEPTED" => CustomQuotePayment.Plan(Offer(), OfferId, Digest, null, 2, Now, 1),
             "NOT_CURRENT_VERSION" => CustomQuotePayment.Plan(Offer(), OfferId, Digest, Now, 3, Now, 1),
-            "EXPIRED" => CustomQuotePayment.Plan(Offer(validFor: TimeSpan.Zero), OfferId, Digest, Now, 2, Now, 1),
+            "EXPIRED" => CustomQuotePayment.Plan(Offer(validFor: TimeSpan.Zero), OfferId, Digest, Now.AddMinutes(-5), 2, Now, 1),   // accepted, then expired
             "OFFER_EXPIRES_BEFORE_MINIMUM_SESSION" => CustomQuotePayment.Plan(Offer(validFor: TimeSpan.FromMinutes(29)), OfferId, Digest, Now, 2, Now, 1),
             "PROVIDER_CURRENCY_NOT_CONFIGURED" => CustomQuotePayment.Plan(Offer(currency: "THB"), OfferId, Digest, Now, 2, Now, 1),
             "BINDING_DIGEST_REQUIRED" => CustomQuotePayment.Plan(Offer(), OfferId, "ABC", Now, 2, Now, 1),
