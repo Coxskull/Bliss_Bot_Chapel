@@ -17,10 +17,21 @@ export function formatMinor(amount, currency) {
 
 export function termsProblem(offer) {
   if (!offer) return 'No offer is available.';
-  const terms = offer.syntheticTerms;
-  if (terms?.schema !== 'alpha.synthetic-quotation-ui/v1' || typeof terms.scope !== 'string' || !terms.scope.trim()
-      || !Array.isArray(terms.reviewedTerms) || terms.reviewedTerms.length === 0
-      || !terms.reviewedTerms.every(t => typeof t === 'string' && t.trim())) return 'Immutable terms are missing. Agreement is disabled.';
+  const terms = offer.terms;
+  if (terms?.schema !== 'alpha.custom-quote-terms/v1' || typeof terms.scope !== 'string' || !terms.scope.trim()
+      || !Array.isArray(terms.lines) || terms.lines.length === 0
+      || !terms.lines.every(t => t?.kind === 'CREATOR_PLACEMENT' && typeof t.description === 'string' && t.description.trim())
+      || !/^[a-f0-9]{64}$/.test(offer.termsSha256 ?? '')) return 'Immutable terms are missing. Agreement is disabled.';
+  if (terms.orderReference !== offer.orderReference || terms.offerVersion !== offer.offerVersion
+      || terms.currency !== offer.currency || terms.totalMinor !== offer.amountMinor
+      || !Number.isSafeInteger(terms.servicesMinor) || terms.servicesMinor <= 0
+      || !Number.isSafeInteger(terms.taxMinor) || terms.taxMinor < 0
+      || terms.servicesMinor + terms.taxMinor !== terms.totalMinor
+      || typeof terms.taxJurisdiction !== 'string' || !terms.taxJurisdiction.trim()
+      || !Number.isInteger(terms.taxBasisPoints) || terms.taxBasisPoints < 0
+      || !Number.isInteger(terms.validDays) || terms.validDays < 1 || terms.validDays > 30
+      || terms.agreementOnly !== true || terms.paymentInstructionsIncluded !== false)
+    return 'Terms do not match the offer or are incomplete. Agreement is disabled.';
   if (offer.syntheticTermsVerified !== true) return 'Terms are unverified. Agreement is disabled.';
   if (!formatMinor(offer.amountMinor, offer.currency) || offer.amountMinor === 0
       || !/^[a-f0-9]{64}$/.test(offer.offerDigest ?? '')
@@ -44,7 +55,7 @@ export function agreementProblem(offer, consent, now = SYNTHETIC_NOW, pending = 
 
 export function acceptanceBody(offer, consent, idempotencyKey) {
   if (termsProblem(offer) || consent !== true || !/^[a-f0-9-]{36}$/.test(idempotencyKey ?? '')) throw new Error('Invalid synthetic acceptance request.');
-  return Object.freeze({offerId: offer.offerId, offerDigest: offer.offerDigest, idempotencyKey, acceptedExactTerms: true});
+  return Object.freeze({offerId: offer.offerId, offerDigest: offer.offerDigest, termsSha256: offer.termsSha256, idempotencyKey, acceptedExactTerms: true});
 }
 
 export function createAgreementSession(offer, newKey) {

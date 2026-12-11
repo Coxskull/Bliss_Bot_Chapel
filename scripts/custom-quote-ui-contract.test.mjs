@@ -29,10 +29,25 @@ test('missing, unverified and malformed immutable terms fail closed without repl
     assert.ok(termsProblem(offer));
     assert.throws(() => acceptanceBody(offer, true, key));
   }
-  for (const terms of [null, {}, {schema: 'alpha.synthetic-quotation-ui/v1', scope: {}, reviewedTerms: ['x']},
-    {schema: 'alpha.synthetic-quotation-ui/v1', scope: 'x', reviewedTerms: []},
-    {schema: 'alpha.synthetic-quotation-ui/v1', scope: 'x', reviewedTerms: [null]}])
-    assert.ok(termsProblem({...syntheticOffer(), syntheticTerms: terms}));
+  for (const terms of [null, {}, {...syntheticOffer().terms, scope: {}},
+    {...syntheticOffer().terms, lines: []}, {...syntheticOffer().terms, lines: [null]}])
+    assert.ok(termsProblem({...syntheticOffer(), terms}));
+  for (const termsSha256 of [undefined, '', 'bad', 'C'.repeat(64)])
+    assert.ok(termsProblem({...syntheticOffer(), termsSha256}));
+});
+
+test('reviewed terms schema is complete and bound to the displayed offer fields', () => {
+  const offer = syntheticOffer();
+  assert.equal(offer.terms.schema, 'alpha.custom-quote-terms/v1');
+  assert.equal(termsProblem(offer), null);
+  for (const patch of [{schema: 'unknown'}, {orderReference: 'other'}, {offerVersion: 2},
+    {currency: 'JPY'}, {totalMinor: 115501}, {servicesMinor: null}, {taxMinor: -1},
+    {taxJurisdiction: ''}, {taxBasisPoints: null}, {validDays: 0}, {agreementOnly: false},
+    {paymentInstructionsIncluded: true}]) {
+    const changed = {...offer, terms: {...offer.terms, ...patch}};
+    assert.ok(termsProblem(changed), JSON.stringify(patch));
+    assert.throws(() => acceptanceBody(changed, true, key));
+  }
 });
 
 test('partial or invalid offer data cannot enable agreement', () => {
@@ -53,8 +68,8 @@ test('explicit consent, current version and strict expiry are required', () => {
 test('acceptance body matches the current API shape and carries no client money, identity or time', () => {
   const offer = syntheticOffer();
   const body = acceptanceBody(offer, true, key);
-  assert.deepEqual(body, {offerId: offer.offerId, offerDigest: offer.offerDigest, idempotencyKey: key, acceptedExactTerms: true});
-  assert.deepEqual(Object.keys(body).sort(), ['acceptedExactTerms', 'idempotencyKey', 'offerDigest', 'offerId']);
+  assert.deepEqual(body, {offerId: offer.offerId, offerDigest: offer.offerDigest, termsSha256: offer.termsSha256, idempotencyKey: key, acceptedExactTerms: true});
+  assert.deepEqual(Object.keys(body).sort(), ['acceptedExactTerms', 'idempotencyKey', 'offerDigest', 'offerId', 'termsSha256']);
   assert.equal(Object.isFrozen(body), true);
   assert.throws(() => acceptanceBody(offer, false, key));
   assert.throws(() => acceptanceBody(offer, true, 'bad'));
@@ -85,6 +100,7 @@ test('lost response preserves the exact body and key, replay returns the origina
   const replay = await session.submit(adapter, true, false, '2026-12-14T06:00:00Z');
   assert.deepEqual(replay, {outcome: 'REPLAYED', acceptedAt: '2026-12-11T06:00:00Z'});
   assert.equal(session.body, original);
+  assert.equal(session.body.termsSha256, offer.termsSha256);
   assert.equal(requests[0], requests[1]);
   assert.equal(keys, 1);
   assert.equal(session.pending, false);
@@ -121,7 +137,10 @@ test('synthetic adapter refuses tampering and different-key second agreement', a
   const adapter = syntheticAcceptance(offer);
   const body = acceptanceBody(offer, true, key);
   assert.equal((await adapter({...body, offerDigest: 'b'.repeat(64)}, false)).outcome, 'TERMS_CHANGED_OR_TAMPERED');
+  assert.equal((await adapter({...body, termsSha256: 'b'.repeat(64)}, false)).outcome, 'TERMS_CHANGED_OR_TAMPERED');
+  assert.equal((await adapter({...body, termsSha256: undefined}, false)).outcome, 'TERMS_CHANGED_OR_TAMPERED');
   assert.equal((await adapter(body, false)).outcome, 'ACCEPTED');
+  assert.equal((await adapter({...body, termsSha256: 'b'.repeat(64)}, false)).outcome, 'TERMS_CHANGED_OR_TAMPERED');
   assert.equal((await adapter({...body, idempotencyKey: '00000000-0000-4000-8000-000000000002'}, false)).outcome, 'ALREADY_ACCEPTED');
 });
 
@@ -144,6 +163,8 @@ test('default entrypoint, CSP and rendering never connect to APIs or expose prod
   assert.match(main, /if \(previewEnabled\(new URL\(location.href\)\)\)/);
   assert.match(main, /await import\('\.\/fixtures\.mjs'\)/);
   assert.match(main, /node\.textContent = text/);
+  assert.match(main, /JSON\.stringify\(value\.terms, null, 2\)/);
+  assert.match(main, /'Terms SHA-256: ' \+ value\.termsSha256/);
   assert.match(main, /agreementProblem\(offer, true\) \?\? 'Review the exact terms/);
   assert.match(main, /'currency'\)\.disabled = pending \|\| submitting/);
   assert.match(main, /'scenario'\)\.disabled = pending \|\| submitting/);

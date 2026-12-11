@@ -30,8 +30,7 @@ if (previewEnabled(new URL(location.href))) {
     add(target, 'p', formatMinor(value.amountMinor, value.currency) ?? 'Amount unavailable', 'amount');
     const details = add(target, 'dl', '');
     const entries = [['Offer version', String(value.offerVersion)], ['Current version', String(value.currentVersion)],
-      ['Validity ends (UTC)', value.expiresAt], ['Subtotal', formatMinor(value.subtotalMinor, value.currency)],
-      ['Margin', formatMinor(value.marginMinor, value.currency)], ['Tax', formatMinor(value.taxMinor, value.currency)]];
+      ['Validity ends (UTC)', value.expiresAt]];
     for (const [label, text] of entries) {
       const group = add(details, 'div', '');
       add(group, 'dt', label);
@@ -39,11 +38,14 @@ if (previewEnabled(new URL(location.href))) {
     }
     const problem = termsProblem(value);
     if (problem) { add(target, 'p', problem); return; }
-    add(target, 'h3', 'Immutable synthetic scope');
-    add(target, 'p', value.syntheticTerms.scope);
-    const terms = add(target, 'ul', '');
-    for (const text of value.syntheticTerms.reviewedTerms) add(terms, 'li', text);
-    add(target, 'p', 'Integrity: synthetic fixture check only, not server HMAC verification.', 'muted');
+    add(target, 'h3', 'Immutable synthetic terms');
+    add(target, 'p', value.terms.scope);
+    for (const line of value.terms.lines) add(target, 'p', line.description);
+    add(target, 'p', 'Services: ' + formatMinor(value.terms.servicesMinor, value.currency)
+      + '; tax: ' + formatMinor(value.terms.taxMinor, value.currency));
+    add(target, 'pre', JSON.stringify(value.terms, null, 2));
+    add(target, 'p', 'Terms SHA-256: ' + value.termsSha256, 'muted');
+    add(target, 'p', 'Integrity: synthetic fixture check only. The server verifies its stored document bytes and HMAC; this browser does not.', 'muted');
     if (value.acceptedAt) add(target, 'p', 'Synthetic agreement recorded at ' + value.acceptedAt);
   }
 
