@@ -44,8 +44,20 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
         terms = System.Text.Json.JsonDocument.Parse(termsJson).RootElement.Clone(), termsSha256
     };
 
+    // The existing item shape (offer fields at item level) plus the additive fulfillment and capabilities objects.
+    private static Dictionary<string, object?> MergeItem(object offer, object fulfillment, object capabilities)
+    {
+        var item = System.Text.Json.JsonSerializer.SerializeToElement(offer, JsonWeb).EnumerateObject()
+            .ToDictionary(p => p.Name, p => (object?)p.Value.Clone(), StringComparer.Ordinal);
+        item["fulfillment"] = fulfillment;
+        item["capabilities"] = capabilities;
+        return item;
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions JsonWeb = new(System.Text.Json.JsonSerializerDefaults.Web);
+
     [HttpGet]
-    public async Task<IActionResult> Mine(CancellationToken ct)
+    public async Task<IActionResult> Mine([FromServices] ICustomQuoteCheckoutProvider provider, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
         var subject = User.FindFirst("sub")?.Value;
@@ -58,10 +70,29 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
             await connection.OpenAsync(ct);
             if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct)) return Ok(new { items = Array.Empty<object>(), paymentInitiated = false });
             var items = await CustomQuoteAcceptance.ListAsync(connection, advertiserId, key, DateTimeOffset.UtcNow, ct);
+            // Stage 6: each offer carries its derived fulfillment stage and the actions this advertiser may take now.
+            // Customer-safe: no provider identifiers, attempt numbers, observation codes or staff reasons.
+            var evidence = await CustomQuoteFulfillmentReader.LoadAsync(connection, null, items.Select(i => i.Offer.Id).ToList(), ct);
+            var checkoutEnabled = CustomQuoteCheckout.Enabled(config) && provider.Configured;
+            var views = items.Select(i =>
+            {
+                var e = evidence[i.Offer.Id];
+                var stage = CustomQuoteFulfillment.Derive(new(i.State, e.PaymentsAvailable, e.Attempts, e.Observations));
+                var can = CustomQuoteFulfillment.ForAdvertiser(stage, acceptanceEnabled: true, checkoutEnabled && e.PaymentsAvailable);
+                return new
+                {
+                    offer = View(i.Offer, i.State, i.CurrentVersion, i.AcceptedAt, i.TermsJson, i.TermsSha256),
+                    fulfillment = new { stage = stage.Code, nextStep = stage.NextStep, nextActor = stage.NextActor },
+                    capabilities = new { acceptOffer = can.AcceptOffer, startCheckout = can.StartCheckout, resumeCheckout = can.ResumeCheckout },
+                    paymentStarted = e.Attempts.Count > 0
+                };
+            }).ToList();
             return Ok(new
             {
-                items = items.Select(i => View(i.Offer, i.State, i.CurrentVersion, i.AcceptedAt, i.TermsJson, i.TermsSha256)),
-                paymentInitiated = false, paymentInstructions = "NOT_AVAILABLE"
+                // offer fields stay at item level for existing clients; fulfillment and capabilities are additive.
+                items = views.Select(v => MergeItem(v.offer, v.fulfillment, v.capabilities)),
+                paymentInitiated = views.Any(v => v.paymentStarted),
+                paymentInstructions = checkoutEnabled && evidence.Values.Any(x => x.PaymentsAvailable) ? "AVAILABLE" : "NOT_AVAILABLE"
             });
         }
         catch (System.Data.Common.DbException) { return StatusCode(503); }

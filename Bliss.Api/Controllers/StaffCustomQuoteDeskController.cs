@@ -155,6 +155,52 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    // Issue #891 stage 6: role-safe staff readback of custom-quote orders: derived fulfillment stage, the actions staff
+    // may take now (reconcile, start production only after one verified MATCHED settlement, resolve a review), and a
+    // payment evidence summary (attempt and observation codes; no provider secrets, customer contact data or terms).
+    [HttpGet("orders")]
+    public async Task<IActionResult> Orders([FromServices] ICustomQuoteCheckoutProvider provider, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        if (!Allowed()) return StatusCode(403);
+        try
+        {
+            await using var connection = new NpgsqlConnection(ConnectionString());
+            await connection.OpenAsync(ct);
+            if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct)) return Ok(new { items = Array.Empty<object>(), schema = "ABSENT" });
+            var orders = await CustomQuoteFulfillmentReader.StaffOrdersAsync(connection, DateTimeOffset.UtcNow, CustomQuoteFulfillmentReader.MaximumOffers, ct);
+            var evidence = await CustomQuoteFulfillmentReader.LoadAsync(connection, null, orders.Select(o => o.Offer.Id).ToList(), ct);
+            var reconciliation = CustomQuoteCheckout.Enabled(config) && provider.Configured && CustomQuoteDesk.BindingKey(config) is not null;
+            return Ok(new
+            {
+                items = orders.Select(o =>
+                {
+                    var e = evidence[o.Offer.Id];
+                    var facts = new CustomQuoteFulfillment.Evidence(o.State, e.PaymentsAvailable, e.Attempts, e.Observations);
+                    var stage = CustomQuoteFulfillment.Derive(facts);
+                    var can = CustomQuoteFulfillment.ForStaff(stage, facts, reconciliation);
+                    return new
+                    {
+                        offerId = o.Offer.Id, quoteId = o.Offer.QuoteId, offerVersion = o.Offer.VersionNumber, orderReference = o.Offer.OrderReference,
+                        advertiserId = o.Offer.AdvertiserId, amountMinor = o.Offer.AmountMinor, currency = o.Offer.CurrencyCode,
+                        amountFormatted = Iso4217.Format(o.Offer.AmountMinor, o.Offer.CurrencyCode), issuedAt = o.Offer.IssuedAt,
+                        expiresAt = o.Offer.ExpiresAt, acceptedAt = o.AcceptedAt, offerState = o.State,
+                        fulfillment = new { stage = stage.Code, nextStep = stage.NextStep, nextActor = stage.NextActor, productionAuthorized = stage.ProductionAuthorized },
+                        capabilities = new { reconcile = can.Reconcile, startProduction = can.StartProduction, resolvePaymentReview = can.ResolvePaymentReview },
+                        payment = new
+                        {
+                            available = e.PaymentsAvailable,
+                            attempts = e.Attempts.Select(a => new { attempt = a.Number, bound = a.Bound, events = a.Events.Select(AttemptEvents.Code).OrderBy(x => x) }),
+                            observations = e.Observations
+                        }
+                    };
+                }),
+                schema = "PRESENT"
+            });
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
     private static List<string> IssuanceBlockers(bool schemaPresent, CustomQuoteDesk.DeskSnapshot snapshot)
     {
         var blockers = new List<string>();

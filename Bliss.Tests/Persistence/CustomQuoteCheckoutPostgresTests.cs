@@ -250,6 +250,30 @@ public sealed class CustomQuoteCheckoutPostgresTests
             Assert.Equal("MERCHANT_NOT_VERIFIED", (await Start(d)).Outcome);
             Assert.Equal(before, provider.Requests.Count);
             Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{d.Id}' AND e.event='CREATION_FAILED_CONFIRMED'"));
+
+            // 11. Fulfillment derived from the recorded evidence: production is authorized only for the exactly settled offer.
+            await using (var c = new NpgsqlConnection(target))
+            {
+                await c.OpenAsync();
+                var all = new[] { a, b, c3, late, d, e, other, f };
+                var evidence = await CustomQuoteFulfillmentReader.LoadAsync(c, null, all.Select(o => o.Id).ToList(), default);
+                string StageOf(CustomQuoteOfferStore.StoredOffer o)
+                {
+                    var x = evidence[o.Id];
+                    Assert.True(x.PaymentsAvailable);
+                    return CustomQuoteFulfillment.Derive(new("ACCEPTED", x.PaymentsAvailable, x.Attempts, x.Observations)).Code;
+                }
+                Assert.Equal("PAID_READY_FOR_PRODUCTION", StageOf(a));   // attempt 1 expired, attempt 2 linked and MATCHED
+                Assert.Equal("PAYMENT_REVIEW", StageOf(b));              // linked, AMOUNT_MISMATCH observation
+                Assert.Equal("PAYMENT_REVIEW", StageOf(c3));             // paid session not naming the offer: held
+                Assert.Equal("PAYMENT_REVIEW", StageOf(late));           // late payment on a closed attempt: held
+                Assert.Equal("AWAITING_CHECKOUT", StageOf(d));           // confirmed not created
+                Assert.Equal("AWAITING_PAYMENT", StageOf(e));            // open session
+                Assert.Equal("AWAITING_CHECKOUT", StageOf(f));           // no attempt (origin refused before allocation)
+                Assert.Single(all, o => CustomQuoteFulfillment.Derive(new("ACCEPTED", true, evidence[o.Id].Attempts, evidence[o.Id].Observations)).ProductionAuthorized);
+                var staff = await CustomQuoteFulfillmentReader.StaffOrdersAsync(c, DateTimeOffset.UtcNow, 50, default);
+                Assert.Contains(staff, x => x.Offer.Id == a.Id && x.State == "ACCEPTED");
+            }
         }
         finally
         {
