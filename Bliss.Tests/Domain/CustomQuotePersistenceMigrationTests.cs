@@ -4,7 +4,8 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace Bliss.Tests.Domain;
 
-// Issue #891 stage 2. The SQL itself is applied for real by CI's PostgreSQL 16/18 migration rehearsal jobs.
+// Issue #891 stage 2. Behaviour is exercised on real PostgreSQL by CustomQuotePersistencePostgresTests and the
+// PostgreSQL 16/18 migration rehearsal jobs; these checks pin the reviewed shape of the SQL text.
 public sealed class CustomQuotePersistenceMigrationTests
 {
     private static string Sql()
@@ -16,7 +17,7 @@ public sealed class CustomQuotePersistenceMigrationTests
     }
 
     [Fact]
-    public void Migration_is_registered_after_existing_migrations_and_cannot_be_dropped_automatically()
+    public void Migration_is_registered_after_existing_migrations()
     {
         var id = typeof(CustomQuotePersistence).GetCustomAttribute<MigrationAttribute>()!.Id;
         Assert.Equal("20261211060000_CustomQuotePersistence", id);
@@ -45,5 +46,30 @@ public sealed class CustomQuotePersistenceMigrationTests
         Assert.DoesNotContain("minimum", sql, StringComparison.OrdinalIgnoreCase);
         // Reporting is per currency; no cross-currency total.
         Assert.Contains("GROUP BY o.currency_code", sql);
+        // Issue and acceptance share one per-quote transaction lock; receipts are append-only observations with a
+        // unique provider event and at most one settlement per offer, provider payment and provider receipt.
+        Assert.Contains("pg_advisory_xact_lock", sql);
+        Assert.Contains("UNIQUE(provider,provider_event_id)", sql);
+        Assert.Contains("custom_quote_one_settlement_per_payment", sql);
+        Assert.Contains("custom_quote_one_settlement_per_receipt", sql);
+    }
+
+    [Fact]
+    public void Schema_is_created_exclusively_and_rollback_drops_only_owned_objects_without_cascade()
+    {
+        var sql = Sql();
+        Assert.Contains("CREATE SCHEMA commercial;", sql);
+        Assert.DoesNotContain("IF NOT EXISTS", sql);
+        var down = CustomQuotePersistence.DownSql;
+        Assert.DoesNotContain("CASCADE", down, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("reviewed remediation is required", down);
+        // Every object the migration creates is dropped by name, children before parents.
+        foreach (var created in System.Text.RegularExpressions.Regex.Matches(sql, @"CREATE (?:FUNCTION|TABLE|VIEW) (commercial\.\w+)").Select(m => m.Groups[1].Value))
+            Assert.Contains(created, down);
+        Assert.True(down.IndexOf("DROP TABLE commercial.custom_quote_receipt_outcomes", StringComparison.Ordinal)
+            < down.IndexOf("DROP TABLE commercial.custom_quote_acceptances", StringComparison.Ordinal));
+        Assert.True(down.IndexOf("DROP TABLE commercial.custom_quote_acceptances", StringComparison.Ordinal)
+            < down.IndexOf("DROP TABLE commercial.custom_quote_offers", StringComparison.Ordinal));
+        Assert.Contains("WHEN dependent_objects_still_exist", down);
     }
 }
