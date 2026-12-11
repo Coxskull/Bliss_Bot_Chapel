@@ -149,4 +149,109 @@ public sealed class CustomQuoteDeskTests
                 || n.Contains("Advertiser") || n.Contains("Market") || n.EndsWith("At", StringComparison.Ordinal) || n.Contains("Budget"));
         }
     }
+
+    // ---- Stage 3b: evidence-backed extra costs and the customer's stated budget ----
+
+    private static readonly Guid Benchmark = Guid.Parse("99999999-9999-4999-8999-999999999999");
+
+    private static CustomQuoteDesk.BenchmarkEvidence Evidence(string verification = "VERIFIED", bool approved = true, string currency = "PHP",
+        Guid? market = null, decimal? low = 4000m, decimal? high = 6000m, decimal? value = null, int ageDays = 30) =>
+        new(Benchmark, market ?? Guid.Parse("55555555-5555-4555-8555-555555555555"), currency, value, low, high, verification, approved,
+            Now.UtcDateTime.AddDays(-ageDays), "video_production_day_rate", Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
+
+    private static CustomQuoteDesk.DeskInput WithExtras(decimal unit = 5000m, int quantity = 2, string kind = "PRODUCTION",
+        decimal? budget = null, string? budgetSource = null, Guid? benchmark = null) =>
+        Input() with
+        {
+            ExtraCosts = [new CustomQuoteDesk.ExtraCostInput(kind, "Two production days", benchmark ?? Benchmark, unit, quantity)],
+            CustomerBudget = budget, CustomerBudgetSource = budgetSource
+        };
+
+    [Fact]
+    public void Without_extras_every_digest_and_the_terms_are_unchanged()
+    {
+        var snapshot = Snapshot();
+        var plain = CustomQuoteDesk.Compose(snapshot, Input(), 1, Now);
+        var emptyExtras = CustomQuoteDesk.Compose(snapshot with { Benchmarks = [Evidence()] }, Input() with { ExtraCosts = [] }, 1, Now);
+        Assert.Equal(plain.PreviewSha256, emptyExtras.PreviewSha256);
+        Assert.Equal(plain.TermsSha256, emptyExtras.TermsSha256);
+        Assert.Equal(CustomQuoteDesk.InputSha256(snapshot.QuoteId, Input()), CustomQuoteDesk.InputSha256(snapshot.QuoteId, Input() with { ExtraCosts = [] }));
+        Assert.Contains("\"scope\":\"SINGLE_PLACEMENT_ONLY\"", plain.TermsJson);
+        Assert.Equal("NOT_EVALUATED", CustomQuoteDesk.BudgetFitCode(plain, Input()));
+    }
+
+    [Fact]
+    public void Extra_costs_backed_by_verified_local_benchmarks_compose_into_the_quote_and_terms()
+    {
+        var snapshot = Snapshot() with { Benchmarks = [Evidence()] };
+        var c = CustomQuoteDesk.Compose(snapshot, WithExtras(), 1, Now);
+        Assert.Empty(c.Missing);
+        Assert.Equal(1_000_000 + 2 * 500_000, c.Computation!.SubtotalMinor);                 // placement + 2 x 5,000.00 PHP
+        Assert.Equal(400_000, c.Computation.MarginMinor);                                     // 20%
+        Assert.Equal(288_000, c.Computation.TaxMinor);                                        // 12% of 2,400,000
+        Assert.Equal(2_688_000, c.Computation.TotalMinor);
+        Assert.Contains("\"scope\":\"PLACEMENT_AND_SERVICES\"", c.TermsJson);
+        Assert.Contains("\"kind\":\"PRODUCTION\",\"description\":\"Two production days\"", c.TermsJson);
+        Assert.Contains("\"benchmarkObservationId\":\"" + Benchmark.ToString("D") + "\"", c.CostEvidenceJson);
+        Assert.NotEqual(CustomQuoteDesk.Compose(Snapshot(), Input(), 1, Now).PreviewSha256, c.PreviewSha256);
+        Assert.NotEqual(CustomQuoteDesk.InputSha256(snapshot.QuoteId, Input()), CustomQuoteDesk.InputSha256(snapshot.QuoteId, WithExtras()));
+        // A single value (no range) must be matched exactly.
+        Assert.Empty(CustomQuoteDesk.Compose(Snapshot() with { Benchmarks = [Evidence(low: null, high: null, value: 5000m)] }, WithExtras(), 1, Now).Missing);
+    }
+
+    [Theory]
+    [InlineData("OUT_OF_RANGE")]
+    [InlineData("UNVERIFIED")]
+    [InlineData("SOURCE_NOT_APPROVED")]
+    [InlineData("OTHER_MARKET")]
+    [InlineData("OTHER_CURRENCY")]
+    [InlineData("STALE")]
+    [InlineData("FUTURE")]
+    [InlineData("UNKNOWN_BENCHMARK")]
+    [InlineData("BAD_KIND")]
+    [InlineData("ZERO_QUANTITY")]
+    [InlineData("FRACTIONAL_MINOR")]
+    [InlineData("VALUE_NOT_EQUAL")]
+    public void An_extra_cost_without_qualifying_evidence_is_information_required_never_priced(string variant)
+    {
+        var (evidence, input, code) = variant switch
+        {
+            "OUT_OF_RANGE" => (Evidence(), WithExtras(unit: 6000.01m), "EXTRA_COST_OUTSIDE_EVIDENCE:0"),
+            "UNVERIFIED" => (Evidence(verification: "UNVERIFIED"), WithExtras(), "EXTRA_COST_VERIFIED_EVIDENCE_REQUIRED:0"),
+            "SOURCE_NOT_APPROVED" => (Evidence(approved: false), WithExtras(), "EXTRA_COST_VERIFIED_EVIDENCE_REQUIRED:0"),
+            "OTHER_MARKET" => (Evidence(market: Guid.NewGuid()), WithExtras(), "EXTRA_COST_MARKET_MISMATCH:0"),
+            "OTHER_CURRENCY" => (Evidence(currency: "USD"), WithExtras(), "EXTRA_COST_LOCAL_CURRENCY_REQUIRED:0"),
+            "STALE" => (Evidence(ageDays: 400), WithExtras(), "EXTRA_COST_EVIDENCE_STALE:0"),
+            "FUTURE" => (Evidence(ageDays: -1), WithExtras(), "EXTRA_COST_EVIDENCE_STALE:0"),
+            "UNKNOWN_BENCHMARK" => (Evidence(), WithExtras(benchmark: Guid.NewGuid()), "EXTRA_COST_EVIDENCE_REQUIRED:0"),
+            "BAD_KIND" => (Evidence(), WithExtras(kind: "CREATOR_PLACEMENT"), "EXTRA_COST_KIND_REQUIRED:0"),
+            "ZERO_QUANTITY" => (Evidence(), WithExtras(quantity: 0), "EXTRA_COST_QUANTITY_REQUIRED:0"),
+            "FRACTIONAL_MINOR" => (Evidence(), WithExtras(unit: 5000.005m), "COST_AMOUNT_NOT_EXACT_MINOR_UNITS:extra:0"),
+            _ => (Evidence(low: null, high: null, value: 5000m), WithExtras(unit: 4999m), "EXTRA_COST_OUTSIDE_EVIDENCE:0"),
+        };
+        var c = CustomQuoteDesk.Compose(Snapshot() with { Benchmarks = [evidence] }, input, 1, Now);
+        Assert.Contains(code, c.Missing);
+        Assert.Null(c.Request);
+        Assert.Null(c.Computation!.TotalMinor);
+    }
+
+    [Fact]
+    public void The_customer_budget_is_evaluated_in_the_quote_currency_and_bound_to_the_preview()
+    {
+        var snapshot = Snapshot() with { Benchmarks = [Evidence()] };
+        var within = CustomQuoteDesk.Compose(snapshot, WithExtras(budget: 30000m, budgetSource: "Customer brief 2026-12-10"), 1, Now);
+        var exceeds = CustomQuoteDesk.Compose(snapshot, WithExtras(budget: 20000m, budgetSource: "Customer brief 2026-12-10"), 1, Now);
+        var none = CustomQuoteDesk.Compose(snapshot, WithExtras(), 1, Now);
+        Assert.Empty(within.Missing);
+        Assert.Equal("WITHIN_BUDGET", CustomQuoteDesk.BudgetFitCode(within, WithExtras(budget: 30000m, budgetSource: "x")));
+        Assert.Equal("EXCEEDS_BUDGET", CustomQuoteDesk.BudgetFitCode(exceeds, WithExtras(budget: 20000m, budgetSource: "x")));
+        Assert.Equal(within.Computation!.TotalMinor, exceeds.Computation!.TotalMinor);    // a budget never changes the price
+        Assert.Equal(none.TermsSha256, within.TermsSha256);                               // nor the customer terms
+        Assert.NotEqual(none.PreviewSha256, within.PreviewSha256);
+        Assert.NotEqual(within.PreviewSha256, exceeds.PreviewSha256);
+        Assert.Contains("\"kind\":\"CUSTOMER_BUDGET\"", within.CostEvidenceJson);
+        Assert.Contains("CUSTOMER_BUDGET_SOURCE_REQUIRED", CustomQuoteDesk.Compose(snapshot, WithExtras(budget: 30000m), 1, Now).Missing);
+        Assert.Contains("CUSTOMER_BUDGET_INVALID", CustomQuoteDesk.Compose(snapshot, WithExtras(budget: 0m, budgetSource: "brief"), 1, Now).Missing);
+        Assert.Contains("CUSTOMER_BUDGET_INVALID", CustomQuoteDesk.Compose(snapshot, WithExtras(budget: 100.001m, budgetSource: "brief"), 1, Now).Missing);
+    }
 }
