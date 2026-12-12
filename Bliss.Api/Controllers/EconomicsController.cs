@@ -135,8 +135,38 @@ public sealed class EconomicsController : ControllerBase
     // (stable keyset pages; see BenchmarkEvidenceReadback).
     [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("benchmark-evidence")]
-    public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, Guid? after, CancellationToken cancellationToken)
+    public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, Guid? after, CancellationToken cancellationToken,
+        Guid? anchor30Id = null, Guid? anchor60Id = null, int? durationSeconds = null, string? calibrationVersion = null)
     {
+        // Optional explicit reference calculation on the existing staff-only readback.
+        // The ordinary paginated evidence contract is unchanged.
+        if (anchor30Id.HasValue || anchor60Id.HasValue || durationSeconds.HasValue || calibrationVersion is not null)
+        {
+            if (marketId is not Guid mid || mid == Guid.Empty || anchor30Id is not Guid a || anchor60Id is not Guid b ||
+                a == Guid.Empty || b == Guid.Empty || a == b || durationSeconds is not int seconds || seconds is < 1 or > 86400 ||
+                string.IsNullOrWhiteSpace(mediaChannel) || string.IsNullOrWhiteSpace(calibrationVersion) || after.HasValue)
+                return BadRequest(new { error = "LOCAL_CPM_SCOPE_REQUIRED", quoteAuthority = false });
+            var market = await _db.GeographicMarkets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == mid && x.IsActive, cancellationToken);
+            if (market is null) return NotFound(new { error = "LOCAL_CPM_MARKET_NOT_FOUND", quoteAuthority = false });
+            var anchors = await BenchmarkEvidenceReadback.PageAsync(_db, mid, mediaChannel, null, scanLimit: 2,
+                cancellationToken: cancellationToken, observationIds: [a, b]);
+            var first = anchors.Items.SingleOrDefault(x => x.ObservationId == a);
+            var second = anchors.Items.SingleOrDefault(x => x.ObservationId == b);
+            if (first is null || second is null)
+                return UnprocessableEntity(new { error = "LOCAL_CPM_ANCHORS_NOT_FOUND", quoteAuthority = false });
+            try
+            {
+                var reference = LocalReferenceCpm.Calculate(mid, market.CountryCode,
+                    market.CityName ?? market.MetroName ?? market.CountryCode, market.CurrencyCode,
+                    mediaChannel, calibrationVersion, first, second, seconds);
+                return Ok(new { reference, quoteAuthority = false });
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException)
+            {
+                return UnprocessableEntity(new { error = "LOCAL_CPM_ANCHORS_NOT_QUALIFIED", quoteAuthority = false });
+            }
+        }
+
         var page = await BenchmarkEvidenceReadback.PageAsync(_db, marketId, mediaChannel, after, cancellationToken: cancellationToken);
         var items = page.Items.Select(x => new
         {

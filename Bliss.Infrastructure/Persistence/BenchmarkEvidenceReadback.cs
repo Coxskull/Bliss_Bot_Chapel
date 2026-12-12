@@ -22,11 +22,12 @@ public static class BenchmarkEvidenceReadback
     public const int DefaultScanLimit = 500;
 
     public static async Task<BenchmarkEvidencePage> PageAsync(BlissDbContext db, Guid? marketId, string? mediaChannel, Guid? after,
-        int scanLimit = DefaultScanLimit, CancellationToken cancellationToken = default)
+        int scanLimit = DefaultScanLimit, CancellationToken cancellationToken = default, Guid[]? observationIds = null)
     {
         if (scanLimit is < 1 or > DefaultScanLimit) throw new ArgumentOutOfRangeException(nameof(scanLimit));
         var query = db.MarketBenchmarkObservations.AsNoTracking().AsQueryable();
         if (marketId.HasValue) query = query.Where(x => x.GeographicMarketId == marketId);
+        if (observationIds is not null) query = query.Where(x => observationIds.Contains(x.Id));
         if (after.HasValue) query = query.Where(x => x.Id.CompareTo(after.Value) > 0);
         var rows = await query.OrderBy(x => x.Id).Take(scanLimit + 1)
             .Select(x => new
