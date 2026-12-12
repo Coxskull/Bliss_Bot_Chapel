@@ -158,6 +158,33 @@ public static class CustomerBudgetStatements
         return await reader.ReadAsync(ct) ? Read(reader) : null;
     }
 
+    /// <summary>The advertiser's most recent statements (bounded), newest first, for staff review.</summary>
+    public static async Task<IReadOnlyList<Statement>> ForAdvertiserAsync(NpgsqlConnection connection, NpgsqlTransaction? tx,
+        Guid advertiserId, int limit, CancellationToken ct)
+    {
+        await using (var present = new NpgsqlCommand("SELECT to_regclass('commercial.customer_budget_statements') IS NOT NULL", connection, tx))
+            if (!(bool)(await present.ExecuteScalarAsync(ct))!) return [];
+        await using var command = new NpgsqlCommand(
+            $"SELECT {Columns} FROM {TableName} WHERE advertiser_id = @a ORDER BY stated_at DESC, id DESC LIMIT @n", connection, tx);
+        command.Parameters.AddWithValue("a", advertiserId);
+        command.Parameters.AddWithValue("n", Math.Clamp(limit, 1, 50));
+        var rows = new List<Statement>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) rows.Add(Read(reader));
+        return rows;
+    }
+
+    /// <summary>One statement by id (immutable), or null; read on the caller's connection and transaction.</summary>
+    public static async Task<Statement?> ByIdAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, Guid id, CancellationToken ct)
+    {
+        await using (var present = new NpgsqlCommand("SELECT to_regclass('commercial.customer_budget_statements') IS NOT NULL", connection, tx))
+            if (!(bool)(await present.ExecuteScalarAsync(ct))!) return null;
+        await using var command = new NpgsqlCommand($"SELECT {Columns} FROM {TableName} WHERE id = @id", connection, tx);
+        command.Parameters.AddWithValue("id", id);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? Read(reader) : null;
+    }
+
     private const string Columns =
         "id, advertiser_id, advertiser_opportunity_id, market_country_code, campaign_id, amount_minor, currency_code, currency_exponent, stated_at";
 

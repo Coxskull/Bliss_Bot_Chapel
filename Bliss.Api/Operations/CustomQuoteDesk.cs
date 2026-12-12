@@ -390,8 +390,8 @@ public static class CustomQuoteDesk
             Budget: await CustomerBudgetAsync(db, q.AdvertiserOpportunity?.AdvertiserProgram?.AdvertiserId, q.AdvertiserOpportunityId, ct));
     }
 
-    // The budget the quote's advertiser stated for exactly the quote's opportunity (no fallback to another opportunity or
-    // an advertiser-wide row), in exact minor units of its own currency, with its stated market. Read on the context's own
+    // The budget the quote's advertiser stated for exactly the quote's opportunity, or an exact statement staff explicitly
+    // linked to it (CustomerBudgetLinks; never an implicit fallback to another opportunity or an advertiser-wide row), in exact minor units of its own currency, with its stated market. Read on the context's own
     // connection and inside its current transaction when one is open (issuance), so the record bound into the preview is
     // read in the issuing snapshot. Absent (none stated, table not installed, non-PostgreSQL store): NOT_EVALUATED.
     public static async Task<CustomerBudget?> CustomerBudgetAsync(BlissDbContext db, Guid? advertiserId, Guid? opportunityId, CancellationToken ct)
@@ -405,6 +405,12 @@ public static class CustomQuoteDesk
         {
             var tx = db.Database.CurrentTransaction?.GetDbTransaction() as Npgsql.NpgsqlTransaction;
             var latest = await CustomerBudgetStatements.LatestAsync(connection, tx, id, opportunity, ct);
+            // A staff-reviewed link from the customer's own statement (e.g. on its draft) to this verified opportunity
+            // counts too; whichever is more recent (a newer direct statement, or a newer link) is the current budget.
+            var linked = await CustomerBudgetLinks.CurrentAsync(db, id, opportunity, ct);
+            if (linked is { } l && (latest is null || l.LinkedAt > latest.StatedAt))
+                return new CustomerBudget(l.Statement.Id, l.Statement.Amount, l.Statement.CurrencyCode, CustomerBudgetLinks.LinkedSource,
+                    l.Statement.MarketCountryCode);
             return latest is null ? null
                 : new CustomerBudget(latest.Id, latest.Amount, latest.CurrencyCode, CustomerBudgetStatements.Source, latest.MarketCountryCode);
         }
