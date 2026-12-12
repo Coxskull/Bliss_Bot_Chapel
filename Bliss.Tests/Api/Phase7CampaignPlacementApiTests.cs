@@ -53,6 +53,32 @@ public sealed class Phase7CampaignPlacementApiTests : IClassFixture<BlissApiFact
     }
 
     [Fact]
+    public async Task A_conflicting_replay_returns_409_and_preserves_the_original()
+    {
+        await SeedAsync();
+        var client = _factory.CreateClient();
+        var request = Request($"api-conflict-{Guid.NewGuid():N}");
+        var created = await client.PostAsJsonAsync("/api/campaign-placements", request);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var first = await created.Content.ReadFromJsonAsync<CampaignPlacementResultDto>();
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+        var runs = db.CampaignPlacementRuns.Count();
+        var placements = db.CampaignPlacements.Count();
+
+        var conflict = await client.PostAsJsonAsync("/api/campaign-placements", request with { CampaignId = Guid.NewGuid() });
+        Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+        Assert.Contains("\"inventoryReserved\":false", await conflict.Content.ReadAsStringAsync());
+        var replayed = await client.PostAsJsonAsync("/api/campaign-placements", request);
+        Assert.Equal(HttpStatusCode.OK, replayed.StatusCode);
+        var replay = await replayed.Content.ReadFromJsonAsync<CampaignPlacementResultDto>();
+        Assert.Equal(first!.RunId, replay!.RunId);
+        Assert.True(replay.IsReplay);
+        Assert.Equal(runs, db.CampaignPlacementRuns.Count());
+        Assert.Equal(placements, db.CampaignPlacements.Count());
+    }
+
+    [Fact]
     public async Task Nonapproved_match_returns_bad_request()
     {
         await SeedAsync();

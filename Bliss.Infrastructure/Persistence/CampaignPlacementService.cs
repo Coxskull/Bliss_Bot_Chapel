@@ -2,6 +2,7 @@ using System.Text.Json;
 using Bliss.Domain.Common;
 using Bliss.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Bliss.Infrastructure.Persistence;
 
@@ -32,6 +33,8 @@ public sealed record CampaignPlacementResult(
 /// <summary>A slot cannot take this planning intent: unavailable, planned for another campaign, or held for another
 /// advertiser's offer. Nothing is written; the API answers 409.</summary>
 public sealed class InventorySlotUnavailableException(string message) : InvalidOperationException(message);
+
+public sealed class PlacementIdempotencyConflictException(string message) : InvalidOperationException(message);
 
 /// <summary>AGM-015 T04: the commercial hold ledger lives in the API layer; it answers whether a slot may be planned for
 /// this advertiser now (null) or why not. Absent (unit tests of this service alone) means no ledger check.</summary>
@@ -84,6 +87,11 @@ public sealed class CampaignPlacementService
         CancellationToken cancellationToken = default)
     {
         var normalized = Normalize(command);
+        if (_db.Database.IsRelational()
+            && _db.Database.CurrentTransaction?.GetDbTransaction().IsolationLevel != System.Data.IsolationLevel.Serializable)
+        {
+            throw new InvalidOperationException("Campaign placement requires a SERIALIZABLE transaction.");
+        }
         var replay = await _db.CampaignPlacementRuns
             .AsNoTracking()
             .SingleOrDefaultAsync(
@@ -92,6 +100,13 @@ public sealed class CampaignPlacementService
                 cancellationToken);
         if (replay is not null)
         {
+            if (replay.BlissMatchId != normalized.BlissMatchId
+                || replay.CampaignId != normalized.CampaignId
+                || replay.ContentItemId != normalized.ContentItemId
+                || replay.AdInventorySlotId != normalized.AdInventorySlotId)
+            {
+                throw new PlacementIdempotencyConflictException("This idempotency key already identifies a different campaign placement.");
+            }
             return ToResult(replay, true);
         }
 
