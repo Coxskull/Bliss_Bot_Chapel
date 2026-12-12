@@ -116,6 +116,117 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
         Assert.Equal(new[] { evidenceObservation }, found);
     }
 
+    [Fact]
+    public async Task Explicit_reference_readback_rejects_incomplete_scope_and_missing_anchors()
+    {
+        var client = _factory.CreateClient();
+        var partial = await client.GetAsync("/api/economics/benchmark-evidence?durationSeconds=120");
+        Assert.Equal(HttpStatusCode.BadRequest, partial.StatusCode);
+        Assert.Contains("LOCAL_CPM_SCOPE_REQUIRED", await partial.Content.ReadAsStringAsync());
+        using (var scope = _factory.Services.CreateScope())
+            await new EconomicsDataSeeder(scope.ServiceProvider.GetRequiredService<BlissDbContext>()).SeedAsync();
+        var market = Guid.NewGuid();
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            db.GeographicMarkets.Add(new GeographicMarket { Id = market, CountryCode = "PH",
+                MarketCode = "PH-REF-" + market.ToString("N")[..8], CityName = "Synthetic City",
+                CurrencyCode = "PHP", IsActive = true, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+        var response = await client.GetAsync($"/api/economics/benchmark-evidence?marketId={market}&mediaChannel=RADIO&anchor30Id={Guid.NewGuid()}&anchor60Id={Guid.NewGuid()}&durationSeconds=120&calibrationVersion=synthetic-v1");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("LOCAL_CPM_ANCHORS_NOT_FOUND", body.RootElement.GetProperty("error").GetString());
+        Assert.False(body.RootElement.GetProperty("quoteAuthority").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Reference_readback_uses_two_exact_stored_local_anchors_without_quote_authority()
+    {
+        var marketId = Guid.NewGuid();
+        Guid a, b;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            await new EconomicsDataSeeder(db).SeedAsync();
+            db.GeographicMarkets.Add(new GeographicMarket { Id = marketId, CountryCode = "PH",
+                MarketCode = "PH-CAL-" + marketId.ToString("N")[..8], CityName = "Synthetic City",
+                CurrencyCode = "PHP", IsActive = true, CreatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+            var service = new EconomicsResearchService(db);
+            async Task<Guid> Anchor(int seconds, decimal cpm)
+            {
+                var metric = $"SYNTHETIC_RADIO_{seconds}S_ELIGIBLE_CPM";
+                var retrieved = DateTime.UtcNow.AddMinutes(-1);
+                var amount = cpm.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var excerpt = $"Synthetic fixture: {seconds}-second radio, PHP {amount} per 1,000 eligible impressions.";
+                var doc = new JsonObject
+                {
+                    ["schema"] = BenchmarkEvidenceProfile.Schema, ["metric"] = metric,
+                    ["sourceUrl"] = "https://example.test/local-cpm-" + seconds, ["publisher"] = "Fixture publisher",
+                    ["publicationDate"] = null, ["benchmarkAsOf"] = new JsonObject { ["value"] = retrieved.ToString("yyyy-MM-dd"), ["precision"] = "DAY" },
+                    ["observedDate"] = retrieved.ToString("yyyy-MM-dd"), ["captureSha256"] = new string('c', 64),
+                    ["captureReference"] = null, ["excerpt"] = excerpt, ["excerptSha256"] = BenchmarkEvidenceProfile.Sha256(excerpt),
+                    ["evidence"] = excerpt, ["countryCode"] = "PH", ["sourceMarket"] = "Synthetic City",
+                    ["mediaChannel"] = "RADIO", ["durationSeconds"] = seconds,
+                    ["denominator"] = new JsonObject { ["unit"] = "ELIGIBLE_IMPRESSIONS", ["count"] = 1000, ["windowDays"] = null },
+                    ["currency"] = "PHP", ["currencyBasis"] = "PUBLISHER_EXPLICIT", ["value"] = amount,
+                    ["rangeLow"] = null, ["rangeHigh"] = null, ["sampleSize"] = null, ["reliability"] = "PUBLISHER_STATED_PRICE",
+                    ["uncertaintyKind"] = "NOT_REPORTED", ["uncertaintyValue"] = null, ["uncertaintyNote"] = null,
+                    ["calibrationVersion"] = "synthetic-v1", ["limitations"] = "Synthetic test only.", ["provenance"] = null
+                };
+                var run = await service.QueueAsync(new QueueEconomicsResearchCommand(marketId, metric, null, "RADIO", null,
+                    "Synthetic reference test.", "TEST_OPERATOR", "TEST", "cal-run-" + marketId + "-" + seconds));
+                var staged = await service.StageCandidateAsync(new StageEconomicsResearchCandidateCommand(run.Run.Id, cpm, null, null, "PHP",
+                    "Fixture publisher", "https://example.test/local-cpm-" + seconds, "PUBLISHED_RATE_CARD", null, retrieved,
+                    EconomicsConfidenceLevels.Medium, ObservationVerificationStatuses.Estimated, "TEST", doc.ToJsonString(), "SUPPLIER_RESEARCH",
+                    "cal-stage-" + marketId + "-" + seconds));
+                var reviewed = await service.ReviewCandidateAsync(new ReviewEconomicsResearchCandidateCommand(Assert.Single(staged.Run.Candidates).Id,
+                    EconomicsResearchReviewDecisions.Accept, "INDEPENDENT_REVIEWER", "Synthetic fixture only.", "TEST", "cal-review-" + marketId + "-" + seconds));
+                return Assert.Single(reviewed.Run.Candidates).PromotedObservationId!.Value;
+            }
+            a = await Anchor(30, 80m);
+            b = await Anchor(60, 100m);
+        }
+        var client = _factory.CreateClient();
+        var url = $"/api/economics/benchmark-evidence?marketId={marketId}&mediaChannel=RADIO&anchor30Id={a}&anchor60Id={b}&durationSeconds=120&calibrationVersion=synthetic-v1";
+        var estimatedResponse = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, estimatedResponse.StatusCode);
+        Assert.Contains("LOCAL_CPM_ANCHORS_NOT_QUALIFIED", await estimatedResponse.Content.ReadAsStringAsync());
+
+        // Test-only pre-existing qualified observation fixture. The production
+        // review service deliberately disables VERIFIED promotion; do not enable
+        // it to exercise the downstream read-only calculation.
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            foreach (var id in new[] { a, b })
+            {
+                var observation = await db.MarketBenchmarkObservations.FindAsync(id);
+                Assert.NotNull(observation);
+                Assert.Equal(ObservationVerificationStatuses.Estimated, observation!.VerificationStatus);
+                Assert.NotNull(observation.ResearchSourceId);
+                var source = await db.ResearchSources.FindAsync(observation.ResearchSourceId!.Value);
+                Assert.NotNull(source);
+                observation.VerificationStatus = ObservationVerificationStatuses.Verified;
+                source!.IsApproved = true;
+            }
+            await db.SaveChangesAsync();
+        }
+        var response = await client.GetAsync(url);
+        var responseBody = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, responseBody);
+        using var body = JsonDocument.Parse(responseBody);
+        var root = body.RootElement;
+        Assert.False(root.GetProperty("quoteAuthority").GetBoolean());
+        var reference = root.GetProperty("reference");
+        Assert.Equal(a, Prop(reference, "anchor30Id").GetGuid());
+        Assert.Equal(b, Prop(reference, "anchor60Id").GetGuid());
+        Assert.Equal("PHP", Prop(reference, "currency").GetString());
+        Assert.InRange(Prop(reference, "referenceCpm").GetDecimal(), 124.9999m, 125.0001m);
+    }
+
     private Guid marketId;
 
     private static JsonElement Prop(JsonElement e, string name) =>
