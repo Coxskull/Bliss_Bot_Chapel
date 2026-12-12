@@ -223,8 +223,10 @@ public sealed class RateRecommendationService
                 market.CityName ?? market.MetroName ?? market.CountryCode, market.CurrencyCode,
                 localCpm.MediaChannel, localCpm.CalibrationVersion, anchor30, anchor60, seconds);
         }
-        catch (Exception ex) when (ex is ArgumentException or OverflowException)
+        catch (Exception ex) when (ex is ArgumentException or OverflowException
+            || ex is InvalidOperationException { Message: "LOCAL_CPM_ANCHOR_NOT_QUALIFIED" or "LOCAL_CPM_DENOMINATOR_WINDOW_MISMATCH" })
         {
+            // One refusal code for every unqualified anchor pair, as the staff readback reports it.
             throw new InvalidOperationException("LOCAL_CPM_ANCHORS_NOT_QUALIFIED");
         }
 
