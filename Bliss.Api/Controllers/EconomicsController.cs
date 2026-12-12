@@ -44,6 +44,7 @@ public sealed class EconomicsController : ControllerBase
         _operatorIdentity = operatorIdentity;
     }
 
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("markets")]
     public async Task<ActionResult<IReadOnlyList<GeographicMarketDto>>> GetMarkets(
         CancellationToken cancellationToken) =>
