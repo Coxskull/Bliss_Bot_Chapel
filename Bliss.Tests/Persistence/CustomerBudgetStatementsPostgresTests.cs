@@ -2,13 +2,15 @@ using System.Net;
 using Bliss.Api.Operations;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Bliss.Tests.Persistence;
 
 // AGM-015 T02: the customer's own stated budget on a throwaway PostgreSQL database. The one-shot installer creates
-// exactly the append-only table (and re-verifies it on a second run); statements are exact minor units, idempotent per
-// subject and key, immutable, and the latest one is what the Commercial Desk evaluates a quote against.
+// exactly the append-only table (and re-verifies it on a second run); statements are exact minor units scoped to one
+// (advertiser, opportunity) with its market, idempotent per subject and key, immutable; the desk reads exactly the
+// quote's scope (no cross-opportunity or advertiser-wide fallback), on the issuing transaction when one is open.
 public sealed class CustomerBudgetStatementsPostgresTests
 {
     private static void RequireDisposableFixture(NpgsqlConnectionStringBuilder builder)
@@ -50,41 +52,59 @@ public sealed class CustomerBudgetStatementsPostgresTests
 
             var advertiser = Guid.NewGuid();
             var other = Guid.NewGuid();
+            var oppA = Guid.NewGuid();      // PH opportunity (quote A)
+            var oppB = Guid.NewGuid();      // ID opportunity (quote B), same advertiser
             var campaign = Guid.NewGuid();
+            var scopeA = new CustomerBudgetStatements.Scope(advertiser, oppA, "PH", campaign);
+            var scopeB = new CustomerBudgetStatements.Scope(advertiser, oppB, "ID", null);
             await using var conn = new NpgsqlConnection(target);
             await conn.OpenAsync();
             Assert.True(await CustomerBudgetStatements.SchemaPresentAsync(conn, default));
             Assert.True(await CustomerBudgetStatements.ShapeVerifiedAsync(conn, null, default));
-            Assert.Null(await CustomerBudgetStatements.LatestAsync(conn, advertiser, default));
+            Assert.Null(await CustomerBudgetStatements.LatestAsync(conn, null, advertiser, oppA, default));
 
-            Assert.True(CustomerBudgetStatements.TryParse("6030.76", "PHP", out var minor, out var exponent, out _));
-            var (created, first) = await CustomerBudgetStatements.StateAsync(conn, advertiser, campaign, minor, "PHP", exponent,
+            Assert.True(CustomerBudgetStatements.TryParse("6069.67", "PHP", out var minor, out var exponent, out _));
+            var (created, first) = await CustomerBudgetStatements.StateAsync(conn, scopeA, minor, "PHP", exponent,
                 "customer-subject", "budget-key-0001", default);
             Assert.Equal(CustomerBudgetStatements.Outcome.Created, created);
-            Assert.Equal((603_076L, "PHP", 2, 6030.76m), (first!.AmountMinor, first.CurrencyCode, first.CurrencyExponent, first.Amount));
+            Assert.Equal((606_967L, "PHP", 2, 6069.67m, "PH", oppA), (first!.AmountMinor, first.CurrencyCode, first.CurrencyExponent,
+                first.Amount, first.MarketCountryCode, first.OpportunityId));
 
-            // The same request replays the same statement; the same key with any difference is refused; nothing is added.
-            var (replayed, again) = await CustomerBudgetStatements.StateAsync(conn, advertiser, campaign, minor, "PHP", exponent,
+            // The same request replays the same statement; the same key with any difference (amount, scope) is refused.
+            var (replayed, again) = await CustomerBudgetStatements.StateAsync(conn, scopeA, minor, "PHP", exponent,
                 "customer-subject", "budget-key-0001", default);
             Assert.Equal((CustomerBudgetStatements.Outcome.Replay, first.Id), (replayed, again!.Id));
-            Assert.Equal(CustomerBudgetStatements.Outcome.IdempotencyConflict, (await CustomerBudgetStatements.StateAsync(conn, advertiser,
-                campaign, minor + 1, "PHP", exponent, "customer-subject", "budget-key-0001", default)).Outcome);
-            Assert.Equal(CustomerBudgetStatements.Outcome.IdempotencyConflict, (await CustomerBudgetStatements.StateAsync(conn, other,
-                campaign, minor, "PHP", exponent, "customer-subject", "budget-key-0001", default)).Outcome);
+            foreach (var (scope, amount) in new[] { (scopeA, minor + 1), (scopeB, minor), (scopeA with { AdvertiserId = other }, minor),
+                         (scopeA with { CampaignId = null }, minor) })
+                Assert.Equal(CustomerBudgetStatements.Outcome.IdempotencyConflict, (await CustomerBudgetStatements.StateAsync(conn, scope,
+                    amount, "PHP", exponent, "customer-subject", "budget-key-0001", default)).Outcome);
+            await Assert.ThrowsAsync<ArgumentException>(() => CustomerBudgetStatements.StateAsync(conn, scopeA with { OpportunityId = Guid.Empty },
+                minor, "PHP", 2, "customer-subject", "budget-key-empty", default));
 
-            // A later statement becomes current; earlier statements stay as they were.
+            // Two opportunities of the same advertiser in two markets stay isolated: a NEWER statement for opportunity B
+            // (IDR, ID) never becomes opportunity A's budget, and there is no advertiser-wide fallback.
             await Task.Delay(5);
-            var (_, revised) = await CustomerBudgetStatements.StateAsync(conn, advertiser, null, 750_000, "PHP", 2,
+            Assert.True(CustomerBudgetStatements.TryParse("1500000", "IDR", out var idrMinor, out var idrExponent, out _));
+            var (_, forB) = await CustomerBudgetStatements.StateAsync(conn, scopeB, idrMinor, "IDR", idrExponent,
                 "customer-subject", "budget-key-0002", default);
-            Assert.Equal(revised!.Id, (await CustomerBudgetStatements.LatestAsync(conn, advertiser, default))!.Id);
-            Assert.Null(await CustomerBudgetStatements.LatestAsync(conn, other, default));
+            Assert.Equal((150_000_000L, 2), (forB!.AmountMinor, forB.CurrencyExponent));
+            Assert.Equal(first.Id, (await CustomerBudgetStatements.LatestAsync(conn, null, advertiser, oppA, default))!.Id);
+            Assert.Equal(forB.Id, (await CustomerBudgetStatements.LatestAsync(conn, null, advertiser, oppB, default))!.Id);
+            Assert.Null(await CustomerBudgetStatements.LatestAsync(conn, null, other, oppA, default));
+            Assert.Null(await CustomerBudgetStatements.LatestAsync(conn, null, advertiser, Guid.NewGuid(), default));
+
+            // A later statement for the same scope supersedes; the earlier one is kept unchanged.
+            await Task.Delay(5);
+            var (_, revised) = await CustomerBudgetStatements.StateAsync(conn, scopeA with { CampaignId = null }, 750_000, "PHP", 2,
+                "customer-subject", "budget-key-0003", default);
+            Assert.Equal(revised!.Id, (await CustomerBudgetStatements.LatestAsync(conn, null, advertiser, oppA, default))!.Id);
 
             async Task<long> Count()
             {
                 await using var cmd = new NpgsqlCommand("SELECT count(*) FROM commercial.customer_budget_statements", conn);
                 return (long)(await cmd.ExecuteScalarAsync())!;
             }
-            Assert.Equal(2, await Count());
+            Assert.Equal(3, await Count());
             foreach (var sql in new[]
             {
                 "UPDATE commercial.customer_budget_statements SET amount_minor = 1",
@@ -96,23 +116,46 @@ public sealed class CustomerBudgetStatementsPostgresTests
                 var error = await Assert.ThrowsAsync<PostgresException>(() => mutate.ExecuteNonQueryAsync());
                 Assert.Contains("append-only", error.MessageText);
             }
-            foreach (var sql in new[]
-            {
-                $"INSERT INTO commercial.customer_budget_statements (id, advertiser_id, amount_minor, currency_code, currency_exponent, stated_by_subject, idempotency_key) VALUES ('{Guid.NewGuid()}', '{advertiser}', 0, 'PHP', 2, 's', 'budget-key-zero')",
-                $"INSERT INTO commercial.customer_budget_statements (id, advertiser_id, amount_minor, currency_code, currency_exponent, stated_by_subject, idempotency_key) VALUES ('{Guid.NewGuid()}', '{advertiser}', 1, 'php', 2, 's', 'budget-key-lower')",
-            })
+            string Insert(string amount, string currency, string market) =>
+                $"INSERT INTO commercial.customer_budget_statements (id, advertiser_id, advertiser_opportunity_id, market_country_code, amount_minor, currency_code, currency_exponent, stated_by_subject, idempotency_key) VALUES ('{Guid.NewGuid()}', '{advertiser}', '{oppA}', '{market}', {amount}, '{currency}', 2, 's', 'budget-key-{Guid.NewGuid():N}')";
+            foreach (var sql in new[] { Insert("0", "PHP", "PH"), Insert("1", "php", "PH"), Insert("1", "PHP", "ph"), Insert("1", "PHP", "PHL") })
             {
                 await using var bad = new NpgsqlCommand(sql, conn);
-                Assert.Equal(PostgresErrorCodes.CheckViolation, (await Assert.ThrowsAsync<PostgresException>(() => bad.ExecuteNonQueryAsync())).SqlState);
+                var error = await Assert.ThrowsAsync<PostgresException>(() => bad.ExecuteNonQueryAsync());
+                Assert.True(error.SqlState is PostgresErrorCodes.CheckViolation or PostgresErrorCodes.StringDataRightTruncation, error.SqlState);
             }
-            Assert.Equal(2, await Count());
+            Assert.Equal(3, await Count());
 
-            // The desk reads the quote advertiser's latest statement as the budget it evaluates (no conversion).
+            // The desk reads exactly the quote's (advertiser, opportunity) scope with its stated market.
             await using var db = new BlissDbContext(new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(target).Options);
-            var budget = await CustomQuoteDesk.CustomerBudgetAsync(db, advertiser, default);
-            Assert.Equal(new CustomQuoteDesk.CustomerBudget(revised.Id, 7500.00m, "PHP", CustomerBudgetStatements.Source), budget);
-            Assert.Null(await CustomQuoteDesk.CustomerBudgetAsync(db, other, default));
-            Assert.Null(await CustomQuoteDesk.CustomerBudgetAsync(db, null, default));
+            Assert.Equal(new CustomQuoteDesk.CustomerBudget(revised.Id, 7500.00m, "PHP", CustomerBudgetStatements.Source, "PH"),
+                await CustomQuoteDesk.CustomerBudgetAsync(db, advertiser, oppA, default));
+            Assert.Equal(new CustomQuoteDesk.CustomerBudget(forB.Id, 1_500_000.00m, "IDR", CustomerBudgetStatements.Source, "ID"),
+                await CustomQuoteDesk.CustomerBudgetAsync(db, advertiser, oppB, default));
+            Assert.Null(await CustomQuoteDesk.CustomerBudgetAsync(db, other, oppA, default));
+            Assert.Null(await CustomQuoteDesk.CustomerBudgetAsync(db, advertiser, null, default));
+
+            // Snapshot semantics: inside an open issuing transaction the desk reads on that transaction. A statement written in
+            // the same transaction is visible; one written by a concurrent, uncommitted transaction is not.
+            await using (var tx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted))
+            {
+                var ambient = (NpgsqlConnection)db.Database.GetDbConnection();
+                var inside = Guid.NewGuid();
+                await using (var write = new NpgsqlCommand($"INSERT INTO commercial.customer_budget_statements (id, advertiser_id, advertiser_opportunity_id, market_country_code, amount_minor, currency_code, currency_exponent, stated_by_subject, idempotency_key, stated_at) VALUES ('{inside}', '{advertiser}', '{oppA}', 'PH', 800000, 'PHP', 2, 's', 'budget-key-inside', now() + interval '1 second')",
+                                 ambient, (NpgsqlTransaction)tx.GetDbTransaction()))
+                    await write.ExecuteNonQueryAsync();
+                await using var concurrent = new NpgsqlConnection(target);
+                await concurrent.OpenAsync();
+                await using var concurrentTx = await concurrent.BeginTransactionAsync();
+                await using (var write = new NpgsqlCommand($"INSERT INTO commercial.customer_budget_statements (id, advertiser_id, advertiser_opportunity_id, market_country_code, amount_minor, currency_code, currency_exponent, stated_by_subject, idempotency_key, stated_at) VALUES ('{Guid.NewGuid()}', '{advertiser}', '{oppA}', 'PH', 900000, 'PHP', 2, 's2', 'budget-key-concurrent', now() + interval '1 minute')",
+                                 concurrent, concurrentTx))
+                    await write.ExecuteNonQueryAsync();
+                Assert.Equal(inside, (await CustomQuoteDesk.CustomerBudgetAsync(db, advertiser, oppA, default))!.RecordId);
+                await concurrentTx.RollbackAsync();
+                await tx.RollbackAsync();
+            }
+            Assert.Equal(revised.Id, (await CustomQuoteDesk.CustomerBudgetAsync(db, advertiser, oppA, default))!.RecordId);
+            Assert.Equal(3, await Count());
         }
         finally
         {

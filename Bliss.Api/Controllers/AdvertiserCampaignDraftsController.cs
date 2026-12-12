@@ -79,21 +79,24 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             .OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Take(50)).ToArrayAsync(ct));
     }
 
-    // AGM-015 T02: the customer's own stated campaign budget (exact minor units, one currency), the budget the Commercial
-    // Desk evaluates quotes against. Same membership and consent rule as drafts; the optional campaign must be one of the
-    // advertiser's own drafts. Append-only; the latest statement is current. It never changes a price.
+    // AGM-015 T02: the customer's own stated budget for ONE of its advertiser opportunities (the scope a quote is written
+    // against), exact minor units in one currency, with that opportunity's market country. Same membership and consent
+    // rule as drafts; the opportunity must belong to the caller's advertiser and an optional campaign must be one of its
+    // own drafts under that same opportunity. Append-only; the latest statement for the scope is current. Never a price.
     [HttpGet("budget")]
-    public async Task<IActionResult> MyBudget(CancellationToken ct)
+    public async Task<IActionResult> MyBudget([FromQuery] Guid opportunityId, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
         var id = await ActiveBusiness().SingleOrDefaultAsync(ct);
         if (id == Guid.Empty) return StatusCode(403);
+        if (opportunityId == Guid.Empty) return BadRequest(new { error = "OPPORTUNITY_SCOPE_REQUIRED" });
+        if (!await OwnOpportunity(id, opportunityId).AnyAsync(ct)) return NotFound(new { error = "OPPORTUNITY_NOT_FOUND" });
         if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
         await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
         await connection.OpenAsync(ct);
         if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
             return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
-        var latest = await CustomerBudgetStatements.LatestAsync(connection, id, ct);
+        var latest = await CustomerBudgetStatements.LatestAsync(connection, null, id, opportunityId, ct);
         return Ok(latest is null ? new { budget = (object?)null } : new { budget = (object?)BudgetView(latest) });
     }
 
@@ -108,16 +111,25 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
         if (id == Guid.Empty || string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
         if (request.IdempotencyKey is not { Length: >= 8 and <= 128 } key || key != key.Trim())
             return BadRequest(new { error = "IDEMPOTENCY_KEY_REQUIRED" });
+        if (request.OpportunityId is not Guid opportunityId || opportunityId == Guid.Empty)
+            return BadRequest(new { error = "OPPORTUNITY_SCOPE_REQUIRED" });
         if (!CustomerBudgetStatements.TryParse(request.Amount, request.Currency, out var minor, out var exponent, out var refusal))
             return BadRequest(new { error = refusal });
-        if (request.CampaignId is Guid campaignId && !await OwnDrafts(id).AnyAsync(c => c.Id == campaignId, ct))
+        var owned = await OwnOpportunity(id, opportunityId).Select(o => new { o.MarketCountryCode }).SingleOrDefaultAsync(ct);
+        if (owned is null) return NotFound(new { error = "OPPORTUNITY_NOT_FOUND" });
+        var country = owned.MarketCountryCode;
+        if (country is not { Length: 2 } || !country.All(char.IsAsciiLetterUpper))
+            return Conflict(new { error = "OPPORTUNITY_MARKET_REQUIRED" });
+        if (request.CampaignId is Guid campaignId
+            && !await OwnDrafts(id).AnyAsync(c => c.Id == campaignId && c.AdvertiserOpportunityId == opportunityId, ct))
             return NotFound(new { error = "CAMPAIGN_DRAFT_NOT_FOUND" });
         if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
         await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
         await connection.OpenAsync(ct);
         if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
             return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
-        var (outcome, statement) = await CustomerBudgetStatements.StateAsync(connection, id, request.CampaignId, minor,
+        var (outcome, statement) = await CustomerBudgetStatements.StateAsync(connection,
+            new CustomerBudgetStatements.Scope(id, opportunityId, country, request.CampaignId), minor,
             request.Currency!.Trim().ToUpperInvariant(), exponent, subject, key, ct);
         return outcome switch
         {
@@ -127,10 +139,14 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
         };
     }
 
+    private IQueryable<AdvertiserOpportunity> OwnOpportunity(Guid advertiserId, Guid opportunityId) =>
+        db.AdvertiserOpportunities.AsNoTracking().Where(o => o.Id == opportunityId && o.AdvertiserProgram.AdvertiserId == advertiserId);
+
     private static object BudgetView(CustomerBudgetStatements.Statement s) => new
     {
-        id = s.Id, campaignId = s.CampaignId, amountMinor = s.AmountMinor, currency = s.CurrencyCode,
-        currencyExponent = s.CurrencyExponent, statedAt = s.StatedAt, source = CustomerBudgetStatements.Source
+        id = s.Id, opportunityId = s.OpportunityId, marketCountry = s.MarketCountryCode, campaignId = s.CampaignId,
+        amountMinor = s.AmountMinor, currency = s.CurrencyCode, currencyExponent = s.CurrencyExponent, statedAt = s.StatedAt,
+        source = CustomerBudgetStatements.Source
     };
 
     // Source-only export of a customer-owned DRAFT to the existing offline
@@ -867,4 +883,4 @@ public sealed record CampaignArtworkRequest(Guid CampaignId, string Action, Guid
 public sealed record CustomerStarterOfferRequest(Guid CampaignId,string Action,Guid? OfferId,string? OfferSha256,bool AcceptedExactTerms,
     Guid? PackageEvidenceId=null,string? PackageManifestSha256=null,bool? ConfirmedPackageReceipt=null,string? RevisionFeedback=null,string? PackageOutputId=null,Guid? PackageReceiptId=null,bool? ConfirmedFinalApproval=null);
 
-public sealed record CustomerBudgetStatementRequest(string? Amount, string? Currency, Guid? CampaignId, string? IdempotencyKey);
+public sealed record CustomerBudgetStatementRequest(string? Amount, string? Currency, Guid? OpportunityId, Guid? CampaignId, string? IdempotencyKey);

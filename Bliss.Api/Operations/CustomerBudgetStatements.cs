@@ -7,10 +7,20 @@ using Npgsql;
 namespace Bliss.Api.Operations;
 
 /// <summary>
-/// AGM-015 T02: the authenticated advertiser's own stated campaign budget, in exact minor units of one ISO 4217 currency.
-/// Append-only; the latest statement is the advertiser's current budget. It never changes a price or the customer terms:
-/// the Commercial Desk only evaluates the quote against it (WITHIN_BUDGET / EXCEEDS_BUDGET, or a currency mismatch; no
-/// conversion). Stored in schema "commercial" by its own guarded one-shot installer (--migrate --customer-budget-statements).
+/// AGM-015 T02: the authenticated advertiser's own stated budget for ONE advertiser opportunity (the scope a quote is
+/// written against), in exact minor units of one ISO 4217 currency, with the opportunity's market country recorded at
+/// statement time. Append-only. Scope and semantics:
+/// - The current budget for (advertiser, opportunity) is the latest statement for exactly that pair. There is no
+///   fallback to another opportunity, campaign or advertiser-wide row, and no time-based expiry: a statement stays
+///   current until the customer states a newer one for the same scope.
+/// - The desk evaluates the quote against it only in the quote's own currency and market; a different currency or
+///   market is reported as a mismatch (never converted, never skipped in favour of an older matching row).
+/// - The budget never changes a price or the customer terms. Its record id is bound into the staff preview digest, so a
+///   statement made after a preview makes issuance refuse (PREVIEW_CHANGED); issuance reads it inside the issuing
+///   transaction.
+/// - Amounts are parsed from the customer's exact major-unit decimal using the ISO 4217 exponent (e.g. IDR 2). Legacy
+///   public-intake minor amounts (different exponent conventions, unauthenticated) are never copied in.
+/// Stored in schema "commercial" by its own guarded one-shot installer (--migrate --customer-budget-statements).
 /// </summary>
 public static class CustomerBudgetStatements
 {
@@ -22,6 +32,8 @@ public static class CustomerBudgetStatements
         CREATE TABLE commercial.customer_budget_statements (
             id uuid PRIMARY KEY,
             advertiser_id uuid NOT NULL,
+            advertiser_opportunity_id uuid NOT NULL,
+            market_country_code char(2) NOT NULL CHECK (market_country_code ~ '^[A-Z]{2}$'),
             campaign_id uuid NULL,
             amount_minor bigint NOT NULL CHECK (amount_minor > 0),
             currency_code char(3) NOT NULL CHECK (currency_code ~ '^[A-Z]{3}$'),
@@ -31,7 +43,8 @@ public static class CustomerBudgetStatements
             stated_at timestamptz NOT NULL DEFAULT now(),
             CONSTRAINT customer_budget_statements_idempotency UNIQUE (stated_by_subject, idempotency_key)
         );
-        CREATE INDEX customer_budget_statements_latest ON commercial.customer_budget_statements (advertiser_id, stated_at DESC, id DESC);
+        CREATE INDEX customer_budget_statements_latest ON commercial.customer_budget_statements
+            (advertiser_id, advertiser_opportunity_id, stated_at DESC, id DESC);
         CREATE FUNCTION commercial.customer_budget_statements_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN RAISE EXCEPTION 'customer_budget_statements is append-only'; END $$;
         CREATE TRIGGER customer_budget_statements_no_update BEFORE UPDATE OR DELETE ON commercial.customer_budget_statements
@@ -40,8 +53,10 @@ public static class CustomerBudgetStatements
             FOR EACH STATEMENT EXECUTE FUNCTION commercial.customer_budget_statements_append_only();
         """;
 
-    public sealed record Statement(Guid Id, Guid AdvertiserId, Guid? CampaignId, long AmountMinor, string CurrencyCode,
-        int CurrencyExponent, DateTime StatedAt)
+    public sealed record Scope(Guid AdvertiserId, Guid OpportunityId, string MarketCountryCode, Guid? CampaignId);
+
+    public sealed record Statement(Guid Id, Guid AdvertiserId, Guid OpportunityId, string MarketCountryCode, Guid? CampaignId,
+        long AmountMinor, string CurrencyCode, int CurrencyExponent, DateTime StatedAt)
     {
         public decimal Amount => AmountMinor / Pow10(CurrencyExponent);
     }
@@ -73,9 +88,11 @@ public static class CustomerBudgetStatements
         return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    public static async Task<(Outcome Outcome, Statement? Statement)> StateAsync(NpgsqlConnection connection, Guid advertiserId,
-        Guid? campaignId, long amountMinor, string currency, int exponent, string subject, string idempotencyKey, CancellationToken ct)
+    public static async Task<(Outcome Outcome, Statement? Statement)> StateAsync(NpgsqlConnection connection, Scope scope,
+        long amountMinor, string currency, int exponent, string subject, string idempotencyKey, CancellationToken ct)
     {
+        if (scope.AdvertiserId == Guid.Empty || scope.OpportunityId == Guid.Empty || scope.MarketCountryCode is not { Length: 2 })
+            throw new ArgumentException("Explicit advertiser, opportunity and market scope required.");
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         await using (var lockCommand = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@k, 0))", connection, tx))
         {
@@ -93,20 +110,25 @@ public static class CustomerBudgetStatements
                 await reader.CloseAsync();
                 await tx.RollbackAsync(ct);
                 // A key names one statement: the same request replays, any difference is refused.
-                return existing.AdvertiserId == advertiserId && existing.CampaignId == campaignId && existing.AmountMinor == amountMinor
+                return existing.AdvertiserId == scope.AdvertiserId && existing.OpportunityId == scope.OpportunityId
+                    && existing.MarketCountryCode == scope.MarketCountryCode && existing.CampaignId == scope.CampaignId
+                    && existing.AmountMinor == amountMinor
                     && existing.CurrencyCode == currency && existing.CurrencyExponent == exponent
                     ? (Outcome.Replay, existing) : (Outcome.IdempotencyConflict, null);
             }
         }
         Statement created;
         await using (var insert = new NpgsqlCommand($"""
-            INSERT INTO {TableName} (id, advertiser_id, campaign_id, amount_minor, currency_code, currency_exponent, stated_by_subject, idempotency_key)
-            VALUES (@id, @a, @c, @m, @cur, @e, @s, @k) RETURNING {Columns}
+            INSERT INTO {TableName} (id, advertiser_id, advertiser_opportunity_id, market_country_code, campaign_id, amount_minor,
+                currency_code, currency_exponent, stated_by_subject, idempotency_key)
+            VALUES (@id, @a, @o, @mc, @c, @m, @cur, @e, @s, @k) RETURNING {Columns}
             """, connection, tx))
         {
             insert.Parameters.AddWithValue("id", Guid.NewGuid());
-            insert.Parameters.AddWithValue("a", advertiserId);
-            insert.Parameters.AddWithValue("c", (object?)campaignId ?? DBNull.Value);
+            insert.Parameters.AddWithValue("a", scope.AdvertiserId);
+            insert.Parameters.AddWithValue("o", scope.OpportunityId);
+            insert.Parameters.AddWithValue("mc", scope.MarketCountryCode);
+            insert.Parameters.AddWithValue("c", (object?)scope.CampaignId ?? DBNull.Value);
             insert.Parameters.AddWithValue("m", amountMinor);
             insert.Parameters.AddWithValue("cur", currency);
             insert.Parameters.AddWithValue("e", (short)exponent);
@@ -120,21 +142,27 @@ public static class CustomerBudgetStatements
         return (Outcome.Created, created);
     }
 
-    /// <summary>The advertiser's current budget: the latest statement, or null (none stated, or schema not installed).</summary>
-    public static async Task<Statement?> LatestAsync(NpgsqlConnection connection, Guid advertiserId, CancellationToken ct)
+    /// <summary>The current budget for exactly (advertiser, opportunity): the latest statement for that pair, or null (none
+    /// stated, or schema not installed). Read on the caller's connection and, when given, inside its transaction.</summary>
+    public static async Task<Statement?> LatestAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, Guid advertiserId,
+        Guid opportunityId, CancellationToken ct)
     {
-        if (!await SchemaPresentAsync(connection, ct)) return null;
+        await using (var present = new NpgsqlCommand("SELECT to_regclass('commercial.customer_budget_statements') IS NOT NULL", connection, tx))
+            if (!(bool)(await present.ExecuteScalarAsync(ct))!) return null;
         await using var command = new NpgsqlCommand(
-            $"SELECT {Columns} FROM {TableName} WHERE advertiser_id = @a ORDER BY stated_at DESC, id DESC LIMIT 1", connection);
+            $"SELECT {Columns} FROM {TableName} WHERE advertiser_id = @a AND advertiser_opportunity_id = @o ORDER BY stated_at DESC, id DESC LIMIT 1",
+            connection, tx);
         command.Parameters.AddWithValue("a", advertiserId);
+        command.Parameters.AddWithValue("o", opportunityId);
         await using var reader = await command.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct) ? Read(reader) : null;
     }
 
-    private const string Columns = "id, advertiser_id, campaign_id, amount_minor, currency_code, currency_exponent, stated_at";
+    private const string Columns =
+        "id, advertiser_id, advertiser_opportunity_id, market_country_code, campaign_id, amount_minor, currency_code, currency_exponent, stated_at";
 
-    private static Statement Read(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetGuid(1), r.IsDBNull(2) ? null : r.GetGuid(2),
-        r.GetInt64(3), r.GetString(4), r.GetInt16(5), r.GetDateTime(6));
+    private static Statement Read(NpgsqlDataReader r) => new(r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetString(3),
+        r.IsDBNull(4) ? null : r.GetGuid(4), r.GetInt64(5), r.GetString(6), r.GetInt16(7), r.GetDateTime(8));
 
     // ---- Guarded one-shot installer (no EF migrator; no other object touched) ----
 
@@ -173,7 +201,7 @@ public static class CustomerBudgetStatements
                   AND k.conname = 'customer_budget_statements_idempotency')
             """, connection, tx);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) && reader.GetInt64(0) == 9 && reader.GetInt64(1) == 2 && reader.GetInt64(2) == 1;
+        return await reader.ReadAsync(ct) && reader.GetInt64(0) == 11 && reader.GetInt64(1) == 2 && reader.GetInt64(2) == 1;
     }
 
     private static async Task Exec(NpgsqlConnection c, NpgsqlTransaction tx, string sql, CancellationToken ct)

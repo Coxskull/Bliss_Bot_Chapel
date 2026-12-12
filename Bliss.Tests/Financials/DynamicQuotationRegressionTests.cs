@@ -11,18 +11,21 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Bliss.Tests.Financials;
 
-// AGM-015 T02 financial regression: the local CPM reference (two stored 30s/60s anchors on the nonlinear duration curve)
-// prices a placement recommendation from measured impressions, exactly once in minor units; that amount is the creator
-// floor the Commercial Desk settles under the configured commission policy, with evidence-backed production costs, tax
-// and the customer's own stated budget. All values are synthetic fixtures; the commission bounds are illustrative test
-// bounds (production reads them from configuration only). No universal fixed price exists anywhere in this path.
+// AGM-015 T02 financial regression. (1) The local CPM reference (two stored 30s/60s anchors on the nonlinear duration
+// curve) gives an exact, NONBINDING price per 1,000 eligible impressions: no Bliss record measures a creator's eligible
+// local impressions, so platform views are never substituted, no placement total is derived and QuoteService refuses it
+// as a quote line. (2) An approved creator floor settles exactly under the commission policy (owner-approved 2000-2500
+// bps, reference 2250, used here as isolated test configuration; production reads configuration only), with evidence-
+// backed production costs, tax and the customer's own stated budget for the same opportunity, market and currency.
+// All values are synthetic fixtures. No universal fixed price exists anywhere in this path.
 public sealed class DynamicQuotationRegressionTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 13, 6, 0, 0, TimeSpan.Zero);
     private static readonly Guid Slot = Guid.Parse("99999999-9999-9999-9999-999999999992");
     private const string Channel = "RADIO";
     private const string Calibration = "synthetic-t02/1";
-    private static readonly CommissionPolicy IllustrativePolicy = new(1800, 2700);
+    private static readonly CommissionPolicy ApprovedPolicyFixture = new(2000, 2500);
+    private const int ReferenceRate = 2250;
 
     private static async Task SeedAsync(BlissDbContext db)
     {
@@ -95,7 +98,7 @@ public sealed class DynamicQuotationRegressionTests
             new LocalCpmReference(a30, a60, Channel, calibration));
 
     [Fact]
-    public async Task Local_cpm_prices_exact_minor_units_on_the_nonlinear_curve_and_replays()
+    public async Task Local_cpm_gives_an_exact_nonbinding_unit_price_on_the_nonlinear_curve_and_replays()
     {
         await using var db = TestDb.CreateContext();
         await SeedAsync(db);
@@ -106,31 +109,52 @@ public sealed class DynamicQuotationRegressionTests
         var r60 = (await rates.GenerateAsync(Command("t02-60", 60, a30, a60))).Recommendation;
         var r120 = (await rates.GenerateAsync(Command("t02-120", 120, a30, a60))).Recommendation;
 
-        // 42,000 measured impressions: PHP 80 and 100 per 1,000 at the anchors are kept exactly; 120 s sits on the curve.
-        Assert.Equal(3360.00m, r30.RangeTarget);
-        Assert.Equal(4200.00m, r60.RangeTarget);
-        Assert.Equal(5250.00m, r120.RangeTarget);
+        // PHP per 1,000 eligible impressions: the anchors (80, 100) are kept exactly; 120 s sits on the curve.
+        Assert.Equal(80.00m, r30.RangeTarget);
+        Assert.Equal(100.00m, r60.RangeTarget);
+        Assert.Equal(125.00m, r120.RangeTarget);
         Assert.True(r120.RangeTarget < 2 * r60.RangeTarget);      // twice the duration is not twice the price
         foreach (var r in new[] { r30, r60, r120 })
         {
             Assert.Equal("PHP", r.CurrencyCode);
-            Assert.Equal(42_000, r.EstimatedImpressions);
+            Assert.Null(r.EstimatedImpressions);                   // no eligible-impression measurement is invented
             Assert.Equal((r.RangeTarget, r.RangeTarget), (r.RangeLow, r.RangeHigh));
-            Assert.Equal(decimal.Round(r.RangeTarget, 2), r.RangeTarget);
+            Assert.True(RateRecommendationService.IsNonbindingReference(r));
+            Assert.Contains(r.Factors, f => f.FactorCode == RateRecommendationService.NonbindingReferenceFactor);
             Assert.Contains(r.Factors, f => f.FactorCode == "DURATION_CURVE");
-            Assert.Contains(r.Factors, f => f.FactorCode == "LOCAL_CPM_ANCHORS");
-            Assert.All(r.Sources, s => Assert.Equal("LOCAL_CPM_EVIDENCE", s.Role));
+            Assert.DoesNotContain(r.Factors, f => f.FactorCode is "REACH" or "MEASURED_IMPRESSIONS");
             Assert.NotEmpty(r.Sources);
+            Assert.All(r.Sources, s => Assert.Equal(("LOCAL_CPM_EVIDENCE", (Guid?)null), (s.Role, s.CreatorPerformanceSnapshotId)));
             using var snapshot = JsonDocument.Parse(r.InputSnapshotJson);
-            Assert.Equal("LOCAL_REFERENCE_CPM_V1", snapshot.RootElement.GetProperty("method").GetString());
-            Assert.False(snapshot.RootElement.GetProperty("quoteAuthority").GetBoolean());
-            Assert.Equal(a30, snapshot.RootElement.GetProperty("anchor30ObservationId").GetGuid());
+            var root = snapshot.RootElement;
+            Assert.Equal("LOCAL_REFERENCE_CPM_V1", root.GetProperty("method").GetString());
+            Assert.Equal("PER_1000_ELIGIBLE_IMPRESSIONS", root.GetProperty("amountBasis").GetString());
+            Assert.Equal("NO_QUALIFIED_MEASUREMENT", root.GetProperty("eligibleImpressionsStatus").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("eligibleImpressions").ValueKind);
+            Assert.False(root.GetProperty("quoteAuthority").GetBoolean());
+            Assert.Equal(a30, root.GetProperty("anchor30ObservationId").GetGuid());
         }
 
         var replay = await rates.GenerateAsync(Command("t02-60", 60, a30, a60));
         Assert.True(replay.IsReplay);
         Assert.Equal(r60.Id, replay.Recommendation.Id);
-        Assert.Equal(4200.00m, replay.Recommendation.RangeTarget);
+        Assert.Equal(100.00m, replay.Recommendation.RangeTarget);
+    }
+
+    [Fact]
+    public async Task A_nonbinding_local_reference_can_never_become_a_quote_line()
+    {
+        await using var db = TestDb.CreateContext();
+        await SeedAsync(db);
+        var (a30, a60) = await AnchorsAsync(db, verified: true, "quote");
+        var reference = (await new RateRecommendationService(db).GenerateAsync(Command("q1", 60, a30, a60))).Recommendation;
+        var quotes = new QuoteService(db);
+        var before = await db.Quotes.CountAsync();
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => quotes.CreateAsync(new CreateQuoteCommand(
+            Phase1DataSeeder.OpportunityAId, "TEST_STAFF", "Local CPM unit reference", [new QuoteLineCommand(reference.Id,
+                "Placement", 42m, reference.RangeTarget)], "TEST", "t02-quote-refused")));
+        Assert.Equal("RECOMMENDATION_NOT_QUOTE_AUTHORITY", refused.Message);
+        Assert.Equal(before, await db.Quotes.CountAsync());
     }
 
     [Fact]
@@ -164,7 +188,7 @@ public sealed class DynamicQuotationRegressionTests
     }
 
     [Fact]
-    public async Task Stored_recommendations_are_historical_and_new_measurements_only_affect_new_ones()
+    public async Task Platform_views_never_change_the_local_reference_and_stored_records_stay_as_written()
     {
         await using var db = TestDb.CreateContext();
         await SeedAsync(db);
@@ -183,10 +207,10 @@ public sealed class DynamicQuotationRegressionTests
         await db.SaveChangesAsync();
 
         var second = (await rates.GenerateAsync(Command("h2", 60, a30, a60))).Recommendation;
-        Assert.Equal(5000.00m, second.RangeTarget);                                     // 100 x 50,000 / 1,000
+        Assert.Equal(100.00m, second.RangeTarget);                                       // views are not eligible impressions
+        Assert.Null(second.EstimatedImpressions);
         var stored = await db.RateRecommendations.AsNoTracking().SingleAsync(x => x.Id == first.Id);
-        Assert.Equal((4200.00m, 42_000), (stored.RangeTarget, stored.EstimatedImpressions));
-        Assert.Equal(first.InputSnapshotJson, stored.InputSnapshotJson);
+        Assert.Equal((100.00m, first.InputSnapshotJson), (stored.RangeTarget, stored.InputSnapshotJson));
     }
 
     // ---- The Commercial Desk settles the local CPM amount (the creator floor) under the configured policy ----
@@ -196,52 +220,64 @@ public sealed class DynamicQuotationRegressionTests
             4000m, 6000m, "VERIFIED", true, Now.UtcDateTime.AddDays(-30), "video_production_day_rate",
             Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
 
-    private static CustomQuoteDesk.CustomerBudget Budget(decimal amount, string currency = "PHP") =>
-        new(Guid.Parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), amount, currency, CustomerBudgetStatements.Source);
+    private static CustomQuoteDesk.CustomerBudget Budget(decimal amount, string currency = "PHP", string? market = "PH") =>
+        new(Guid.Parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), amount, currency, CustomerBudgetStatements.Source, market);
 
     [Fact]
-    public void The_local_cpm_amount_settles_exactly_into_commission_creator_compensation_tax_and_total()
+    public void An_approved_creator_floor_settles_exactly_into_commission_creator_compensation_tax_and_total()
     {
-        // The 60 s local CPM recommendation (4,200.00 PHP) is the placement line and therefore the creator floor.
+        // Synthetic approved creator rate of 4,200.00 PHP on the placement line, i.e. the creator floor.
         var snapshot = CustomQuoteDeskTests.Snapshot(amount: 4200.00m);
-        var input = CustomQuoteDeskTests.Input(margin: 0) with { CommissionBasisPoints = 2200 };
-        var c = CustomQuoteDesk.Compose(snapshot, input, 1, Now, IllustrativePolicy);
+        var input = CustomQuoteDeskTests.Input(margin: 0) with { CommissionBasisPoints = ReferenceRate };
+        var c = CustomQuoteDesk.Compose(snapshot, input, 1, Now, ApprovedPolicyFixture);
         Assert.Empty(c.Missing);
         var split = Assert.Single(c.CommissionSplits!);
-        // Smallest placement whose exact 22% split still pays the creator 420,000 minor: 538,461 = 118,461 + 420,000.
-        Assert.Equal((538_461L, 118_461L, 420_000L), (split.PlacementMinor, split.AlphaMinor, split.CreatorMinor));
-        Assert.False(PlacementSettlement.Settle(split.PlacementMinor - 1, 2200, 420_000, IllustrativePolicy).Feasible);
+        // Smallest placement whose exact 22.5% split still pays the creator 420,000 minor: 541,935 = 121,935 + 420,000.
+        Assert.Equal((541_935L, 121_935L, 420_000L), (split.PlacementMinor, split.AlphaMinor, split.CreatorMinor));
+        Assert.InRange(10_000 * split.AlphaMinor, 2000 * split.PlacementMinor, 2500 * split.PlacementMinor);
+        Assert.False(PlacementSettlement.Settle(split.PlacementMinor - 1, ReferenceRate, 420_000, ApprovedPolicyFixture).Feasible);
         var q = c.Computation!;
-        Assert.Equal((538_461L, 0L, 64_615L, 603_076L), (q.SubtotalMinor!.Value, q.MarginMinor!.Value, q.TaxMinor!.Value, q.TotalMinor!.Value));
+        Assert.Equal((541_935L, 0L, 65_032L, 606_967L), (q.SubtotalMinor!.Value, q.MarginMinor!.Value, q.TaxMinor!.Value, q.TotalMinor!.Value));
         Assert.Equal("PHP", q.CurrencyCode);
 
         // Evidence-backed production (2 x 5,000.00 PHP) passes through at cost: no markup under the commission policy.
         var withProduction = CustomQuoteDesk.Compose(snapshot with { Benchmarks = [Production()] }, input with
         {
             ExtraCosts = [new CustomQuoteDesk.ExtraCostInput("PRODUCTION", "Two production days", Production().Id, 2)]
-        }, 1, Now, IllustrativePolicy);
+        }, 1, Now, ApprovedPolicyFixture);
         Assert.Empty(withProduction.Missing);
         var p = withProduction.Computation!;
-        Assert.Equal((1_538_461L, 0L, 184_615L, 1_723_076L), (p.SubtotalMinor!.Value, p.MarginMinor!.Value, p.TaxMinor!.Value, p.TotalMinor!.Value));
+        Assert.Equal((1_541_935L, 0L, 185_032L, 1_726_967L), (p.SubtotalMinor!.Value, p.MarginMinor!.Value, p.TaxMinor!.Value, p.TotalMinor!.Value));
         Assert.Equal(420_000L, Assert.Single(withProduction.CommissionSplits!).CreatorMinor);
+
+        // Outside the approved policy the rate is refused rather than clamped into a price.
+        Assert.Contains("COMMISSION_RATE_REQUIRED", CustomQuoteDesk.Compose(snapshot, input with { CommissionBasisPoints = 2600 }, 1, Now, ApprovedPolicyFixture).Missing);
+        Assert.Contains("COMMISSION_RATE_REQUIRED", CustomQuoteDesk.Compose(snapshot, input with { CommissionBasisPoints = 1900 }, 1, Now, ApprovedPolicyFixture).Missing);
     }
 
     [Fact]
-    public void The_customer_stated_budget_is_evaluated_to_the_exact_minor_unit_without_changing_the_price()
+    public void The_customer_budget_for_the_same_market_and_currency_is_evaluated_to_the_exact_minor_unit()
     {
         var snapshot = CustomQuoteDeskTests.Snapshot(amount: 4200.00m);
-        var input = CustomQuoteDeskTests.Input(margin: 0) with { CommissionBasisPoints = 2200 };
-        var exact = snapshot with { Budget = Budget(6030.76m) };
-        var short1 = snapshot with { Budget = Budget(6030.75m) };
-        var within = CustomQuoteDesk.Compose(exact, input, 1, Now, IllustrativePolicy);
-        var exceeds = CustomQuoteDesk.Compose(short1, input, 1, Now, IllustrativePolicy);
+        var input = CustomQuoteDeskTests.Input(margin: 0) with { CommissionBasisPoints = ReferenceRate };
+        var exact = snapshot with { Budget = Budget(6069.67m, market: "PH") };
+        var short1 = snapshot with { Budget = Budget(6069.66m, market: "PH") };
+        var within = CustomQuoteDesk.Compose(exact, input, 1, Now, ApprovedPolicyFixture);
+        var exceeds = CustomQuoteDesk.Compose(short1, input, 1, Now, ApprovedPolicyFixture);
         Assert.Equal("WITHIN_BUDGET", CustomQuoteDesk.BudgetFitCode(within, exact));
         Assert.Equal("EXCEEDS_BUDGET", CustomQuoteDesk.BudgetFitCode(exceeds, short1));
         Assert.Equal(within.Computation!.TotalMinor, exceeds.Computation!.TotalMinor);     // the budget never moves the price
         Assert.Equal(within.TermsJson, exceeds.TermsJson);                                 // nor the customer terms
+        Assert.NotEqual(within.PreviewSha256, exceeds.PreviewSha256);                      // but is bound into the staff preview
+        Assert.NotEqual(within.PreviewSha256, CustomQuoteDesk.Compose(snapshot with { Budget = exact.Budget! with { RecordId = Guid.NewGuid() } },
+            input, 1, Now, ApprovedPolicyFixture).PreviewSha256);                          // a newer statement changes the preview
+
+        // Another market or currency is reported, never converted or applied.
+        var otherMarket = CustomQuoteDesk.Compose(snapshot with { Budget = Budget(9000m, market: "ID") }, input, 1, Now, ApprovedPolicyFixture);
+        Assert.Contains("CUSTOMER_BUDGET_MARKET_MISMATCH", otherMarket.Missing);
         Assert.Contains("CUSTOMER_BUDGET_CURRENCY_MISMATCH",
-            CustomQuoteDesk.Compose(snapshot with { Budget = Budget(500m, "USD") }, input, 1, Now, IllustrativePolicy).Missing);
-        Assert.Equal("NOT_EVALUATED", CustomQuoteDesk.BudgetFitCode(CustomQuoteDesk.Compose(snapshot, input, 1, Now, IllustrativePolicy), snapshot));
+            CustomQuoteDesk.Compose(snapshot with { Budget = Budget(500m, "USD", "PH") }, input, 1, Now, ApprovedPolicyFixture).Missing);
+        Assert.Equal("NOT_EVALUATED", CustomQuoteDesk.BudgetFitCode(CustomQuoteDesk.Compose(snapshot, input, 1, Now, ApprovedPolicyFixture), snapshot));
     }
 
     [Theory]
@@ -250,6 +286,8 @@ public sealed class DynamicQuotationRegressionTests
     [InlineData("6030.7", "PHP", true, 603_070L, null)]
     [InlineData("6030.761", "PHP", false, 0L, "BUDGET_AMOUNT_NOT_EXACT_MINOR_UNITS")]
     [InlineData("1500", "JPY", true, 1_500L, null)]
+    [InlineData("1500000", "IDR", true, 150_000_000L, null)]  // ISO 4217 IDR exponent 2; legacy exponent-0 intake minors are never copied
+    [InlineData("1500000.50", "IDR", true, 150_000_050L, null)]
     [InlineData("1500.5", "JPY", false, 0L, "BUDGET_AMOUNT_NOT_EXACT_MINOR_UNITS")]
     [InlineData("0", "PHP", false, 0L, "BUDGET_AMOUNT_OUT_OF_RANGE")]
     [InlineData("-1", "PHP", false, 0L, "BUDGET_AMOUNT_NOT_EXACT_DECIMAL")]
@@ -280,24 +318,5 @@ public sealed class DynamicQuotationRegressionTests
         Assert.False(MigrationCommand.CustomerBudgetStatementsRequested(["--customer-budget-statements"]));
         Assert.False(MigrationCommand.CustomerBudgetStatementsRequested(["--migrate", "--customer-budget-statements", "--economics-reference-market"]));
         Assert.False(MigrationCommand.EconomicsReferenceMarketRequested(["--migrate", "--customer-budget-statements"]));
-    }
-
-    [Fact]
-    public void Placement_rate_requests_take_all_four_local_cpm_fields_or_none()
-    {
-        var match = Guid.NewGuid();
-        var plain = new Bliss.Api.Controllers.StaffPlacementQuoteController.RateRequest(match, Slot, EconomicsDataSeeder.ManilaId, "CPM");
-        Assert.Null(Bliss.Api.Controllers.StaffPlacementQuoteController.LocalCpm(plain, out var invalid));
-        Assert.False(invalid);
-        var full = plain with { LocalCpmAnchor30ObservationId = Guid.NewGuid(), LocalCpmAnchor60ObservationId = Guid.NewGuid(),
-            LocalCpmMediaChannel = Channel, LocalCpmCalibrationVersion = Calibration };
-        Assert.Equal(full.LocalCpmAnchor30ObservationId, Bliss.Api.Controllers.StaffPlacementQuoteController.LocalCpm(full, out invalid)!.Anchor30ObservationId);
-        Assert.False(invalid);
-        foreach (var partial in new[] { full with { LocalCpmCalibrationVersion = null }, full with { LocalCpmAnchor60ObservationId = Guid.Empty },
-                     full with { LocalCpmMediaChannel = "RADIO\n" } })
-        {
-            Assert.Null(Bliss.Api.Controllers.StaffPlacementQuoteController.LocalCpm(partial, out invalid));
-            Assert.True(invalid);
-        }
     }
 }
