@@ -133,3 +133,30 @@ assert.throws(()=>evaluateVerifiedInventory({...brief,contactConsent:false},offe
 const noPolicy=await evaluateVerifiedInventory(brief,[offer({offerId:"SYNTHETIC-NO-POLICY"})],null,{now});
 assert.equal(noPolicy.result,"NO_SUSTAINABLE_MATCH");
 console.log("Synthetic acceptance: consented intake -> CRM contact -> pending marketplace opportunity -> verified inventory -> sustainable quote -> lower-cost alternative; no provider calls.");
+
+/* AGM-015 synthetic local reach equivalence and budget-first alternatives.
+   These are measured fixture inputs, not live audience figures or quotations. */
+const localBrief={...brief,minimumTargetMarketShareBasisPoints:0,localReachRequirement:{
+  serviceAreaCode:"SYNTHETIC-MANILA-DISTRICT",measurementWindow:"SYNTHETIC-30D",
+  minimumEligibleImpressions:1000,serviceAreaEvidence:evidence
+}};
+const reach=(eligibleImpressions)=>({serviceAreaCode:"SYNTHETIC-MANILA-DISTRICT",
+  measurementWindow:"SYNTHETIC-30D",unit:"ELIGIBLE_IMPRESSIONS",eligibleImpressions,evidence});
+const national=offer({offerId:"SYNTHETIC-NATIONAL",scope:"National inventory",verifiedAudience:100000,
+  targetMarketShareBasisPoints:100,localReach:reach(1000),
+  costs:{creatorCompensationMinor:45000,alphaFeeMinor:25000,paymentProcessingMinor:1000,fulfillmentMinor:1000,taxMinor:0}});
+const localCreator=offer({offerId:"SYNTHETIC-LOCAL",scope:"Local inventory",verifiedAudience:2000,
+  targetMarketShareBasisPoints:5000,localReach:reach(1000),
+  costs:{creatorCompensationMinor:15000,alphaFeeMinor:15000,paymentProcessingMinor:1000,fulfillmentMinor:1000,taxMinor:0}});
+const localMatch=evaluateVerifiedInventory(localBrief,[national,localCreator],policy,{now});
+assert.equal(localMatch.preferred.offerId,"SYNTHETIC-LOCAL");
+assert.equal(localMatch.preferred.localReach.eligibleImpressions,1000);
+assert.equal(localMatch.alternatives[0].offerId,"SYNTHETIC-NATIONAL");
+const betterReach={...national,localReach:reach(3000)};
+assert.equal(evaluateVerifiedInventory(localBrief,[betterReach,localCreator],policy,{now}).preferred.offerId,"SYNTHETIC-NATIONAL");
+assert.equal(evaluateVerifiedInventory({...localBrief,budgetMinor:40000},[betterReach,localCreator],policy,{now}).preferred.offerId,"SYNTHETIC-LOCAL");
+for(const bad of [undefined,{...reach(1000),unit:"FOLLOWERS"},{...reach(1000),serviceAreaCode:"WRONG"},{...reach(1000),measurementWindow:"WRONG"},reach(999),{...reach(1000),evidence:{...evidence,status:"SELF_REPORTED"}}]){
+  assert.equal(evaluateVerifiedInventory(localBrief,[{...national,localReach:bad}],policy,{now}).result,"NO_SUSTAINABLE_MATCH");
+}
+assert.throws(()=>evaluateVerifiedInventory({...localBrief,localReachRequirement:{...localBrief.localReachRequirement,minimumEligibleImpressions:0}},[localCreator],policy,{now}),/INVALID_LOCAL_REACH_REQUIREMENT/);
+console.log("AGM-015 local reach fixture: comparable area/window, budget and reach efficiency verified.");
