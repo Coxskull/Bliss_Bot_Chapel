@@ -183,7 +183,7 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
                     EconomicsConfidenceLevels.Medium, ObservationVerificationStatuses.Estimated, "TEST", doc.ToJsonString(), "SUPPLIER_RESEARCH",
                     "cal-stage-" + marketId + "-" + seconds));
                 var reviewed = await service.ReviewCandidateAsync(new ReviewEconomicsResearchCandidateCommand(Assert.Single(staged.Run.Candidates).Id,
-                    EconomicsResearchReviewDecisions.Accept, "INDEPENDENT_REVIEWER", "Synthetic fixture only.", "TEST", "cal-review-" + marketId + "-" + seconds));
+                    EconomicsResearchReviewDecisions.VerifyAndApproveSource, "INDEPENDENT_REVIEWER", "Synthetic fixture only.", "TEST", "cal-review-" + marketId + "-" + seconds));
                 return Assert.Single(reviewed.Run.Candidates).PromotedObservationId!.Value;
             }
             a = await Anchor(30, 80m);
@@ -191,7 +191,10 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
         }
         var client = _factory.CreateClient();
         var url = $"/api/economics/benchmark-evidence?marketId={marketId}&mediaChannel=RADIO&anchor30Id={a}&anchor60Id={b}&durationSeconds=120&calibrationVersion=synthetic-v1";
-        using var body = JsonDocument.Parse(await client.GetStringAsync(url));
+        var response = await client.GetAsync(url);
+        var responseBody = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, responseBody);
+        using var body = JsonDocument.Parse(responseBody);
         var root = body.RootElement;
         Assert.False(root.GetProperty("quoteAuthority").GetBoolean());
         var reference = root.GetProperty("reference");
