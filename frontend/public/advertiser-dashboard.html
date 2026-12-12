@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#071c3c"><title>Advertiser dashboard | ALPHA GLOBAL MEDIA™</title>
-<link rel="stylesheet" href="/creator-dashboard.css"><script defer src="/advertiser-dashboard.js"></script><script defer src="/advertiser-campaign-drafts.js"></script><script defer src="/advertiser-placement-offers.js"></script><link rel="stylesheet" href="/bliss-ui.css">
+<link rel="stylesheet" href="/creator-dashboard.css"><script defer src="/advertiser-dashboard.js"></script><script defer src="/advertiser-campaign-drafts.js"></script><script defer src="/advertiser-campaign-budget.js"></script><script defer src="/advertiser-placement-offers.js"></script><link rel="stylesheet" href="/bliss-ui.css">
 <link rel="icon" href="/favicon.ico" sizes="any">
 <script src="/launch-navigation.js" defer></script>
 </head>
@@ -44,6 +44,10 @@
 <form id="draft-form"><label for="draft-name">Campaign name</label><input id="draft-name" maxlength="256" required><label for="draft-brief">Advertising brief</label><textarea id="draft-brief" maxlength="4000" rows="5" required placeholder="Country, currency, customer budget, product or service, target audience, objectives and creative scope"></textarea><button type="submit" id="draft-save">Save campaign draft</button></form><p id="draft-status" role="status" aria-live="polite"></p>
 <div id="draft-tools" hidden><label for="draft-search">Find a saved campaign</label><input id="draft-search" type="search" maxlength="256" placeholder="Search by campaign name or reference"><button id="draft-refresh" type="button">Refresh saved campaigns</button><p id="draft-count" role="status" aria-live="polite"></p></div>
 <p id="draft-readback" role="status" aria-live="polite"></p><div id="draft-list"></div></section>
+<section class="panel" id="budget-panel" aria-labelledby="budget-title" hidden><h2 id="budget-title">Your campaign budgets</h2>
+<p>State the budget you have for one of your saved campaigns, in its currency. ALPHA uses it only to check a quote against your budget. It never sets a price, applies no currency conversion, and creates no quote, order or charge.</p>
+<form id="budget-form"><label for="budget-campaign">Saved campaign</label><select id="budget-campaign"></select><p id="budget-current" role="status" aria-live="polite"></p><label for="budget-amount">Budget amount</label><input id="budget-amount" inputmode="decimal" autocomplete="off" maxlength="21" pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,4})?" required placeholder="Digits, optional decimal point"><label for="budget-currency">Currency (ISO code)</label><input id="budget-currency" maxlength="3" autocomplete="off" pattern="[A-Za-z]{3}" required placeholder="e.g. your local currency code"><label for="budget-market">Country where the campaign runs (two-letter code)</label><input id="budget-market" maxlength="2" autocomplete="off" pattern="[A-Za-z]{2}" required placeholder="Two-letter country code"><button type="submit" id="budget-save">Save budget</button></form>
+<p id="budget-status" role="status" aria-live="polite"></p></section>
 <section class="locked-grid" aria-label="Feature availability">
 <article><span>01</span><h3>Campaign execution</h3><p>Requires separate approval and authorized delivery. Saving a draft does not dispatch work.</p></article>
 <article><span>02</span><h3>Messages</h3><p>Use <a href="/contact.html">ALPHA contact</a> for support. Account approval does not enable outbound messaging.</p></article>

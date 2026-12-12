@@ -81,22 +81,23 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
 
     // AGM-015 T02: the customer's own stated budget for ONE of its advertiser opportunities (the scope a quote is written
     // against), exact minor units in one currency, with that opportunity's market country. Same membership and consent
-    // rule as drafts; the opportunity must belong to the caller's advertiser and an optional campaign must be one of its
-    // own drafts under that same opportunity. Append-only; the latest statement for the scope is current. Never a price.
+    // rule as drafts. The scope is an owned opportunity, or one of the caller's own drafts (its opportunity); the campaign
+    // is kept as provenance. Append-only; the latest statement for the scope is current. Never a price.
     [HttpGet("budget")]
-    public async Task<IActionResult> MyBudget([FromQuery] Guid opportunityId, CancellationToken ct)
+    public async Task<IActionResult> MyBudget([FromQuery] Guid? opportunityId, [FromQuery] Guid? campaignId, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
         var id = await ActiveBusiness().SingleOrDefaultAsync(ct);
         if (id == Guid.Empty) return StatusCode(403);
-        if (opportunityId == Guid.Empty) return BadRequest(new { error = "OPPORTUNITY_SCOPE_REQUIRED" });
-        if (!await OwnOpportunity(id, opportunityId).AnyAsync(ct)) return NotFound(new { error = "OPPORTUNITY_NOT_FOUND" });
+        var (scoped, scopeError) = await BudgetOpportunityAsync(id, opportunityId, campaignId, ct);
+        if (scopeError is not null) return scopeError;
+        var opportunity = scoped!.Value;
         if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
         await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
         await connection.OpenAsync(ct);
         if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
             return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
-        var latest = await CustomerBudgetStatements.LatestAsync(connection, null, id, opportunityId, ct);
+        var latest = await CustomerBudgetStatements.LatestAsync(connection, null, id, opportunity, ct);
         return Ok(latest is null ? new { budget = (object?)null } : new { budget = (object?)BudgetView(latest) });
     }
 
@@ -111,18 +112,26 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
         if (id == Guid.Empty || string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
         if (request.IdempotencyKey is not { Length: >= 8 and <= 128 } key || key != key.Trim())
             return BadRequest(new { error = "IDEMPOTENCY_KEY_REQUIRED" });
-        if (request.OpportunityId is not Guid opportunityId || opportunityId == Guid.Empty)
-            return BadRequest(new { error = "OPPORTUNITY_SCOPE_REQUIRED" });
         if (!CustomerBudgetStatements.TryParse(request.Amount, request.Currency, out var minor, out var exponent, out var refusal))
             return BadRequest(new { error = refusal });
-        var owned = await OwnOpportunity(id, opportunityId).Select(o => new { o.MarketCountryCode }).SingleOrDefaultAsync(ct);
-        if (owned is null) return NotFound(new { error = "OPPORTUNITY_NOT_FOUND" });
-        var country = owned.MarketCountryCode;
-        if (country is not { Length: 2 } || !country.All(char.IsAsciiLetterUpper))
-            return Conflict(new { error = "OPPORTUNITY_MARKET_REQUIRED" });
-        if (request.CampaignId is Guid campaignId
-            && !await OwnDrafts(id).AnyAsync(c => c.Id == campaignId && c.AdvertiserOpportunityId == opportunityId, ct))
-            return NotFound(new { error = "CAMPAIGN_DRAFT_NOT_FOUND" });
+        var (scoped, scopeError) = await BudgetOpportunityAsync(id, request.OpportunityId, request.CampaignId, ct);
+        if (scopeError is not null) return scopeError;
+        var opportunityId = scoped!.Value;
+        // Market: the opportunity's recorded market country when it has one (a different stated market is refused);
+        // a customer draft records none, so the customer states where the campaign runs. The desk compares it with the
+        // quote's market and reports a mismatch; it is never inferred from the business registration.
+        static bool Iso2(string? c) => c is { Length: 2 } && c.All(char.IsAsciiLetterUpper);
+        var recorded = await OwnOpportunity(id, opportunityId).Select(o => o.MarketCountryCode).SingleAsync(ct);
+        var stated = request.MarketCountry?.Trim().ToUpperInvariant();
+        if (stated is not null && !Iso2(stated)) return BadRequest(new { error = "MARKET_COUNTRY_INVALID" });
+        string country;
+        if (Iso2(recorded))
+        {
+            if (stated is not null && stated != recorded) return Conflict(new { error = "MARKET_COUNTRY_MISMATCH" });
+            country = recorded!;
+        }
+        else if (stated is not null) country = stated;
+        else return BadRequest(new { error = "MARKET_COUNTRY_REQUIRED" });
         if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
         await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
         await connection.OpenAsync(ct);
@@ -137,6 +146,26 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             CustomerBudgetStatements.Outcome.Replay => Ok(new { budget = BudgetView(statement!), replay = true }),
             _ => Conflict(new { error = "IDEMPOTENCY_KEY_REUSED" })
         };
+    }
+
+    // The budget scope is one of the caller's own opportunities: given directly, or resolved from one of its own drafts
+    // (the draft's opportunity). When both are given they must agree. Never another advertiser's record.
+    private async Task<(Guid? Opportunity, IActionResult? Error)> BudgetOpportunityAsync(Guid advertiserId, Guid? opportunityId,
+        Guid? campaignId, CancellationToken ct)
+    {
+        if (opportunityId == Guid.Empty || campaignId == Guid.Empty || opportunityId is null && campaignId is null)
+            return (null, BadRequest(new { error = "OPPORTUNITY_SCOPE_REQUIRED" }));
+        if (campaignId is Guid campaign)
+        {
+            var draftOpportunity = await OwnDrafts(advertiserId).Where(c => c.Id == campaign)
+                .Select(c => c.AdvertiserOpportunityId).SingleOrDefaultAsync(ct);
+            if (draftOpportunity is not Guid resolved || opportunityId is Guid given && given != resolved)
+                return (null, NotFound(new { error = "CAMPAIGN_DRAFT_NOT_FOUND" }));
+            opportunityId = resolved;
+        }
+        if (!await OwnOpportunity(advertiserId, opportunityId!.Value).AnyAsync(ct))
+            return (null, NotFound(new { error = "OPPORTUNITY_NOT_FOUND" }));
+        return (opportunityId, null);
     }
 
     private IQueryable<AdvertiserOpportunity> OwnOpportunity(Guid advertiserId, Guid opportunityId) =>
@@ -883,4 +912,5 @@ public sealed record CampaignArtworkRequest(Guid CampaignId, string Action, Guid
 public sealed record CustomerStarterOfferRequest(Guid CampaignId,string Action,Guid? OfferId,string? OfferSha256,bool AcceptedExactTerms,
     Guid? PackageEvidenceId=null,string? PackageManifestSha256=null,bool? ConfirmedPackageReceipt=null,string? RevisionFeedback=null,string? PackageOutputId=null,Guid? PackageReceiptId=null,bool? ConfirmedFinalApproval=null);
 
-public sealed record CustomerBudgetStatementRequest(string? Amount, string? Currency, Guid? OpportunityId, Guid? CampaignId, string? IdempotencyKey);
+public sealed record CustomerBudgetStatementRequest(string? Amount, string? Currency, Guid? OpportunityId, Guid? CampaignId, string? IdempotencyKey,
+    string? MarketCountry = null);

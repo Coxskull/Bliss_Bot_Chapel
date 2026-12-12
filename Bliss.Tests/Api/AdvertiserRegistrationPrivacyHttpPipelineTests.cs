@@ -211,6 +211,118 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
     }
 
     [Fact]
+    public async Task Http_customer_budget_is_scoped_to_own_draft_exact_idempotent_and_never_another_advertisers()
+    {
+        // AGM-015 T02: the advertiser budget endpoint over the real HTTP pipeline on an isolated PostgreSQL database with
+        // the guarded budget table installed. Fictional identities only.
+        await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
+        await using var factory = new AdvertiserPrivacyHttpFactory(
+            postgresConnectionString: isolated?.ConnectionString, operatorReviewEnabled: true,
+            membershipProfileEnabled: true, campaignDraftsEnabled: true);
+        const string drafts = "/api/advertisers/my-campaign-drafts", budget = drafts + "/budget";
+        const string review = "/api/advertisers/operator-review";
+        using var a = IdentityClient(factory, "fixture-budget-a");
+        using var b = IdentityClient(factory, "fixture-budget-b");
+        var aId = await Register(a, "Fictional Budget A");
+        var bId = await Register(b, "Fictional Budget B");
+        Assert.Equal(HttpStatusCode.Forbidden, (await a.GetAsync(budget + "?campaignId=" + Guid.NewGuid())).StatusCode);
+        if (isolated is null) return; // PostgreSQL CI exercises the statement store.
+        using var staff = IdentityClient(factory, "fixture-operator", "operator");
+        using var queue = await staff.GetAsync(review);
+        using var json = JsonDocument.Parse(await queue.Content.ReadAsStringAsync());
+        staff.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(staff));
+        foreach (var pair in new[] { (aId, "fixture-budget-a"), (bId, "fixture-budget-b") })
+        {
+            var receiptId = json.RootElement.EnumerateArray()
+                .Single(x => x.GetProperty("advertiserId").GetGuid() == pair.Item1).GetProperty("receiptId").GetGuid();
+            using var approval = await staff.PostAsJsonAsync(review, new { receiptId, advertiserId = pair.Item1,
+                subject = pair.Item2, businessIdentityReviewed = true, consentReviewed = true });
+            Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+        }
+        var aDraft = Guid.NewGuid();
+        var bDraft = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Created, (await a.PostAsJsonAsync(drafts, new { requestKey = aDraft, name = "A campaign", brief = "Fictional." })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await b.PostAsJsonAsync(drafts, new { requestKey = bDraft, name = "B campaign", brief = "Fictional." })).StatusCode);
+
+        // Before the guarded install the store is unavailable and nothing is written.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await a.GetAsync(budget + "?campaignId=" + aDraft)).StatusCode);
+        await using (var c = new NpgsqlConnection(isolated.ConnectionString))
+        {
+            await c.OpenAsync();
+            await using var schema = new NpgsqlCommand("CREATE SCHEMA IF NOT EXISTS commercial", c);
+            await schema.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(Bliss.Api.Operations.CustomerBudgetStatements.InstallOutcome.Installed,
+            await Bliss.Api.Operations.CustomerBudgetStatements.InstallOnceAsync(isolated.ConnectionString));
+
+        using (var none = await a.GetAsync(budget + "?campaignId=" + aDraft))
+        {
+            Assert.Equal(HttpStatusCode.OK, none.StatusCode);
+            using var body = JsonDocument.Parse(await none.Content.ReadAsStringAsync());
+            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("budget").ValueKind);
+        }
+        var stated = new { campaignId = aDraft, amount = "6069.67", currency = "php", marketCountry = "ph", idempotencyKey = "fixture-budget-0001" };
+        using (var created = await a.PostAsJsonAsync(budget, stated))
+        {
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            using var body = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+            var row = body.RootElement.GetProperty("budget");
+            Assert.Equal((606967L, "PHP", 2, "PH", aDraft), (row.GetProperty("amountMinor").GetInt64(), row.GetProperty("currency").GetString(),
+                row.GetProperty("currencyExponent").GetInt32(), row.GetProperty("marketCountry").GetString(), row.GetProperty("campaignId").GetGuid()));
+            Assert.False(body.RootElement.GetProperty("replay").GetBoolean());
+        }
+        Assert.Equal(HttpStatusCode.OK, (await a.PostAsJsonAsync(budget, stated)).StatusCode);                       // replay
+        Assert.Equal(HttpStatusCode.Conflict, (await a.PostAsJsonAsync(budget, stated with { amount = "6069.68" })).StatusCode);
+        // Never another advertiser's draft, by campaign id; and no cross-advertiser readback.
+        Assert.Equal(HttpStatusCode.NotFound, (await b.PostAsJsonAsync(budget, stated with { idempotencyKey = "fixture-budget-0002" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await b.GetAsync(budget + "?campaignId=" + aDraft)).StatusCode);
+        using (var bOwn = await b.GetAsync(budget + "?campaignId=" + bDraft))
+        {
+            Assert.Equal(HttpStatusCode.OK, bOwn.StatusCode);
+            using var body = JsonDocument.Parse(await bOwn.Content.ReadAsStringAsync());
+            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("budget").ValueKind);
+        }
+        // Exact input only; scope and market are required.
+        foreach (var (bad, code) in new (object Body, string Code)[]
+        {
+            (stated with { amount = "6069.671", idempotencyKey = "fixture-budget-0003" }, "BUDGET_AMOUNT_NOT_EXACT_MINOR_UNITS"),
+            (stated with { amount = "1,000", idempotencyKey = "fixture-budget-0004" }, "BUDGET_AMOUNT_NOT_EXACT_DECIMAL"),
+            (stated with { currency = "XYZ", idempotencyKey = "fixture-budget-0005" }, "CURRENCY_UNSUPPORTED"),
+            (stated with { marketCountry = (string)null!, idempotencyKey = "fixture-budget-0006" }, "MARKET_COUNTRY_REQUIRED"),
+            (stated with { marketCountry = "PHL", idempotencyKey = "fixture-budget-0007" }, "MARKET_COUNTRY_INVALID"),
+            (new { amount = "10", currency = "PHP", marketCountry = "PH", idempotencyKey = "fixture-budget-0008" }, "OPPORTUNITY_SCOPE_REQUIRED"),
+        })
+        {
+            using var refused = await a.PostAsJsonAsync(budget, bad);
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.Contains(code, await refused.Content.ReadAsStringAsync());
+        }
+        using (var latest = await a.GetAsync(budget + "?campaignId=" + aDraft))
+        {
+            using var body = JsonDocument.Parse(await latest.Content.ReadAsStringAsync());
+            Assert.Equal(606967L, body.RootElement.GetProperty("budget").GetProperty("amountMinor").GetInt64());
+        }
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            var opportunity = (await db.Campaigns.SingleAsync(x => x.Id == aDraft)).AdvertiserOpportunityId!.Value;
+            // The draft's opportunity stays an UNVERIFIED draft: stating a budget creates no quote, order or verification.
+            var opp = await db.AdvertiserOpportunities.SingleAsync(x => x.Id == opportunity);
+            Assert.Equal(("DRAFT", "UNVERIFIED"), (opp.Status, opp.AuthorityStatus));
+            Assert.False(await db.Quotes.AnyAsync(q => q.AdvertiserOpportunityId == opportunity));
+            var read = await Bliss.Api.Operations.CustomQuoteDesk.CustomerBudgetAsync(db, aId, opportunity, default);
+            Assert.Equal((6069.67m, "PHP", "PH"), (read!.Amount, read.CurrencyCode, read.MarketCountryCode));
+            Assert.Null(await Bliss.Api.Operations.CustomQuoteDesk.CustomerBudgetAsync(db, bId, opportunity, default));
+        }
+        await using (var c = new NpgsqlConnection(isolated.ConnectionString))
+        {
+            await c.OpenAsync();
+            await using var count = new NpgsqlCommand("SELECT count(*) FROM commercial.customer_budget_statements", c);
+            Assert.Equal(1L, (long)(await count.ExecuteScalarAsync())!);
+        }
+    }
+
+    [Fact]
     public async Task Http_membership_approval_activates_only_own_profile_and_revocation_denies_existing_session()
     {
         await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
