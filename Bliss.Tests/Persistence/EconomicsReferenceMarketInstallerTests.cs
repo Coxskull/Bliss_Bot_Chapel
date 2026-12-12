@@ -8,7 +8,7 @@ using Npgsql;
 
 namespace Bliss.Tests.Persistence;
 
-// AGM-015 T01: the one-row Tangub City (PH, PHP) economics reference installer, on a disposable PostgreSQL schema.
+// AGM-015 T01: the one-row Tangub City (PH, PHP) economics reference installer, on a disposable PostgreSQL database.
 public sealed class EconomicsReferenceMarketInstallerTests
 {
     [Theory]
@@ -28,6 +28,9 @@ public sealed class EconomicsReferenceMarketInstallerTests
             true, "Host=db.example.test;Database=bliss;SSL Mode=VerifyFull", diagnostic, "db.example.test", "bliss", null));
     }
 
+    // Separate database instead of a schema in the shared CI database. Parallel
+    // fixtures can drop unrelated relations while pg_indexes evaluates catalog
+    // definitions; isolate this installer rehearsal without changing production SQL.
     private sealed class Schema : IAsyncDisposable
     {
         private readonly string _admin;
@@ -37,7 +40,7 @@ public sealed class EconomicsReferenceMarketInstallerTests
         private Schema(string admin)
         {
             _admin = admin;
-            Connection = new NpgsqlConnectionStringBuilder(admin) { SearchPath = _name }.ConnectionString;
+            Connection = new NpgsqlConnectionStringBuilder(admin) { Database = _name, SearchPath = "public", Pooling = false }.ConnectionString;
         }
 
         public static async Task<Schema?> CreateAsync(bool withTables = true)
@@ -58,15 +61,23 @@ public sealed class EconomicsReferenceMarketInstallerTests
             await using (var connection = new NpgsqlConnection(admin))
             {
                 await connection.OpenAsync();
-                await using var create = new NpgsqlCommand($"CREATE SCHEMA \"{schema._name}\"", connection);
+                await using var create = new NpgsqlCommand($"CREATE DATABASE \"{schema._name}\"", connection);
                 await create.ExecuteNonQueryAsync();
             }
-            if (withTables)
+            try
             {
-                await using var db = new BlissDbContext(new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(schema.Connection).Options);
-                await db.GetService<IRelationalDatabaseCreator>().CreateTablesAsync();
+                if (withTables)
+                {
+                    await using var db = new BlissDbContext(new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(schema.Connection).Options);
+                    await db.GetService<IRelationalDatabaseCreator>().CreateTablesAsync();
+                }
+                return schema;
             }
-            return schema;
+            catch
+            {
+                await schema.DisposeAsync();
+                throw;
+            }
         }
 
         public async Task<int> ExecAsync(string sql)
@@ -94,7 +105,7 @@ public sealed class EconomicsReferenceMarketInstallerTests
         {
             await using var connection = new NpgsqlConnection(_admin);
             await connection.OpenAsync();
-            await using var drop = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{_name}\" CASCADE", connection);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{_name}\" WITH (FORCE)", connection);
             await drop.ExecuteNonQueryAsync();
         }
     }
