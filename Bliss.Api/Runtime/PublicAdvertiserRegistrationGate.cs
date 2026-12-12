@@ -28,7 +28,7 @@ public static class PublicAdvertiserRegistrationGate
         // Static dashboard shell; exact read-only endpoints enforce issuer/subject authorization.
         "/advertiser-dashboard.html", "/advertiser-dashboard.js", "/creator-dashboard.css",
         "/api/advertisers/registration-status", "/api/advertisers/me",
-        "/api/advertisers/my-campaign-drafts", "/advertiser-campaign-drafts.js",
+        "/api/advertisers/my-campaign-drafts", "/advertiser-campaign-drafts.js", "/advertiser-campaign-budget.js",
         // AGM-015 T02: the customer's own stated budget (same membership/consent rule as drafts).
         "/api/advertisers/my-campaign-drafts/budget",
         // Controller additionally requires Runtime:CommercialPlacementOffers:Enabled, membership and consent.
