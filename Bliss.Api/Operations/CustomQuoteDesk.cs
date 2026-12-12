@@ -380,8 +380,21 @@ public static class CustomQuoteDesk
                 && l.RateRecommendation.ConfidenceLevel != "UNKNOWN"
                 && StaffPlacementQuoteController.Fresh(l.RateRecommendation, now),
                 plans.TryGetValue(l.Id, out var p) ? p : string.Empty)).ToList(),
-            // No customer budget record exists yet (an advertiser-side budget entry is a follow-up), so none is evaluated.
-            failures, await BenchmarksAsync(db, benchmarkIds, ct), Budget: null);
+            // AGM-015 T02: the advertiser's own latest stated budget (authenticated statement), never a staff or request field.
+            failures, await BenchmarksAsync(db, benchmarkIds, ct),
+            Budget: await CustomerBudgetAsync(db, q.AdvertiserOpportunity?.AdvertiserProgram?.AdvertiserId, ct));
+    }
+
+    // The latest budget the quote's advertiser stated, as exact minor units in its own currency. Absent (none stated, the
+    // statement table not installed, or a non-PostgreSQL store) the budget is simply NOT_EVALUATED.
+    public static async Task<CustomerBudget?> CustomerBudgetAsync(BlissDbContext db, Guid? advertiserId, CancellationToken ct)
+    {
+        if (advertiserId is not Guid id || id == Guid.Empty
+            || db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return null;
+        await using var connection = new Npgsql.NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(ct);
+        var latest = await CustomerBudgetStatements.LatestAsync(connection, id, ct);
+        return latest is null ? null : new CustomerBudget(latest.Id, latest.Amount, latest.CurrencyCode, CustomerBudgetStatements.Source);
     }
 
     // The cited benchmark observations exactly as stored (bounded); the composer decides whether each one qualifies.

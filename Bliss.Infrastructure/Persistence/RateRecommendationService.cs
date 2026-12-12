@@ -16,7 +16,12 @@ public sealed record GenerateRateRecommendationCommand(
     string? IndustryCategory,
     string? CampaignObjective,
     string SourceSystem,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    LocalCpmReference? LocalCpm = null);
+
+/// <summary>AGM-015 T02: price a CPM line from two explicitly selected, qualified local 30s/60s CPM observations
+/// (nonlinear duration curve) and the creator's measured impressions. No fallback, default or universal rate.</summary>
+public sealed record LocalCpmReference(Guid Anchor30ObservationId, Guid Anchor60ObservationId, string MediaChannel, string CalibrationVersion);
 
 public sealed record RateRecommendationResult(RateRecommendation Recommendation, bool IsReplay);
 
@@ -68,6 +73,9 @@ public sealed class RateRecommendationService
 
         var duration = command.DurationSeconds ?? slot.DurationSeconds;
         var calculationAt = DateTime.UtcNow;
+        if (command.LocalCpm is { } localCpm)
+            return await GenerateFromLocalCpmAsync(command, localCpm, sourceSystem, idempotencyKey, creator, slot, market,
+                pricingModel, ruleVersion, duration, calculationAt, cancellationToken);
         var benchmark = await _db.InventoryRateBenchmarks.AsNoTracking()
             .Include(x => x.ResearchSource)
             .Where(x => x.GeographicMarketId == market.Id
@@ -187,6 +195,103 @@ public sealed class RateRecommendationService
         await _db.SaveChangesAsync(cancellationToken);
         return new(await RecommendationGraph().SingleAsync(x => x.Id == recommendation.Id, cancellationToken), false);
     }
+
+    // Local CPM path. Amount = reference CPM(duration) x measured impressions / 1000, where the reference CPM comes from
+    // the merged LocalReferenceCpm (two VERIFIED, approved, complete, same-scope 30s/60s eligible-impression anchors) and
+    // the merged ReferenceDurationCurve. Rounded once, half away from zero, to the currency's minor unit (ISO 4217).
+    // Every precondition refuses with a reason instead of substituting a value.
+    private async Task<RateRecommendationResult> GenerateFromLocalCpmAsync(
+        GenerateRateRecommendationCommand command, LocalCpmReference localCpm, string sourceSystem, string idempotencyKey,
+        Creator creator, AdInventorySlot slot, GeographicMarket market, PricingModel pricingModel, PricingRuleVersion ruleVersion,
+        int? duration, DateTime calculationAt, CancellationToken cancellationToken)
+    {
+        if (pricingModel.Code != PricingModelCodes.Cpm)
+            throw new InvalidOperationException("LOCAL_CPM_REQUIRES_CPM_PRICING_MODEL");
+        if (duration is not int seconds) throw new InvalidOperationException("LOCAL_CPM_DURATION_REQUIRED");
+        if (!market.IsActive) throw new InvalidOperationException("LOCAL_CPM_MARKET_INACTIVE");
+        var anchorIds = new[] { localCpm.Anchor30ObservationId, localCpm.Anchor60ObservationId };
+        var page = await BenchmarkEvidenceReadback.PageAsync(_db, market.Id, localCpm.MediaChannel, null, scanLimit: 2,
+            cancellationToken: cancellationToken, observationIds: anchorIds);
+        var anchor30 = page.Items.SingleOrDefault(x => x.ObservationId == localCpm.Anchor30ObservationId)
+            ?? throw new InvalidOperationException("LOCAL_CPM_ANCHORS_NOT_FOUND");
+        var anchor60 = page.Items.SingleOrDefault(x => x.ObservationId == localCpm.Anchor60ObservationId)
+            ?? throw new InvalidOperationException("LOCAL_CPM_ANCHORS_NOT_FOUND");
+        LocalReferenceCpmResult reference;
+        try
+        {
+            reference = LocalReferenceCpm.Calculate(market.Id, market.CountryCode,
+                market.CityName ?? market.MetroName ?? market.CountryCode, market.CurrencyCode,
+                localCpm.MediaChannel, localCpm.CalibrationVersion, anchor30, anchor60, seconds);
+        }
+        catch (Exception ex) when (ex is ArgumentException or OverflowException)
+        {
+            throw new InvalidOperationException("LOCAL_CPM_ANCHORS_NOT_QUALIFIED");
+        }
+
+        var performance = await _db.CreatorPerformanceSnapshots.AsNoTracking()
+            .Where(x => x.CreatorId == creator.Id)
+            .OrderByDescending(x => x.CapturedAt).ThenByDescending(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (performance?.AverageViews is not int impressions || impressions <= 0)
+            throw new InvalidOperationException("LOCAL_CPM_MEASURED_IMPRESSIONS_REQUIRED");
+        var amount = LocalCpmAmount(reference.ReferenceCpm, impressions, reference.CurrencyExponent);
+        if (amount <= 0) throw new InvalidOperationException("LOCAL_CPM_AMOUNT_NOT_POSITIVE");
+
+        var recommendation = new RateRecommendation
+        {
+            Id = Guid.NewGuid(), CreatorId = creator.Id, ContentItemId = slot.ContentItemId, AdInventorySlotId = slot.Id,
+            AdvertiserOpportunityId = command.AdvertiserOpportunityId, BlissMatchId = command.BlissMatchId,
+            GeographicMarketId = market.Id, PricingModelId = pricingModel.Id, PricingRuleVersionId = ruleVersion.Id,
+            IndustryCategory = Trim(command.IndustryCategory, 128), CampaignObjective = Trim(command.CampaignObjective, 256),
+            DurationSeconds = seconds, CurrencyCode = reference.Currency,
+            // A single evidence-derived amount, not a range: low = target = high.
+            RangeLow = amount, RangeTarget = amount, RangeHigh = amount,
+            EstimatedImpressions = impressions, ConfidenceLevel = EconomicsConfidenceLevels.Medium,
+            BenchmarkAsOf = new[] { anchor30.RetrievedAt, anchor60.RetrievedAt }.Min(),
+            SourceSystem = sourceSystem, IdempotencyKey = idempotencyKey, CreatedAt = calculationAt,
+            InputSnapshotJson = JsonSerializer.Serialize(new
+            {
+                method = "LOCAL_REFERENCE_CPM_V1", creatorId = creator.Id, adInventorySlotId = slot.Id, durationSeconds = seconds,
+                geographicMarketId = market.Id, marketCode = market.MarketCode, pricingModelCode = pricingModel.Code,
+                anchor30ObservationId = reference.Anchor30Id, anchor60ObservationId = reference.Anchor60Id,
+                mediaChannel = reference.MediaChannel, sourceMarket = reference.SourceMarket,
+                calibrationVersion = reference.CalibrationVersion, referenceCpm = reference.ReferenceCpm,
+                currency = reference.Currency, currencyExponent = reference.CurrencyExponent,
+                creatorPerformanceSnapshotId = performance.Id, measuredImpressions = impressions, amount,
+                rounding = "HALF_AWAY_FROM_ZERO_TO_MINOR_UNIT_ONCE", quoteAuthority = false
+            })
+        };
+        var curve = new ReferenceDurationCurve(anchor30.Value!.Value, anchor60.Value!.Value);
+        foreach (var factor in new[]
+        {
+            Factor(recommendation.Id, "LOCAL_CPM_ANCHORS", "Local 30s/60s CPM anchors",
+                anchor30.Value, 1m,
+                $"{anchor30.Value} / {anchor60.Value} {reference.Currency} per 1,000 eligible impressions; observations {reference.Anchor30Id} and {reference.Anchor60Id}; calibration {reference.CalibrationVersion}.", 1),
+            Factor(recommendation.Id, "DURATION_CURVE", "Nonlinear duration curve",
+                seconds, (decimal)curve.Elasticity,
+                $"Reference CPM {reference.ReferenceCpm} at {seconds}s (elasticity {curve.Elasticity:0.######} from the 60s/30s ratio).", 2),
+            Factor(recommendation.Id, "MEASURED_IMPRESSIONS", "Measured impressions",
+                impressions, 1m, $"{impressions} average views from snapshot {performance.Id}.", 3),
+            Factor(recommendation.Id, "MARKET", "Geographic market",
+                null, 1m, $"{market.MarketCode} local evidence only; no currency conversion.", 4)
+        })
+            recommendation.Factors.Add(factor);
+        foreach (var researchSourceId in await _db.MarketBenchmarkObservations.AsNoTracking()
+                     .Where(x => anchorIds.Contains(x.Id)).Select(x => x.ResearchSourceId).Distinct().ToListAsync(cancellationToken))
+            recommendation.Sources.Add(new RateRecommendationSource
+            {
+                Id = Guid.NewGuid(), RateRecommendationId = recommendation.Id, ResearchSourceId = researchSourceId,
+                CreatorPerformanceSnapshotId = performance.Id, Role = "LOCAL_CPM_EVIDENCE"
+            });
+
+        _db.RateRecommendations.Add(recommendation);
+        await _db.SaveChangesAsync(cancellationToken);
+        return new(await RecommendationGraph().SingleAsync(x => x.Id == recommendation.Id, cancellationToken), false);
+    }
+
+    /// <summary>reference CPM x impressions / 1000, rounded once to the currency's minor unit (half away from zero).</summary>
+    public static decimal LocalCpmAmount(decimal referenceCpm, int impressions, int currencyExponent) =>
+        decimal.Round(checked(referenceCpm * impressions) / 1000m, currencyExponent, MidpointRounding.AwayFromZero);
 
     public IQueryable<RateRecommendation> RecommendationGraph() =>
         _db.RateRecommendations

@@ -50,7 +50,23 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
     // The reviewed plan digest is stored on the quote version; approval recomputes it from the current recommendation.
     public static string PlanNote(string planSha256) => "Reviewed single-placement plan SHA-256: " + planSha256;
 
-    public sealed record RateRequest(Guid MatchId, Guid InventorySlotId, Guid GeographicMarketId, string PricingModelCode);
+    // AGM-015 T02: optional explicit local CPM scope (two stored 30s/60s anchors, channel, calibration). All four or none;
+    // with them the line is priced from local evidence on the nonlinear duration curve and measured impressions.
+    public sealed record RateRequest(Guid MatchId, Guid InventorySlotId, Guid GeographicMarketId, string PricingModelCode,
+        Guid? LocalCpmAnchor30ObservationId = null, Guid? LocalCpmAnchor60ObservationId = null,
+        string? LocalCpmMediaChannel = null, string? LocalCpmCalibrationVersion = null);
+
+    public static LocalCpmReference? LocalCpm(RateRequest r, out bool invalid)
+    {
+        var given = new object?[] { r.LocalCpmAnchor30ObservationId, r.LocalCpmAnchor60ObservationId, r.LocalCpmMediaChannel, r.LocalCpmCalibrationVersion }
+            .Count(x => x is not null);
+        invalid = given is not (0 or 4)
+            || given == 4 && (r.LocalCpmAnchor30ObservationId == Guid.Empty || r.LocalCpmAnchor60ObservationId == Guid.Empty
+                || r.LocalCpmMediaChannel is not { Length: > 0 and <= 64 } || r.LocalCpmMediaChannel.Any(char.IsControl)
+                || r.LocalCpmCalibrationVersion is not { Length: > 0 and <= 64 } || r.LocalCpmCalibrationVersion.Any(char.IsControl));
+        return given == 4 && !invalid ? new LocalCpmReference(r.LocalCpmAnchor30ObservationId!.Value, r.LocalCpmAnchor60ObservationId!.Value,
+            r.LocalCpmMediaChannel!, r.LocalCpmCalibrationVersion!) : null;
+    }
     public sealed record QuoteRequest(Guid MatchId, Guid RecommendationId, Guid WorkspaceId, string PlanEvidenceSha256, bool PlanReviewed);
     public sealed record ReviewRequest(Guid QuoteId, Guid QuoteVersionId, Guid WorkspaceId, string Decision, string Rationale, bool TermsReviewed);
 
@@ -94,6 +110,8 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
         if (!Allowed()) return StatusCode(403);
         if (request.MatchId == Guid.Empty || request.InventorySlotId == Guid.Empty || request.GeographicMarketId == Guid.Empty
             || request.PricingModelCode is not { Length: > 0 and <= 64 } || request.PricingModelCode.Any(char.IsControl)) return BadRequest();
+        var localCpm = LocalCpm(request, out var localCpmInvalid);
+        if (localCpmInvalid) return BadRequest(new { error = "LOCAL_CPM_SCOPE_REQUIRED" });
         try
         {
             // Prechecks and generation in one serializable transaction: a stale or failed result is never committed.
@@ -108,9 +126,11 @@ public sealed class StaffPlacementQuoteController(BlissDbContext db, BlissAuthen
                 return Conflict(new { error = "Active market in the opportunity's country required." });
             // One recommendation per match, slot, market, model and UTC day: same-day repeats replay, a new day re-prices.
             var key = "rate:" + ControlledAiService.Hash(string.Join(":", m.Id.ToString("N"), request.InventorySlotId.ToString("N"),
-                request.GeographicMarketId.ToString("N"), request.PricingModelCode, DateTime.UtcNow.ToString("yyyy-MM-dd")));
+                request.GeographicMarketId.ToString("N"), request.PricingModelCode, DateTime.UtcNow.ToString("yyyy-MM-dd"))
+                + (localCpm is null ? "" : ":" + string.Join(":", localCpm.Anchor30ObservationId.ToString("N"),
+                    localCpm.Anchor60ObservationId.ToString("N"), localCpm.MediaChannel, localCpm.CalibrationVersion)));
             var r = await rates.GenerateAsync(new GenerateRateRecommendationCommand(m.CreatorId, request.InventorySlotId, request.GeographicMarketId,
-                request.PricingModelCode, null, m.AdvertiserOpportunityId, m.Id, m.AdvertiserOpportunity.Category, null, Source, key), ct);
+                request.PricingModelCode, null, m.AdvertiserOpportunityId, m.Id, m.AdvertiserOpportunity.Category, null, Source, key, localCpm), ct);
             var x = r.Recommendation;
             if (x.BlissMatchId != m.Id || x.AdInventorySlotId != request.InventorySlotId || x.GeographicMarketId != request.GeographicMarketId) return Conflict();
             now = DateTime.UtcNow; // after pricing: a just-created recommendation is never "from the future"

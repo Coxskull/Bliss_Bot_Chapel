@@ -90,6 +90,9 @@ if ((args.Contains(MigrationCommand.CustomQuoteIncrementalArgument, StringCompar
 var economicsReferenceMarket = MigrationCommand.EconomicsReferenceMarketRequested(args);
 if (args.Contains(MigrationCommand.EconomicsReferenceMarketArgument, StringComparer.Ordinal) && !economicsReferenceMarket)
     throw new InvalidOperationException("Invalid guarded economics-reference invocation.");
+var customerBudgetStatements = MigrationCommand.CustomerBudgetStatementsRequested(args);
+if (args.Contains(MigrationCommand.CustomerBudgetStatementsArgument, StringComparer.Ordinal) && !customerBudgetStatements)
+    throw new InvalidOperationException("Invalid guarded customer-budget invocation.");
 var applyMigrations = MigrationCommand.Requested(args);
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 var authentication = builder.Configuration
@@ -159,7 +162,7 @@ if (!runtime.RestrictedPreview || runtime.PublicAdvertiserRegistrationOnly)
 // empty-catalog initial install or a ONE-MIGRATION creator-only path with a
 // current off-host/isolated recovery receipt can execute as one-shot processes.
 if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall
-    && !customQuoteIncremental && !customQuoteRollback && !economicsReferenceMarket)
+    && !customQuoteIncremental && !customQuoteRollback && !economicsReferenceMarket && !customerBudgetStatements)
     throw new InvalidOperationException("Migrations are unavailable in restricted preview.");
 
 builder.Services.AddControllers()
@@ -562,6 +565,29 @@ if (applyMigrations)
                 _ => "=COMMITTED_READBACK_UNAVAILABLE",
             });
             if (outcome == CustomQuoteIncrementalMigration.Outcome.CommittedReadbackUnavailable) Environment.ExitCode = 3;
+        }
+        catch
+        {
+            Console.WriteLine(prefix + "=REFUSED_OR_NOT_VERIFIED");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
+    if (customerBudgetStatements)
+    {
+        const string prefix = "CUSTOMER_BUDGET_STATEMENTS_SCHEMA";
+        try
+        {
+            var connectionString = app.Configuration.GetConnectionString("DefaultConnection");
+            var before = await HostedDatabaseDiagnostic.RunAsync(connectionString);
+            MigrationCommand.ValidateGeminiIncrementalHostedInstall(
+                app.Environment.IsProduction(), connectionString, before,
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
+                Environment.GetEnvironmentVariable("BLISS_CUSTOMER_BUDGET_RECOVERY_MANIFEST_SHA256"));
+            var outcome = await Bliss.Api.Operations.CustomerBudgetStatements.InstallOnceAsync(connectionString!);
+            Console.WriteLine(prefix + (outcome == Bliss.Api.Operations.CustomerBudgetStatements.InstallOutcome.Installed
+                ? "=PASS" : "=ALREADY_PRESENT_VERIFIED"));
         }
         catch
         {

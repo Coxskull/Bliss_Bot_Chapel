@@ -79,6 +79,60 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             .OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Take(50)).ToArrayAsync(ct));
     }
 
+    // AGM-015 T02: the customer's own stated campaign budget (exact minor units, one currency), the budget the Commercial
+    // Desk evaluates quotes against. Same membership and consent rule as drafts; the optional campaign must be one of the
+    // advertiser's own drafts. Append-only; the latest statement is current. It never changes a price.
+    [HttpGet("budget")]
+    public async Task<IActionResult> MyBudget(CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var id = await ActiveBusiness().SingleOrDefaultAsync(ct);
+        if (id == Guid.Empty) return StatusCode(403);
+        if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(ct);
+        if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
+            return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        var latest = await CustomerBudgetStatements.LatestAsync(connection, id, ct);
+        return Ok(latest is null ? new { budget = (object?)null } : new { budget = (object?)BudgetView(latest) });
+    }
+
+    [HttpPost("budget")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> StateBudget([FromBody] CustomerBudgetStatementRequest request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var subject = User.FindFirst("sub")?.Value;
+        var id = await ActiveBusiness().SingleOrDefaultAsync(ct);
+        if (id == Guid.Empty || string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
+        if (request.IdempotencyKey is not { Length: >= 8 and <= 128 } key || key != key.Trim())
+            return BadRequest(new { error = "IDEMPOTENCY_KEY_REQUIRED" });
+        if (!CustomerBudgetStatements.TryParse(request.Amount, request.Currency, out var minor, out var exponent, out var refusal))
+            return BadRequest(new { error = refusal });
+        if (request.CampaignId is Guid campaignId && !await OwnDrafts(id).AnyAsync(c => c.Id == campaignId, ct))
+            return NotFound(new { error = "CAMPAIGN_DRAFT_NOT_FOUND" });
+        if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(ct);
+        if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
+            return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        var (outcome, statement) = await CustomerBudgetStatements.StateAsync(connection, id, request.CampaignId, minor,
+            request.Currency!.Trim().ToUpperInvariant(), exponent, subject, key, ct);
+        return outcome switch
+        {
+            CustomerBudgetStatements.Outcome.Created => StatusCode(201, new { budget = BudgetView(statement!), replay = false }),
+            CustomerBudgetStatements.Outcome.Replay => Ok(new { budget = BudgetView(statement!), replay = true }),
+            _ => Conflict(new { error = "IDEMPOTENCY_KEY_REUSED" })
+        };
+    }
+
+    private static object BudgetView(CustomerBudgetStatements.Statement s) => new
+    {
+        id = s.Id, campaignId = s.CampaignId, amountMinor = s.AmountMinor, currency = s.CurrencyCode,
+        currencyExponent = s.CurrencyExponent, statedAt = s.StatedAt, source = CustomerBudgetStatements.Source
+    };
+
     // Source-only export of a customer-owned DRAFT to the existing offline
     // image/Factory QA workflow. This is data, not an executable AI instruction.
     // No customer-provided ID can select another advertiser's campaign.
@@ -812,3 +866,5 @@ public sealed record CampaignArtworkRequest(Guid CampaignId, string Action, Guid
 
 public sealed record CustomerStarterOfferRequest(Guid CampaignId,string Action,Guid? OfferId,string? OfferSha256,bool AcceptedExactTerms,
     Guid? PackageEvidenceId=null,string? PackageManifestSha256=null,bool? ConfirmedPackageReceipt=null,string? RevisionFeedback=null,string? PackageOutputId=null,Guid? PackageReceiptId=null,bool? ConfirmedFinalApproval=null);
+
+public sealed record CustomerBudgetStatementRequest(string? Amount, string? Currency, Guid? CampaignId, string? IdempotencyKey);
