@@ -198,14 +198,6 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
   const brief=validateAdvertiserBrief(briefInput);
   const now=options.now ? new Date(options.now) : new Date();
   const ready=[], overBudget=[], rejected=[];
-  // Optional service-area requirement: local eligible impressions must be measured
-  // for the same explicit area and measurement window, not inferred from followers.
-  const local=brief.localReachRequirement;
-  if(local!==undefined && (!local || !validText(local.serviceAreaCode,120) ||
-      !validText(local.measurementWindow,120) ||
-      !Number.isSafeInteger(local.minimumEligibleImpressions) || local.minimumEligibleImpressions<=0 ||
-      !evidenceIsCurrent(local.serviceAreaEvidence,now)))
-    throw new Error("INVALID_LOCAL_REACH_REQUIREMENT");
   for(const offer of offers||[]) {
     if (!offer || offer.status!=="AVAILABLE" || offer.verifiedInventory!==true ||
         offer.marketCode?.toUpperCase()!==brief.marketCode ||
@@ -223,17 +215,6 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
       rejected.push({offerId:offer?.offerId||null,reason:"INVENTORY_EVIDENCE_OR_FIT_FAILED"});
       continue;
     }
-    const measured=offer.localReach;
-    if(local && (!measured ||
-        measured.serviceAreaCode!==local.serviceAreaCode ||
-        measured.measurementWindow!==local.measurementWindow ||
-        measured.unit!=="ELIGIBLE_IMPRESSIONS" ||
-        !Number.isSafeInteger(measured.eligibleImpressions) ||
-        measured.eligibleImpressions<local.minimumEligibleImpressions ||
-        !evidenceIsCurrent(measured.evidence,now))) {
-      rejected.push({offerId:offer.offerId,reason:"LOCAL_REACH_EVIDENCE_OR_FIT_FAILED"});
-      continue;
-    }
     const quote=calculateSustainableQuote(offer,policy,now);
     if(!quote.eligible) {
       rejected.push({offerId:offer.offerId,reason:quote.reason});
@@ -242,25 +223,10 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
     const result={offerId:offer.offerId,creatorId:offer.creatorId,scope:offer.scope,
       mediaFormat:offer.mediaFormat,marketCode:offer.marketCode,languages:offer.languages,
       verifiedAudience:offer.verifiedAudience,targetMarketShareBasisPoints:offer.targetMarketShareBasisPoints,quote};
-    if(local) result.localReach={
-      serviceAreaCode:local.serviceAreaCode,measurementWindow:local.measurementWindow,
-      unit:"ELIGIBLE_IMPRESSIONS",eligibleImpressions:measured.eligibleImpressions,
-      evidenceRef:measured.evidence.sourceRef
-    };
     if(quote.costs.totalAdvertiserCostMinor<=brief.budgetMinor) ready.push(result);
     else overBudget.push(result);
   }
-  // Compare local impressions per all-in minor unit exactly using cross-products.
-  // Equal efficiency prefers lower total cost. Legacy briefs keep cost ordering.
-  ready.sort((a,b)=>{
-    const ac=a.quote.costs.totalAdvertiserCostMinor,bc=b.quote.costs.totalAdvertiserCostMinor;
-    if(local && ac>0 && bc>0) {
-      const left=BigInt(a.localReach.eligibleImpressions)*BigInt(bc);
-      const right=BigInt(b.localReach.eligibleImpressions)*BigInt(ac);
-      if(left!==right) return left>right?-1:1;
-    }
-    return ac-bc;
-  });
+  ready.sort((a,b)=>a.quote.costs.totalAdvertiserCostMinor-b.quote.costs.totalAdvertiserCostMinor);
   overBudget.sort((a,b)=>a.quote.costs.totalAdvertiserCostMinor-b.quote.costs.totalAdvertiserCostMinor);
   const preferred=ready.find(x=>brief.preferredMediaFormats.includes(x.mediaFormat))||null;
   const alternatives=ready.filter(x=>x.offerId!==preferred?.offerId).slice(0,3);

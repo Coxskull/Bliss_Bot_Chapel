@@ -1,3 +1,4 @@
+import {evaluateLocalReachInventory} from "../supabase/functions/alpha-public-intake/local-reach-matching.mjs";
 import assert from "node:assert/strict";
 import {runSyntheticBudgetWorkflow,evaluateVerifiedInventory,calculateSustainableQuote,parseBudgetToMinor,MARKET_CURRENCIES} from "../supabase/functions/alpha-public-intake/marketplace-budget.mjs";
 import {normalizeStructuredAdvertiser,BUDGET_NOTICE,INTAKE_MARKET_CURRENCIES} from "../supabase/functions/alpha-public-intake/marketplace-intake.mjs";
@@ -148,15 +149,15 @@ const national=offer({offerId:"SYNTHETIC-NATIONAL",scope:"National inventory",ve
 const localCreator=offer({offerId:"SYNTHETIC-LOCAL",scope:"Local inventory",verifiedAudience:2000,
   targetMarketShareBasisPoints:5000,localReach:reach(1000),
   costs:{creatorCompensationMinor:15000,alphaFeeMinor:15000,paymentProcessingMinor:1000,fulfillmentMinor:1000,taxMinor:0}});
-const localMatch=evaluateVerifiedInventory(localBrief,[national,localCreator],policy,{now});
+const localMatch=evaluateLocalReachInventory(localBrief,[national,localCreator],policy,{now});
 assert.equal(localMatch.preferred.offerId,"SYNTHETIC-LOCAL");
 assert.equal(localMatch.preferred.localReach.eligibleImpressions,1000);
 assert.equal(localMatch.alternatives[0].offerId,"SYNTHETIC-NATIONAL");
 const betterReach={...national,localReach:reach(3000)};
-assert.equal(evaluateVerifiedInventory(localBrief,[betterReach,localCreator],policy,{now}).preferred.offerId,"SYNTHETIC-NATIONAL");
-assert.equal(evaluateVerifiedInventory({...localBrief,budgetMinor:40000},[betterReach,localCreator],policy,{now}).preferred.offerId,"SYNTHETIC-LOCAL");
+assert.equal(evaluateLocalReachInventory(localBrief,[betterReach,localCreator],policy,{now}).preferred.offerId,"SYNTHETIC-NATIONAL");
+assert.equal(evaluateLocalReachInventory({...localBrief,budgetMinor:40000},[betterReach,localCreator],policy,{now}).preferred.offerId,"SYNTHETIC-LOCAL");
 for(const bad of [undefined,{...reach(1000),unit:"FOLLOWERS"},{...reach(1000),serviceAreaCode:"WRONG"},{...reach(1000),measurementWindow:"WRONG"},reach(999),{...reach(1000),evidence:{...evidence,status:"SELF_REPORTED"}}]){
-  assert.equal(evaluateVerifiedInventory(localBrief,[{...national,localReach:bad}],policy,{now}).result,"NO_SUSTAINABLE_MATCH");
+  assert.equal(evaluateLocalReachInventory(localBrief,[{...national,localReach:bad}],policy,{now}).result,"NO_SUSTAINABLE_MATCH");
 }
-assert.throws(()=>evaluateVerifiedInventory({...localBrief,localReachRequirement:{...localBrief.localReachRequirement,minimumEligibleImpressions:0}},[localCreator],policy,{now}),/INVALID_LOCAL_REACH_REQUIREMENT/);
+assert.throws(()=>evaluateLocalReachInventory({...localBrief,localReachRequirement:{...localBrief.localReachRequirement,minimumEligibleImpressions:0}},[localCreator],policy,{now}),/INVALID_LOCAL_REACH_REQUIREMENT/);
 console.log("AGM-015 local reach fixture: comparable area/window, budget and reach efficiency verified.");
