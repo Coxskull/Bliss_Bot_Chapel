@@ -15,7 +15,7 @@ const budget = (over = {}) => ({id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", oppo
   marketCountry: "PH", campaignId: A, amountMinor: 606967, currency: "PHP", currencyExponent: 2,
   statedAt: "2026-12-13T00:00:00Z", source: "ADVERTISER_BUDGET_STATEMENT", ...over});
 
-function fixture({budgetGet = () => reply(200, {budget: null}), post = () => new Promise(() => {})} = {}) {
+function fixture({budgetGet = () => reply(200, {stated: false}), post = () => new Promise(() => {})} = {}) {
   const gets = [], posts = [], events = {};
   let keys = 0;
   const node = () => ({hidden: false, disabled: false, value: "", textContent: "", children: [],
@@ -120,11 +120,14 @@ test("stored amounts display exactly from minor units for any exponent", async (
     [budget({amountMinor: 1500000, currency: "JPY", currencyExponent: 0, marketCountry: "JP"}), "1,500,000 JPY"],
     [budget({amountMinor: 1, currency: "KWD", currencyExponent: 3, marketCountry: "KW"}), "0.001 KWD"],
   ]) {
-    const h = fixture({budgetGet: () => reply(200, {budget: stored})});
+    const h = fixture({budgetGet: () => reply(200, {stated: true, budget: stored})});
     await settle();
     assert.ok(h.nodes["budget-current"].textContent.includes(": " + text + " "), h.nodes["budget-current"].textContent);
   }
-  const bad = fixture({budgetGet: () => reply(200, {budget: budget({amountMinor: 1.5})})});
+  const ambiguous = fixture({budgetGet: () => reply(200, {})});
+  await settle();
+  assert.equal(ambiguous.nodes["budget-current"].textContent, "Unable to verify the saved budget. Refresh and try again.");
+  const bad = fixture({budgetGet: () => reply(200, {stated: true, budget: budget({amountMinor: 1.5})})});
   await settle();
   assert.equal(bad.nodes["budget-current"].textContent, "Unable to verify the saved budget. Refresh and try again.");
 });

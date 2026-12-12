@@ -98,7 +98,8 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
         if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
             return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
         var latest = await CustomerBudgetStatements.LatestAsync(connection, null, id, opportunity, ct);
-        return Ok(latest is null ? new { budget = (object?)null } : new { budget = (object?)BudgetView(latest) });
+        // "stated" is always present: the API omits null members, so "no budget" is explicit rather than a missing field.
+        return Ok(new { stated = latest is not null, budget = latest is null ? null : BudgetView(latest) });
     }
 
     [HttpPost("budget")]

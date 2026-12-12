@@ -259,7 +259,8 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
         {
             Assert.Equal(HttpStatusCode.OK, none.StatusCode);
             using var body = JsonDocument.Parse(await none.Content.ReadAsStringAsync());
-            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("budget").ValueKind);
+            Assert.False(body.RootElement.GetProperty("stated").GetBoolean());
+            Assert.False(body.RootElement.TryGetProperty("budget", out _));
         }
         var stated = new { campaignId = aDraft, amount = "6069.67", currency = "php", marketCountry = "ph", idempotencyKey = "fixture-budget-0001" };
         using (var created = await a.PostAsJsonAsync(budget, stated))
@@ -280,7 +281,8 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
         {
             Assert.Equal(HttpStatusCode.OK, bOwn.StatusCode);
             using var body = JsonDocument.Parse(await bOwn.Content.ReadAsStringAsync());
-            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("budget").ValueKind);
+            Assert.False(body.RootElement.GetProperty("stated").GetBoolean());
+            Assert.False(body.RootElement.TryGetProperty("budget", out _));
         }
         // Exact input only; scope and market are required.
         foreach (var (bad, code) in new (object Body, string Code)[]
@@ -300,6 +302,7 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
         using (var latest = await a.GetAsync(budget + "?campaignId=" + aDraft))
         {
             using var body = JsonDocument.Parse(await latest.Content.ReadAsStringAsync());
+            Assert.True(body.RootElement.GetProperty("stated").GetBoolean());
             Assert.Equal(606967L, body.RootElement.GetProperty("budget").GetProperty("amountMinor").GetInt64());
         }
         using (var scope = factory.Services.CreateScope())

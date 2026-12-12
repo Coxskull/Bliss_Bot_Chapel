@@ -56,8 +56,8 @@
       if (!response.ok) throw Error("readback");
       const body = await response.json();
       if (gen !== generation || campaign.value !== id) return;
-      if (body.budget === null) showBudget(null);
-      else if (validBudget(body.budget, id)) showBudget(body.budget);
+      if (body.stated === false && (body.budget === undefined || body.budget === null)) showBudget(null);
+      else if (body.stated === true && validBudget(body.budget, id)) showBudget(body.budget);
       else throw Error("readback");
       save.disabled = busy || !csrf;
     } catch {
