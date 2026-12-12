@@ -18,6 +18,7 @@ public sealed class EconomicsResearchStaffAccessTests : IClassFixture<OidcSecuri
     public static TheoryData<string, string> Opened => new()
     {
         { "GET", "/api/economics/benchmark-evidence" },
+        { "GET", "/api/economics/markets" },
         { "GET", "/api/economics/research-runs" },
         { "GET", $"/api/economics/research-runs/{Id}" },
         { "POST", "/api/economics/research-runs" },
@@ -33,7 +34,6 @@ public sealed class EconomicsResearchStaffAccessTests : IClassFixture<OidcSecuri
         { "POST", $"/api/economics/research-runs/{Id}/candidates/extra" },
         { "POST", "/api/economics/research-runs/not-a-guid/candidates" },
         { "POST", "/api/economics/research-runs/00000000-0000-0000-0000-000000000000/candidates" },
-        { "GET", "/api/economics/markets" },   // not staff-only, so never opened by this gate
         { "GET", "/api/economics/pricing-models" },
         { "GET", "/api/economics/observations" },
         { "POST", "/api/economics/quotes" },
@@ -58,6 +58,7 @@ public sealed class EconomicsResearchStaffAccessTests : IClassFixture<OidcSecuri
     [Theory]
     [InlineData("/api/economics/benchmark-evidence")]
     [InlineData("/api/economics/research-runs")]
+    [InlineData("/api/economics/markets")]
     public async Task Research_reads_are_staff_only(string path)
     {
         var anonymous = _factory.CreateSecureClient();
@@ -122,14 +123,14 @@ public sealed class EconomicsResearchStaffAccessTests : IClassFixture<OidcSecuri
         using var anonymous = Client(app, null);
         using var advertiser = Client(app, "", "Signed-in advertiser");
         using var staff = Client(app, "bliss.operator");
-        foreach (var path in new[] { "/api/economics/benchmark-evidence", "/api/economics/research-runs" })
+        foreach (var path in new[] { "/api/economics/benchmark-evidence", "/api/economics/research-runs", "/api/economics/markets" })
         {
             Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(path)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await advertiser.GetAsync(path)).StatusCode);
             Assert.Equal(HttpStatusCode.OK, (await staff.GetAsync(path)).StatusCode);
         }
-        // Not staff-only, so not opened, even for staff with the switch on; other economics routes stay closed too.
-        foreach (var path in new[] { "/api/economics/markets", "/api/economics/pricing-models", "/api/economics/observations" })
+        // Other economics routes stay closed, even for staff with the switch on.
+        foreach (var path in new[] { "/api/economics/pricing-models", "/api/economics/observations" })
             Assert.Equal(HttpStatusCode.ServiceUnavailable, (await staff.GetAsync(path)).StatusCode);
         // Writes: the global CSRF check applies; a non-operator is refused by the controller policy.
         var body = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
