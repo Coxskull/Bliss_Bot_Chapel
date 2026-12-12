@@ -183,7 +183,7 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
                     EconomicsConfidenceLevels.Medium, ObservationVerificationStatuses.Estimated, "TEST", doc.ToJsonString(), "SUPPLIER_RESEARCH",
                     "cal-stage-" + marketId + "-" + seconds));
                 var reviewed = await service.ReviewCandidateAsync(new ReviewEconomicsResearchCandidateCommand(Assert.Single(staged.Run.Candidates).Id,
-                    EconomicsResearchReviewDecisions.VerifyAndApproveSource, "INDEPENDENT_REVIEWER", "Synthetic fixture only.", "TEST", "cal-review-" + marketId + "-" + seconds));
+                    EconomicsResearchReviewDecisions.Accept, "INDEPENDENT_REVIEWER", "Synthetic fixture only.", "TEST", "cal-review-" + marketId + "-" + seconds));
                 return Assert.Single(reviewed.Run.Candidates).PromotedObservationId!.Value;
             }
             a = await Anchor(30, 80m);
@@ -191,6 +191,29 @@ public sealed class BenchmarkEvidenceApiTests : IClassFixture<BlissApiFactory>
         }
         var client = _factory.CreateClient();
         var url = $"/api/economics/benchmark-evidence?marketId={marketId}&mediaChannel=RADIO&anchor30Id={a}&anchor60Id={b}&durationSeconds=120&calibrationVersion=synthetic-v1";
+        var estimatedResponse = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, estimatedResponse.StatusCode);
+        Assert.Contains("LOCAL_CPM_ANCHORS_NOT_QUALIFIED", await estimatedResponse.Content.ReadAsStringAsync());
+
+        // Test-only pre-existing qualified observation fixture. The production
+        // review service deliberately disables VERIFIED promotion; do not enable
+        // it to exercise the downstream read-only calculation.
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            foreach (var id in new[] { a, b })
+            {
+                var observation = await db.MarketBenchmarkObservations.FindAsync(id);
+                Assert.NotNull(observation);
+                Assert.Equal(ObservationVerificationStatuses.Estimated, observation!.VerificationStatus);
+                Assert.NotNull(observation.ResearchSourceId);
+                var source = await db.ResearchSources.FindAsync(observation.ResearchSourceId!.Value);
+                Assert.NotNull(source);
+                observation.VerificationStatus = ObservationVerificationStatuses.Verified;
+                source!.IsApproved = true;
+            }
+            await db.SaveChangesAsync();
+        }
         var response = await client.GetAsync(url);
         var responseBody = await response.Content.ReadAsStringAsync();
         Assert.True(response.IsSuccessStatusCode, responseBody);
