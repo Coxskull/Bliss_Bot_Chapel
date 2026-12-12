@@ -45,6 +45,11 @@ public static class AdvertiserApiBoundary
             && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsPost(context.Request.Method))
             && path.Equals("/api/advertisers/my-campaign-drafts", StringComparison.OrdinalIgnoreCase))
             return false;
+        // AGM-015 T02: the advertiser's own stated budget (fails closed with 503 until its table is installed).
+        if (auth.AdvertiserCampaignDraftsRequested
+            && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsPost(context.Request.Method))
+            && path.Equals("/api/advertisers/my-campaign-drafts/budget", StringComparison.OrdinalIgnoreCase))
+            return false;
         if (auth.AdvertiserCampaignDraftsRequested && auth.AdvertiserCreativeHandoffPreviewRequested
             && HttpMethods.IsPost(context.Request.Method)
             && path.Equals("/api/advertisers/my-campaign-drafts/creative-handoff-preview", StringComparison.OrdinalIgnoreCase))

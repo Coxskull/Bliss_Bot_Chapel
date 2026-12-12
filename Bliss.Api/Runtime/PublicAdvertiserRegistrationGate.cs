@@ -29,6 +29,8 @@ public static class PublicAdvertiserRegistrationGate
         "/advertiser-dashboard.html", "/advertiser-dashboard.js", "/creator-dashboard.css",
         "/api/advertisers/registration-status", "/api/advertisers/me",
         "/api/advertisers/my-campaign-drafts", "/advertiser-campaign-drafts.js",
+        // AGM-015 T02: the customer's own stated budget (same membership/consent rule as drafts).
+        "/api/advertisers/my-campaign-drafts/budget",
         // Controller additionally requires Runtime:CommercialPlacementOffers:Enabled, membership and consent.
         "/api/advertisers/my-placement-offers", "/advertiser-placement-offers.js",
         "/advertiser-operator-review.html", "/advertiser-operator-review.js",
@@ -53,6 +55,7 @@ public static class PublicAdvertiserRegistrationGate
         "/api/advertisers/my-campaign-drafts/creative-provider-consent",
         "/api/advertisers/my-campaign-drafts/creative-artwork",
         "/api/advertisers/my-campaign-drafts/starter-offer",
+        "/api/advertisers/my-campaign-drafts/budget",
         "/api/advertisers/my-placement-offers",
         "/api/advertisers/operator-review",
         "/api/advertisers/operator-review/starter-reconcile",

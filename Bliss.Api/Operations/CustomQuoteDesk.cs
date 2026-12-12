@@ -5,6 +5,7 @@ using Bliss.Api.Controllers;
 using Bliss.Domain.Commercial;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -63,7 +64,9 @@ public static class CustomQuoteDesk
 
     // The customer's own stated budget, from a server record of what the customer submitted (never a staff or request
     // field). Evaluated only in the quote's own currency; it never changes the price or the customer terms.
-    public sealed record CustomerBudget(Guid RecordId, decimal Amount, string CurrencyCode, string Source);
+    // MarketCountryCode: the market the customer stated it for (null for legacy callers); a different market than the
+    // quote's is reported as CUSTOMER_BUDGET_MARKET_MISMATCH, never silently applied.
+    public sealed record CustomerBudget(Guid RecordId, decimal Amount, string CurrencyCode, string Source, string? MarketCountryCode = null);
 
     // A market benchmark observation (Economics) as stored: the only evidence an extra cost line may cite.
     public sealed record BenchmarkEvidence(Guid Id, Guid? MarketId, string? CurrencyCode, decimal? Value, decimal? RangeLow, decimal? RangeHigh,
@@ -247,7 +250,9 @@ public static class CustomQuoteDesk
         long? budgetMinor = null;
         if (s.Budget is { } stated)
         {
-            if (!string.Equals(stated.CurrencyCode, s.VersionCurrency, StringComparison.Ordinal)) missing.Add("CUSTOMER_BUDGET_CURRENCY_MISMATCH");
+            if (stated.MarketCountryCode is { } budgetMarket && !string.Equals(budgetMarket, s.MarketCountry, StringComparison.Ordinal))
+                missing.Add("CUSTOMER_BUDGET_MARKET_MISMATCH");
+            else if (!string.Equals(stated.CurrencyCode, s.VersionCurrency, StringComparison.Ordinal)) missing.Add("CUSTOMER_BUDGET_CURRENCY_MISMATCH");
             else if (!TryMinorUnits(stated.Amount, s.VersionCurrency, out var bm)) missing.Add("CUSTOMER_BUDGET_INVALID");
             else budgetMinor = bm;
         }
@@ -380,8 +385,33 @@ public static class CustomQuoteDesk
                 && l.RateRecommendation.ConfidenceLevel != "UNKNOWN"
                 && StaffPlacementQuoteController.Fresh(l.RateRecommendation, now),
                 plans.TryGetValue(l.Id, out var p) ? p : string.Empty)).ToList(),
-            // No customer budget record exists yet (an advertiser-side budget entry is a follow-up), so none is evaluated.
-            failures, await BenchmarksAsync(db, benchmarkIds, ct), Budget: null);
+            // AGM-015 T02: the advertiser's own latest stated budget (authenticated statement), never a staff or request field.
+            failures, await BenchmarksAsync(db, benchmarkIds, ct),
+            Budget: await CustomerBudgetAsync(db, q.AdvertiserOpportunity?.AdvertiserProgram?.AdvertiserId, q.AdvertiserOpportunityId, ct));
+    }
+
+    // The budget the quote's advertiser stated for exactly the quote's opportunity (no fallback to another opportunity or
+    // an advertiser-wide row), in exact minor units of its own currency, with its stated market. Read on the context's own
+    // connection and inside its current transaction when one is open (issuance), so the record bound into the preview is
+    // read in the issuing snapshot. Absent (none stated, table not installed, non-PostgreSQL store): NOT_EVALUATED.
+    public static async Task<CustomerBudget?> CustomerBudgetAsync(BlissDbContext db, Guid? advertiserId, Guid? opportunityId, CancellationToken ct)
+    {
+        if (advertiserId is not Guid id || id == Guid.Empty || opportunityId is not Guid opportunity || opportunity == Guid.Empty
+            || db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return null;
+        var connection = (Npgsql.NpgsqlConnection)db.Database.GetDbConnection();
+        var opened = connection.State != System.Data.ConnectionState.Open;
+        if (opened) await db.Database.OpenConnectionAsync(ct);
+        try
+        {
+            var tx = db.Database.CurrentTransaction?.GetDbTransaction() as Npgsql.NpgsqlTransaction;
+            var latest = await CustomerBudgetStatements.LatestAsync(connection, tx, id, opportunity, ct);
+            return latest is null ? null
+                : new CustomerBudget(latest.Id, latest.Amount, latest.CurrencyCode, CustomerBudgetStatements.Source, latest.MarketCountryCode);
+        }
+        finally
+        {
+            if (opened) await db.Database.CloseConnectionAsync();
+        }
     }
 
     // The cited benchmark observations exactly as stored (bounded); the composer decides whether each one qualifies.

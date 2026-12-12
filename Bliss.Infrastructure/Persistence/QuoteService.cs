@@ -364,6 +364,12 @@ public sealed class QuoteService
             throw new InvalidOperationException(
                 "Every quote line must reference an existing rate recommendation.");
         }
+        // A nonbinding reference (e.g. a local CPM unit price without a qualified eligible-impression measurement) is
+        // evidence for staff, never a quotable amount.
+        if (recommendations.Values.Any(RateRecommendationService.IsNonbindingReference))
+        {
+            throw new InvalidOperationException("RECOMMENDATION_NOT_QUOTE_AUTHORITY");
+        }
         var currencies = recommendations.Values.Select(x => x.CurrencyCode)
             .Distinct(StringComparer.Ordinal).ToList();
         if (currencies.Count != 1)

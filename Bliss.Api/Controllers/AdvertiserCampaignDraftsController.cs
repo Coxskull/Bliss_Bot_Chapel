@@ -79,6 +79,76 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             .OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Take(50)).ToArrayAsync(ct));
     }
 
+    // AGM-015 T02: the customer's own stated budget for ONE of its advertiser opportunities (the scope a quote is written
+    // against), exact minor units in one currency, with that opportunity's market country. Same membership and consent
+    // rule as drafts; the opportunity must belong to the caller's advertiser and an optional campaign must be one of its
+    // own drafts under that same opportunity. Append-only; the latest statement for the scope is current. Never a price.
+    [HttpGet("budget")]
+    public async Task<IActionResult> MyBudget([FromQuery] Guid opportunityId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var id = await ActiveBusiness().SingleOrDefaultAsync(ct);
+        if (id == Guid.Empty) return StatusCode(403);
+        if (opportunityId == Guid.Empty) return BadRequest(new { error = "OPPORTUNITY_SCOPE_REQUIRED" });
+        if (!await OwnOpportunity(id, opportunityId).AnyAsync(ct)) return NotFound(new { error = "OPPORTUNITY_NOT_FOUND" });
+        if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(ct);
+        if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
+            return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        var latest = await CustomerBudgetStatements.LatestAsync(connection, null, id, opportunityId, ct);
+        return Ok(latest is null ? new { budget = (object?)null } : new { budget = (object?)BudgetView(latest) });
+    }
+
+    [HttpPost("budget")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> StateBudget([FromBody] CustomerBudgetStatementRequest request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var subject = User.FindFirst("sub")?.Value;
+        var id = await ActiveBusiness().SingleOrDefaultAsync(ct);
+        if (id == Guid.Empty || string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
+        if (request.IdempotencyKey is not { Length: >= 8 and <= 128 } key || key != key.Trim())
+            return BadRequest(new { error = "IDEMPOTENCY_KEY_REQUIRED" });
+        if (request.OpportunityId is not Guid opportunityId || opportunityId == Guid.Empty)
+            return BadRequest(new { error = "OPPORTUNITY_SCOPE_REQUIRED" });
+        if (!CustomerBudgetStatements.TryParse(request.Amount, request.Currency, out var minor, out var exponent, out var refusal))
+            return BadRequest(new { error = refusal });
+        var owned = await OwnOpportunity(id, opportunityId).Select(o => new { o.MarketCountryCode }).SingleOrDefaultAsync(ct);
+        if (owned is null) return NotFound(new { error = "OPPORTUNITY_NOT_FOUND" });
+        var country = owned.MarketCountryCode;
+        if (country is not { Length: 2 } || !country.All(char.IsAsciiLetterUpper))
+            return Conflict(new { error = "OPPORTUNITY_MARKET_REQUIRED" });
+        if (request.CampaignId is Guid campaignId
+            && !await OwnDrafts(id).AnyAsync(c => c.Id == campaignId && c.AdvertiserOpportunityId == opportunityId, ct))
+            return NotFound(new { error = "CAMPAIGN_DRAFT_NOT_FOUND" });
+        if (db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        await using var connection = new NpgsqlConnection(db.Database.GetConnectionString());
+        await connection.OpenAsync(ct);
+        if (!await CustomerBudgetStatements.SchemaPresentAsync(connection, ct))
+            return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
+        var (outcome, statement) = await CustomerBudgetStatements.StateAsync(connection,
+            new CustomerBudgetStatements.Scope(id, opportunityId, country, request.CampaignId), minor,
+            request.Currency!.Trim().ToUpperInvariant(), exponent, subject, key, ct);
+        return outcome switch
+        {
+            CustomerBudgetStatements.Outcome.Created => StatusCode(201, new { budget = BudgetView(statement!), replay = false }),
+            CustomerBudgetStatements.Outcome.Replay => Ok(new { budget = BudgetView(statement!), replay = true }),
+            _ => Conflict(new { error = "IDEMPOTENCY_KEY_REUSED" })
+        };
+    }
+
+    private IQueryable<AdvertiserOpportunity> OwnOpportunity(Guid advertiserId, Guid opportunityId) =>
+        db.AdvertiserOpportunities.AsNoTracking().Where(o => o.Id == opportunityId && o.AdvertiserProgram.AdvertiserId == advertiserId);
+
+    private static object BudgetView(CustomerBudgetStatements.Statement s) => new
+    {
+        id = s.Id, opportunityId = s.OpportunityId, marketCountry = s.MarketCountryCode, campaignId = s.CampaignId,
+        amountMinor = s.AmountMinor, currency = s.CurrencyCode, currencyExponent = s.CurrencyExponent, statedAt = s.StatedAt,
+        source = CustomerBudgetStatements.Source
+    };
+
     // Source-only export of a customer-owned DRAFT to the existing offline
     // image/Factory QA workflow. This is data, not an executable AI instruction.
     // No customer-provided ID can select another advertiser's campaign.
@@ -812,3 +882,5 @@ public sealed record CampaignArtworkRequest(Guid CampaignId, string Action, Guid
 
 public sealed record CustomerStarterOfferRequest(Guid CampaignId,string Action,Guid? OfferId,string? OfferSha256,bool AcceptedExactTerms,
     Guid? PackageEvidenceId=null,string? PackageManifestSha256=null,bool? ConfirmedPackageReceipt=null,string? RevisionFeedback=null,string? PackageOutputId=null,Guid? PackageReceiptId=null,bool? ConfirmedFinalApproval=null);
+
+public sealed record CustomerBudgetStatementRequest(string? Amount, string? Currency, Guid? OpportunityId, Guid? CampaignId, string? IdempotencyKey);

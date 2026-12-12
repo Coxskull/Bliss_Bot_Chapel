@@ -367,6 +367,16 @@ public sealed class EconomicsController : ControllerBase
         CancellationToken cancellationToken)
     {
         RateRecommendationResult result;
+        LocalCpmReference? localCpm = null;
+        var localFields = new object?[] { request.LocalCpmAnchor30ObservationId, request.LocalCpmAnchor60ObservationId,
+            request.LocalCpmMediaChannel, request.LocalCpmCalibrationVersion };
+        if (localFields.Any(x => x is not null))
+        {
+            if (request.LocalCpmAnchor30ObservationId is not Guid a30 || request.LocalCpmAnchor60ObservationId is not Guid a60
+                || string.IsNullOrWhiteSpace(request.LocalCpmMediaChannel) || string.IsNullOrWhiteSpace(request.LocalCpmCalibrationVersion))
+                return BadRequest(new { error = "LOCAL_CPM_SCOPE_REQUIRED" });
+            localCpm = new LocalCpmReference(a30, a60, request.LocalCpmMediaChannel, request.LocalCpmCalibrationVersion);
+        }
         try
         {
             result = await _recommendations.GenerateAsync(new GenerateRateRecommendationCommand(
@@ -380,7 +390,8 @@ public sealed class EconomicsController : ControllerBase
                 request.IndustryCategory,
                 request.CampaignObjective,
                 request.SourceSystem,
-                request.IdempotencyKey), cancellationToken);
+                request.IdempotencyKey,
+                localCpm), cancellationToken);
         }
         catch (InvalidOperationException ex)
         {

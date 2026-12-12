@@ -751,7 +751,12 @@ public sealed record GenerateRateRecommendationRequest(
     string? IndustryCategory,
     string? CampaignObjective,
     string SourceSystem,
-    string IdempotencyKey);
+    string IdempotencyKey,
+    // AGM-015 T02 local CPM path: all four or none.
+    Guid? LocalCpmAnchor30ObservationId = null,
+    Guid? LocalCpmAnchor60ObservationId = null,
+    string? LocalCpmMediaChannel = null,
+    string? LocalCpmCalibrationVersion = null);
 
 public sealed record RateRecommendationFactorDto(
     string FactorCode,
