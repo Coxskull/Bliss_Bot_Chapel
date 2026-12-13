@@ -339,7 +339,9 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
     public async Task Http_e2e_customer_budget_staff_link_and_dynamic_quote_preview_with_issuance_closed()
     {
         await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
-        if (isolated is null) return; // PostgreSQL CI exercises this acceptance end to end.
+        // The dedicated PG18 job sets TASK3B_REQUIRE_PG18=1, so TryCreate throws instead of returning null there: this
+        // scenario cannot be silently skipped in that job. Only local runs without PostgreSQL return here.
+        if (isolated is null) return;
         const string staffSubject = "fixture-commercial-staff";
         await using var factory = new AdvertiserPrivacyHttpFactory(
             postgresConnectionString: isolated.ConnectionString, operatorReviewEnabled: true,
@@ -572,8 +574,13 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
         await using (var c = new NpgsqlConnection(isolated.ConnectionString))
         {
             await c.OpenAsync();
-            await using var offers = new NpgsqlCommand("SELECT to_regclass('commercial.custom_quote_offers') IS NULL OR NOT EXISTS (SELECT 1 FROM commercial.custom_quote_offers)", c);
-            Assert.True((bool)(await offers.ExecuteScalarAsync())!);
+            // Check presence first: PostgreSQL resolves a missing relation at parse time, even behind OR.
+            await using var present = new NpgsqlCommand("SELECT to_regclass('commercial.custom_quote_offers') IS NOT NULL", c);
+            if ((bool)(await present.ExecuteScalarAsync())!)
+            {
+                await using var offers = new NpgsqlCommand("SELECT count(*) FROM commercial.custom_quote_offers", c);
+                Assert.Equal(0L, (long)(await offers.ExecuteScalarAsync())!);
+            }
         }
     }
 
