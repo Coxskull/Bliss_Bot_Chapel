@@ -144,29 +144,84 @@ public sealed class DurationAlternativeSection11Tests
         Assert.Equal(AttentionDiscountStatuses.InvalidEvidence, invalid.Status);
     }
 
+    [Theory]
+    [InlineData(-10500L)]
+    [InlineData(0L)]
+    public void Attention_helper_rejects_a_zero_or_negative_offered_amount_instead_of_reporting_over_100_percent(long offered)
+    {
+        var (discount, status) = DurationAlternative.AttentionDiscount(offered, A03Attention);
+        Assert.Null(discount);
+        Assert.Equal(AttentionDiscountStatuses.InvalidOfferedAmount, status);
+    }
+
+    [Fact]
+    public void Qualified_flag_is_a_caller_label_check_only_and_is_false_when_refused()
+    {
+        var qualifiedAttention = A03Attention with { EvidenceClass = DurationEvidenceClasses.QualifiedEmpirical };
+        // Labels alone flip the flag even for these synthetic numbers: it inspects nothing, so it is label-only.
+        Assert.True(Evaluate(Baseline, qualifiedAttention, DurationEvidenceClasses.QualifiedEmpirical).CallerLabelsAllQualifiedEmpirical);
+        Assert.False(Evaluate(Baseline with { BudgetMinor = 10499 }, qualifiedAttention,
+            DurationEvidenceClasses.QualifiedEmpirical).CallerLabelsAllQualifiedEmpirical);
+        // Qualified curve with no attention evidence: only the inputs actually used are considered.
+        Assert.True(Evaluate(Baseline, null, DurationEvidenceClasses.QualifiedEmpirical).CallerLabelsAllQualifiedEmpirical);
+    }
+
+    [Fact]
+    public void Selector_skips_a_commission_infeasibility_hole_above_a_lower_floor_minimum()
+    {
+        var policy = new CommissionPolicy(2000, 2500);
+        // Floor 0: the global floor minimum is 4, below the proposal 6. 6 and 7 have no integer commission in
+        // [ceil(0.20P), floor(0.25P)]; 8 is the smallest accepted amount at or above the proposal.
+        Assert.Equal(4L, PlacementSettlement.MinimumPlacement(0, 2000, policy).PlacementMinor);
+        Assert.False(PlacementSettlement.Settle(6, 2000, 0, policy).Feasible);
+        Assert.False(PlacementSettlement.Settle(7, 2000, 0, policy).Feasible);
+        var selected = DurationAlternative.SelectMinimumPlacement(6, 0, 2000, policy);
+        Assert.True(selected.Feasible);
+        Assert.Equal(8L, selected.PlacementMinor);
+        Assert.Equal(8L, selected.AlphaMinor + selected.CreatorMinor);
+    }
+
+    [Fact]
+    public void Selector_returns_the_smallest_accepted_amount_at_or_above_every_proposal_in_a_sweep()
+    {
+        foreach (var policy in new[] { new CommissionPolicy(2000, 2500), new CommissionPolicy(2500, 2500), new CommissionPolicy(1500, 3000) })
+        foreach (var b in new[] { policy.MinimumBasisPoints, policy.MaximumBasisPoints })
+        foreach (var floor in new long[] { 0, 1, 7, 8000 })
+        for (long proposed = 1; proposed <= 60; proposed++)
+        {
+            var selected = DurationAlternative.SelectMinimumPlacement(proposed, floor, b, policy);
+            long? expected = null;
+            for (var p = proposed; p <= proposed + 20000 && expected is null; p++)
+                if (PlacementSettlement.Settle(p, b, floor, policy).Feasible) expected = p;
+            Assert.True(expected is not null, $"oracle found none for {policy} b={b} F={floor} P={proposed}");
+            Assert.True(selected.Feasible, $"{policy} b={b} F={floor} P={proposed}: {selected.Refusal}");
+            Assert.Equal(expected, selected.PlacementMinor);
+        }
+    }
+
     [Fact]
     public void Evidence_classes_are_echoed_never_promoted_and_synthetic_inputs_do_not_support_an_empirical_claim()
     {
         var synthetic = Evaluate(Baseline, A03Attention);
         Assert.Equal(DurationEvidenceClasses.SyntheticTestOnly, synthetic.CurveEvidenceClass);
         Assert.Equal(DurationEvidenceClasses.SyntheticTestOnly, synthetic.AttentionEvidenceClass);
-        Assert.False(synthetic.EmpiricalClaimSupported);
+        Assert.False(synthetic.CallerLabelsAllQualifiedEmpirical);
 
         var defaulted = DurationAlternative.Evaluate(Baseline, FlatCurve, Commission, Policy);
         Assert.Equal(DurationEvidenceClasses.Unknown, defaulted.CurveEvidenceClass);
-        Assert.False(defaulted.EmpiricalClaimSupported);
+        Assert.False(defaulted.CallerLabelsAllQualifiedEmpirical);
 
         var unrecognised = Evaluate(Baseline, A03Attention with { EvidenceClass = "VERIFIED" }, curveClass: "VERIFIED");
         Assert.Equal(DurationEvidenceClasses.Unknown, unrecognised.CurveEvidenceClass);
         Assert.Equal(DurationEvidenceClasses.Unknown, unrecognised.AttentionEvidenceClass);
-        Assert.False(unrecognised.EmpiricalClaimSupported);
+        Assert.False(unrecognised.CallerLabelsAllQualifiedEmpirical);
 
         // Mixed: qualified curve but synthetic attention still cannot support an empirical attention claim.
         var mixed = Evaluate(Baseline, A03Attention, DurationEvidenceClasses.QualifiedEmpirical);
-        Assert.False(mixed.EmpiricalClaimSupported);
+        Assert.False(mixed.CallerLabelsAllQualifiedEmpirical);
         var qualified = Evaluate(Baseline, A03Attention with { EvidenceClass = DurationEvidenceClasses.QualifiedEmpirical },
             DurationEvidenceClasses.QualifiedEmpirical);
-        Assert.True(qualified.EmpiricalClaimSupported);
+        Assert.True(qualified.CallerLabelsAllQualifiedEmpirical);
     }
 
     [Fact]
@@ -186,6 +241,7 @@ public sealed class DurationAlternativeSection11Tests
         // A proposal already above the floor minimum is returned unchanged.
         Assert.Equal(12000L, DurationAlternative.SelectMinimumPlacement(12000, 8000, 2500, policy).PlacementMinor);
         Assert.False(DurationAlternative.SelectMinimumPlacement(0, 8000, 2500, policy).Feasible);
+        Assert.False(DurationAlternative.SelectMinimumPlacement(long.MaxValue, 8000, 2500, policy).Feasible);
 
         // Validation is separate: an approved amount below the floor is refused, not silently raised.
         var approvedTooLow = DurationAlternative.Evaluate(Baseline, FlatCurve, 2500, policy);
