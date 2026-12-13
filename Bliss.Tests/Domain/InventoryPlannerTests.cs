@@ -10,6 +10,7 @@ public sealed class InventoryPlannerTests
 {
     private static readonly PlacementSettlementTerms Terms = new(2250, new CommissionPolicy(2000, 2500));
     private const string Scope = "SYNTHETIC_UTILITY";
+    private static readonly TaxBasis NoTax = new("SYNTHETIC", 0, "SYNTHETIC_TEST_ONLY", true);
 
     private static Guid Slot(int n) => Guid.Parse($"00000000-0000-4000-8000-{n:D12}");
 
@@ -22,8 +23,8 @@ public sealed class InventoryPlannerTests
         new(resource, start, end, eligible, commitments ?? [], shadow, shadowScope);
 
     private static InventoryPlanResult Plan(IReadOnlyList<InventoryCandidate> candidates, IReadOnlyList<InventoryWindow>? windows = null,
-        long? budget = 1_000_000) =>
-        InventoryPlanner.Plan(candidates, windows ?? [W()], "PHP", budget, Terms, Scope);
+        long? budget = 1_000_000, TaxBasis? tax = null, PlacementSettlementTerms? terms = null, int exactLimit = InventoryPlanner.MaximumExactCandidates) =>
+        InventoryPlanner.Plan(candidates, windows ?? [W()], "PHP", budget, terms ?? Terms, Scope, tax ?? NoTax, exactLimit);
 
     [Fact]
     public void Exact_capacity_boundary_is_inclusive_and_one_second_less_drops_a_candidate()
@@ -201,6 +202,60 @@ public sealed class InventoryPlannerTests
         Assert.NotEmpty(plan.Selected);
         AssertFeasible(many, [W(600)], 70_000, plan);
         Assert.Equal(plan.Selected, Plan(Enumerable.Reverse(many).ToArray(), [W(600)], budget: 70_000).Selected);
+    }
+
+    // Factory 7669243165 hand-derived fixtures: the budget is compared with the all-in amount at a verified tax basis.
+    [Fact]
+    public void The_budget_is_compared_with_the_all_in_amount_and_a_missing_tax_basis_plans_nothing()
+    {
+        var terms = new PlacementSettlementTerms(2000, new CommissionPolicy(2000, 2500));
+        var tax = new TaxBasis("SYNTHETIC", 1250, "SYNTHETIC_TEST_ONLY", true);
+        var candidate = C("p", 1, 0, 60, 1_004, 5m, floor: 803);
+        // Settle 1,004 at 20.00% within [20.00%, 25.00%]: alpha ceil(200.8) = 201, creator 803.
+        var fits = Plan([candidate], tax: tax, terms: terms, budget: 1_130);
+        Assert.Equal(new[] { "p" }, fits.Selected);
+        Assert.Equal(201L, fits.AlphaMinor);
+        Assert.Equal(803L, fits.CreatorMinor);
+        Assert.Equal(1_004L, fits.TotalPriceMinor);
+        Assert.Equal(126L, fits.TaxMinor);       // 12.5% of 1,004 = 125.5, half-up
+        Assert.Equal(1_130L, fits.AllInMinor);
+        Assert.Equal(0L, fits.BudgetRemainingMinor);
+        Assert.Equal(InventoryPlanStatuses.NoFeasibleSelection, Plan([candidate], tax: tax, terms: terms, budget: 1_129).Status);
+        Assert.Equal(PlacementSettlement.CreatorBelowFloor,
+            Plan([candidate with { CreatorFloorMinor = 804 }], tax: tax, terms: terms).Candidates[0].Refusal);
+
+        var missing = InventoryPlanner.Plan([candidate], [W()], "PHP", 10_000, terms, Scope);
+        Assert.Equal(InventoryPlanStatuses.MissingTax, missing.Status);
+        Assert.Empty(missing.Selected);
+        var unverified = Plan([candidate], tax: tax with { Verified = false }, terms: terms);
+        Assert.Equal(InventoryPlanStatuses.MissingTax, unverified.Status);
+    }
+
+    // Factory 7669243165 knapsack: the exact search finds B + C = 12; greedy picks A = 10 and says so.
+    [Fact]
+    public void A_knapsack_where_greedy_is_suboptimal_is_solved_exactly_and_the_fallback_is_labelled()
+    {
+        var items = new[] { C("A", 1, 0, 60, 60, 10m), C("B", 2, 100, 60, 50, 6m), C("C", 3, 200, 60, 50, 6m) };
+        var exact = Plan(items, budget: 100);
+        Assert.Equal(InventoryPlanMethods.Exact, exact.Method);
+        Assert.Equal(new[] { "B", "C" }, exact.Selected);
+        Assert.Equal(12m, exact.Objective);
+        var fallback = Plan(items, budget: 100, exactLimit: 0);
+        Assert.Equal(InventoryPlanMethods.BoundedFallback, fallback.Method);
+        Assert.Equal(new[] { "A" }, fallback.Selected);
+        Assert.Equal(10m, fallback.Objective);
+    }
+
+    // Factory 7669243165: a four-way tie selects the same candidate under every permutation.
+    [Fact]
+    public void A_four_way_tie_selects_the_same_candidate_in_all_24_permutations()
+    {
+        var tied = new[] { C("A", 1, 0, 60, 1_000, 5m), C("B", 2, 0, 60, 1_000, 5m), C("C", 3, 0, 60, 1_000, 5m), C("D", 4, 0, 60, 1_000, 5m) };
+        static IEnumerable<InventoryCandidate[]> Permute(InventoryCandidate[] xs) => xs.Length <= 1 ? new[] { xs }
+            : xs.SelectMany((x, i) => Permute(xs.Where((_, j) => j != i).ToArray()).Select(rest => new[] { x }.Concat(rest).ToArray()));
+        var permutations = Permute(tied).ToArray();
+        Assert.Equal(24, permutations.Length);
+        Assert.All(permutations, p => Assert.Equal(new[] { "A" }, Plan(p).Selected));
     }
 
     [Fact]

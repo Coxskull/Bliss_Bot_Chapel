@@ -12,7 +12,8 @@ public sealed record CommittedInterval(int StartSecond, int EndSecond);
 /// <param name="Commitments">Existing commitments inside the window. They reduce the available seconds and block
 /// overlapping candidates. Null is UNKNOWN; an empty list means none.</param>
 /// <param name="ShadowPricePerSecond">Optional supplied opportunity cost of one second of this finite capacity, in the
-/// request's score unit. Used only when <paramref name="ShadowPriceScope"/> equals the request's score scope.</param>
+/// request's score unit, charged per second of the candidate's duration (a 60s candidate costs 60 times this value).
+/// Used only when <paramref name="ShadowPriceScope"/> equals the request's score scope.</param>
 public sealed record InventoryWindow(string ResourceId, int WindowStartSecond, int WindowEndSecond, int? EligibleSeconds,
     IReadOnlyList<CommittedInterval>? Commitments, decimal? ShadowPricePerSecond = null, string? ShadowPriceScope = null);
 
@@ -39,6 +40,8 @@ public static class InventoryPlanStatuses
     /// <summary>No selectable candidate fits the budget (or every candidate was refused). Distinct from unknown.</summary>
     public const string NoFeasibleSelection = "NO_FEASIBLE_SELECTION";
     public const string MissingBudget = "UNAVAILABLE_MISSING_BUDGET";
+    /// <summary>No verified tax basis: the all-in amount compared with the budget is unknown, so nothing is planned.</summary>
+    public const string MissingTax = "UNAVAILABLE_MISSING_TAX_BASIS";
     /// <summary>Nothing selectable fits, and some candidates had unknown inputs, so infeasibility is not established.</summary>
     public const string UnknownInput = "UNAVAILABLE_UNKNOWN_INPUT";
 }
@@ -61,14 +64,17 @@ public sealed record InventoryCandidateAssessment(string CandidateId, bool Selec
 /// <param name="Selected">Selected candidate ids in ordinal order.</param>
 /// <param name="Candidates">One assessment per candidate, in ordinal candidate-id order (independent of input order).</param>
 /// <param name="Objective">Sum of selected net scores (0 for an empty plan); null when no plan is available.</param>
+/// <param name="TaxMinor">Half-up tax on the selected total price at the supplied verified basis (existing quote rounding).</param>
+/// <param name="AllInMinor">Total price plus tax: the amount compared with the budget.</param>
 public sealed record InventoryPlanResult(
     string Status, string Method, IReadOnlyList<string> Selected, decimal? Objective,
-    long? TotalPriceMinor, long? AlphaMinor, long? CreatorMinor, long? BudgetRemainingMinor,
+    long? TotalPriceMinor, long? TaxMinor, long? AllInMinor, long? AlphaMinor, long? CreatorMinor, long? BudgetRemainingMinor,
     IReadOnlyList<InventoryCandidateAssessment> Candidates, string CurrencyCode, int CurrencyExponent);
 
 /// <summary>AGM-015 section 15: bounded finite temporal inventory planning over supplied inputs. Selects at most one
 /// candidate per slot, within supplied eligible seconds per resource window net of existing commitments, with no
-/// same-resource time overlap, an exact total price within the budget, and each placement settled by the existing
+/// same-resource time overlap, an exact all-in amount (total price plus half-up tax at a verified basis) within the
+/// budget, and each placement settled by the existing
 /// <see cref="PlacementSettlement"/> against its creator floor. Up to <see cref="MaximumExactCandidates"/> selectable
 /// candidates the search is exhaustive and optimal; above it a deterministic greedy fallback is labelled as not proven
 /// optimal. A supplied, scope-compatible shadow price is subtracted once. Consent, exclusivity, availability, capacity
@@ -85,7 +91,8 @@ public static class InventoryPlanner
 
     public static InventoryPlanResult Plan(
         IReadOnlyList<InventoryCandidate> candidates, IReadOnlyList<InventoryWindow> windows, string currency,
-        long? budgetMinor, PlacementSettlementTerms settlement, string? scoreScope = null)
+        long? budgetMinor, PlacementSettlementTerms settlement, string? scoreScope = null, TaxBasis? tax = null,
+        int exactCandidateLimit = MaximumExactCandidates)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(windows);
@@ -93,7 +100,7 @@ public static class InventoryPlanner
         // Bound every collection by its count before enumerating it.
         if (!Iso4217.TryExponent(currency, out var exponent) || budgetMinor is < 0 ||
             candidates.Count is < 1 or > MaximumCandidates || windows.Count is < 1 or > MaximumWindows ||
-            scoreScope is { Length: > MaximumLabelLength })
+            scoreScope is { Length: > MaximumLabelLength } || exactCandidateLimit is < 0 or > MaximumExactCandidates)
             throw new ArgumentException("INVALID_INVENTORY_PLAN");
         foreach (var w in windows)
             if (w is null || string.IsNullOrWhiteSpace(w.ResourceId) || w.ResourceId.Length > MaximumLabelLength ||
@@ -127,18 +134,31 @@ public static class InventoryPlanner
             }
         var anyUnknown = assessed.Any(a => !a.Selectable && a.Refusal is null);
 
-        InventoryPlanResult Result(string status, string method, Selection? s) => new(status, method,
-            s?.Ids ?? [], s?.Objective, s?.Price, s?.Alpha, s?.Creator,
-            s is null || budgetMinor is null ? null : budgetMinor - s.Price, assessed, currency, exponent);
+        var verifiedTax = tax is { Verified: true, RateBasisPoints: >= 0 and <= 10_000 } &&
+            !string.IsNullOrWhiteSpace(tax.Jurisdiction) && !string.IsNullOrWhiteSpace(tax.SourceReference);
+        long? AllIn(long price)
+        {
+            try { return checked(price + CustomQuoteCalculator.RoundHalfUp(price, tax!.RateBasisPoints)); }
+            catch (OverflowException) { return null; }
+        }
+        InventoryPlanResult Result(string status, string method, Selection? s)
+        {
+            var allIn = s is null ? null : AllIn(s.Price);
+            return new(status, method, s?.Ids ?? [], s?.Objective, s?.Price, allIn - s?.Price, allIn, s?.Alpha, s?.Creator,
+                allIn is null || budgetMinor is null ? null : budgetMinor - allIn, assessed, currency, exponent);
+        }
 
         if (budgetMinor is not long budget) return Result(InventoryPlanStatuses.MissingBudget, InventoryPlanMethods.None, null);
+        if (!verifiedTax) return Result(InventoryPlanStatuses.MissingTax, InventoryPlanMethods.None, null);
+        // The all-in amount is non-decreasing in the total price, so a selection fits exactly when its total does.
+        bool Fits(long price) => AllIn(price) is long a && a <= budget;
         // With unknown candidates present, "nothing fits" is not established: report unknown, not infeasible.
-        if (options.Count == 0 || options.All(o => o.Price > budget))
+        if (options.Count == 0 || options.All(o => !Fits(o.Price)))
             return Result(anyUnknown ? InventoryPlanStatuses.UnknownInput : InventoryPlanStatuses.NoFeasibleSelection,
                 InventoryPlanMethods.None, null);
 
-        var exact = options.Count <= MaximumExactCandidates;
-        var best = exact ? Exhaustive(options, budget) : Greedy(options, budget);
+        var exact = options.Count <= exactCandidateLimit;
+        var best = exact ? Exhaustive(options, Fits) : Greedy(options, Fits);
         var status = best.Ids.Count == 0 ? InventoryPlanStatuses.EmptyNoPositiveValue
             : anyUnknown ? InventoryPlanStatuses.PlannedExcludingUnknown : InventoryPlanStatuses.Planned;
         return Result(status, exact ? InventoryPlanMethods.Exact : InventoryPlanMethods.BoundedFallback, best);
@@ -229,7 +249,7 @@ public static class InventoryPlanner
         return ids.Count < best.Ids.Count;
     }
 
-    private static bool Compatible(Option o, List<Option> chosen, long price, long budget)
+    private static bool Compatible(Option o, List<Option> chosen)
     {
         var windowUsed = 0;
         foreach (var x in chosen)
@@ -241,7 +261,7 @@ public static class InventoryPlanner
         return windowUsed + o.Seconds <= o.Window.EligibleSeconds!.Value - Committed(o.Window);
     }
 
-    private static Selection Exhaustive(List<Option> options, long budget)
+    private static Selection Exhaustive(List<Option> options, Func<long, bool> fits)
     {
         var best = new Selection([], 0m, 0, 0, 0);
         var suffix = new decimal[options.Count + 1];
@@ -254,7 +274,7 @@ public static class InventoryPlanner
                     chosen.Sum(o => o.Alpha), chosen.Sum(o => o.Creator));
             if (i == options.Count || objective + suffix[i] < best.Objective) return;   // cannot beat the best objective
             var o = options[i];
-            if (budget - price >= o.Price && Compatible(o, chosen, price, budget))
+            if (o.Price <= long.MaxValue - price && fits(price + o.Price) && Compatible(o, chosen))
             {
                 chosen.Add(o);
                 Visit(i + 1, objective + o.Net, price + o.Price);
@@ -266,12 +286,12 @@ public static class InventoryPlanner
         return best;
     }
 
-    private static Selection Greedy(List<Option> options, long budget)
+    private static Selection Greedy(List<Option> options, Func<long, bool> fits)
     {
         var chosen = new List<Option>();
         long price = 0;
         foreach (var o in options.Where(o => o.Net > 0).OrderByDescending(o => o.Net).ThenBy(o => o.Price).ThenBy(o => o.Id, StringComparer.Ordinal))
-            if (budget - price >= o.Price && Compatible(o, chosen, price, budget)) { chosen.Add(o); price += o.Price; }
+            if (o.Price <= long.MaxValue - price && fits(price + o.Price) && Compatible(o, chosen)) { chosen.Add(o); price += o.Price; }
         var ids = chosen.Select(o => o.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray();
         return new Selection(ids, chosen.Sum(o => o.Net), price, chosen.Sum(o => o.Alpha), chosen.Sum(o => o.Creator));
     }
