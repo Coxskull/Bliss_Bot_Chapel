@@ -22,7 +22,8 @@ public sealed class StaffCustomerBudgetLinksController(BlissDbContext db, BlissA
     private bool Allowed() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
     private bool Postgres() => db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL";
 
-    // The advertiser's recent statements and its VERIFIED, ACTIVE opportunities with their current link (if any).
+    // The advertiser's recent statements and its VERIFIED, ACTIVE opportunities with their latest link decision and its
+    // re-validated state. The review GET is read-only.
     [HttpGet]
     public async Task<IActionResult> Review([FromQuery] Guid advertiserId, CancellationToken ct)
     {
@@ -46,9 +47,12 @@ public sealed class StaffCustomerBudgetLinksController(BlissDbContext db, BlissA
             {
                 var latest = await CustomerBudgetLinks.LatestAsync(db, advertiserId, t.Id, ct);
                 var detail = CustomerBudgetLinks.Parse(latest);
+                var evaluation = await CustomerBudgetLinks.EvaluateAsync(db, advertiserId, t.Id, ct);
                 opportunities.Add(new
                 {
                     opportunityId = t.Id, name = t.Name, marketCountry = t.MarketCountryCode,
+                    // CURRENT, NONE, or REVIEW_REQUIRED_* (re-validated now: pin, consent, target, newer statement).
+                    linkState = evaluation.State,
                     link = latest is null || detail is null ? null : new
                     {
                         linkId = latest.Id, outcome = latest.Outcome, statementId = detail.StatementId, decidedAt = latest.OccurredAt

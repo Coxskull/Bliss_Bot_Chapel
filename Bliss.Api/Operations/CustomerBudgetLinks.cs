@@ -79,19 +79,45 @@ public static class CustomerBudgetLinks
         catch (JsonException) { return null; }
     }
 
-    /// <summary>The currently linked statement for a target opportunity (with the link time), or null.</summary>
-    public static async Task<(CustomerBudgetStatements.Statement Statement, DateTime LinkedAt)?> CurrentAsync(BlissDbContext db,
-        Guid advertiserId, Guid targetOpportunityId, CancellationToken ct)
+    // Read-time states of the latest link decision for a target opportunity. Only CURRENT makes the linked statement the
+    // budget; every REVIEW_REQUIRED_* state withholds it (the desk shows NOT_EVALUATED with the reason) without changing
+    // any record. The link itself stays an immutable historical record of what staff reviewed.
+    public const string None = "NONE", Current = "CURRENT";
+    public const string ReviewPin = "REVIEW_REQUIRED_PIN_MISMATCH", ReviewConsent = "REVIEW_REQUIRED_CUSTOMER_CONSENT";
+    public const string ReviewTarget = "REVIEW_REQUIRED_TARGET_NOT_ELIGIBLE", ReviewNewer = "REVIEW_REQUIRED_NEWER_STATEMENT";
+
+    public sealed record Evaluation(string State, CustomerBudgetStatements.Statement? Statement, DateTime? DecidedAt, Guid? LinkId);
+
+    /// <summary>
+    /// Re-validates the latest link decision for a target opportunity on every read, in the caller's transaction: the
+    /// pinned version (statement id, advertiser, source opportunity and campaign, amount, currency, exponent, market and
+    /// stating-subject digest), the stating customer's CURRENT membership and original consent, the target's CURRENT
+    /// authority (same advertiser, VERIFIED, ACTIVE, same market), and that the customer has not stated a newer budget
+    /// for the source scope since (a newer statement needs a new staff review; it never silently replaces the pin).
+    /// </summary>
+    public static async Task<Evaluation> EvaluateAsync(BlissDbContext db, Guid advertiserId, Guid targetOpportunityId, CancellationToken ct)
     {
         var latest = await LatestAsync(db, advertiserId, targetOpportunityId, ct);
-        var detail = Parse(latest);
-        if (latest is null || detail is null || latest.Outcome != Linked || detail.StatementId is not Guid statementId) return null;
+        if (latest is null || latest.Outcome != Linked) return new(None, null, latest?.OccurredAt, latest?.Id);
+        var d = Parse(latest);
         var (connection, tx) = await AmbientAsync(db, ct);
-        var statement = await CustomerBudgetStatements.ByIdAsync(connection, tx, statementId, ct);
-        // The statement is immutable; a link whose pinned facts do not match it is ignored rather than trusted.
-        if (statement is null || statement.AdvertiserId != advertiserId || statement.AmountMinor != detail.AmountMinor
-            || statement.CurrencyCode != detail.Currency || statement.MarketCountryCode != detail.MarketCountry) return null;
-        return (statement, latest.OccurredAt);
+        var statement = d?.StatementId is Guid id ? await CustomerBudgetStatements.ByIdAsync(connection, tx, id, ct) : null;
+        Evaluation Review(string state) => new(state, null, latest.OccurredAt, latest.Id);
+        if (d is null || statement is null || d.TargetOpportunityId != targetOpportunityId || statement.AdvertiserId != advertiserId
+            || statement.OpportunityId != d.SourceOpportunityId || statement.CampaignId != d.SourceCampaignId
+            || statement.AmountMinor != d.AmountMinor || statement.CurrencyCode != d.Currency
+            || statement.CurrencyExponent != d.CurrencyExponent || statement.MarketCountryCode != d.MarketCountry)
+            return Review(ReviewPin);
+        var subject = await StatedBySubjectAsync(connection, tx, statement.Id, ct);
+        if (subject is null || Sha256(subject) != d.StatedBySubjectSha256) return Review(ReviewPin);
+        if (!await StarterServiceOffer.ActiveMember(db, advertiserId, subject, ct)) return Review(ReviewConsent);
+        var targetEligible = await db.AdvertiserOpportunities.AsNoTracking().AnyAsync(o => o.Id == targetOpportunityId
+            && o.AdvertiserProgram.AdvertiserId == advertiserId && o.AuthorityStatus == "VERIFIED" && o.Status == "ACTIVE"
+            && o.MarketCountryCode == statement.MarketCountryCode, ct);
+        if (!targetEligible) return Review(ReviewTarget);
+        var newest = await CustomerBudgetStatements.LatestAsync(connection, tx, advertiserId, statement.OpportunityId, ct);
+        if (newest is null || newest.Id != statement.Id) return Review(ReviewNewer);
+        return new(Current, statement, latest.OccurredAt, latest.Id);
     }
 
     public static async Task<Result> LinkAsync(BlissDbContext db, string staffSubject, LinkRequest r, DateTime now, CancellationToken ct)
@@ -117,6 +143,9 @@ public static class CustomerBudgetLinks
         var subject = await StatedBySubjectAsync(connection, tx, statement.Id, ct);
         if (subject is null || !await StarterServiceOffer.ActiveMember(db, statement.AdvertiserId, subject, ct))
             return new(409, "CUSTOMER_CONSENT_NOT_CURRENT");
+        // Only the customer's current statement for its scope can be reviewed and linked.
+        var newest = await CustomerBudgetStatements.LatestAsync(connection, tx, statement.AdvertiserId, statement.OpportunityId, ct);
+        if (newest?.Id != statement.Id) return new(409, "STATEMENT_SUPERSEDED");
 
         var previous = await LatestAsync(db, statement.AdvertiserId, target.Id, ct);
         var detail = new Detail(Schema, Linked, target.Id, statement.Id, statement.OpportunityId, statement.CampaignId,

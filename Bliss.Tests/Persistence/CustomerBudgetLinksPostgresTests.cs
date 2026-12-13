@@ -103,6 +103,32 @@ public sealed class CustomerBudgetLinksPostgresTests
                 await using var db = Db();
                 return await CustomQuoteDesk.CustomerBudgetAsync(db, a, opportunity, default);
             }
+            async Task<string> State(Guid opportunity)
+            {
+                await using var db = Db();
+                var (_, state) = await CustomQuoteDesk.CustomerBudgetWithLinkAsync(db, a, opportunity, default);
+                Assert.Equal(state, (await CustomerBudgetLinks.EvaluateAsync(db, a, opportunity, default)).State);
+                return state;
+            }
+            async Task<(int Events, long Statements, string Membership, string Target)> Records()
+            {
+                await using var db = Db();
+                var events = await db.WeddingPlannerAuditEvents.CountAsync(x => x.Action == CustomerBudgetLinks.Action);
+                var membership = (await db.AdvertiserAccountMemberships.AsNoTracking().SingleAsync(m => m.Subject == Customer)).Status;
+                var targetAuthority = (await db.AdvertiserOpportunities.AsNoTracking().SingleAsync(o => o.Id == verifiedPh)).AuthorityStatus;
+                await using var c = new NpgsqlConnection(target);
+                await c.OpenAsync();
+                await using var count = new NpgsqlCommand("SELECT count(*) FROM commercial.customer_budget_statements", c);
+                return (events, (long)(await count.ExecuteScalarAsync())!, membership, targetAuthority);
+            }
+            async Task Mutate(Action<BlissDbContext, AdvertiserAccountMembership, AdvertiserOpportunity> change)
+            {
+                await using var db = Db();
+                var m = await db.AdvertiserAccountMemberships.SingleAsync(x => x.Subject == Customer);
+                var o = await db.AdvertiserOpportunities.SingleAsync(x => x.Id == verifiedPh);
+                change(db, m, o);
+                await db.SaveChangesAsync();
+            }
 
             // Before any link the verified opportunity has no budget: the draft statement is not an implicit fallback.
             Assert.Null(await Desk(verifiedPh));
@@ -135,6 +161,29 @@ public sealed class CustomerBudgetLinksPostgresTests
             var budget = await Desk(verifiedPh);
             Assert.Equal(new CustomQuoteDesk.CustomerBudget(statement.Id, 6069.67m, "PHP", CustomerBudgetLinks.LinkedSource, "PH"), budget);
             Assert.Null(await Desk(verifiedId));                                     // no cross-opportunity spill
+            Assert.Equal(CustomerBudgetLinks.Current, await State(verifiedPh));
+
+            // Read-time re-validation AFTER linking: revoked consent, a demoted or re-marketed target each withhold the linked
+            // budget (NOT_EVALUATED, state shown to staff) without writing or changing any link or statement record.
+            var baseline = await Records();
+            await Mutate((_, m, _) => m.Status = "REVOKED");
+            Assert.Null(await Desk(verifiedPh));
+            Assert.Equal(CustomerBudgetLinks.ReviewConsent, await State(verifiedPh));
+            Assert.Equal((baseline.Events, baseline.Statements), ((await Records()).Events, (await Records()).Statements));
+            await Mutate((_, m, _) => m.Status = "ACTIVE");
+            Assert.Equal(CustomerBudgetLinks.Current, await State(verifiedPh));
+            await Mutate((_, _, o) => o.AuthorityStatus = "UNVERIFIED");
+            Assert.Null(await Desk(verifiedPh));
+            Assert.Equal(CustomerBudgetLinks.ReviewTarget, await State(verifiedPh));
+            await Mutate((_, _, o) => { o.AuthorityStatus = "VERIFIED"; o.Status = "PAUSED"; });
+            Assert.Equal(CustomerBudgetLinks.ReviewTarget, await State(verifiedPh));
+            await Mutate((_, _, o) => { o.Status = "ACTIVE"; o.MarketCountryCode = "ID"; });
+            Assert.Equal(CustomerBudgetLinks.ReviewTarget, await State(verifiedPh));
+            await Mutate((_, _, o) => o.MarketCountryCode = "PH");
+            Assert.Equal(CustomerBudgetLinks.Current, await State(verifiedPh));
+            Assert.Equal(statement.Id, (await Desk(verifiedPh))!.RecordId);
+            var restored = await Records();
+            Assert.Equal((baseline.Events, baseline.Statements, "ACTIVE", "VERIFIED"), restored);
             await using (var db = Db())
             {
                 var e = await db.WeddingPlannerAuditEvents.SingleAsync(x => x.Id == linked.LinkId);
@@ -153,6 +202,7 @@ public sealed class CustomerBudgetLinksPostgresTests
             }
 
             // Idempotency: the same decision replays; the same key for another decision is refused.
+            Guid secondId;
             var replay = await Link(Request(verifiedPh, "link-key-0001"));
             Assert.Equal((200, true, linked.LinkId), (replay.Status, replay.Replay, replay.LinkId));
             await using (var c = new NpgsqlConnection(target))
@@ -161,8 +211,17 @@ public sealed class CustomerBudgetLinksPostgresTests
                 var second = (await CustomerBudgetStatements.StateAsync(c, new CustomerBudgetStatements.Scope(a, draft, "PH", null),
                     700_000, "PHP", 2, Customer, "draft-budget-0002", default)).Statement!;
                 Assert.Equal((409, "IDEMPOTENCY_KEY_REUSED"), Pair(await Link(Request(verifiedPh, "link-key-0001", amount: 700_000, statementId: second.Id))));
-                // The link pins the reviewed version: a newer draft statement does not move the linked budget by itself.
-                Assert.Equal(statement.Id, (await Desk(verifiedPh))!.RecordId);
+                secondId = second.Id;
+            }
+            // The link pins the reviewed version: a newer customer statement for the draft neither replaces it silently nor
+            // keeps the stale amount in use; staff must review again. The original link stays the historical record.
+            Assert.Null(await Desk(verifiedPh));
+            Assert.Equal(CustomerBudgetLinks.ReviewNewer, await State(verifiedPh));
+            Assert.Equal((409, "STATEMENT_SUPERSEDED"), Pair(await Link(Request(verifiedPh, "link-key-old-1"))));
+            await using (var db = Db())
+            {
+                var historical = CustomerBudgetLinks.Parse(await db.WeddingPlannerAuditEvents.SingleAsync(x => x.Id == linked.LinkId))!;
+                Assert.Equal((statement.Id, 606_967L), (historical.StatementId!.Value, historical.AmountMinor!.Value));
             }
 
             // Unlink needs a rationale and the current link; afterwards there is no budget (no fallback).
@@ -183,8 +242,11 @@ public sealed class CustomerBudgetLinksPostgresTests
 
             // A new link wins over older direct statements; a newer direct statement on the verified opportunity wins over it.
             await Task.Delay(20);
-            Assert.Equal(201, (await Link(Request(verifiedPh, "link-key-0002"))).Status);
-            Assert.Equal(CustomerBudgetLinks.LinkedSource, (await Desk(verifiedPh))!.Source);
+            Assert.Equal((409, "STATEMENT_CHANGED"), Pair(await Link(Request(verifiedPh, "link-key-0002", statementId: secondId))));
+            Assert.Equal(201, (await Link(Request(verifiedPh, "link-key-0002", amount: 700_000, statementId: secondId))).Status);
+            Assert.Equal((secondId, CustomerBudgetLinks.LinkedSource, 7000.00m), (await Desk(verifiedPh)) is { } relinked
+                ? (relinked.RecordId, relinked.Source, relinked.Amount) : default);
+            Assert.Equal(CustomerBudgetLinks.Current, await State(verifiedPh));
             await Task.Delay(20);
             await using (var c = new NpgsqlConnection(target))
             {
