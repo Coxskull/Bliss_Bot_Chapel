@@ -568,8 +568,8 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
             Assert.Equal("APPROVED", (await db.Quotes.AsNoTracking().SingleAsync(q => q.Id == quoteId)).Status);
             Assert.False(await db.QuoteOutcomes.AnyAsync());
             var draftOpportunity = (await db.Campaigns.AsNoTracking().SingleAsync(x => x.Id == draft)).AdvertiserOpportunityId!.Value;
-            Assert.Equal(("DRAFT", "UNVERIFIED"), await db.AdvertiserOpportunities.AsNoTracking().Where(o => o.Id == draftOpportunity)
-                .Select(o => ValueTuple.Create(o.Status, o.AuthorityStatus)).SingleAsync());
+            var draftOpp = await db.AdvertiserOpportunities.AsNoTracking().SingleAsync(o => o.Id == draftOpportunity);
+            Assert.Equal(("DRAFT", "UNVERIFIED"), (draftOpp.Status, draftOpp.AuthorityStatus));
         }
         await using (var c = new NpgsqlConnection(isolated.ConnectionString))
         {
