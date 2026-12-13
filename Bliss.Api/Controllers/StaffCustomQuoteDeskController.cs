@@ -38,9 +38,9 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
     private bool Allowed() => CustomQuoteDesk.DeskEnabled(config) && auth.StaffCreativePreparationRequested
         && StaffCreativeReadinessController.IsStaff(User, auth);
 
-    // AGM-015 T02: read-only preview for staff roles behind Runtime:CommercialReview:StaffAccessEnabled. Issuance is not
+    // AGM-015 T02: read-only preview for listed staff on the commercial review lane (CommercialReviewAccess). Issuance is not
     // affected: it still requires Allowed(), the issuance switch, the binding key and an issuer other than the author.
-    private bool PreviewAllowed() => Allowed() || CommercialReviewAccess.Enabled(config, auth) && CommercialReviewAccess.CanRead(User, auth);
+    private bool PreviewAllowed() => Allowed() || CommercialReviewAccess.CanRead(User, auth, config);
 
     public static bool ValidInput(Guid quoteId, string? jurisdiction, string? source) =>
         quoteId != Guid.Empty && jurisdiction is { Length: > 0 and <= 40 } && !jurisdiction.Any(char.IsControl)

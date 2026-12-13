@@ -12,22 +12,37 @@ namespace Bliss.Api.Security;
 /// payments, creative preparation or any other staff function, and it does not change the approved-subject lists those
 /// functions keep using. Any customer or creator identity (advertiser/creator tenant claims or self-service markers) is
 /// refused even if it also carries a staff role.
+///
+/// Bounded release: the lane also requires the signed-in subject to be listed in <see cref="SubjectsKey"/>, its own
+/// allowlist (fail closed: with the switch on but no listed subject, nothing opens). It never reads or extends any
+/// other approved-subject list.
 /// </summary>
 public static class CommercialReviewAccess
 {
     public const string FlagKey = "Runtime:CommercialReview:StaffAccessEnabled";
+    public const string SubjectsKey = "Runtime:CommercialReview:ApprovedSubjects";
+
+    public static IReadOnlyList<string> Subjects(IConfiguration config) =>
+        (config.GetSection(SubjectsKey).Get<string[]>() ?? [])
+            .Where(s => !string.IsNullOrWhiteSpace(s) && s == s.Trim() && s.Length <= 255).Distinct(StringComparer.Ordinal).ToArray();
 
     public static bool Enabled(IConfiguration config, BlissAuthenticationOptions auth) =>
-        auth.Enabled && auth.SupabaseEnabled && config.GetValue<bool>(FlagKey);
+        auth.Enabled && auth.SupabaseEnabled && config.GetValue<bool>(FlagKey) && Subjects(config).Count > 0;
 
-    public static bool CanRead(ClaimsPrincipal user, BlissAuthenticationOptions auth) =>
-        StaffIdentity(user, auth) && (user.IsInRole(auth.OperatorRole) || user.IsInRole(auth.ReviewerRole) || user.IsInRole(auth.AdminRole));
+    public static bool CanRead(ClaimsPrincipal user, BlissAuthenticationOptions auth, IReadOnlyCollection<string> subjects) =>
+        StaffIdentity(user, auth, subjects) && (user.IsInRole(auth.OperatorRole) || user.IsInRole(auth.ReviewerRole) || user.IsInRole(auth.AdminRole));
 
-    public static bool CanDecide(ClaimsPrincipal user, BlissAuthenticationOptions auth) =>
-        StaffIdentity(user, auth) && (user.IsInRole(auth.OperatorRole) || user.IsInRole(auth.AdminRole));
+    public static bool CanDecide(ClaimsPrincipal user, BlissAuthenticationOptions auth, IReadOnlyCollection<string> subjects) =>
+        StaffIdentity(user, auth, subjects) && (user.IsInRole(auth.OperatorRole) || user.IsInRole(auth.AdminRole));
 
-    // One signed-in subject with no customer or creator scope of any kind.
-    private static bool StaffIdentity(ClaimsPrincipal user, BlissAuthenticationOptions auth)
+    public static bool CanRead(ClaimsPrincipal user, BlissAuthenticationOptions auth, IConfiguration config) =>
+        Enabled(config, auth) && CanRead(user, auth, Subjects(config));
+
+    public static bool CanDecide(ClaimsPrincipal user, BlissAuthenticationOptions auth, IConfiguration config) =>
+        Enabled(config, auth) && CanDecide(user, auth, Subjects(config));
+
+    // One signed-in, explicitly listed subject with no customer or creator scope of any kind.
+    private static bool StaffIdentity(ClaimsPrincipal user, BlissAuthenticationOptions auth, IReadOnlyCollection<string> subjects)
     {
         if (!auth.Enabled || user.Identity?.IsAuthenticated != true) return false;
         var tenantOrMarker = new[]
@@ -40,7 +55,7 @@ public static class CommercialReviewAccess
         if (user.Claims.Any(c => tenantOrMarker.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return false;
         if (!string.IsNullOrWhiteSpace(auth.AdvertiserRole) && user.IsInRole(auth.AdvertiserRole)) return false;
         if (!string.IsNullOrWhiteSpace(auth.CreatorRole) && user.IsInRole(auth.CreatorRole)) return false;
-        var subjects = user.Claims.Where(c => string.Equals(c.Type, "sub", StringComparison.OrdinalIgnoreCase)).ToArray();
-        return subjects.Length == 1 && !string.IsNullOrWhiteSpace(subjects[0].Value);
+        var sub = user.Claims.Where(c => string.Equals(c.Type, "sub", StringComparison.OrdinalIgnoreCase)).ToArray();
+        return sub.Length == 1 && !string.IsNullOrWhiteSpace(sub[0].Value) && subjects.Contains(sub[0].Value, StringComparer.Ordinal);
     }
 }

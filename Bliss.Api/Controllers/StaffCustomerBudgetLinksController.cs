@@ -19,11 +19,11 @@ namespace Bliss.Api.Controllers;
 [Route("api/internal/customer-budget-links")]
 public sealed class StaffCustomerBudgetLinksController(BlissDbContext db, BlissAuthenticationOptions auth, IConfiguration config) : ControllerBase
 {
-    // Existing approved staff, or (Runtime:CommercialReview:StaffAccessEnabled) the issuer-assigned staff roles: any staff
-    // role may review; only operator or admin may link or unlink.
+    // Existing approved staff, or the commercial review lane (switch on, subject listed in its own allowlist, issuer-assigned
+    // staff role): any staff role may review; only operator or admin may link or unlink.
     private bool Existing() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
-    private bool Allowed() => Existing() || CommercialReviewAccess.Enabled(config, auth) && CommercialReviewAccess.CanRead(User, auth);
-    private bool AllowedToDecide() => Existing() || CommercialReviewAccess.Enabled(config, auth) && CommercialReviewAccess.CanDecide(User, auth);
+    private bool Allowed() => Existing() || CommercialReviewAccess.CanRead(User, auth, config);
+    private bool AllowedToDecide() => Existing() || CommercialReviewAccess.CanDecide(User, auth, config);
     private bool Postgres() => db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL";
 
     // The advertiser's recent statements and its VERIFIED, ACTIVE opportunities with their latest link decision and its

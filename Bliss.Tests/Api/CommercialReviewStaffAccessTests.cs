@@ -17,7 +17,7 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
     private const string Unlink = "/api/internal/customer-budget-links/unlink";
     private const string Preview = "/api/internal/custom-quote-desk/preview";
     private const string Issue = "/api/internal/custom-quote-desk/issue";
-    private static readonly string AdvertiserQuery = "?advertiserId=4df9e4d8-13c2-42ff-b4d1-b90ea53a8787";
+    private static readonly string AdvertiserQuery = "?advertiserId=" + Guid.Parse("7a1c0de5-0000-4000-8000-00000000c0de");   // synthetic
 
     private readonly OidcSecurityApiFactory _factory;
     public CommercialReviewStaffAccessTests(OidcSecurityApiFactory factory) => _factory = factory;
@@ -43,6 +43,7 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
     }
 
     private static readonly BlissAuthenticationOptions Auth = new() { Enabled = true, SupabaseEnabled = true };
+    private static readonly string[] Listed = ["subject-1"];
 
     private static ClaimsPrincipal User(string? role, params (string Type, string Value)[] extra)
     {
@@ -56,35 +57,53 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
     [Fact]
     public void Access_predicate_is_staff_role_only_and_refuses_any_customer_or_creator_scope()
     {
-        Assert.False(CommercialReviewAccess.CanRead(User(null), Auth));                      // anonymous
-        Assert.False(CommercialReviewAccess.CanRead(User(""), Auth));                        // signed in, no role
-        Assert.False(CommercialReviewAccess.CanRead(User("bliss.viewer"), Auth));            // unrelated role
-        Assert.False(CommercialReviewAccess.CanRead(User("bliss.advertiser"), Auth));
-        Assert.False(CommercialReviewAccess.CanRead(User("bliss.creator"), Auth));
-        Assert.True(CommercialReviewAccess.CanRead(User("bliss.reviewer"), Auth));
-        Assert.False(CommercialReviewAccess.CanDecide(User("bliss.reviewer"), Auth));         // review is not a decision
+        Assert.False(CommercialReviewAccess.CanRead(User(null), Auth, Listed));                      // anonymous
+        Assert.False(CommercialReviewAccess.CanRead(User(""), Auth, Listed));                        // signed in, no role
+        Assert.False(CommercialReviewAccess.CanRead(User("bliss.viewer"), Auth, Listed));            // unrelated role
+        Assert.False(CommercialReviewAccess.CanRead(User("bliss.advertiser"), Auth, Listed));
+        Assert.False(CommercialReviewAccess.CanRead(User("bliss.creator"), Auth, Listed));
+        Assert.True(CommercialReviewAccess.CanRead(User("bliss.reviewer"), Auth, Listed));
+        Assert.False(CommercialReviewAccess.CanDecide(User("bliss.reviewer"), Auth, Listed));         // review is not a decision
         foreach (var role in new[] { "bliss.operator", "bliss.admin" })
-            Assert.True(CommercialReviewAccess.CanRead(User(role), Auth) && CommercialReviewAccess.CanDecide(User(role), Auth));
+            Assert.True(CommercialReviewAccess.CanRead(User(role), Auth, Listed) && CommercialReviewAccess.CanDecide(User(role), Auth, Listed));
         // A staff role never overrides a customer or creator scope on the same identity.
         foreach (var (type, value) in new[] { ("advertiser_id", Guid.NewGuid().ToString()), ("bliss_creator_id", Guid.NewGuid().ToString()),
                      ("bliss_review_workspace_id", Guid.NewGuid().ToString()), (BlissAuthenticationOptions.AdvertiserSelfServiceMarkerClaimType, "true"),
                      (BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType, "true"),
                      (BlissAuthenticationOptions.CreatorRegistrationPendingMarkerClaimType, "true") })
-            Assert.False(CommercialReviewAccess.CanRead(User("bliss.operator", (type, value)), Auth), type);
-        Assert.False(CommercialReviewAccess.CanRead(User("bliss.operator", ("sub", "second-subject")), Auth));   // ambiguous subject
+            Assert.False(CommercialReviewAccess.CanRead(User("bliss.operator", (type, value)), Auth, Listed), type);
+        Assert.False(CommercialReviewAccess.CanRead(User("bliss.operator", ("sub", "second-subject")), Auth, Listed));   // ambiguous subject
+        // Bounded release: only explicitly listed subjects, whatever their role.
+        Assert.False(CommercialReviewAccess.CanRead(User("bliss.operator"), Auth, new[] { "someone-else" }));
+        Assert.False(CommercialReviewAccess.CanDecide(User("bliss.admin"), Auth, Array.Empty<string>()));
 
-        IConfiguration Config(string? value) => new ConfigurationBuilder().AddInMemoryCollection(
-            value is null ? [] : new Dictionary<string, string?> { [CommercialReviewAccess.FlagKey] = value }).Build();
-        Assert.False(CommercialReviewAccess.Enabled(Config(null), Auth));                    // default off
-        Assert.False(CommercialReviewAccess.Enabled(Config("false"), Auth));
-        Assert.True(CommercialReviewAccess.Enabled(Config("true"), Auth));
-        Assert.False(CommercialReviewAccess.Enabled(Config("true"), new BlissAuthenticationOptions { Enabled = true, SupabaseEnabled = false }));
-        Assert.False(CommercialReviewAccess.Enabled(Config("true"), new BlissAuthenticationOptions { Enabled = false, SupabaseEnabled = true }));
+        IConfiguration Config(string? value, params string[] subjects)
+        {
+            var settings = new Dictionary<string, string?>();
+            if (value is not null) settings[CommercialReviewAccess.FlagKey] = value;
+            for (var i = 0; i < subjects.Length; i++) settings[CommercialReviewAccess.SubjectsKey + ":" + i] = subjects[i];
+            return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        }
+        Assert.False(CommercialReviewAccess.Enabled(Config(null, "subject-1"), Auth));       // default off
+        Assert.False(CommercialReviewAccess.Enabled(Config("false", "subject-1"), Auth));
+        Assert.False(CommercialReviewAccess.Enabled(Config("true"), Auth));                  // fail closed: no listed subject
+        Assert.False(CommercialReviewAccess.Enabled(Config("true", " ", ""), Auth));
+        Assert.True(CommercialReviewAccess.Enabled(Config("true", "subject-1"), Auth));
+        Assert.True(CommercialReviewAccess.CanRead(User("bliss.reviewer"), Auth, Config("true", "subject-1")));
+        Assert.False(CommercialReviewAccess.CanRead(User("bliss.reviewer"), Auth, Config("true", "subject-2")));
+        Assert.False(CommercialReviewAccess.CanRead(User("bliss.reviewer"), Auth, Config("false", "subject-1")));
+        Assert.False(CommercialReviewAccess.Enabled(Config("true", "subject-1"), new BlissAuthenticationOptions { Enabled = true, SupabaseEnabled = false }));
+        Assert.False(CommercialReviewAccess.Enabled(Config("true", "subject-1"), new BlissAuthenticationOptions { Enabled = false, SupabaseEnabled = true }));
     }
 
     // Production mode: restricted preview + public-advertiser-registration gate + staff identity provider, the existing
     // staff-preparation switches on (as in production) but no approved-subject lists, and the new switch as given.
-    private static Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Restricted(OidcSecurityApiFactory factory, bool commercialReview) =>
+    // Listed subjects (the test handler's subject is "test-" + name): every refused identity is listed too, so the refusals
+    // below come from the role and scope checks, not from the allowlist.
+    private static readonly string[] ListedNames = ["Operator", "Reviewer", "Viewer", "Customer", "Scoped operator", "Signed-in user"];
+
+    private static Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> Restricted(OidcSecurityApiFactory factory, bool commercialReview,
+        bool listSubjects = true) =>
         factory.WithWebHostBuilder(builder =>
         {
             builder.UseSetting("Authentication:SupabaseEnabled", "true");
@@ -94,6 +113,9 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
             builder.UseSetting("Runtime:RestrictedPreview", "true");
             builder.UseSetting("Runtime:PublicAdvertiserRegistrationOnly", "true");
             builder.UseSetting(CommercialReviewAccess.FlagKey, commercialReview ? "true" : "false");
+            if (listSubjects)
+                for (var i = 0; i < ListedNames.Length; i++)
+                    builder.UseSetting(CommercialReviewAccess.SubjectsKey + ":" + i, "test-" + ListedNames[i]);
         });
 
     private static HttpClient Client(Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> app, string? role,
@@ -132,6 +154,16 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
     }
 
     [Fact]
+    public async Task With_the_switch_but_no_listed_subject_nothing_opens()
+    {
+        await using var baseFactory = new OidcSecurityApiFactory();
+        await using var app = Restricted(baseFactory, commercialReview: true, listSubjects: false);
+        using var staff = Client(app, "bliss.operator", "Operator");
+        Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync(Review + AdvertiserQuery)).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, await Post(staff, Preview));
+    }
+
+    [Fact]
     public async Task With_the_switch_staff_roles_reach_review_and_preview_and_everyone_else_is_refused()
     {
         await using var baseFactory = new OidcSecurityApiFactory();
@@ -143,9 +175,10 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
         using var viewer = Client(app, "bliss.viewer", "Viewer");
         using var reviewer = Client(app, "bliss.reviewer", "Reviewer");
         using var staff = Client(app, "bliss.operator", "Operator");
+        using var unlistedOperator = Client(app, "bliss.operator", "Unlisted operator");
 
         Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(Review + AdvertiserQuery)).StatusCode);
-        foreach (var refused in new[] { signedInNoRole, advertiser, operatorWithCustomerScope, viewer })
+        foreach (var refused in new[] { signedInNoRole, advertiser, operatorWithCustomerScope, viewer, unlistedOperator })
         {
             Assert.Equal(HttpStatusCode.Forbidden, (await refused.GetAsync(Review + AdvertiserQuery)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, await Post(refused, Review));

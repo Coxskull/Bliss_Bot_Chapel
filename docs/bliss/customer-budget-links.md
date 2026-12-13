@@ -11,10 +11,15 @@ quote issuance stays as configured.
 ## Requirements
 - The installed budget table (`commercial.customer_budget_statements`).
 - Staff access through **one** of these lanes:
-  - **Commercial review lane (least privilege, recommended).** Set `Runtime:CommercialReview:StaffAccessEnabled=true`
-    on the bliss-bot service (Railway variable `Runtime__CommercialReview__StaffAccessEnabled=true`); the default is
-    off. It also needs the existing `Authentication:Enabled=true` and `Authentication:SupabaseEnabled=true`. Access
-    uses the issuer-assigned staff roles from the Alpha identity provider:
+  - **Commercial review lane (least privilege, recommended).** Set two things on the bliss-bot service:
+    - `Runtime:CommercialReview:StaffAccessEnabled=true` (Railway variable
+      `Runtime__CommercialReview__StaffAccessEnabled=true`); the default is off.
+    - This lane's own allowlist, `Runtime:CommercialReview:ApprovedSubjects` (Railway variables
+      `Runtime__CommercialReview__ApprovedSubjects__0=<staff subject>`, `__1`, …). It fails closed: with the switch on
+      and no listed subject, nothing opens. It never reads or extends any other approved-subject list.
+
+    It also needs the existing `Authentication:Enabled=true` and `Authentication:SupabaseEnabled=true`. A listed subject
+    must also carry an issuer-assigned staff role from the Alpha identity provider:
     - Any staff role (`bliss.operator`, `bliss.reviewer`, `bliss.admin`) may use the review GET and the Commercial Desk
       **preview**.
     - Only `bliss.operator` or `bliss.admin` may **link or unlink**.
