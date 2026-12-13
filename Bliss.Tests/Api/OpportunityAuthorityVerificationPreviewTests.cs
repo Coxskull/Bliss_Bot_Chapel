@@ -92,11 +92,11 @@ public sealed class OpportunityAuthorityVerificationPreviewTests
         var all = new[] { V.Pass, V.Fail, V.NotProvided, V.Unavailable, V.NotEstablishedResult, V.PolicyUndecided, V.Info };
         foreach (var a in all) foreach (var b in all)
         {
-            var r = V.ReadinessOf("UNVERIFIED", [new("x", a), new("y", b)]);
+            var r = V.ReadinessOf("UNVERIFIED", [new("x", a, ""), new("y", b, "")]);
             Assert.Contains(r, new[] { V.Blocked, V.Incomplete, V.NotEstablished });
         }
-        Assert.Equal(V.NotEstablished, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass)]));   // even all-pass is not established
-        Assert.Equal(V.Blocked, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass), new("y", V.Unavailable)]));
+        Assert.Equal(V.NotEstablished, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass, "")]));   // even all-pass is not established
+        Assert.Equal(V.Blocked, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass, ""), new("y", V.Unavailable, "")]));
     }
 
     [Fact]
