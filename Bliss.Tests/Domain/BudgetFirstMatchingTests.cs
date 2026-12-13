@@ -246,6 +246,15 @@ public sealed class BudgetFirstMatchingTests
         Assert.Equal(MatchingStatuses.FallbackBelowMinimumReach, result.Status);
         Assert.Equal(new[] { "x00" }, result.Selected);
         Assert.NotEqual(MatchingStatuses.NoSelectionMeetsMinimumReach, result.Status);
+
+        // Factory 7670573729 witness: an EMPTY fallback (no positive value) short of the minimum keeps the same label,
+        // although any single offer would meet it.
+        var zeroValue = Enumerable.Range(0, 17).Select(i => O("z" + i.ToString("D2"), i + 1, 5_000, 0m, reach: 100)).ToArray();
+        var empty = Evaluate(Request(50_000, minimumReach: 100), zeroValue);
+        Assert.Equal(InventoryPlanMethods.BoundedFallback, empty.Method);
+        Assert.Empty(empty.Selected);
+        Assert.Equal(MatchingStatuses.FallbackBelowMinimumReach, empty.Status);
+        Assert.NotEqual(MatchingStatuses.NoFeasibleSelection, empty.Status);
     }
 
     [Fact]

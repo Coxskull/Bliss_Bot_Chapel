@@ -218,6 +218,8 @@ public static class BudgetFirstMatching
                     anyUnknown ? MatchingStatuses.EmptyAmongKnown : MatchingStatuses.EmptyNoPositiveValue,
                 InventoryPlanStatuses.MinimumCoverageInfeasible =>
                     anyUnknown ? MatchingStatuses.UnknownInput : MatchingStatuses.NoSelectionMeetsMinimumReach,
+                // An empty greedy fallback short of the minimum is not proof that no qualifying selection exists.
+                InventoryPlanStatuses.FallbackBelowMinimumCoverage => MatchingStatuses.FallbackBelowMinimumReach,
                 _ => anyUnknown ? MatchingStatuses.UnknownInput : MatchingStatuses.NoFeasibleSelection,
             };
             return Unplanned(status, assessments) with { Plan = plan, Method = MethodFor(plan.Method, anyUnknown) };
