@@ -132,7 +132,10 @@ public static class InventoryPlanner
         }
         if (candidates.Any(c => c is null || string.IsNullOrWhiteSpace(c.CandidateId) || c.CandidateId.Length > MaximumLabelLength ||
                 c.SlotId == Guid.Empty || string.IsNullOrWhiteSpace(c.ResourceId) || c.ResourceId.Length > MaximumLabelLength) ||
-            candidates.Select(c => c.CandidateId).Distinct(StringComparer.Ordinal).Count() != candidates.Count)
+            candidates.Select(c => c.CandidateId).Distinct(StringComparer.Ordinal).Count() != candidates.Count ||
+            candidates.Any(c => c.SlotCapacitySeconds is <= 0) ||
+            // One slot has one capacity: alternatives for the same slot may not disagree about it.
+            candidates.GroupBy(c => c.SlotId).Any(g => g.Select(c => c.SlotCapacitySeconds).Distinct().Count() > 1))
             throw new ArgumentException("INVALID_INVENTORY_CANDIDATE");
 
         // Canonical order: every later step is independent of the caller's input order.

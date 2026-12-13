@@ -323,6 +323,13 @@ public sealed class InventoryPlannerTests
         Assert.Equal("FORMAT_OR_DURATION_NOT_APPROVED", Plan([c with { FormatAndDurationApproved = false }]).Candidates[0].Refusal);
         var unknown = Plan([c with { SlotCapacitySeconds = null, FormatAndDurationApproved = null }]);
         Assert.Equal(new[] { "SLOT_CAPACITY", "FORMAT_AND_DURATION_APPROVAL" }, unknown.Candidates[0].Unknown);
+        // Invalid or contradictory slot capacity is invalid input, not a duration refusal (Factory 7669680423).
+        Assert.Throws<ArgumentException>(() => Plan([c with { SlotCapacitySeconds = 0 }]));
+        Assert.Throws<ArgumentException>(() => Plan([c with { SlotCapacitySeconds = 120 }, C("c2", 1, 300, 30, 5_000, 2m) with { SlotCapacitySeconds = 90 }]));
+        // Slot capacity binds even when the resource window has room: a 90s alternative exceeds a 60s slot.
+        var alternatives = Plan([c with { SlotCapacitySeconds = 60 }, C("c90", 1, 300, 90, 12_000, 9m) with { SlotCapacitySeconds = 60 }], [W(1800)]);
+        Assert.Equal("EXCEEDS_SLOT_CAPACITY", alternatives.Candidates.Single(x => x.CandidateId == "c90").Refusal);
+        Assert.Equal(new[] { "c" }, alternatives.Selected);
         // A large resource window does not stand in for slot capacity.
         Assert.Equal(InventoryPlanStatuses.UnknownInput, Plan([c with { SlotCapacitySeconds = null }], [W(1800)]).Status);
     }
