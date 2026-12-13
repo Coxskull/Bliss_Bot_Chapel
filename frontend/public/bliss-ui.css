@@ -1,16 +1,16 @@
 /* Public account shells must still render when feature stylesheets are unavailable. */
 :root {
-  --agm-navy: #071c3c;
-  --agm-navy-mid: #15345c;
-  --agm-gold: #d5a333;
-  --agm-gold-deep: #79520a;
+  --agm-navy: #031321;
+  --agm-navy-mid: #0c2940;
+  --agm-gold: #d4af37;
+  --agm-gold-deep: #826a1c;
   --agm-gold-light: #fff2d0;
   --agm-paper: #f5f7fa;
   --agm-white: #fff;
   --agm-text: #132743;
   --agm-muted: #52627a;
   --agm-line: #dce3ed;
-  --agm-shadow: 0 10px 30px #071c3c0b;
+  --agm-shadow: 0 10px 30px #0313210b;
   --agm-font: Inter, "Segoe UI", Arial, sans-serif;
   --agm-logo: url("/assets/alpha-global-media-logo.svg");
 }
@@ -90,7 +90,7 @@ body.bliss-ui {
   font-size: 13px;
 }
 .bliss-ui .bliss-footer a { color: #fff; }
-.bliss-ui .bliss-footer a:hover { color: #f7dc8d; }
+.bliss-ui .bliss-footer a:hover { color: #f5ce65; }
 .bliss-ui .bliss-footer nav { display: flex; flex-wrap: wrap; gap: 8px 20px; }
 .bliss-ui .bliss-footer nav a { display: inline-flex; align-items: center; min-height: 44px; }
 .bliss-ui .bliss-skip {
