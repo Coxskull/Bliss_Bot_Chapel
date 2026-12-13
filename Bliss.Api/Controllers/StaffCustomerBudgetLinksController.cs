@@ -17,9 +17,13 @@ namespace Bliss.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/internal/customer-budget-links")]
-public sealed class StaffCustomerBudgetLinksController(BlissDbContext db, BlissAuthenticationOptions auth) : ControllerBase
+public sealed class StaffCustomerBudgetLinksController(BlissDbContext db, BlissAuthenticationOptions auth, IConfiguration config) : ControllerBase
 {
-    private bool Allowed() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
+    // Existing approved staff, or (Runtime:CommercialReview:StaffAccessEnabled) the issuer-assigned staff roles: any staff
+    // role may review; only operator or admin may link or unlink.
+    private bool Existing() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);
+    private bool Allowed() => Existing() || CommercialReviewAccess.Enabled(config, auth) && CommercialReviewAccess.CanRead(User, auth);
+    private bool AllowedToDecide() => Existing() || CommercialReviewAccess.Enabled(config, auth) && CommercialReviewAccess.CanDecide(User, auth);
     private bool Postgres() => db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL";
 
     // The advertiser's recent statements and its VERIFIED, ACTIVE opportunities with their latest link decision and its
@@ -67,6 +71,13 @@ public sealed class StaffCustomerBudgetLinksController(BlissDbContext db, BlissA
                     amountMinor = s.AmountMinor, currency = s.CurrencyCode, currencyExponent = s.CurrencyExponent, statedAt = s.StatedAt
                 }),
                 opportunities,
+                // Quotes on the advertiser's verified opportunities (ids only), so staff can open the read-only desk preview.
+                quotes = await db.Quotes.AsNoTracking()
+                    .Where(q => q.AdvertiserOpportunity != null && q.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId == advertiserId
+                        && q.AdvertiserOpportunity.AuthorityStatus == "VERIFIED")
+                    .OrderByDescending(q => q.UpdatedAt).ThenBy(q => q.Id).Take(20)
+                    .Select(q => new { quoteId = q.Id, opportunityId = q.AdvertiserOpportunityId, q.Status, q.CurrencyCode, q.CurrentVersionNumber })
+                    .ToListAsync(ct),
                 quoteIssuance = "UNCHANGED", authorityPromotion = "NONE"
             });
         }
@@ -89,7 +100,7 @@ public sealed class StaffCustomerBudgetLinksController(BlissDbContext db, BlissA
     {
         Response.Headers.CacheControl = "private, no-store";
         var subject = User.FindFirst("sub")?.Value;
-        if (!Allowed() || string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
+        if (!AllowedToDecide() || string.IsNullOrWhiteSpace(subject)) return StatusCode(403);
         if (!Postgres()) return StatusCode(503, new { error = "BUDGET_STATEMENTS_UNAVAILABLE" });
         // One serializable transaction: the checks, the current-link read and the append happen in one snapshot.
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);

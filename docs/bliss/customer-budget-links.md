@@ -9,8 +9,23 @@ Linking promotes nothing. The draft stays `DRAFT/UNVERIFIED`. No quote, order, p
 quote issuance stays as configured.
 
 ## Requirements
-- A staff session (operator or reviewer) on the Bliss app, with staff creative preparation enabled.
 - The installed budget table (`commercial.customer_budget_statements`).
+- Staff access through **one** of these lanes:
+  - **Commercial review lane (least privilege, recommended).** Set `Runtime:CommercialReview:StaffAccessEnabled=true`
+    on the bliss-bot service (Railway variable `Runtime__CommercialReview__StaffAccessEnabled=true`); the default is
+    off. It also needs the existing `Authentication:Enabled=true` and `Authentication:SupabaseEnabled=true`. Access
+    uses the issuer-assigned staff roles from the Alpha identity provider:
+    - Any staff role (`bliss.operator`, `bliss.reviewer`, `bliss.admin`) may use the review GET and the Commercial Desk
+      **preview**.
+    - Only `bliss.operator` or `bliss.admin` may **link or unlink**.
+    - An identity carrying any advertiser or creator scope or marker is refused, even if it also has a staff role.
+    - This lane opens only those three paths and the preview. It never opens quote issuance, offers, payments,
+      creative preparation or any other staff function, and it changes no approved-subject list.
+  - **Pre-existing approved-staff lane.** The subject is in `Authentication:ApprovedTestSubjects` and
+    `Authentication:ApprovedRegistrationOperatorSubjects`, with `Authentication:StaffCreativeReadinessRequested` and
+    `Authentication:StaffCreativePreparationRequested` both true. This lane is unchanged.
+
+The service redeploys when a variable changes. Turning the switch off closes the lane again; no data changes either way.
 
 ## Procedure
 Use the browser console of a signed-in staff tab on the Bliss app. The CSRF token comes from the staff session itself;

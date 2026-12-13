@@ -735,7 +735,9 @@ if (runtime.RestrictedPreview)
             Bliss.Api.Operations.FactoryArtworkCustody.InternalWorkspace(app.Configuration),
             // AGM-015 section 05: staff economics research and benchmark evidence (default-off; staff identity provider required).
             authentication.Enabled && authentication.SupabaseEnabled
-                && app.Configuration.GetValue<bool>("Runtime:EconomicsResearch:StaffAccessEnabled")));
+                && app.Configuration.GetValue<bool>("Runtime:EconomicsResearch:StaffAccessEnabled"),
+            // AGM-015 T02: staff commercial review/preview only (default-off; same predicate as the controllers).
+            Bliss.Api.Security.CommercialReviewAccess.Enabled(app.Configuration, authentication)));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }

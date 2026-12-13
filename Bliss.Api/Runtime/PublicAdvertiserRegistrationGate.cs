@@ -198,10 +198,21 @@ public static class PublicAdvertiserRegistrationGate
             || (r.Length == 6 && r[0] == "" && r[1] == "api" && r[2] == "economics" && r[3] == "research-candidates" && Id(r[4]) && r[5] == "review");
     }
 
-    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, bool economicsResearchStaffEnabled = false)
+    // AGM-015 T02: commercial review/preview for staff (Runtime:CommercialReview:StaffAccessEnabled). Exact paths only; the
+    // controllers additionally require the staff identity and role (CommercialReviewAccess). Issuance is never listed.
+    public static bool CommercialReviewStaffPath(string? method, string value) =>
+        string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+            ? string.Equals(value, "/api/internal/customer-budget-links", StringComparison.Ordinal)
+            : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(value, "/api/internal/customer-budget-links", StringComparison.Ordinal)
+                    || string.Equals(value, "/api/internal/customer-budget-links/unlink", StringComparison.Ordinal)
+                    || string.Equals(value, "/api/internal/custom-quote-desk/preview", StringComparison.Ordinal));
+
+    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false)
     {
         var value = path.Value ?? "";
         if (economicsResearchStaffEnabled && EconomicsResearchStaffPath(method, value)) return true;
+        if (commercialReviewStaffEnabled && CommercialReviewStaffPath(method, value)) return true;
         if (geminiMcpEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) ? GeminiMcpGetPaths.Contains(value)
             : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) && GeminiMcpPostPaths.Contains(value))) return true;
         // Streamable HTTP clients may probe GET (SSE stream) or DELETE (session end) on /mcp. The controller answers
@@ -335,7 +346,7 @@ public static class PublicAdvertiserRegistrationGate
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
         bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null,
-        bool economicsResearchStaffEnabled = false)
+        bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -354,7 +365,7 @@ public static class PublicAdvertiserRegistrationGate
             return;
         }
 
-        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled, economicsResearchStaffEnabled))
+        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled, economicsResearchStaffEnabled, commercialReviewStaffEnabled))
         {
             await next();
             return;
