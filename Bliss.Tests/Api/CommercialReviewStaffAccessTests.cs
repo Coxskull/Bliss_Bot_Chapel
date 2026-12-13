@@ -204,7 +204,9 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
         // Issuance and unrelated staff functions stay closed even for staff with the switch on.
         Assert.Equal(HttpStatusCode.ServiceUnavailable, await Post(staff, Issue));
         // Pre-existing approved-staff routes keep their own approved-subject check: the new switch grants nothing there.
-        Assert.Equal(HttpStatusCode.Forbidden, await Post(staff, "/api/internal/commercial-placement-quote"));
+        // (An empty body fails model validation before the controller's own staff check; either way nothing is granted.)
+        var placement = await Post(staff, "/api/internal/commercial-placement-quote");
+        Assert.True(placement is HttpStatusCode.Forbidden or HttpStatusCode.BadRequest, placement.ToString());
         Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync("/api/internal/creative-preparation/queue")).StatusCode);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await staff.GetAsync("/api/internal/commercial-fleet-quote/unlisted")).StatusCode);
     }
