@@ -469,9 +469,9 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
                 workspace, "APPROVED", "Reviewed synthetic evidence.", true), default)).GetProperty("status").GetString());
 
         // 4. Allowlisted staff over HTTP: review, link the exact statement, preview with the linked budget.
-        using var staff = IdentityClient(factory, staffSubject, "operator");
+        using var staff = IdentityClient(factory, staffSubject, "role-mapped-operator");
         staff.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(staff));
-        using (var unlisted = IdentityClient(factory, "fixture-unlisted-staff", "operator"))
+        using (var unlisted = IdentityClient(factory, "fixture-unlisted-staff", "role-mapped-operator"))
             Assert.Equal(HttpStatusCode.Forbidden, (await unlisted.GetAsync(links + "?advertiserId=" + advertiserId)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await customer.GetAsync(links + "?advertiserId=" + advertiserId)).StatusCode);
         using (var review = await staff.GetAsync(links + "?advertiserId=" + advertiserId))
@@ -1204,6 +1204,12 @@ internal sealed class AdvertiserPrivacyTestAuthHandler(
             case "operator":
                 claims.Add(new Claim("roles", "bliss.operator", ClaimValueTypes.String, Issuer, Issuer));
                 break;
+            // AGM-015 T02: a staff identity whose role claim type is the configured "roles" (as the production identity
+            // provider maps it), so IsInRole-based staff checks see it. Used only by the commercial review acceptance.
+            case "role-mapped-operator":
+                claims.Add(new Claim("roles", "bliss.operator", ClaimValueTypes.String, Issuer, Issuer));
+                return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(
+                    new ClaimsPrincipal(new ClaimsIdentity(claims, FixtureScheme, "sub", "roles")), FixtureScheme)));
             default:
                 return Task.FromResult(AuthenticateResult.Fail("Unknown fictional test identity."));
         }
