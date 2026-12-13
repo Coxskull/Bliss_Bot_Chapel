@@ -3,5 +3,5 @@
 /* Application homepage. Loaded after bliss-ui.css so the shared cinematic layer wins equal-specificity ties
    with the standalone account shell; everything else comes from alpha-brand-system.css. */
 .agm-app-home .agx-panel .agm-actions { margin-top: 18px; }
-.agm-app-home #resources .agx-checks a { color: #fff; text-decoration-color: rgb(233 189 82 / 55%); text-underline-offset: 4px; }
+.agm-app-home #resources .agx-checks a { color: #fff; text-decoration-color: rgb(212 175 55 / 55%); text-underline-offset: 4px; }
 .agm-app-home .hero-actions a:focus-visible { outline: 3px solid #e8d39a; outline-offset: 4px; }

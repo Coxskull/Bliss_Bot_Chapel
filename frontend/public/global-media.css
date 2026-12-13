@@ -6,7 +6,7 @@
 .agm-corporate .agx-panel > .journey > div > :first-child { margin-top: 0; }
 .agm-corporate .agx-panel .agm-actions { margin-top: 18px; }
 .agm-corporate .agx-panel .agm-actions > a:not(.agx-btn) { display: inline-flex; align-items: center; min-height: 44px; }
-.agm-corporate #resources .agx-checks a { color: #fff; text-decoration-color: rgb(233 189 82 / 55%); }
+.agm-corporate #resources .agx-checks a { color: #fff; text-decoration-color: rgb(212 175 55 / 55%); }
 .agm-corporate .notice { max-width: 90ch; margin-top: 28px; }
 
 /* Sections appended by the public portal build (fictional demo) adopt the same panel treatment. */
