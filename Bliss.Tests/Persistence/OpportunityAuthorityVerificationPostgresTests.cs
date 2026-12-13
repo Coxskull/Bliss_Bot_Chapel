@@ -151,12 +151,27 @@ public sealed class OpportunityAuthorityVerificationPostgresTests
             Assert.Equal((before.Events, before.Quotes, before.Statements, before.Membership), (mid.Events, mid.Quotes, mid.Statements, mid.Membership));
             Assert.Equal(before.Authority, mid.Authority);
 
-            // AP-33: revoke baseline consent in the disposable fixture after a preview; the next preview rechecks it.
-            await using (var db = Db())
+            // AP-34 (actual concurrent change): a revocation committed by ANOTHER connection while a preview transaction is
+            // open is not seen by later reads in that transaction, so one preview never mixes pre- and post-revocation
+            // state. The open preview stays a coherent as-of snapshot; it is not re-labelled current.
+            await using (var reader = Db())
             {
-                (await db.AdvertiserAccountMemberships.SingleAsync(m => m.Subject == T.Customer)).Status = "REVOKED";
-                await db.SaveChangesAsync();
+                await using var tx = await reader.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
+                var first = (await V.EvaluateAsync(reader, f.Advertiser, f.Candidate, T.Staff, "SIGNED_INSERTION_ORDER", T.GoodDigest, default))!;
+                Assert.Equal(V.Pass, T.Result(first, "BASELINE_ACCOUNT_CONSENT"));
+                await using (var writer = Db())
+                {
+                    (await writer.AdvertiserAccountMemberships.SingleAsync(m => m.Subject == T.Customer)).Status = "REVOKED";
+                    await writer.SaveChangesAsync();   // committed concurrently, outside the preview transaction
+                }
+                var second = (await V.EvaluateAsync(reader, f.Advertiser, f.Candidate, T.Staff, "SIGNED_INSERTION_ORDER", T.GoodDigest, default))!;
+                Assert.Equal(first.Checks, second.Checks);       // same snapshot: no partial view of the concurrent change
+                Assert.Equal("COHERENT", second.Snapshot);
+                Assert.Equal(V.NotEstablished, second.Readiness);  // as-of snapshot still never claims eligibility
+                await tx.RollbackAsync();
             }
+
+            // AP-33: after the revocation is committed, the next preview (a new snapshot) rechecks it and blocks.
             var revoked = await Coherent(f.Candidate);
             Assert.Equal(V.Fail, T.Result(revoked, "BASELINE_ACCOUNT_CONSENT"));
             Assert.Equal(V.Blocked, revoked.Readiness);
