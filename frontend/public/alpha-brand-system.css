@@ -205,7 +205,7 @@ body.agm-cinematic {
   color: var(--agx-text);
   background:
     radial-gradient(900px 560px at 88% -6%, rgb(46 104 214 / 26%), transparent 62%),
-    radial-gradient(700px 520px at -10% 38%, rgb(213 163 51 / 9%), transparent 60%),
+    radial-gradient(700px 520px at -10% 38%, rgb(212 175 55 / 9%), transparent 60%),
     linear-gradient(180deg, #071d31 0%, var(--agx-ink) 38%, #040b19 100%);
   font-family: var(--agm-font);
   line-height: 1.6;
@@ -283,7 +283,7 @@ body.agm-cinematic .agx-btn--gold:hover { transform: translateY(-1px); box-shado
 body.agm-cinematic .agx-btn--ghost { color: #fff; background: rgb(255 255 255 / 4%); border-color: var(--agx-line-strong); }
 body.agm-cinematic .agx-btn--ghost:hover { border-color: rgb(212 175 55 / 70%); background: rgb(255 255 255 / 8%); }
 body.agm-cinematic .agx-btn--sm { min-height: 44px; padding: 8px 16px; font-size: .9rem; }
-body.agm-cinematic .agx-text-link { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: var(--agx-gold-soft); font-weight: 700; text-decoration: underline; text-decoration-color: rgb(246 220 143 / 45%); text-underline-offset: 5px; }
+body.agm-cinematic .agx-text-link { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: var(--agx-gold-soft); font-weight: 700; text-decoration: underline; text-decoration-color: rgb(245 206 101 / 45%); text-underline-offset: 5px; }
 body.agm-cinematic .agx-text-link:hover { text-decoration-color: var(--agx-gold-soft); }
 
 /* Hero */
