@@ -150,9 +150,9 @@ public sealed class FactoryRepositoryWriter(IConfiguration config, string actor,
         return pr;
     }
 
-    // AGM-GEMINI-BRIDGE-018: the four bridge-thread relay ops (Factory gemini-bridge-issue-ops.mjs). Arguments are
+    // AGM-GEMINI-BRIDGE-018: the bridge relay ops (Factory gemini-bridge-issue-ops.mjs). Arguments are
     // already validated by GeminiExecutionTools; the Factory validates them again because it holds the credential.
-    public static readonly IReadOnlyList<string> BridgeIssueOps = ["issue_get", "issue_comments", "issue_comment_get", "issue_comment_create"];
+    public static readonly IReadOnlyList<string> BridgeIssueOps = ["pull_checks", "issue_get", "issue_comments", "issue_comment_get", "issue_comment_create"];
     public Task<JsonObject?> BridgeIssueAsync(string op, JsonObject args, CancellationToken ct) =>
         BridgeIssueOps.Contains(op) ? CallAsync(op, (JsonObject)args.DeepClone(), ct) : throw new RepositoryWriterException("BRIDGE_OPERATION_REFUSED");
 

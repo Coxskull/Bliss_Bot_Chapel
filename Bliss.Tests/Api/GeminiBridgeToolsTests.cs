@@ -108,6 +108,20 @@ public sealed class GeminiBridgeToolsTests
         Assert.Equal("gemini-018-check", sent.Args["idempotency_key"]!.GetValue<string>());
     }
 
+    [Fact]
+    public async Task Checks_use_the_relay_and_refuse_caller_supplied_refs()
+    {
+        var w = new BridgeWriter();
+        var tools = new GeminiExecutionTools(w, Owner);
+        var args = new JsonObject { ["repo"] = Factory, ["pull"] = 600 };
+        var result = await tools.CallAsync(GeminiExecutionTools.BridgeChecks, args, default);
+        Assert.Equal("OK", result.Status);
+        Assert.True(result.Data!["untrusted"]!.GetValue<bool>());
+        args["ref"] = "main";
+        Assert.Equal("ARGUMENTS_NOT_ALLOWED", (await tools.CallAsync(GeminiExecutionTools.BridgeChecks, args, default)).Reason);
+        Assert.Equal("pull_checks", Assert.Single(w.Calls).Op);
+    }
+
     private sealed class Relay(string op, string status, string data, string reason = "") : HttpMessageHandler
     {
         public JsonObject? Body;
@@ -133,7 +147,7 @@ public sealed class GeminiBridgeToolsTests
     }).Build(), Owner, relay);
 
     [Fact]
-    public async Task Relay_client_sends_only_the_four_bridge_ops_with_actor_and_maps_key_reuse()
+    public async Task Relay_client_sends_only_the_allowed_bridge_ops_with_actor_and_maps_key_reuse()
     {
         var relay = new Relay("issue_get", "OK", """{"issue":383,"title":"Bridge"}""");
         var data = await RelayWriter(relay).BridgeIssueAsync("issue_get", new JsonObject { ["repo"] = Factory, ["issue"] = 383 }, default);
