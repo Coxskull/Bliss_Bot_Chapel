@@ -442,8 +442,9 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
         var deskAuth = new BlissAuthenticationOptions { Enabled = true, SupabaseEnabled = true, Authority = "https://issuer.example",
             StaffCreativeReadinessRequested = true, StaffCreativePreparationRequested = true,
             ApprovedTestSubjects = ["author", "lead"], ApprovedRegistrationOperatorSubjects = ["author", "lead"] };
-        var deskOn = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { [StaffPlacementQuoteController.EnabledKey] = "true" }).Build();
+        var deskOn = Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder(),
+            new Dictionary<string, string?> { [StaffPlacementQuoteController.EnabledKey] = "true" }).Build();
         T As<T>(T controller, string subject, string role) where T : Microsoft.AspNetCore.Mvc.ControllerBase
         {
             controller.ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext {
