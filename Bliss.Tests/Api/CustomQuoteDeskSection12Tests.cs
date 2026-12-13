@@ -19,8 +19,8 @@ public sealed class CustomQuoteDeskSection12Tests
     private static CustomQuoteDesk.DeskLine Line(string id, decimal amount, string currency = "PHP") =>
         new(Guid.Parse(id), Guid.Parse("88888888-8888-4888-8888-888888888888"), "Creator placement " + id[..4], amount, currency, true, Plan);
 
-    private static CustomQuoteDesk.BenchmarkEvidence Evidence(decimal value) =>
-        new(Benchmark, Guid.Parse("55555555-5555-4555-8555-555555555555"), "PHP", value, null, null, "VERIFIED", true,
+    private static CustomQuoteDesk.BenchmarkEvidence Evidence(decimal value, Guid? id = null) =>
+        new(id ?? Benchmark, Guid.Parse("55555555-5555-4555-8555-555555555555"), "PHP", value, null, null, "VERIFIED", true,
             Now.UtcDateTime.AddDays(-30), "video_production_day_rate", Guid.Parse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"));
 
     private static void AssertWithinPolicy(PlacementSplit s)
@@ -122,5 +122,92 @@ public sealed class CustomQuoteDeskSection12Tests
         Assert.Equal(Policy, CustomQuoteDesk.Commission(Config((CustomQuoteDesk.CommissionMinimumKey, "2000"), (CustomQuoteDesk.CommissionMaximumKey, "2500"))));
         Assert.False(CustomQuoteDesk.DeskEnabled(Config()));
         Assert.False(CustomQuoteDesk.IssuanceEnabled(Config()));
+    }
+
+    [Theory]
+    [InlineData("MAX", "PHP", false, 0L)]
+    [InlineData("MAX", "KWD", false, 0L)]
+    [InlineData("MAX", "JPY", false, 0L)]
+    [InlineData("92233720368547758.07", "PHP", true, long.MaxValue)]
+    [InlineData("92233720368547758.08", "PHP", false, 0L)]
+    [InlineData("9223372036854775.807", "KWD", true, long.MaxValue)]
+    [InlineData("9223372036854775807", "JPY", true, long.MaxValue)]
+    public void Minor_unit_conversion_refuses_unrepresentable_amounts_without_throwing(string amount, string currency, bool ok, long minor)
+    {
+        var value = amount == "MAX" ? decimal.MaxValue : decimal.Parse(amount, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(ok, CustomQuoteDesk.TryMinorUnits(value, currency, out var result));
+        Assert.Equal(minor, result);
+    }
+
+    [Fact]
+    public void An_unrepresentable_customer_budget_is_reported_invalid_and_changes_no_amount()
+    {
+        var snapshot = CustomQuoteDeskTests.Snapshot() with
+        {
+            Budget = new CustomQuoteDesk.CustomerBudget(Guid.Parse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), decimal.MaxValue, "PHP", "Synthetic brief"),
+        };
+        var c = CustomQuoteDesk.Compose(snapshot, Commissioned(2250), 1, Now, Policy);
+        Assert.Contains("CUSTOMER_BUDGET_INVALID", c.Missing);
+        Assert.Null(c.Request);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void One_unpriceable_line_withholds_every_amount_instead_of_a_partial_total(bool commissioned)
+    {
+        var snapshot = CustomQuoteDeskTests.Snapshot() with
+        {
+            Lines = [Line("77777777-7777-4777-8777-777777777777", 10_000.00m), Line("77777777-7777-4777-8777-777777777778", 100.005m)],
+        };
+        var c = commissioned
+            ? CustomQuoteDesk.Compose(snapshot, Commissioned(2250), 1, Now, Policy)
+            : CustomQuoteDesk.Compose(snapshot, CustomQuoteDeskTests.Input(), 1, Now);
+        Assert.Contains("COST_AMOUNT_NOT_EXACT_MINOR_UNITS:1", c.Missing);
+        Assert.Null(c.Request);
+        Assert.Equal(QuoteComputationStatus.InformationRequired, c.Computation!.Status);
+        Assert.Null(c.Computation.SubtotalMinor);
+        Assert.Null(c.Computation.TaxMinor);
+        Assert.Null(c.Computation.TotalMinor);
+    }
+
+    [Fact]
+    public void Q01_tiny_lines_settle_per_line_and_are_never_resettled_as_an_aggregate()
+    {
+        Guid Id(int n) => Guid.Parse($"9999999{n}-9999-4999-8999-999999999999");
+        var snapshot = CustomQuoteDeskTests.Snapshot() with
+        {
+            Lines = [Line("77777777-7777-4777-8777-777777777777", 0.13m), Line("77777777-7777-4777-8777-777777777778", 0.13m)],
+            Benchmarks = [Evidence(0.07m, Id(1)), Evidence(0.11m, Id(2)), Evidence(0.13m, Id(3))],
+        };
+        var input = Commissioned(2250) with
+        {
+            ExtraCosts = [new("PRODUCTION", "Synthetic extra 1", Id(1), 1), new("PRODUCTION", "Synthetic extra 2", Id(2), 1),
+                new("PRODUCTION", "Synthetic extra 3", Id(3), 1)],
+        };
+        var c = CustomQuoteDesk.Compose(snapshot, input, 1, Now, Policy);
+        Assert.Empty(c.Missing);
+        Assert.All(c.CommissionSplits!, s => Assert.Equal((17L, 4L, 13L), (s.PlacementMinor, s.AlphaMinor, s.CreatorMinor)));
+        // Aggregate of the per-line splits: P 34 = A 8 + C 26, inside 20-25%. Resettling 34 as one amount would give A 7.
+        Assert.Equal(8L, c.CommissionSplits!.Sum(s => s.AlphaMinor));
+        Assert.Equal(7L, PlacementSettlement.Settle(34, 2250, 0, Policy).AlphaMinor);
+        Assert.Equal(65L, c.Computation!.SubtotalMinor);                          // 34 + extras 7 + 11 + 13, no added commission
+        Assert.Equal(8L, c.Computation.TaxMinor);                                 // 12% of 65 = 7.8, half-up
+        Assert.Equal(73L, c.Computation.TotalMinor);
+    }
+
+    [Fact]
+    public void Q02_tax_is_rounded_once_on_the_quote_not_per_line()
+    {
+        var snapshot = CustomQuoteDeskTests.Snapshot() with
+        {
+            Lines = [Line("77777777-7777-4777-8777-777777777777", 0.03m), Line("77777777-7777-4777-8777-777777777778", 0.03m)],
+        };
+        var c = CustomQuoteDesk.Compose(snapshot, Commissioned(2250), 1, Now, Policy);
+        Assert.Empty(c.Missing);
+        Assert.All(c.CommissionSplits!, s => Assert.Equal((4L, 1L, 3L), (s.PlacementMinor, s.AlphaMinor, s.CreatorMinor)));
+        Assert.Equal(8L, c.Computation!.SubtotalMinor);
+        Assert.Equal(1L, c.Computation.TaxMinor);                                 // 0.96 half-up; per-line 0.48 would round to 0 twice
+        Assert.Equal(9L, c.Computation.TotalMinor);
     }
 }

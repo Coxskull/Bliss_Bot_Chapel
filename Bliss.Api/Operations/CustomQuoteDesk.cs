@@ -148,7 +148,10 @@ public static class CustomQuoteDesk
         minor = 0;
         if (!Iso4217.TryExponent(currencyCode, out var exponent) || amount <= 0) return false;
         var scaled = amount;
-        for (var i = 0; i < exponent; i++) scaled *= 10m;
+        // Decimal scaling can overflow before the range check (for example decimal.MaxValue in a 2- or 3-decimal
+        // currency); that is an unrepresentable amount, refused like any other, never thrown or rounded.
+        try { for (var i = 0; i < exponent; i++) scaled *= 10m; }
+        catch (OverflowException) { return false; }
         if (scaled != decimal.Truncate(scaled) || scaled > long.MaxValue) return false;
         minor = (long)scaled;
         return true;
@@ -247,6 +250,9 @@ public static class CustomQuoteDesk
                 retrievedAt = DateTime.SpecifyKind(b.RetrievedAt, DateTimeKind.Utc) });
         }
         extraRefused |= missing.Count > before;
+        // A placement line that could not be priced exactly makes any total partial: report no amounts at all rather
+        // than a total computed from the surviving lines (the request is already withheld whenever anything is missing).
+        if (missing.Any(m => m.StartsWith("COST_AMOUNT_NOT_EXACT_MINOR_UNITS:", StringComparison.Ordinal))) extraRefused = true;
         if (policy is not null && missing.Any(m => m.StartsWith("PLACEMENT_COMMISSION_INFEASIBLE:", StringComparison.Ordinal)
             || m == "COMMISSION_RATE_REQUIRED")) extraRefused = true;
         long? budgetMinor = null;
