@@ -236,6 +236,8 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-placement-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-placement-quote/rate", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-placement-quote/review", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/customer-budget-links/unlink", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/lead-generation", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer/hold", StringComparison.OrdinalIgnoreCase)
@@ -259,7 +261,8 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/offers", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/slot-ledger", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase))) return true;
+                || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
         if (staffCreativePreparationEnabled && staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
         {

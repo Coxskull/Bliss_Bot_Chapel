@@ -83,6 +83,9 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                 scope = composition.Request?.Costs.Any(x => x.Kind != "CREATOR_PLACEMENT") == true ? CustomQuoteDesk.ScopeWithServices : Scope,
                 costs = composition.Request?.Costs.Select(x => new { kind = x.Kind, description = x.Description, amountMinor = x.AmountMinor, evidence = x.EvidenceReference }),
                 customerBudget = CustomQuoteDesk.BudgetFitCode(composition, snapshot),
+                // Staff-only: the read-time state of a staff budget link for this opportunity (REVIEW_REQUIRED_* withholds it).
+                customerBudgetLink = snapshot.BudgetLinkState ?? CustomerBudgetLinks.None,
+                customerBudgetSource = snapshot.Budget?.Source,
                 // Staff-only exact split per placement line (commission mode); never part of the customer terms.
                 commission = composition.CommissionSplits is { } splits ? new
                 {

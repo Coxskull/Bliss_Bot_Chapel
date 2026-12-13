@@ -60,7 +60,7 @@ public static class CustomQuoteDesk
         Guid? MarketId, string? MarketCountry, string? MarketCurrency, bool MarketActive,
         Guid? MarketProfileId, string? MarketProfileVerification, DateTime? MarketProfileEffectiveAt, int? MarketProfileVersion,
         IReadOnlyList<DeskLine> Lines, IReadOnlyList<string> EligibilityFailures,
-        IReadOnlyList<BenchmarkEvidence>? Benchmarks = null, CustomerBudget? Budget = null);
+        IReadOnlyList<BenchmarkEvidence>? Benchmarks = null, CustomerBudget? Budget = null, string? BudgetLinkState = null);
 
     // The customer's own stated budget, from a server record of what the customer submitted (never a staff or request
     // field). Evaluated only in the quote's own currency; it never changes the price or the customer terms.
@@ -333,6 +333,7 @@ public static class CustomQuoteDesk
     public static async Task<DeskSnapshot?> LoadAsync(BlissDbContext db, Guid quoteId, DateTime now, CancellationToken ct,
         IReadOnlyCollection<Guid>? benchmarkIds = null)
     {
+        (CustomerBudget? Budget, string LinkState) budget;
         var q = await db.Quotes.AsNoTracking()
             .Include(x => x.AdvertiserOpportunity!).ThenInclude(o => o.AdvertiserProgram)
             .Include(x => x.Versions).ThenInclude(v => v.LineItems).ThenInclude(l => l.RateRecommendation)
@@ -387,17 +388,25 @@ public static class CustomQuoteDesk
                 plans.TryGetValue(l.Id, out var p) ? p : string.Empty)).ToList(),
             // AGM-015 T02: the advertiser's own latest stated budget (authenticated statement), never a staff or request field.
             failures, await BenchmarksAsync(db, benchmarkIds, ct),
-            Budget: await CustomerBudgetAsync(db, q.AdvertiserOpportunity?.AdvertiserProgram?.AdvertiserId, q.AdvertiserOpportunityId, ct));
+            Budget: (budget = await CustomerBudgetWithLinkAsync(db, q.AdvertiserOpportunity?.AdvertiserProgram?.AdvertiserId,
+                q.AdvertiserOpportunityId, ct)).Budget, BudgetLinkState: budget.LinkState);
     }
 
-    // The budget the quote's advertiser stated for exactly the quote's opportunity (no fallback to another opportunity or
-    // an advertiser-wide row), in exact minor units of its own currency, with its stated market. Read on the context's own
+    // The budget the quote's advertiser stated for exactly the quote's opportunity, or an exact statement staff explicitly
+    // linked to it (CustomerBudgetLinks; never an implicit fallback to another opportunity or an advertiser-wide row), in exact minor units of its own currency, with its stated market. Read on the context's own
     // connection and inside its current transaction when one is open (issuance), so the record bound into the preview is
     // read in the issuing snapshot. Absent (none stated, table not installed, non-PostgreSQL store): NOT_EVALUATED.
-    public static async Task<CustomerBudget?> CustomerBudgetAsync(BlissDbContext db, Guid? advertiserId, Guid? opportunityId, CancellationToken ct)
+    public static async Task<CustomerBudget?> CustomerBudgetAsync(BlissDbContext db, Guid? advertiserId, Guid? opportunityId, CancellationToken ct) =>
+        (await CustomerBudgetWithLinkAsync(db, advertiserId, opportunityId, ct)).Budget;
+
+    // LinkState: the read-time state of the latest staff link for this opportunity (CustomerBudgetLinks), shown to staff.
+    // A link decision newer than any direct statement that is no longer CURRENT withholds the budget (NOT_EVALUATED);
+    // it never falls back to an older statement the link had superseded.
+    public static async Task<(CustomerBudget? Budget, string LinkState)> CustomerBudgetWithLinkAsync(BlissDbContext db, Guid? advertiserId,
+        Guid? opportunityId, CancellationToken ct)
     {
         if (advertiserId is not Guid id || id == Guid.Empty || opportunityId is not Guid opportunity || opportunity == Guid.Empty
-            || db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return null;
+            || db.Database.ProviderName != "Npgsql.EntityFrameworkCore.PostgreSQL") return (null, CustomerBudgetLinks.None);
         var connection = (Npgsql.NpgsqlConnection)db.Database.GetDbConnection();
         var opened = connection.State != System.Data.ConnectionState.Open;
         if (opened) await db.Database.OpenConnectionAsync(ct);
@@ -405,8 +414,16 @@ public static class CustomQuoteDesk
         {
             var tx = db.Database.CurrentTransaction?.GetDbTransaction() as Npgsql.NpgsqlTransaction;
             var latest = await CustomerBudgetStatements.LatestAsync(connection, tx, id, opportunity, ct);
-            return latest is null ? null
+            // A staff-reviewed link from the customer's own statement (e.g. on its draft) to this verified opportunity
+            // counts too; whichever is more recent (a newer direct statement, or a newer link) is the current budget.
+            var link = await CustomerBudgetLinks.EvaluateAsync(db, id, opportunity, ct);
+            CustomerBudget? direct = latest is null ? null
                 : new CustomerBudget(latest.Id, latest.Amount, latest.CurrencyCode, CustomerBudgetStatements.Source, latest.MarketCountryCode);
+            if (link.State == CustomerBudgetLinks.None || link.DecidedAt is not DateTime decided
+                || latest is not null && latest.StatedAt >= decided) return (direct, link.State);
+            return link.State == CustomerBudgetLinks.Current && link.Statement is { } s
+                ? (new CustomerBudget(s.Id, s.Amount, s.CurrencyCode, CustomerBudgetLinks.LinkedSource, s.MarketCountryCode), link.State)
+                : (null, link.State);
         }
         finally
         {

@@ -2,6 +2,7 @@ using System.Net;
 using Bliss.Api.Operations;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
@@ -38,6 +39,9 @@ public sealed class CustomerBudgetStatementsPostgresTests
         var target = builder.ConnectionString;
         try
         {
+            // The application model exists (as in production); the budget table is installed separately below.
+            await using (var model = new BlissDbContext(new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(target).Options))
+                await model.GetService<Microsoft.EntityFrameworkCore.Storage.IRelationalDatabaseCreator>().CreateTablesAsync();
             // Without schema "commercial" the installer refuses and creates nothing.
             await Assert.ThrowsAsync<InvalidOperationException>(() => CustomerBudgetStatements.InstallOnceAsync(target));
             await using (var c = new NpgsqlConnection(target))
