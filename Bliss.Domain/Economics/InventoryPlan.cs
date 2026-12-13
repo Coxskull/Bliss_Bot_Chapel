@@ -50,6 +50,11 @@ public static class InventoryPlanStatuses
     public const string MissingBudget = "UNAVAILABLE_MISSING_BUDGET";
     /// <summary>No verified tax basis: the all-in amount compared with the budget is unknown, so nothing is planned.</summary>
     public const string MissingTax = "UNAVAILABLE_MISSING_TAX_BASIS";
+    /// <summary>Exact search: no selection within the budget and constraints reaches the required minimum coverage.</summary>
+    public const string MinimumCoverageInfeasible = "NO_SELECTION_MEETS_MINIMUM_COVERAGE";
+    /// <summary>Greedy fallback: its plan falls short of the required minimum coverage. This does NOT establish that no
+    /// qualifying selection exists.</summary>
+    public const string FallbackBelowMinimumCoverage = "FALLBACK_BELOW_MINIMUM_COVERAGE_NOT_PROVEN_INFEASIBLE";
     /// <summary>Nothing selectable fits, and some candidates had unknown inputs, so infeasibility is not established.</summary>
     public const string UnknownInput = "UNAVAILABLE_UNKNOWN_INPUT";
 }
@@ -83,7 +88,7 @@ public sealed record InventoryPlanResult(
     string Status, string Method, IReadOnlyList<string> Selected, decimal? Objective,
     long? TotalPriceMinor, long? TaxMinor, long? AllInMinor, long? AlphaMinor, long? CreatorMinor, long? BudgetRemainingMinor,
     IReadOnlyList<InventoryCandidateAssessment> Candidates, string CurrencyCode, int CurrencyExponent,
-    string BudgetBasis = InventoryPlanner.BudgetBasis);
+    string BudgetBasis = InventoryPlanner.BudgetBasis, long? Coverage = null);
 
 /// <summary>AGM-015 section 15: bounded finite temporal inventory planning over supplied inputs. Selects at most one
 /// candidate per slot, within supplied eligible seconds per resource window net of existing commitments, with no
@@ -103,11 +108,14 @@ public static class InventoryPlanner
     public const int MaximumLabelLength = 200;
     /// <summary>Supplied scores and shadow prices are bounded so that sums over every candidate stay exact.</summary>
     public const decimal MaximumMagnitude = 1_000_000_000_000m;
+    /// <summary>Per-candidate coverage bound, so the sum over every candidate stays exact in 64 bits.</summary>
+    public const long MaximumCoverage = 1_000_000_000_000_000;
 
     public static InventoryPlanResult Plan(
         IReadOnlyList<InventoryCandidate> candidates, IReadOnlyList<InventoryWindow> windows, string currency,
         long? budgetMinor, PlacementSettlementTerms settlement, string? scoreScope = null, TaxBasis? tax = null,
-        int exactCandidateLimit = MaximumExactCandidates)
+        int exactCandidateLimit = MaximumExactCandidates,
+        IReadOnlyDictionary<string, long>? coverage = null, long minimumCoverage = 0)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         ArgumentNullException.ThrowIfNull(windows);
@@ -115,7 +123,9 @@ public static class InventoryPlanner
         // Bound every collection by its count before enumerating it.
         if (!Iso4217.TryExponent(currency, out var exponent) || budgetMinor is < 0 ||
             candidates.Count is < 1 or > MaximumCandidates || windows.Count is < 1 or > MaximumWindows ||
-            scoreScope is { Length: > MaximumLabelLength } || exactCandidateLimit is < 0 or > MaximumExactCandidates)
+            scoreScope is { Length: > MaximumLabelLength } || exactCandidateLimit is < 0 or > MaximumExactCandidates ||
+            minimumCoverage is < 0 or > MaximumCoverage * MaximumCandidates || (minimumCoverage > 0 && coverage is null) ||
+            coverage is { Count: > MaximumCandidates } || coverage?.Values.Any(v => v is < 0 or > MaximumCoverage) == true)
             throw new ArgumentException("INVALID_INVENTORY_PLAN");
         foreach (var w in windows)
             if (w is null || string.IsNullOrWhiteSpace(w.ResourceId) || w.ResourceId.Length > MaximumLabelLength ||
@@ -137,6 +147,9 @@ public static class InventoryPlanner
             // One slot has one capacity: alternatives for the same slot may not disagree about it.
             candidates.GroupBy(c => c.SlotId).Any(g => g.Select(c => c.SlotCapacitySeconds).Distinct().Count() > 1))
             throw new ArgumentException("INVALID_INVENTORY_CANDIDATE");
+        // Optional coverage (for example verified eligible reach) must be supplied for every candidate when used.
+        if (coverage is not null && candidates.Any(c => !coverage.ContainsKey(c.CandidateId)))
+            throw new ArgumentException("INVALID_INVENTORY_PLAN");
 
         // Canonical order: every later step is independent of the caller's input order.
         var canonical = candidates.OrderBy(c => c.CandidateId, StringComparer.Ordinal).ToArray();
@@ -149,7 +162,8 @@ public static class InventoryPlanner
                 var c = canonical[i];
                 options.Add(new Option(c.CandidateId, c.SlotId, c.ResourceId, Window(c, windows)!,
                     c.StartSecond, (long)c.StartSecond + c.DurationSeconds, c.DurationSeconds, c.PriceMinor!.Value,
-                    assessed[i].AlphaMinor!.Value, assessed[i].CreatorMinor!.Value, assessed[i].NetScore!.Value));
+                    assessed[i].AlphaMinor!.Value, assessed[i].CreatorMinor!.Value, assessed[i].NetScore!.Value,
+                    coverage?[c.CandidateId] ?? 0));
             }
         var anyUnknown = assessed.Any(a => !a.Selectable && a.Refusal is null);
 
@@ -164,7 +178,7 @@ public static class InventoryPlanner
         {
             var allIn = s is null ? null : AllIn(s.Price);
             return new(status, method, s?.Ids ?? [], s?.Objective, s?.Price, allIn - s?.Price, allIn, s?.Alpha, s?.Creator,
-                allIn is null || budgetMinor is null ? null : budgetMinor - allIn, assessed, currency, exponent);
+                allIn is null || budgetMinor is null ? null : budgetMinor - allIn, assessed, currency, exponent, Coverage: s?.Coverage);
         }
 
         if (budgetMinor is not long budget) return Result(InventoryPlanStatuses.MissingBudget, InventoryPlanMethods.None, null);
@@ -177,12 +191,17 @@ public static class InventoryPlanner
                 InventoryPlanMethods.None, null);
 
         var exact = options.Count <= exactCandidateLimit;
-        var best = exact ? Exhaustive(options, Fits) : Greedy(options, Fits);
+        var best = exact ? Exhaustive(options, Fits, minimumCoverage) : Greedy(options, Fits);
+        var method = !exact ? InventoryPlanMethods.BoundedFallback
+            : anyUnknown ? InventoryPlanMethods.ExactAmongKnown : InventoryPlanMethods.Exact;
+        // A required minimum coverage is a selection constraint in the exact search, not a check after the fact.
+        if (best is null)
+            return Result(anyUnknown ? InventoryPlanStatuses.UnknownInput : InventoryPlanStatuses.MinimumCoverageInfeasible, method, null);
+        if (best.Coverage < minimumCoverage)
+            return Result(InventoryPlanStatuses.FallbackBelowMinimumCoverage, method, best);
         var status = best.Ids.Count == 0
             ? anyUnknown ? InventoryPlanStatuses.EmptyAmongKnown : InventoryPlanStatuses.EmptyNoPositiveValue
             : anyUnknown ? InventoryPlanStatuses.PlannedExcludingUnknown : InventoryPlanStatuses.Planned;
-        var method = !exact ? InventoryPlanMethods.BoundedFallback
-            : anyUnknown ? InventoryPlanMethods.ExactAmongKnown : InventoryPlanMethods.Exact;
         return Result(status, method, best);
     }
 
@@ -264,9 +283,9 @@ public static class InventoryPlanner
     private static long Available(InventoryWindow w) => w.EligibleSeconds!.Value - Committed(w);
 
     private sealed record Option(string Id, Guid Slot, string Resource, InventoryWindow Window, long Start, long End,
-        int Seconds, long Price, long Alpha, long Creator, decimal Net);
+        int Seconds, long Price, long Alpha, long Creator, decimal Net, long Coverage);
 
-    private sealed record Selection(IReadOnlyList<string> Ids, decimal Objective, long Price, long Alpha, long Creator);
+    private sealed record Selection(IReadOnlyList<string> Ids, decimal Objective, long Price, long Alpha, long Creator, long Coverage);
 
     // Higher objective, then lower total price, then the ordinally smaller id list: a total, deterministic order.
     private static bool Better(decimal objective, long price, IReadOnlyList<string> ids, Selection best)
@@ -293,28 +312,40 @@ public static class InventoryPlanner
         return windowUsed + o.Seconds <= Available(o.Window);
     }
 
-    private static Selection Exhaustive(List<Option> options, Func<long, bool> fits)
+    /// <summary>Exhaustive branch-and-bound. With a minimum coverage only selections reaching it are eligible (null when
+    /// none does); without one the empty selection is the baseline.</summary>
+    private static Selection? Exhaustive(List<Option> options, Func<long, bool> fits, long minimumCoverage)
     {
-        var best = new Selection([], 0m, 0, 0, 0);
+        Selection? best = minimumCoverage > 0 ? null : new Selection([], 0m, 0, 0, 0, 0);
         var suffix = new decimal[options.Count + 1];
-        for (var i = options.Count - 1; i >= 0; i--) suffix[i] = suffix[i + 1] + Math.Max(0m, options[i].Net);
-        var chosen = new List<Option>();
-        void Visit(int i, decimal objective, long price)
+        var suffixCoverage = new long[options.Count + 1];
+        for (var i = options.Count - 1; i >= 0; i--)
         {
-            if (Better(objective, price, chosen.Select(o => o.Id).ToArray(), best))
-                best = new Selection(chosen.Select(o => o.Id).ToArray(), objective, price,
-                    chosen.Sum(o => o.Alpha), chosen.Sum(o => o.Creator));
-            if (i == options.Count || objective + suffix[i] < best.Objective) return;   // cannot beat the best objective
+            suffix[i] = suffix[i + 1] + Math.Max(0m, options[i].Net);
+            suffixCoverage[i] = suffixCoverage[i + 1] + options[i].Coverage;   // <= 64 x 1e15: exact
+        }
+        var chosen = new List<Option>();
+        void Visit(int i, decimal objective, long price, long covered)
+        {
+            if (covered >= minimumCoverage)
+            {
+                var ids = chosen.Select(o => o.Id).ToArray();
+                if (best is null || Better(objective, price, ids, best))
+                    best = new Selection(ids, objective, price, chosen.Sum(o => o.Alpha), chosen.Sum(o => o.Creator), covered);
+            }
+            if (i == options.Count) return;
+            if (best is not null && objective + suffix[i] < best.Objective) return;   // cannot beat the best objective
+            if (covered + suffixCoverage[i] < minimumCoverage) return;                  // cannot reach the minimum
             var o = options[i];
             if (o.Price <= long.MaxValue - price && fits(price + o.Price) && Compatible(o, chosen))
             {
                 chosen.Add(o);
-                Visit(i + 1, objective + o.Net, price + o.Price);
+                Visit(i + 1, objective + o.Net, price + o.Price, covered + o.Coverage);
                 chosen.RemoveAt(chosen.Count - 1);
             }
-            Visit(i + 1, objective, price);
+            Visit(i + 1, objective, price, covered);
         }
-        Visit(0, 0m, 0);
+        Visit(0, 0m, 0, 0);
         return best;
     }
 
@@ -325,6 +356,6 @@ public static class InventoryPlanner
         foreach (var o in options.Where(o => o.Net > 0).OrderByDescending(o => o.Net).ThenBy(o => o.Price).ThenBy(o => o.Id, StringComparer.Ordinal))
             if (o.Price <= long.MaxValue - price && fits(price + o.Price) && Compatible(o, chosen)) { chosen.Add(o); price += o.Price; }
         var ids = chosen.Select(o => o.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray();
-        return new Selection(ids, chosen.Sum(o => o.Net), price, chosen.Sum(o => o.Alpha), chosen.Sum(o => o.Creator));
+        return new Selection(ids, chosen.Sum(o => o.Net), price, chosen.Sum(o => o.Alpha), chosen.Sum(o => o.Creator), chosen.Sum(o => o.Coverage));
     }
 }

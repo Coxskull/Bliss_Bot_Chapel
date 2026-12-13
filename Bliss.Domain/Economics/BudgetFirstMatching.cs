@@ -39,7 +39,8 @@ public static class MatchingOfferKinds
 /// <param name="CurrencyCode">Currency of the offer's amounts. A different currency from the budget is incomparable:
 /// no exchange rate is guessed.</param>
 /// <param name="EligibleLocalReach">Verified eligible impressions inside the request's service area and window (not
-/// total or national reach). Null is unknown.</param>
+/// total or national reach). Impressions add across offers; their sum is not a count of unique people. At most
+/// <see cref="InventoryPlanner.MaximumCoverage"/>. Null is unknown.</param>
 /// <param name="ReachVerified">Whether the reach evidence is current and verified; false refuses, null is unknown.</param>
 /// <param name="KindAuthorized">Supplied authority for kinds that need it (creator-approved discount, creative reuse,
 /// batching, merchant-authorized recurring obligation); false refuses, null is unknown. Ignored for other kinds.</param>
@@ -50,10 +51,13 @@ public sealed record MatchingOffer(
     bool? KindAuthorized = null, long? DiscountedPriceMinor = null);
 
 /// <param name="BudgetMinor">The merchant's actual all-in budget in minor units of <paramref name="CurrencyCode"/>.</param>
-/// <param name="SharedCosts">Shared costs counted once for the whole selection (for example one production reused
-/// across placements). Null is UNKNOWN (no all-in total); an empty list means none.</param>
+/// <param name="SharedCosts">Fixed request-wide shared costs, counted once for whatever is selected (for example one
+/// production reused across placements). They do not vary with the selection: cost differences that depend on which
+/// alternatives are chosen (a reuse or batch saving) must be reflected in each offer's price, so the result is optimal
+/// only under this common fixed cost scope. Null is UNKNOWN (no all-in total); an empty list means none.</param>
 /// <param name="Tax">Verified tax basis, applied half-up to placement prices plus shared costs.</param>
-/// <param name="MinimumEligibleLocalReach">Required total verified eligible reach for the selection to count as a match.</param>
+/// <param name="MinimumEligibleLocalReach">Required total verified eligible impressions. It is a constraint of the exact
+/// search (only qualifying selections are considered), not a check applied after maximizing value.</param>
 /// <param name="ValueScope">Unit and definition of the supplied offer values; also the scope for shadow prices.</param>
 public sealed record MatchingRequest(
     string CurrencyCode, long? BudgetMinor, string ServiceAreaCode, string MeasurementWindow, long MinimumEligibleLocalReach,
@@ -63,8 +67,10 @@ public static class MatchingStatuses
 {
     public const string Matched = "MATCHED";
     public const string MatchedExcludingUnknown = "MATCHED_EXCLUDING_UNKNOWN_OFFERS";
-    /// <summary>The best plan within budget falls short of the required eligible reach: reported, not a match.</summary>
-    public const string BelowMinimumReach = "BELOW_MINIMUM_ELIGIBLE_LOCAL_REACH";
+    /// <summary>Exact search: no selection within the budget and constraints reaches the required eligible reach.</summary>
+    public const string NoSelectionMeetsMinimumReach = "NO_SELECTION_MEETS_MINIMUM_ELIGIBLE_LOCAL_REACH";
+    /// <summary>Greedy fallback: its plan falls short of the required reach. This is NOT proof that no match exists.</summary>
+    public const string FallbackBelowMinimumReach = "FALLBACK_BELOW_MINIMUM_ELIGIBLE_LOCAL_REACH_NOT_PROVEN_INFEASIBLE";
     public const string NoFeasibleSelection = InventoryPlanStatuses.NoFeasibleSelection;
     public const string EmptyNoPositiveValue = InventoryPlanStatuses.EmptyNoPositiveValue;
     public const string EmptyAmongKnown = InventoryPlanStatuses.EmptyAmongKnown;
@@ -86,7 +92,8 @@ public sealed record MatchingResult(
     string Status, string Method, IReadOnlyList<string> Selected, IReadOnlyList<string> SelectedKinds, decimal? Value,
     long? PlacementPriceMinor, long? SharedCostMinor, long? TaxMinor, long? AllInMinor, long? BudgetRemainingMinor,
     long? AlphaMinor, long? CreatorMinor, long? EligibleLocalReach, IReadOnlyList<MatchingOfferAssessment> Offers,
-    InventoryPlanResult? Plan, string CurrencyCode, int CurrencyExponent);
+    InventoryPlanResult? Plan, string CurrencyCode, int CurrencyExponent,
+    string ReachUnit = BudgetFirstMatching.ReachUnit, string SharedCostScope = BudgetFirstMatching.SharedCostScope);
 
 /// <summary>AGM-015 T04 section 16: bounded, non-authorizing budget-first matchmaking. Every offer is evaluated, so a
 /// merchant is never rejected because the first creator is unaffordable: shorter durations, other creators,
@@ -101,6 +108,8 @@ public static class BudgetFirstMatching
 {
     public const int MaximumOffers = InventoryPlanner.MaximumCandidates;
     public const int MaximumSharedCosts = 32;
+    public const string ReachUnit = "ELIGIBLE_IMPRESSIONS_SUM_NOT_UNIQUE_PEOPLE";
+    public const string SharedCostScope = "FIXED_REQUEST_WIDE_COUNTED_ONCE";
 
     public static MatchingResult Evaluate(MatchingRequest request, IReadOnlyList<MatchingOffer> offers,
         IReadOnlyList<InventoryWindow> windows)
@@ -113,7 +122,8 @@ public static class BudgetFirstMatching
             string.IsNullOrWhiteSpace(request.ServiceAreaCode) || request.ServiceAreaCode.Length > InventoryPlanner.MaximumLabelLength ||
             string.IsNullOrWhiteSpace(request.MeasurementWindow) || request.MeasurementWindow.Length > InventoryPlanner.MaximumLabelLength ||
             string.IsNullOrWhiteSpace(request.ValueScope) || request.ValueScope.Length > InventoryPlanner.MaximumLabelLength ||
-            request.MinimumEligibleLocalReach < 0 || request.SharedCosts is { Count: > MaximumSharedCosts } ||
+            request.MinimumEligibleLocalReach is < 0 or > InventoryPlanner.MaximumCoverage * InventoryPlanner.MaximumCandidates ||
+            request.SharedCosts is { Count: > MaximumSharedCosts } ||
             offers.Count is < 1 or > MaximumOffers)
             throw new ArgumentException("INVALID_MATCHING_REQUEST");
         if (offers.Any(o => o is null || o.Placement is null || string.IsNullOrWhiteSpace(o.OfferId) ||
@@ -175,7 +185,8 @@ public static class BudgetFirstMatching
         long lo = 0, hi = budget;
         while (lo < hi)
         {
-            var mid = lo + (hi - lo + 1) / 2;
+            var gap = hi - lo;   // >= 1, never overflows
+            var mid = lo + gap / 2 + gap % 2;   // upper midpoint without computing hi - lo + 1
             if (AllIn(mid) is long a && a <= budget) lo = mid; else hi = mid - 1;
         }
         var priceCap = lo;
@@ -186,8 +197,9 @@ public static class BudgetFirstMatching
 
         // The cap already includes tax and shared costs, so the planner is given a verified 0% basis on placement prices.
         var noTax = new TaxBasis("RESIDUAL_PLACEMENT_CAP", 0, "BUDGET_FIRST_MATCHING_RESIDUAL", true);
+        var reachById = considered.ToDictionary(g => g.Assessment.OfferId, g => g.Assessment.EligibleLocalReach!.Value, StringComparer.Ordinal);
         var plan = InventoryPlanner.Plan(considered.Select(g => g.Candidate!).ToArray(), windows, currency, priceCap,
-            request.Settlement, request.ValueScope, noTax);
+            request.Settlement, request.ValueScope, noTax, coverage: reachById, minimumCoverage: request.MinimumEligibleLocalReach);
 
         var planned = plan.Candidates.ToDictionary(c => c.CandidateId, StringComparer.Ordinal);
         var assessments = gated.Select(g => g.Candidate is null ? g.Assessment : g.Assessment with
@@ -204,6 +216,8 @@ public static class BudgetFirstMatching
             {
                 InventoryPlanStatuses.EmptyNoPositiveValue or InventoryPlanStatuses.EmptyAmongKnown =>
                     anyUnknown ? MatchingStatuses.EmptyAmongKnown : MatchingStatuses.EmptyNoPositiveValue,
+                InventoryPlanStatuses.MinimumCoverageInfeasible =>
+                    anyUnknown ? MatchingStatuses.UnknownInput : MatchingStatuses.NoSelectionMeetsMinimumReach,
                 _ => anyUnknown ? MatchingStatuses.UnknownInput : MatchingStatuses.NoFeasibleSelection,
             };
             return Unplanned(status, assessments) with { Plan = plan, Method = MethodFor(plan.Method, anyUnknown) };
@@ -212,8 +226,8 @@ public static class BudgetFirstMatching
         var price = plan.TotalPriceMinor!.Value;
         var allIn = AllIn(price)!.Value;   // price <= cap, so this fits and does not overflow
         var selected = canonical.Where(o => plan.Selected.Contains(o.OfferId)).ToArray();
-        var reach = selected.Sum(o => o.EligibleLocalReach!.Value);
-        var matchStatus = reach < request.MinimumEligibleLocalReach ? MatchingStatuses.BelowMinimumReach
+        var reach = plan.Coverage!.Value;   // bounded per offer, so the sum is exact
+        var matchStatus = plan.Status == InventoryPlanStatuses.FallbackBelowMinimumCoverage ? MatchingStatuses.FallbackBelowMinimumReach
             : anyUnknown ? MatchingStatuses.MatchedExcludingUnknown : MatchingStatuses.Matched;
         return new(matchStatus, MethodFor(plan.Method, anyUnknown), plan.Selected,
             selected.Select(o => o.Kind).Distinct(StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal).ToArray(),
@@ -241,6 +255,7 @@ public static class BudgetFirstMatching
         if (o.ReachMeasurementWindow is not null && !string.Equals(o.ReachMeasurementWindow, r.MeasurementWindow, StringComparison.Ordinal))
             return Refuse("REACH_WINDOW_MISMATCH");
         if (o.EligibleLocalReach is <= 0) return Refuse("NO_ELIGIBLE_LOCAL_REACH");
+        if (o.EligibleLocalReach > InventoryPlanner.MaximumCoverage) return Refuse("ELIGIBLE_LOCAL_REACH_OUT_OF_RANGE");
         var needsAuthority = MatchingOfferKinds.RequireAuthority.Contains(o.Kind, StringComparer.Ordinal);
         if (needsAuthority && o.KindAuthorized == false) return Refuse("OFFER_KIND_NOT_AUTHORIZED");
 

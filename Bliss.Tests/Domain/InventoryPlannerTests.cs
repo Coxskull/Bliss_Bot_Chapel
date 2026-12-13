@@ -334,6 +334,38 @@ public sealed class InventoryPlannerTests
         Assert.Equal(InventoryPlanStatuses.UnknownInput, Plan([c with { SlotCapacitySeconds = null }], [W(1800)]).Status);
     }
 
+    // Executive 7670337597: optional minimum coverage is a constraint of the exact search, checked against brute force.
+    [Fact]
+    public void A_minimum_coverage_constrains_the_exact_search_and_matches_brute_force()
+    {
+        var candidates = Fixture();
+        var coverage = candidates.Select((c, i) => (c.CandidateId, (long)(i * 37 % 11 + 1))).ToDictionary(x => x.CandidateId, x => x.Item2);
+        foreach (var minimum in new long[] { 0, 10, 20, 30, 45 })
+        {
+            var plan = InventoryPlanner.Plan(candidates, Windows(), "PHP", 60_000, Terms, Scope, NoTax, coverage: coverage, minimumCoverage: minimum);
+            var sorted = candidates.OrderBy(c => c.CandidateId, StringComparer.Ordinal).ToArray();
+            decimal? bestObjective = null;
+            for (var mask = 0; mask < 1 << sorted.Length; mask++)
+            {
+                var pick = sorted.Where((_, i) => (mask & (1 << i)) != 0).ToArray();
+                if (!Feasible(pick, Windows(), 60_000) || pick.Sum(c => coverage[c.CandidateId]) < minimum) continue;
+                var objective = pick.Sum(c => c.Score!.Value - (c.ResourceId == "R" ? 0.005m * c.DurationSeconds : 0m));
+                if (bestObjective is null || objective > bestObjective) bestObjective = objective;
+            }
+            if (bestObjective is null)
+            {
+                Assert.Equal(InventoryPlanStatuses.MinimumCoverageInfeasible, plan.Status);
+                continue;
+            }
+            Assert.Equal(bestObjective, plan.Objective);
+            Assert.True(plan.Coverage >= minimum);
+            AssertFeasible(candidates, Windows(), 60_000, plan);
+        }
+        Assert.Throws<ArgumentException>(() => InventoryPlanner.Plan(candidates, Windows(), "PHP", 60_000, Terms, Scope, NoTax, minimumCoverage: 1));
+        Assert.Throws<ArgumentException>(() => InventoryPlanner.Plan(candidates, Windows(), "PHP", 60_000, Terms, Scope, NoTax,
+            coverage: new Dictionary<string, long> { ["a1"] = 1 }, minimumCoverage: 1));
+    }
+
     [Fact]
     public void Invalid_requests_are_refused_and_inputs_are_bounded()
     {

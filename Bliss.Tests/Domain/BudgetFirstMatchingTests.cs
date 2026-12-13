@@ -67,8 +67,11 @@ public sealed class BudgetFirstMatchingTests
         Assert.Equal(MatchingStatuses.Matched, bothFit.Status);
         Assert.Equal(1_300L, bothFit.EligibleLocalReach);
         var onlyNational = Evaluate(Request(15_000, minimumReach: 1_000), national, local with { Placement = local.Placement with { PriceMinor = 20_000 } });
-        Assert.Equal(MatchingStatuses.BelowMinimumReach, onlyNational.Status);
-        Assert.Equal(400L, onlyNational.EligibleLocalReach);
+        // The minimum is a search constraint: no affordable selection reaches 1,000, so there is no match (exact search).
+        Assert.Equal(MatchingStatuses.NoSelectionMeetsMinimumReach, onlyNational.Status);
+        Assert.Empty(onlyNational.Selected);
+        Assert.Equal(BudgetFirstMatching.ReachUnit, bothFit.ReachUnit);
+        Assert.Equal(BudgetFirstMatching.SharedCostScope, bothFit.SharedCostScope);
 
         Assert.Equal("OUTSIDE_SERVICE_AREA", Evaluate(Request(30_000), local with { ReachServiceAreaCode = "OTHER" }).Offers[0].Refusal);
         Assert.Equal("REACH_WINDOW_MISMATCH", Evaluate(Request(30_000), local with { ReachMeasurementWindow = "2026-11" }).Offers[0].Refusal);
@@ -194,6 +197,55 @@ public sealed class BudgetFirstMatchingTests
         var known = Evaluate(Request(20_000), offers[..3]);
         Assert.Equal(MatchingStatuses.Matched, known.Status);
         Assert.Equal(InventoryPlanMethods.Exact, known.Method);
+    }
+
+    // Executive 7670337597: a required minimum reach constrains the selection; it is not checked after maximizing value.
+    [Fact]
+    public void A_required_minimum_reach_selects_the_qualifying_offer_over_a_higher_value_one()
+    {
+        var a = O("A", 1, 10_000, 10m, reach: 1);
+        var b = O("B", 1, 10_000, 9m, reach: 100, kind: MatchingOfferKinds.AlternativeCreator);   // same slot: mutually exclusive
+        Assert.Equal(new[] { "A" }, Evaluate(Request(20_000), a, b).Selected);                    // no minimum: higher value
+        var constrained = Evaluate(Request(20_000, minimumReach: 100), a, b);
+        Assert.Equal(MatchingStatuses.Matched, constrained.Status);
+        Assert.Equal(new[] { "B" }, constrained.Selected);
+        Assert.Equal(100L, constrained.EligibleLocalReach);
+        Assert.Equal(MatchingStatuses.NoSelectionMeetsMinimumReach, Evaluate(Request(20_000, minimumReach: 101), a, b).Status);
+    }
+
+    // Factory 7670317265 P1: the residual-cap search is overflow-safe at the largest budget.
+    [Fact]
+    public void The_largest_budget_gives_an_exact_nonnegative_residual_cap()
+    {
+        var result = Evaluate(Request(long.MaxValue), O("a", 1, 10_000, 5m));
+        Assert.Equal(MatchingStatuses.Matched, result.Status);
+        Assert.Equal(long.MaxValue, result.Plan!.Candidates.Count == 1 ? result.Plan.BudgetRemainingMinor + 10_000 : 0);
+        Assert.Equal(long.MaxValue - 10_000, result.BudgetRemainingMinor);
+        Assert.Equal(10_000L, result.AllInMinor);
+    }
+
+    // Factory 7670317265 P2: reach is bounded per offer, so the selected total is exact and never wraps.
+    [Fact]
+    public void Eligible_reach_is_bounded_so_the_selected_total_cannot_overflow()
+    {
+        var huge = Evaluate(Request(50_000), O("huge", 1, 10_000, 5m, reach: long.MaxValue), O("one", 2, 10_000, 4m, reach: 1, start: 100));
+        Assert.Equal("ELIGIBLE_LOCAL_REACH_OUT_OF_RANGE", huge.Offers.Single(o => o.OfferId == "huge").Refusal);
+        Assert.Equal(new[] { "one" }, huge.Selected);
+        var max = Evaluate(Request(50_000), O("max", 1, 10_000, 5m, reach: InventoryPlanner.MaximumCoverage), O("one", 2, 10_000, 4m, reach: 1, start: 100));
+        Assert.Equal(InventoryPlanner.MaximumCoverage + 1, max.EligibleLocalReach);
+    }
+
+    // A greedy fallback that misses the minimum is labelled, never reported as proof that no match exists.
+    [Fact]
+    public void A_fallback_short_of_the_minimum_reach_is_not_reported_as_infeasible()
+    {
+        // Seventeen mutually exclusive offers (same time, same resource): greedy takes the highest value, reach 1.
+        var offers = Enumerable.Range(0, 17).Select(i => O("x" + i.ToString("D2"), i + 1, 5_000, i == 0 ? 10m : 1m, reach: i == 16 ? 500 : 1)).ToArray();
+        var result = Evaluate(Request(50_000, minimumReach: 500), offers);
+        Assert.Equal(InventoryPlanMethods.BoundedFallback, result.Method);
+        Assert.Equal(MatchingStatuses.FallbackBelowMinimumReach, result.Status);
+        Assert.Equal(new[] { "x00" }, result.Selected);
+        Assert.NotEqual(MatchingStatuses.NoSelectionMeetsMinimumReach, result.Status);
     }
 
     [Fact]
