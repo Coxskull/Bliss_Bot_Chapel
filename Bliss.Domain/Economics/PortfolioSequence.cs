@@ -6,10 +6,12 @@ namespace Bliss.Domain.Economics;
 /// passing an id here does not establish membership, creator approval, consent or capacity.</summary>
 /// <param name="PriorityWeight">Test-only or caller-supplied planning weight; null when unknown (never assumed).</param>
 /// <param name="SaturationPerSecond">Diminishing-return rate per second; null when unknown (never assumed).</param>
-/// <param name="MinimumSeconds">Optional approved minimum total seconds for this product across the plan.</param>
-/// <param name="MaximumSeconds">Optional approved maximum total seconds for this product across the plan.</param>
+/// <param name="MinimumSeconds">Optional approved minimum aggregate seconds, applied only if the product is selected
+/// (receives any time). Being authorized does not oblige a product to appear.</param>
+/// <param name="MaximumSeconds">Optional approved maximum aggregate seconds, applied only if the product is selected.</param>
+/// <param name="Required">Explicit mandatory inclusion: the plan must allocate this product some time. Never inferred.</param>
 public sealed record PortfolioProduct(Guid OpportunityId, decimal? PriorityWeight, decimal? SaturationPerSecond,
-    int? MinimumSeconds = null, int? MaximumSeconds = null);
+    int? MinimumSeconds = null, int? MaximumSeconds = null, bool Required = false);
 public sealed record PortfolioSegment(Guid OpportunityId, int Seconds);
 public sealed record PortfolioPlacement(Guid SlotId, int ApprovedSeconds, int DurationSeconds,
     IReadOnlyList<PortfolioSegment> Segments);
@@ -19,7 +21,10 @@ public sealed record PortfolioPlacement(Guid SlotId, int ApprovedSeconds, int Du
 public sealed record PortfolioOrderEffect(Guid From, Guid To, decimal Value);
 
 /// <summary>Allocation utility (how many seconds each product gets, after aggregating repeated segments) and the
-/// order effect (which product follows which) are reported separately. Either is null when its inputs are missing.</summary>
+/// order effect (which product follows which) are reported separately. Either is null when its inputs are missing.
+/// <see cref="OrderEffect"/> is only the sum of explicitly supplied net directed terms over the distinct transitions
+/// present. It is not a full coherence/redundancy/fatigue/production-cost/attention objective: no such objective is
+/// modelled here (<see cref="FullObjectiveStatus"/>), and no component is defaulted to zero.</summary>
 public sealed record PortfolioSequenceResult(int TotalSeconds, int PlacementCount,
     IReadOnlyDictionary<Guid, int> ProductSeconds, double? ProductUtility)
 {
@@ -31,6 +36,9 @@ public sealed record PortfolioSequenceResult(int TotalSeconds, int PlacementCoun
     /// <summary>Echo of the caller's label for the utility weights; never promoted. See <see cref="DurationEvidenceClasses"/>.</summary>
     public string WeightsEvidenceClass { get; init; } = DurationEvidenceClasses.Unknown;
     public string OrderEvidenceClass { get; init; } = DurationEvidenceClasses.Unknown;
+    /// <summary>Always NOT_MODELLED: a full planning objective needs components (fatigue, production cost,
+    /// measured attention, coherence and redundancy) that this primitive neither receives nor infers.</summary>
+    public string FullObjectiveStatus => PortfolioStatuses.NotModelled;
 }
 
 public static class PortfolioStatuses
@@ -40,6 +48,7 @@ public static class PortfolioStatuses
     public const string MissingEmpiricalInput = "UNAVAILABLE_MISSING_EMPIRICAL_INPUT";
     public const string MissingOrderTerm = "UNAVAILABLE_MISSING_ORDER_TERM";
     public const string OutOfRange = "UNAVAILABLE_OUT_OF_RANGE";
+    public const string NotModelled = "NOT_MODELLED";
 }
 
 public static class PortfolioSequence
@@ -104,17 +113,23 @@ public static class PortfolioSequence
             throw new ArgumentException("TOTAL_DURATION_MISMATCH");
         foreach (var product in merchantProducts)
         {
-            var seconds = secondsByProduct.GetValueOrDefault(product.OpportunityId);
+            if (!secondsByProduct.TryGetValue(product.OpportunityId, out var seconds))
+            {
+                if (product.Required) throw new ArgumentException("REQUIRED_PRODUCT_MISSING");
+                continue;   // authorized but not selected: its limits do not apply
+            }
             if (seconds < (product.MinimumSeconds ?? 0) || seconds > (product.MaximumSeconds ?? MaximumTotalSeconds))
                 throw new ArgumentException("PRODUCT_ALLOCATION_OUT_OF_RANGE");
         }
+        // Canonical order (by OpportunityId) so equivalent product lists in any order give a bit-identical result.
+        var canonical = merchantProducts.OrderBy(p => p.OpportunityId).ToArray();
 
         // Allocation utility: repeated product segments are aggregated first so they cannot restart the
-        // diminishing-return curve. Summed in the caller's product order for a deterministic result. Planning-only:
+        // diminishing-return curve. Summed in canonical OpportunityId order for a deterministic result. Planning-only:
         // it does not model attention, fatigue or production cost, and weights are never fitted here.
         double? utility = 0d;
         var utilityStatus = PortfolioStatuses.Available;
-        foreach (var product in merchantProducts)
+        foreach (var product in canonical)
         {
             if (!secondsByProduct.TryGetValue(product.OpportunityId, out var seconds)) continue;
             if (product.PriorityWeight is not decimal weight || product.SaturationPerSecond is not decimal rate)
@@ -132,6 +147,9 @@ public static class PortfolioSequence
         var orderStatus = PortfolioStatuses.NotSupplied;
         if (orderEffects is not null)
         {
+            // At most one term per ordered pair of distinct listed products: n(n-1), checked before enumeration.
+            if (orderEffects.Count > products.Count * (products.Count - 1))
+                throw new ArgumentException("INVALID_ORDER_EFFECT");
             var terms = new Dictionary<(Guid, Guid), decimal>();
             foreach (var term in orderEffects)
             {

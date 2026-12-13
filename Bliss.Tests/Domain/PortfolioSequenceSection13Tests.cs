@@ -48,9 +48,15 @@ public sealed class PortfolioSequenceSection13Tests
         Assert.Equal(90, PortfolioSequence.Evaluate(true, Bounded(90, 90), plan).ProductSeconds[A]);
         Assert.Equal("PRODUCT_ALLOCATION_OUT_OF_RANGE", Code(() => PortfolioSequence.Evaluate(true, Bounded(91, null), plan)));
         Assert.Equal("PRODUCT_ALLOCATION_OUT_OF_RANGE", Code(() => PortfolioSequence.Evaluate(true, Bounded(null, 89), plan)));
-        // A listed product with an approved minimum cannot be silently left out.
+        // Limits apply to selected products only: an authorized but unused product with a minimum is not mandated...
+        Assert.Equal(60, PortfolioSequence.Evaluate(true, [new(A, 2m, 0.02m), new(B, 1m, 0.04m, 30)], [Placement(60, (A, 60))]).TotalSeconds);
+        // ...unless mandatory inclusion is stated explicitly.
+        Assert.Equal("REQUIRED_PRODUCT_MISSING",
+            Code(() => PortfolioSequence.Evaluate(true, [new(A, 2m, 0.02m), new(B, 1m, 0.04m, 30, Required: true)], [Placement(60, (A, 60))])));
+        // The minimum is checked against the aggregate of split segments, not each segment.
+        Assert.Equal(30, PortfolioSequence.Evaluate(true, Bounded(30, null), [Placement(60, (A, 10), (A, 20), (B, 30))]).ProductSeconds[A]);
         Assert.Equal("PRODUCT_ALLOCATION_OUT_OF_RANGE",
-            Code(() => PortfolioSequence.Evaluate(true, [new(A, 2m, 0.02m), new(B, 1m, 0.04m, 30)], [Placement(60, (A, 60))])));
+            Code(() => PortfolioSequence.Evaluate(true, Bounded(30, null), [Placement(60, (A, 10), (A, 19), (B, 31))])));
         Assert.Equal("INVALID_MERCHANT_PRODUCT", Code(() => PortfolioSequence.Evaluate(true, Bounded(60, 30), plan)));
         Assert.Equal("INVALID_MERCHANT_PRODUCT", Code(() => PortfolioSequence.Evaluate(true, Bounded(-1, null), plan)));
     }
@@ -150,5 +156,101 @@ public sealed class PortfolioSequenceSection13Tests
         Assert.Equal(BitConverter.DoubleToInt64Bits(first.ProductUtility!.Value), BitConverter.DoubleToInt64Bits(second.ProductUtility!.Value));
         Assert.Equal(first.OrderEffect, second.OrderEffect);
         Assert.Equal(first.Transitions, second.Transitions);
+    }
+
+    // ---- Corrections per executive 7665410693 / Factory 7665438254 ----
+
+    private const decimal Kappa = 0.0231049060186648436472410707m;   // ln(2)/30, Factory SYNTHETIC_TEST_ONLY family
+    private static readonly PortfolioProduct[] FactoryProducts = [new(A, 8m, Kappa, 30, 90), new(B, 4m, Kappa, 30, 60)];
+
+    private static (Guid, int)[] Parse(string plan) =>
+        plan.Split(',').Select(x => (x[0] == 'A' ? A : B, int.Parse(x[1..], System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+
+    [Theory]
+    [InlineData("P01", "A60", 6.0)]
+    [InlineData("P02", "A10,A20,A30", 6.0)]
+    [InlineData("P03", "A60,B30", 8.0)]
+    [InlineData("P04", "A30,B30,A30", 8.0)]
+    [InlineData("P05", "B30,A60", 8.0)]
+    [InlineData("P06", "A30,B60", 7.0)]
+    [InlineData("P07", "A10,A20,B30", 6.0)]
+    [InlineData("P08", "A90,B30", 9.0)]
+    [InlineData("P09", "A30,A30", 6.0)]
+    public void Factory_allocation_references_are_reproduced_with_selected_product_bounds(string id, string plan, double utility)
+    {
+        var segments = Parse(plan);
+        var result = PortfolioSequence.Evaluate(true, FactoryProducts, [Placement(segments.Sum(s => s.Item2), segments)]);
+        Assert.InRange(result.ProductUtility!.Value, utility - 1e-12, utility + 1e-12);
+        Assert.Equal(segments.Sum(s => s.Item2), result.ProductSeconds.Values.Sum());
+        Assert.True(id.Length == 3);
+    }
+
+    [Theory]
+    [InlineData("O01", "A60,B30", "1")]
+    [InlineData("O02", "B30,A60", "0")]
+    [InlineData("O03", "A10,A20,A30,B30", "1")]
+    public void Factory_order_references_adapted_as_supplied_net_directed_terms(string id, string plan, string order)
+    {
+        // Net terms AB = 2*3/4 - 1/2 = 1 and BA = 2*1/4 - 1/2 = 0 from the reference; its full 13/2 and 11/2 scores
+        // also subtract fatigue and production cost, which this primitive does not model (FullObjectiveStatus).
+        var segments = Parse(plan);
+        var result = PortfolioSequence.Evaluate(true, FactoryProducts, [Placement(segments.Sum(s => s.Item2), segments)],
+            [new(A, B, 1m), new(B, A, 0m)]);
+        Assert.InRange(result.ProductUtility!.Value, 8.0 - 1e-12, 8.0 + 1e-12);
+        Assert.Equal(decimal.Parse(order, System.Globalization.CultureInfo.InvariantCulture), result.OrderEffect);
+        Assert.Equal(PortfolioStatuses.NotModelled, result.FullObjectiveStatus);
+        Assert.True(id.Length == 3);
+    }
+
+    [Fact]
+    public void A_missing_saturation_rate_on_a_selected_product_makes_utility_unavailable()
+    {
+        var result = PortfolioSequence.Evaluate(true, [new(A, 2m, null), new(B, 1m, 0.04m)], [Placement(60, (A, 30), (B, 30))]);
+        Assert.Null(result.ProductUtility);
+        Assert.Equal(PortfolioStatuses.MissingEmpiricalInput, result.UtilityStatus);
+    }
+
+    [Fact]
+    public void Utility_is_bit_identical_for_every_permutation_of_an_equivalent_product_list()
+    {
+        // IEEE-754 witness: (1e16 + 1) + 1 == 1e16 but (1 + 1) + 1e16 == 1e16 + 2, so caller-order summation differs.
+        var x = new PortfolioProduct(A, 10_000_000_000_000_000m, 1m);
+        var y = new PortfolioProduct(B, 1m, 1m);
+        var z = new PortfolioProduct(C, 1m, 1m);
+        var plan = new[] { Placement(300, (A, 100), (B, 100), (C, 100)) };
+        var bits = new[] { new[] { x, y, z }, new[] { z, y, x }, new[] { y, x, z }, new[] { y, z, x } }
+            .Select(products => BitConverter.DoubleToInt64Bits(PortfolioSequence.Evaluate(true, products, plan).ProductUtility!.Value))
+            .Distinct().ToArray();
+        Assert.Single(bits);
+    }
+
+    [Fact]
+    public void Order_terms_are_bounded_by_the_number_of_ordered_product_pairs()
+    {
+        var plan = new[] { Placement(120, (A, 60), (B, 60)) };
+        Assert.Equal("INVALID_ORDER_EFFECT",
+            Code(() => PortfolioSequence.Evaluate(true, Products, plan, [new(A, B, 1m), new(B, A, 1m), new(A, B, 1m)])));
+    }
+
+    [Fact]
+    public void Maximum_size_witness_is_bounded_and_deterministic()
+    {
+        const decimal ln2 = 0.6931471805599453094172321215m;
+        var ids = Enumerable.Range(1, 100).Select(i => Guid.Parse($"d0000000-0000-4000-8000-{i:D12}")).ToArray();
+        var products = ids.Select(id => new PortfolioProduct(id, 1m, ln2, 1, 3)).ToArray();
+        var segments = Enumerable.Range(0, 300).Select(i => (ids[i % 100], 1)).ToArray();
+        var terms = ids.SelectMany(f => ids.Where(t => t != f).Select(t => new PortfolioOrderEffect(f, t, 0.01m))).ToArray();
+        Assert.Equal(9900, terms.Length);
+
+        var result = PortfolioSequence.Evaluate(true, products, [Placement(300, segments)], terms, requiredTotalSeconds: 300);
+        Assert.All(result.ProductSeconds.Values, s => Assert.Equal(3, s));
+        Assert.InRange(result.ProductUtility!.Value, 87.5 - 1e-12, 87.5 + 1e-12);        // 100 * (1 - 2^-3)
+        Assert.Equal(100, result.Transitions.Count);                                      // p0->p1 ... p99->p0, each once
+        Assert.Equal(1.00m, result.OrderEffect);
+
+        Assert.Equal("INVALID_ORDER_EFFECT", Code(() => PortfolioSequence.Evaluate(true, products, [Placement(300, segments)],
+            [.. terms, terms[0]])));
+        Assert.Equal("INVALID_PORTFOLIO_CONFIGURATION", Code(() => PortfolioSequence.Evaluate(true,
+            [.. products, new PortfolioProduct(Guid.Parse("d0000000-0000-4000-8000-000000000999"), 1m, ln2)], [Placement(300, segments)])));
     }
 }
