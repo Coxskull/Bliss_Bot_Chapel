@@ -142,6 +142,12 @@ public sealed class GeminiBridgeToolsTests
         Assert.Equal(383, relay.Body["issue"]!.GetValue<int>());
         Assert.Equal("BRIDGE_OPERATION_REFUSED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
             RelayWriter(relay).BridgeIssueAsync("issue_edit", new JsonObject(), default))).Reason);
+        Assert.Equal("BRIDGE_COMMENT_REFUSED_USE_NEW_KEY", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            RelayWriter(new Relay("issue_comment_create", "FORBIDDEN", "null", "BRIDGE_COMMENT_REFUSED_USE_NEW_KEY"))
+                .BridgeIssueAsync("issue_comment_create", new JsonObject { ["repo"] = Factory }, default))).Reason);
+        Assert.Equal("REPOSITORY_PERMISSION_DENIED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
+            RelayWriter(new Relay("issue_get", "FORBIDDEN", "null", "SOMETHING_ELSE"))
+                .BridgeIssueAsync("issue_get", new JsonObject { ["repo"] = Factory }, default))).Reason);
         Assert.Equal("IDEMPOTENCY_KEY_REUSED", (await Assert.ThrowsAsync<RepositoryWriterException>(() =>
             RelayWriter(new Relay("issue_comment_create", "CONFLICT", "null", "IDEMPOTENCY_KEY_REUSED"))
                 .BridgeIssueAsync("issue_comment_create", new JsonObject { ["repo"] = Factory }, default))).Reason);

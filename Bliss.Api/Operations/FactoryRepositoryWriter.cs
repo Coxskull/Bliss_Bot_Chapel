@@ -76,7 +76,7 @@ public sealed class FactoryRepositoryWriter(IConfiguration config, string actor,
             "OK" => envelope["data"] as JsonObject ?? throw new RepositoryWriterException("EXECUTION_RELAY_RESPONSE_INVALID"),
             "NOT_FOUND" => null,
             "CONFLICT" => throw new RepositoryWriterException(S(envelope, "reason") is "BRANCH_HEAD_MOVED" or "PULL_REQUEST_HEAD_MOVED" or "IDEMPOTENCY_KEY_REUSED" ? S(envelope, "reason")! : "REPOSITORY_CONFLICT"),
-            "FORBIDDEN" => throw new RepositoryWriterException("REPOSITORY_PERMISSION_DENIED"),
+            "FORBIDDEN" => throw new RepositoryWriterException(S(envelope, "reason") is { } fr && BridgeForbiddenReasons.Contains(fr) ? fr : "REPOSITORY_PERMISSION_DENIED"),
             _ => throw new RepositoryWriterException(S(envelope, "reason") is { } r && Regex.IsMatch(r, @"\A[A-Z0-9_]{1,80}\z") ? r : "REPOSITORY_ERROR")
         };
     }
@@ -153,6 +153,9 @@ public sealed class FactoryRepositoryWriter(IConfiguration config, string actor,
     // AGM-GEMINI-BRIDGE-018: the four bridge-thread relay ops (Factory gemini-bridge-issue-ops.mjs). Arguments are
     // already validated by GeminiExecutionTools; the Factory validates them again because it holds the credential.
     public static readonly IReadOnlyList<string> BridgeIssueOps = ["issue_get", "issue_comments", "issue_comment_get", "issue_comment_create"];
+    // Exact relay refusals that mean "nothing was posted" and are safe to report to Gemini as-is.
+    private static readonly HashSet<string> BridgeForbiddenReasons = new(StringComparer.Ordinal)
+        { "BRIDGE_COMMENT_REFUSED_USE_NEW_KEY", "COMMENT_MENTION_REFUSED", "COMMENT_SECRET_PATTERN_REFUSED", "COMMENT_MARKER_RESERVED", "COMMENT_BODY_INVALID" };
     public Task<JsonObject?> BridgeIssueAsync(string op, JsonObject args, CancellationToken ct) =>
         BridgeIssueOps.Contains(op) ? CallAsync(op, (JsonObject)args.DeepClone(), ct) : throw new RepositoryWriterException("BRIDGE_OPERATION_REFUSED");
 
