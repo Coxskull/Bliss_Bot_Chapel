@@ -34,7 +34,7 @@ public static class OpportunityAuthorityVerification
     public const string Pass = "PASS", Fail = "FAIL", NotProvided = "NOT_PROVIDED", Unavailable = "UNAVAILABLE",
         NotEstablishedResult = "NOT_ESTABLISHED", PolicyUndecided = "POLICY_UNDECIDED", Info = "INFO";
 
-    public const string Blocked = "BLOCKED", Incomplete = "INCOMPLETE", NotEstablished = "NOT_ESTABLISHED", AlreadyVerified = "ALREADY_VERIFIED";
+    public const string Blocked = "BLOCKED", Incomplete = "INCOMPLETE", NotEstablished = "NOT_ESTABLISHED";
 
     /// <summary>Proposed provenance kinds. A proposal only: accepting any of them is an owner policy decision.</summary>
     public static readonly IReadOnlyList<string> ProposedProvenanceKinds =
@@ -55,7 +55,8 @@ public static class OpportunityAuthorityVerification
 
     public sealed record Check(string Id, string Result, string Detail);
 
-    public sealed record Preview(string Schema, Guid AdvertiserId, Guid OpportunityId, string CurrentAuthority, string Readiness,
+    /// <param name="StoredAuthorityStatus">The stored status as read in <paramref name="Snapshot"/>: an observation, never readiness.</param>
+    public sealed record Preview(string Schema, Guid AdvertiserId, Guid OpportunityId, string StoredAuthorityStatus, string Readiness,
         string Snapshot, IReadOnlyList<Check> Checks, IReadOnlyList<string> MissingPolicyDecisions, string DownstreamReadiness,
         string AuthorityChange, string QuoteIssuance);
 
@@ -65,12 +66,13 @@ public static class OpportunityAuthorityVerification
     private static bool Market(string? value) => value is { Length: 2 } && value.All(c => c is >= 'A' and <= 'Z');
 
     /// <summary>
-    /// The readiness implied by a set of checks. FAIL or UNAVAILABLE blocks; a missing input is incomplete; anything not
-    /// established or policy-undecided is NOT_ESTABLISHED. No combination yields eligibility.
+    /// The readiness implied by a set of checks alone. FAIL or UNAVAILABLE blocks first (an already VERIFIED opportunity is a
+    /// FAIL on AUTHORITY_CANDIDATE); a missing input is incomplete; anything not established or policy-undecided is
+    /// NOT_ESTABLISHED. The stored authority status is reported separately and never decides readiness. No combination
+    /// yields eligibility.
     /// </summary>
-    public static string ReadinessOf(string currentAuthority, IReadOnlyList<Check> checks) =>
-        currentAuthority == "VERIFIED" ? AlreadyVerified
-        : checks.Any(c => c.Result is Fail or Unavailable) ? Blocked
+    public static string ReadinessOf(IReadOnlyList<Check> checks) =>
+        checks.Any(c => c.Result is Fail or Unavailable) ? Blocked
         : checks.Any(c => c.Result == NotProvided) ? Incomplete
         : NotEstablished;
 
@@ -142,7 +144,7 @@ public static class OpportunityAuthorityVerification
             ? "No external opportunity id."
             : "External opportunity id present. An identifier is not authority or provenance."));
 
-        return new Preview(Schema, advertiserId, opportunityId, o.AuthorityStatus, ReadinessOf(o.AuthorityStatus, checks), snapshot,
+        return new Preview(Schema, advertiserId, opportunityId, o.AuthorityStatus, ReadinessOf(checks), snapshot,
             checks, MissingPolicyDecisions,
             DownstreamReadiness: "NOT_EVALUATED: creator authority, approved match and evidence-backed rate are separate requirements",
             AuthorityChange: "NONE", QuoteIssuance: "UNCHANGED");
@@ -158,7 +160,7 @@ public static class OpportunityAuthorityVerification
 
     // Draft lineage per existing rules: a customer budget statement is stated on the customer's own draft scope, and a link
     // target may never be that scope. An opportunity named as any statement's source scope is draft lineage. Only PostgreSQL
-    // holds the statement store; elsewhere the lineage cannot be checked and the result fails closed.
+    // holds the statement store; elsewhere, or without the store, the lineage cannot be checked and the result fails closed.
     private static async Task<Check> DraftLineageAsync(BlissDbContext db, Guid advertiserId, Guid opportunityId, CancellationToken ct)
     {
         const string Id = "NO_CUSTOMER_DRAFT_LINEAGE";
@@ -169,7 +171,7 @@ public static class OpportunityAuthorityVerification
         var tx = db.Database.CurrentTransaction?.GetDbTransaction() as NpgsqlTransaction;
         await using (var present = new NpgsqlCommand("SELECT to_regclass('commercial.customer_budget_statements') IS NOT NULL", connection, tx))
             if (await present.ExecuteScalarAsync(ct) is not true)
-                return new Check(Id, Pass, "No budget statement store, so no statement names this opportunity as a draft scope.");
+                return new Check(Id, Unavailable, "The budget statement store is absent; absence of the store is not evidence that no draft lineage exists.");
         await using var command = new NpgsqlCommand(
             "SELECT EXISTS (SELECT 1 FROM commercial.customer_budget_statements WHERE advertiser_id = @a AND advertiser_opportunity_id = @o)",
             connection, tx);

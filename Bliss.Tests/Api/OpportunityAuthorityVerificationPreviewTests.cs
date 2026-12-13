@@ -72,7 +72,7 @@ public sealed class OpportunityAuthorityVerificationPreviewTests
     internal static void AssertNeverEligible(V.Preview p)
     {
         Assert.NotEqual("VERIFIED", p.Readiness);
-        Assert.Contains(p.Readiness, new[] { V.Blocked, V.Incomplete, V.NotEstablished, V.AlreadyVerified });
+        Assert.Contains(p.Readiness, new[] { V.Blocked, V.Incomplete, V.NotEstablished });
         Assert.Equal("NONE", p.AuthorityChange);
         Assert.Equal("UNCHANGED", p.QuoteIssuance);
         Assert.StartsWith("NOT_EVALUATED", p.DownstreamReadiness);    // creator / match / rate kept separate
@@ -92,11 +92,14 @@ public sealed class OpportunityAuthorityVerificationPreviewTests
         var all = new[] { V.Pass, V.Fail, V.NotProvided, V.Unavailable, V.NotEstablishedResult, V.PolicyUndecided, V.Info };
         foreach (var a in all) foreach (var b in all)
         {
-            var r = V.ReadinessOf("UNVERIFIED", [new("x", a, ""), new("y", b, "")]);
+            var r = V.ReadinessOf([new("x", a, ""), new("y", b, "")]);
             Assert.Contains(r, new[] { V.Blocked, V.Incomplete, V.NotEstablished });
         }
-        Assert.Equal(V.NotEstablished, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass, "")]));   // even all-pass is not established
-        Assert.Equal(V.Blocked, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass, ""), new("y", V.Unavailable, "")]));
+        Assert.Equal(V.NotEstablished, V.ReadinessOf([new("x", V.Pass, "")]));   // even all-pass is not established
+        Assert.Equal(V.Blocked, V.ReadinessOf([new("x", V.Pass, ""), new("y", V.Unavailable, "")]));
+        // Blockers decide first: an already verified record with an unavailable snapshot is BLOCKED, never a verified outcome.
+        Assert.Equal(V.Blocked, V.ReadinessOf([new("AUTHORITY_CANDIDATE", V.Fail, ""), new("COHERENT_SNAPSHOT", V.Unavailable, "")]));
+        Assert.Equal(V.Blocked, V.ReadinessOf([new("COHERENT_SNAPSHOT", V.Unavailable, ""), new("x", V.NotProvided, "")]));
     }
 
     [Fact]
@@ -158,7 +161,9 @@ public sealed class OpportunityAuthorityVerificationPreviewTests
         Assert.Equal(V.Fail, Result(synthetic, "AUTHORITY_CANDIDATE"));
         Assert.Equal(V.Fail, Result((await V.EvaluateAsync(db, f.Advertiser, f.NoMarket, Staff, null, null, default))!, "MARKET_DECLARED"));
         var verified = (await V.EvaluateAsync(db, f.Advertiser, f.Verified, Staff, null, null, default))!;
-        Assert.Equal(V.AlreadyVerified, verified.Readiness);
+        Assert.Equal(V.Blocked, verified.Readiness);                       // stored status never decides readiness
+        Assert.Equal("VERIFIED", verified.StoredAuthorityStatus);
+        Assert.Equal(V.Fail, Result(verified, "AUTHORITY_CANDIDATE"));
         AssertNeverEligible(verified);
     }
 

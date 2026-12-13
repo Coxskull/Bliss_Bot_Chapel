@@ -45,14 +45,6 @@ public sealed class OpportunityAuthorityVerificationPostgresTests
         {
             BlissDbContext Db() => new(new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(target).Options);
             await using (var db = Db()) await db.GetService<IRelationalDatabaseCreator>().CreateTablesAsync();
-            await using (var c = new NpgsqlConnection(target))
-            {
-                await c.OpenAsync();
-                await using var schema = new NpgsqlCommand("CREATE SCHEMA IF NOT EXISTS commercial", c);
-                await schema.ExecuteNonQueryAsync();
-            }
-            await CustomerBudgetStatements.InstallOnceAsync(target);
-
             T.Fixture f;
             Guid lineage;
             await using (var db = Db())
@@ -67,14 +59,6 @@ public sealed class OpportunityAuthorityVerificationPostgresTests
                     MarketCountryCode = "PH", Status = "ACTIVE", AuthorityStatus = "UNVERIFIED" });
                 await db.SaveChangesAsync();
             }
-            await using (var c = new NpgsqlConnection(target))
-            {
-                await c.OpenAsync();
-                var (_, statement) = await CustomerBudgetStatements.StateAsync(c, new CustomerBudgetStatements.Scope(f.Advertiser, lineage, "PH", null),
-                    123_456, "PHP", 2, T.Customer, "lineage-budget-0001", default);
-                Assert.NotNull(statement);
-            }
-
             async Task<V.Preview> Coherent(Guid opportunity, string reviewer = T.Staff)
             {
                 await using var db = Db();
@@ -83,10 +67,33 @@ public sealed class OpportunityAuthorityVerificationPostgresTests
                 await tx.RollbackAsync();
                 return p!;
             }
+
+            // Without the budget statement store, lineage cannot be checked: UNAVAILABLE, never PASS.
+            var storeAbsent = await Coherent(f.Candidate);
+            Assert.Equal(V.Unavailable, T.Result(storeAbsent, "NO_CUSTOMER_DRAFT_LINEAGE"));
+            Assert.Equal(V.Blocked, storeAbsent.Readiness);
+
+            await using (var c = new NpgsqlConnection(target))
+            {
+                await c.OpenAsync();
+                await using var schema = new NpgsqlCommand("CREATE SCHEMA IF NOT EXISTS commercial", c);
+                await schema.ExecuteNonQueryAsync();
+            }
+            await CustomerBudgetStatements.InstallOnceAsync(target);
+            await using (var c = new NpgsqlConnection(target))
+            {
+                await c.OpenAsync();
+                var (_, statement) = await CustomerBudgetStatements.StateAsync(c, new CustomerBudgetStatements.Scope(f.Advertiser, lineage, "PH", null),
+                    123_456, "PHP", 2, T.Customer, "lineage-budget-0001", default);
+                Assert.NotNull(statement);
+            }
+
             async Task<(int Events, int Quotes, long Statements, string[] Authority, string Membership)> Records()
             {
                 await using var db = Db();
-                var authority = await db.AdvertiserOpportunities.AsNoTracking().OrderBy(o => o.Id).Select(o => o.Id + ":" + o.AuthorityStatus + ":" + o.Status).ToArrayAsync();
+                var authority = (await db.AdvertiserOpportunities.AsNoTracking().OrderBy(o => o.Id)
+                        .Select(o => new { o.Id, o.AuthorityStatus, o.Status }).ToListAsync())
+                    .Select(o => $"{o.Id}:{o.AuthorityStatus}:{o.Status}").ToArray();
                 var membership = (await db.AdvertiserAccountMemberships.AsNoTracking().SingleAsync(m => m.Subject == T.Customer)).Status;
                 await using var c = new NpgsqlConnection(target);
                 await c.OpenAsync();
@@ -116,6 +123,10 @@ public sealed class OpportunityAuthorityVerificationPostgresTests
             Assert.Equal(V.Pass, T.Result(drafted, "NOT_RESERVED_CUSTOMER_DRAFT_PROGRAM"));
             Assert.Equal(V.Blocked, drafted.Readiness);
             Assert.Equal(V.Fail, T.Result(await Coherent(f.ReservedDraft), "NOT_RESERVED_CUSTOMER_DRAFT_PROGRAM"));
+            // A stored VERIFIED status is reported as observed, and readiness is still decided by the blockers alone.
+            var verified = await Coherent(f.Verified);
+            Assert.Equal("VERIFIED", verified.StoredAuthorityStatus);
+            Assert.Equal(V.Blocked, verified.Readiness);
 
             // AP-34: outside one repeatable-read transaction the snapshot is never presented as current.
             await using (var db = Db())
