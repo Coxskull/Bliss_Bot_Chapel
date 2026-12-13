@@ -189,9 +189,14 @@ public sealed class GeminiExecutionTools(IGeminiRepositoryWriter writer, string 
     static JsonObject Int(string description, long minimum, long maximum) =>
         new() { ["type"] = "integer", ["description"] = description, ["minimum"] = minimum, ["maximum"] = maximum };
 
-    private static long? Integer(JsonObject a, string key) =>
-        a[key] is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.TryGetValue<double>(out var d)
-            && !double.IsNaN(d) && d == Math.Floor(d) && d >= 1 && d <= 9_007_199_254_740_991 ? (long)d : null;
+    // Positive integral JSON number (Gemini may send 12 or 12.0); values built in-process are accepted as well as parsed ones.
+    private static long? Integer(JsonObject a, string key)
+    {
+        if (a[key] is not JsonValue v || v.GetValueKind() != JsonValueKind.Number) return null;
+        if (v.TryGetValue<long>(out var l)) return l >= 1 ? l : null;
+        if (v.TryGetValue<int>(out var i)) return i >= 1 ? i : null;
+        return v.TryGetValue<double>(out var d) && !double.IsNaN(d) && d == Math.Floor(d) && d >= 1 && d <= 9_007_199_254_740_991 ? (long)d : null;
+    }
 
     private async Task<Outcome> BridgeAsync(string name, string op, JsonObject a, JsonObject relayArgs, CancellationToken ct)
     {
