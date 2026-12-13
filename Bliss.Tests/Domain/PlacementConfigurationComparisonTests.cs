@@ -423,6 +423,51 @@ public sealed class PlacementConfigurationMoneyTests
         Assert.Equal(21_056L, noTerms.Money.AllInMinor);
     }
 
+    // Executive 7668136041 / Factory 7668190892: unknown cost scope is not "no costs".
+    [Fact]
+    public void Omitted_configuration_costs_leave_the_all_in_total_unavailable_but_an_explicit_empty_list_does_not()
+    {
+        var omitted = C180() with { ConfigurationCosts = null };
+        var empty = C180() with { Id = "C180-empty", ConfigurationCosts = [] };
+        var result = PlacementConfigurationComparison.Compare(Products, [omitted, empty], "PHP", settlement: Terms, tax: Tax);
+
+        var o = result.Configurations[0].Money;
+        Assert.Equal(18_000L, o.PlacementPriceMinor);          // independently known price and split are preserved
+        Assert.Equal(4_050L, o.AlphaMinor);
+        Assert.Equal(13_950L, o.CreatorMinor);
+        Assert.Null(o.ConfigurationCostMinor);
+        Assert.Equal(PortfolioStatuses.NotSupplied, o.ConfigurationCostStatus);
+        Assert.Null(o.SubtotalMinor);
+        Assert.Null(o.TaxMinor);
+        Assert.Null(o.AllInMinor);
+        Assert.Equal(PortfolioStatuses.NotSupplied, o.AllInStatus);
+
+        var e = result.Configurations[1].Money;
+        Assert.Equal(0L, e.ConfigurationCostMinor);
+        Assert.Equal(PortfolioStatuses.Available, e.ConfigurationCostStatus);
+        Assert.Equal(18_000L, e.SubtotalMinor);
+        Assert.Equal(2_160L, e.TaxMinor);                        // 12% of 18,000, half-up
+        Assert.Equal(20_160L, e.AllInMinor);
+        Assert.Equal(PortfolioStatuses.Available, e.AllInStatus);
+    }
+
+    // Placement revenue is already in each placement price; a CREATOR_PLACEMENT cost line would count it twice.
+    [Fact]
+    public void A_placement_cost_line_at_configuration_level_is_refused_not_counted_twice()
+    {
+        var duplicate = C180() with
+        {
+            ConfigurationCosts = [.. Shared, new("CREATOR_PLACEMENT", "same placement again", 18_000, "PHP", "SYNTHETIC_TEST_ONLY", true)],
+        };
+        var a = Assert.Single(PlacementConfigurationComparison.Compare(Products, [duplicate], "PHP", settlement: Terms, tax: Tax).Configurations);
+        Assert.False(a.Feasible);
+        Assert.Equal("PLACEMENT_COST_COUNTED_TWICE:3", a.Refusal);
+        Assert.Null(a.Money.AllInMinor);
+        // The N16 reference itself is unchanged.
+        var reference = Assert.Single(PlacementConfigurationComparison.Compare(Products, [C180()], "PHP", settlement: Terms, tax: Tax).Configurations);
+        Assert.Equal(21_056L, reference.Money.AllInMinor);
+    }
+
     [Fact]
     public void An_infeasible_minor_unit_split_is_reported_from_the_existing_engine_not_rounded_away()
     {

@@ -44,7 +44,9 @@ public sealed record ConfigurationPlacement(
 /// non-empty scope; nothing is converted between scopes.</param>
 /// <param name="ConfigurationCosts">Supplied configuration-level costs (for example one shared production, external
 /// distribution, a legitimate external fee), reusing <see cref="CostLine"/>. Each line is added exactly once to the
-/// configuration, never multiplied by the placement count.</param>
+/// configuration, never multiplied by the placement count. Null means the cost scope is UNKNOWN (no all-in total); an
+/// explicit empty list means no additional costs. Placement revenue is already in each placement's price, so a
+/// CREATOR_PLACEMENT line here is refused rather than counted twice.</param>
 public sealed record PlacementConfiguration(string Id, IReadOnlyList<ConfigurationPlacement> Placements,
     IReadOnlyDictionary<string, decimal>? Components = null, string? MetricScope = null,
     IReadOnlyList<CostLine>? ConfigurationCosts = null);
@@ -135,6 +137,10 @@ public sealed record PlacementComparisonResult(
 /// No booking, hold, quote, payment, write or optimizer: section 15 inventory optimization is out of scope.</summary>
 public static class PlacementConfigurationComparison
 {
+    /// <summary>Cost kinds already represented by <see cref="ConfigurationPlacement.PriceMinor"/>; refused as
+    /// configuration-level costs so the same amount is never counted twice.</summary>
+    public static readonly IReadOnlyList<string> PlacementCostKinds = ["CREATOR_PLACEMENT"];
+
     public const int MaximumConfigurations = 10;
     public const int MaximumPlacementsPerConfiguration = 10;
     public const int MaximumProducts = 100;
@@ -286,12 +292,15 @@ public static class PlacementConfigurationComparison
         // Validate every supplied amount first: a missing or overflowing early entry must not hide a later invalid one.
         for (var i = 0; i < c.Placements.Count; i++)
             if (c.Placements[i].PriceMinor is <= 0) { refusal = "INVALID_PRICE:" + i; return ConfigurationMoney.None; }
+        var costsSupplied = c.ConfigurationCosts is not null;
         var costs = c.ConfigurationCosts ?? [];
         for (var i = 0; i < costs.Count; i++)
         {
             var line = costs[i];
             if (line is null || !CustomQuoteCalculator.CostKinds.Contains(line.Kind, StringComparer.Ordinal) || line.AmountMinor <= 0)
             { refusal = "INVALID_CONFIGURATION_COST:" + i; return ConfigurationMoney.None; }
+            if (PlacementCostKinds.Contains(line.Kind, StringComparer.Ordinal))
+            { refusal = "PLACEMENT_COST_COUNTED_TWICE:" + i; return ConfigurationMoney.None; }
             // No exchange-rate conversion: a cost in another currency makes this configuration incomparable.
             if (!string.Equals(line.CurrencyCode, currency, StringComparison.Ordinal))
             { refusal = "CONFIGURATION_COST_CURRENCY_MISMATCH:" + i; return ConfigurationMoney.None; }
@@ -325,17 +334,22 @@ public static class PlacementConfigurationComparison
         }
         else if (terms is not null) settlementStatus = priceStatus;
 
-        long? configurationCost = 0;
-        var costStatus = costs.Count == 0 ? PortfolioStatuses.NotSupplied : PortfolioStatuses.Available;
-        var unverified = costs.Any(l => !l.Verified || string.IsNullOrWhiteSpace(l.EvidenceReference));
-        try { configurationCost = checked(costs.Sum(l => l.AmountMinor)); }
-        catch (OverflowException) { configurationCost = null; costStatus = PortfolioStatuses.OutOfRange; }
-        if (unverified && costStatus == PortfolioStatuses.Available) costStatus = PortfolioStatuses.MissingEmpiricalInput;
+        // Unknown cost scope (null) is not "no costs" (explicit empty list): only the latter yields a total.
+        long? configurationCost = null;
+        var costStatus = PortfolioStatuses.NotSupplied;
+        if (costsSupplied)
+        {
+            costStatus = PortfolioStatuses.Available;
+            try { configurationCost = checked(costs.Sum(l => l.AmountMinor)); }
+            catch (OverflowException) { costStatus = PortfolioStatuses.OutOfRange; }
+            if (costStatus == PortfolioStatuses.Available && costs.Any(l => !l.Verified || string.IsNullOrWhiteSpace(l.EvidenceReference)))
+                costStatus = PortfolioStatuses.MissingEmpiricalInput;
+        }
 
         long? subtotal = null, taxMinor = null, allIn = null;
         string allInStatus;
         if (priceStatus != PortfolioStatuses.Available) allInStatus = priceStatus;
-        else if (costStatus is PortfolioStatuses.OutOfRange or PortfolioStatuses.MissingEmpiricalInput) allInStatus = costStatus;
+        else if (costStatus != PortfolioStatuses.Available) allInStatus = costStatus;
         else if (tax is null || !tax.Verified || tax.RateBasisPoints is < 0 or > 10_000 ||
                  string.IsNullOrWhiteSpace(tax.Jurisdiction) || string.IsNullOrWhiteSpace(tax.SourceReference))
         {
