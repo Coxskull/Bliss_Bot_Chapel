@@ -16,7 +16,7 @@ public sealed class InventoryPlannerTests
 
     private static InventoryCandidate C(string id, int slot, int start, int duration, long price, decimal score,
         string resource = "R", long floor = 0) =>
-        new(id, Slot(slot), resource, start, duration, true, true, true, price, floor, score, false, duration, true);
+        new(id, Slot(slot), resource, start, duration, true, true, true, price, floor, score, false, 300, true);
 
     private static InventoryWindow W(int? eligible = 1800, string resource = "R", IReadOnlyList<CommittedInterval>? commitments = null,
         decimal? shadow = null, string? shadowScope = Scope, int start = 0, int end = 1800) =>
