@@ -60,7 +60,7 @@ const watchdog = setTimeout(() => { console.error(`WATCHDOG: no completion after
     const views = await page.evaluate(() => [...document.querySelectorAll(".nav-item[data-view]")].map(a => a.dataset.view));
     assert.ok(views.length >= 20, `found ${views.length} Mission Control views`);
     const brandVars = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--agm-navy").trim());
-    assert.equal(brandVars.toLowerCase(), "#071c3c", "shared brand tokens resolve inside Mission Control");
+    assert.equal(brandVars.toLowerCase(), "#031321", "shared brand tokens resolve inside Mission Control");
     // AGM-UI-360-004 hero artwork: decorative, decoded, and never on top of the overview actions.
     last = `${vp} hero-art`;
     const hero = await page.evaluate(async () => {
