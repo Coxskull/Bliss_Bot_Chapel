@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Claims;
 using Bliss.Api.Controllers;
 using Bliss.Api.Operations;
@@ -10,37 +11,42 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using V = Bliss.Api.Operations.OpportunityAuthorityVerification;
 
 namespace Bliss.Tests.Api;
 
-// AGM-015 T02: the advertiser opportunity verification PREVIEW is read-only and non-authorizing. It reports the proposed
-// criteria for an existing opportunity, never writes, never returns VERIFIED, and stays closed (own switch, review lane,
-// and not on the public edge gate). Fictional identities and synthetic ids only.
+// AGM-015 T02: the advertiser opportunity verification PREVIEW is read-only and non-authorizing. It never claims
+// eligibility, never writes, labels baseline consent, digest format and membership checks for what they are, and stays
+// closed (own switch, review lane, not on the public edge gate). Case ids refer to Factory's synthetic vectors (AP-xx).
+// The in-memory provider has no transaction, so every result here is also BLOCKED on COHERENT_SNAPSHOT; the PostgreSQL
+// tests (OpportunityAuthorityVerificationPostgresTests) cover the coherent path. Fictional identities, synthetic ids.
 public sealed class OpportunityAuthorityVerificationPreviewTests
 {
-    private const string Customer = "customer-fictional-subject";
-    private const string Staff = "staff-fictional-subject";
-    private static readonly string GoodDigest = new('a', 64);
+    internal const string Customer = "customer-fictional-subject";
+    internal const string Staff = "staff-fictional-subject";
+    internal static readonly string GoodDigest = new('a', 64);
 
-    private sealed record Fixture(BlissDbContext Db, Guid Advertiser, Guid OtherAdvertiser, Guid Candidate, Guid Draft, Guid Synthetic,
-        Guid Verified, Guid NoMarket, Guid OtherAdvertiserOpportunity);
+    internal sealed record Fixture(Guid Advertiser, Guid OtherAdvertiser, Guid Candidate, Guid ReservedDraft, Guid InactiveDraft,
+        Guid Synthetic, Guid Verified, Guid NoMarket, Guid OtherAdvertiserOpportunity);
 
-    private static async Task<Fixture> Seed(bool consent = true)
+    internal static async Task<Fixture> Seed(BlissDbContext db, bool consent = true)
     {
-        var db = new BlissDbContext(new DbContextOptionsBuilder<BlissDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
         var a = Guid.NewGuid(); var b = Guid.NewGuid();
         db.Advertisers.AddRange(new Advertiser { Id = a, Name = "Fictional A", CountryCode = "PH", CreatedAt = DateTime.UtcNow },
             new Advertiser { Id = b, Name = "Fictional B", CountryCode = "PH", CreatedAt = DateTime.UtcNow });
-        Guid Opp(Guid advertiser, string authority, string status, string? market, string name, string? external = null)
+        Guid Opp(Guid advertiser, string authority, string status, string? market, string name, string? externalProgram = null, string? external = null)
         {
-            var program = new AdvertiserProgram { Id = Guid.NewGuid(), AdvertiserId = advertiser, Name = name + " program", Status = status };
+            var program = new AdvertiserProgram { Id = Guid.NewGuid(), AdvertiserId = advertiser, Name = name + " program", Status = status,
+                ExternalProgramId = externalProgram };
             var opportunity = new AdvertiserOpportunity { Id = Guid.NewGuid(), AdvertiserProgramId = program.Id, Name = name,
                 MarketCountryCode = market, Status = status, AuthorityStatus = authority, ExternalOpportunityId = external };
             db.AdvertiserPrograms.Add(program); db.AdvertiserOpportunities.Add(opportunity);
             return opportunity.Id;
         }
-        var candidate = Opp(a, "UNVERIFIED", "ACTIVE", "PH", "Candidate PH", "EXT-FICTIONAL-1");
-        var draft = Opp(a, "UNVERIFIED", "DRAFT", null, "Customer draft");
+        var candidate = Opp(a, "UNVERIFIED", "ACTIVE", "PH", "Candidate PH", external: "EXT-FICTIONAL-1");
+        // A reserved draft program that is (wrongly) ACTIVE: status alone must not pass it as separate from the draft.
+        var reserved = Opp(a, "UNVERIFIED", "ACTIVE", "PH", "Reserved draft marker", externalProgram: V.DraftProgramMarker);
+        var inactive = Opp(a, "UNVERIFIED", "DRAFT", null, "Customer draft", externalProgram: V.DraftProgramMarker);
         var synthetic = Opp(a, "SYNTHETIC_FIXTURE", "ACTIVE", "PH", "Synthetic PH");
         var verified = Opp(a, "VERIFIED", "ACTIVE", "PH", "Verified PH");
         var noMarket = Opp(a, "UNVERIFIED", "ACTIVE", null, "No market");
@@ -54,105 +60,142 @@ public sealed class OpportunityAuthorityVerificationPreviewTests
             CreatedAt = DateTime.UtcNow });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        return new Fixture(db, a, b, candidate, draft, synthetic, verified, noMarket, other);
+        return new Fixture(a, b, candidate, reserved, inactive, synthetic, verified, noMarket, other);
     }
 
-    private static string Result(OpportunityAuthorityVerification.Preview p, string id) => p.Checks.Single(c => c.Id == id).Result;
+    private static BlissDbContext Memory() =>
+        new(new DbContextOptionsBuilder<BlissDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
 
-    [Fact]
-    public async Task Complete_candidate_is_at_most_eligible_pending_policy_and_nothing_is_written()
+    internal static string Result(V.Preview p, string id) => p.Checks.Single(c => c.Id == id).Result;
+
+    // Requirements that no input can satisfy today: they keep every outcome short of eligibility (AP-01, AP-05/06, AP-11/12, AP-31).
+    internal static void AssertNeverEligible(V.Preview p)
     {
-        var f = await Seed();
-        var before = await f.Db.AdvertiserOpportunities.AsNoTracking().OrderBy(o => o.Id).Select(o => new { o.Id, o.AuthorityStatus, o.Status }).ToListAsync();
-        var p = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Candidate, Staff,
-            "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        Assert.NotNull(p);
-        Assert.Equal(OpportunityAuthorityVerification.EligiblePendingPolicy, p!.Readiness);
-        Assert.Equal("UNVERIFIED", p.CurrentAuthority);
+        Assert.NotEqual("VERIFIED", p.Readiness);
+        Assert.Contains(p.Readiness, new[] { V.Blocked, V.Incomplete, V.NotEstablished, V.AlreadyVerified });
         Assert.Equal("NONE", p.AuthorityChange);
         Assert.Equal("UNCHANGED", p.QuoteIssuance);
-        Assert.DoesNotContain(p.Checks, c => c.Result == OpportunityAuthorityVerification.Fail);
-        Assert.Equal(OpportunityAuthorityVerification.PolicyUndecided, Result(p, "SECOND_REVIEWER"));
-        Assert.Equal(OpportunityAuthorityVerification.PolicyUndecided, Result(p, "REVOCATION_AND_EXPIRY"));
-        Assert.Equal(OpportunityAuthorityVerification.Info, Result(p, "EXTERNAL_REFERENCE"));   // an identifier is never authority
-        Assert.Contains("UNVERIFIED", p.Checks.Single(c => c.Id == "PROVENANCE_EVIDENCE").Detail);
+        Assert.StartsWith("NOT_EVALUATED", p.DownstreamReadiness);    // creator / match / rate kept separate
+        Assert.Equal(V.NotEstablishedResult, Result(p, "COMMERCIAL_SCOPE_CONSENT"));
+        Assert.Equal(V.NotEstablishedResult, Result(p, "PROVENANCE_EVIDENCE"));
+        Assert.Equal(V.NotEstablishedResult, Result(p, "INDEPENDENT_EVIDENCE_REVIEW"));
+        Assert.Equal(V.NotEstablishedResult, Result(p, "REVOCATION_HONOURED_BY_READERS"));
+        Assert.Equal(V.PolicyUndecided, Result(p, "SECOND_REVIEWER"));
+        Assert.Equal(V.PolicyUndecided, Result(p, "FRESHNESS_AND_EXPIRY"));
+        Assert.Equal(V.Info, Result(p, "EXTERNAL_REFERENCE"));
         Assert.NotEmpty(p.MissingPolicyDecisions);
-
-        // Read-only: nothing tracked, no authority or status changed, no audit event, quote, offer or link recorded.
-        Assert.Empty(f.Db.ChangeTracker.Entries());
-        var after = await f.Db.AdvertiserOpportunities.AsNoTracking().OrderBy(o => o.Id).Select(o => new { o.Id, o.AuthorityStatus, o.Status }).ToListAsync();
-        Assert.Equal(before, after);
-        Assert.Equal(0, await f.Db.WeddingPlannerAuditEvents.CountAsync());
-        Assert.Equal(0, await f.Db.Quotes.CountAsync());
     }
 
     [Fact]
-    public async Task Missing_provenance_is_incomplete_and_malformed_provenance_is_refused()
+    public void Readiness_has_no_eligible_outcome_for_any_combination()
     {
-        var f = await Seed();
-        var missing = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Candidate, Staff, null, null, default);
-        Assert.Equal(OpportunityAuthorityVerification.Incomplete, missing!.Readiness);
-        Assert.Equal(OpportunityAuthorityVerification.NotProvided, Result(missing, "PROVENANCE_EVIDENCE"));
+        var all = new[] { V.Pass, V.Fail, V.NotProvided, V.Unavailable, V.NotEstablishedResult, V.PolicyUndecided, V.Info };
+        foreach (var a in all) foreach (var b in all)
+        {
+            var r = V.ReadinessOf("UNVERIFIED", [new("x", a), new("y", b)]);
+            Assert.Contains(r, new[] { V.Blocked, V.Incomplete, V.NotEstablished });
+        }
+        Assert.Equal(V.NotEstablished, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass)]));   // even all-pass is not established
+        Assert.Equal(V.Blocked, V.ReadinessOf("UNVERIFIED", [new("x", V.Pass), new("y", V.Unavailable)]));
+    }
+
+    [Fact]
+    public async Task Without_a_coherent_snapshot_the_preview_is_blocked_and_labels_each_check_for_what_it_is()
+    {
+        await using var db = Memory();
+        var f = await Seed(db);
+        var p = (await V.EvaluateAsync(db, f.Advertiser, f.Candidate, Staff, "SIGNED_INSERTION_ORDER", GoodDigest, default))!;
+        AssertNeverEligible(p);
+        Assert.Equal("NON_TRANSACTIONAL", p.Snapshot);                         // AP-34: never presented as current
+        Assert.Equal(V.Unavailable, Result(p, "COHERENT_SNAPSHOT"));
+        Assert.Equal(V.Unavailable, Result(p, "NO_CUSTOMER_DRAFT_LINEAGE"));   // cannot be checked here: fails closed
+        Assert.Equal(V.Blocked, p.Readiness);
+        Assert.Equal(V.Pass, Result(p, "BASELINE_ACCOUNT_CONSENT"));
+        Assert.Contains("NOT commercial authorization", p.Checks.Single(c => c.Id == "BASELINE_ACCOUNT_CONSENT").Detail);
+        Assert.Equal(V.Pass, Result(p, "PROVENANCE_REFERENCE_FORMAT"));
+        Assert.Contains("Format only", p.Checks.Single(c => c.Id == "PROVENANCE_REFERENCE_FORMAT").Detail);
+        Assert.Equal(V.Pass, Result(p, "REVIEWER_MEMBERSHIP_CONFLICT"));
+        Assert.Contains("Not proof of independent evidence review", p.Checks.Single(c => c.Id == "REVIEWER_MEMBERSHIP_CONFLICT").Detail);
+        Assert.Empty(db.ChangeTracker.Entries());
+        Assert.Equal(0, await db.WeddingPlannerAuditEvents.CountAsync());
+        Assert.Equal("UNVERIFIED", (await db.AdvertiserOpportunities.AsNoTracking().SingleAsync(o => o.Id == f.Candidate)).AuthorityStatus);
+    }
+
+    [Fact]
+    public async Task Provenance_reference_format_missing_or_malformed()
+    {
+        await using var db = Memory();
+        var f = await Seed(db);
+        var missing = (await V.EvaluateAsync(db, f.Advertiser, f.Candidate, Staff, null, null, default))!;
+        Assert.Equal(V.NotProvided, Result(missing, "PROVENANCE_REFERENCE_FORMAT"));
         foreach (var (kind, digest) in new (string?, string?)[]
                  {
-                     ("SIGNED_INSERTION_ORDER", new string('A', 64)),     // uppercase hex
-                     ("SIGNED_INSERTION_ORDER", new string('a', 63)),     // wrong length
-                     ("SIGNED_INSERTION_ORDER", null),
-                     ("SCREENSHOT", GoodDigest),                          // not a proposed kind
-                     (null, GoodDigest)
+                     ("SIGNED_INSERTION_ORDER", new string('A', 64)), ("SIGNED_INSERTION_ORDER", new string('a', 63)),
+                     ("SIGNED_INSERTION_ORDER", null), ("SCREENSHOT", GoodDigest), (null, GoodDigest)
                  })
         {
-            var p = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Candidate, Staff, kind, digest, default);
-            Assert.Equal(OpportunityAuthorityVerification.NotEligible, p!.Readiness);
-            Assert.Equal(OpportunityAuthorityVerification.Fail, Result(p, "PROVENANCE_EVIDENCE"));
+            var p = (await V.EvaluateAsync(db, f.Advertiser, f.Candidate, Staff, kind, digest, default))!;
+            Assert.Equal(V.Fail, Result(p, "PROVENANCE_REFERENCE_FORMAT"));
+            Assert.Equal(V.NotEstablishedResult, Result(p, "PROVENANCE_EVIDENCE"));   // AP-12: never evidence
+            Assert.Equal(V.Blocked, p.Readiness);
         }
     }
 
     [Fact]
-    public async Task Customer_draft_synthetic_fixture_missing_market_and_already_verified_are_never_candidates()
+    public async Task Reserved_draft_program_inactive_synthetic_missing_market_and_verified_are_rejected()
     {
-        var f = await Seed();
-        var draft = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Draft, Staff, "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        Assert.Equal(OpportunityAuthorityVerification.NotEligible, draft!.Readiness);
-        Assert.Equal(OpportunityAuthorityVerification.Fail, Result(draft, "SEPARATE_FROM_CUSTOMER_DRAFT"));
-        var synthetic = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Synthetic, Staff, "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        Assert.Equal(OpportunityAuthorityVerification.NotEligible, synthetic!.Readiness);
-        Assert.Equal(OpportunityAuthorityVerification.Fail, Result(synthetic, "AUTHORITY_CANDIDATE"));
-        var noMarket = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.NoMarket, Staff, "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        Assert.Equal(OpportunityAuthorityVerification.Fail, Result(noMarket!, "MARKET_DECLARED"));
-        var verified = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Verified, Staff, null, null, default);
-        Assert.Equal(OpportunityAuthorityVerification.AlreadyVerified, verified!.Readiness);
-        Assert.Equal("NONE", verified.AuthorityChange);
+        await using var db = Memory();
+        var f = await Seed(db);
+        // AP-18: ACTIVE status alone does not pass the reserved customer draft identity.
+        var reserved = (await V.EvaluateAsync(db, f.Advertiser, f.ReservedDraft, Staff, "SIGNED_INSERTION_ORDER", GoodDigest, default))!;
+        Assert.Equal(V.Fail, Result(reserved, "NOT_RESERVED_CUSTOMER_DRAFT_PROGRAM"));
+        Assert.Equal(V.Pass, Result(reserved, "ACTIVE_COMMERCIAL_STATUS"));
+        Assert.Equal(V.Blocked, reserved.Readiness);
+        var inactive = (await V.EvaluateAsync(db, f.Advertiser, f.InactiveDraft, Staff, null, null, default))!;   // AP-21
+        Assert.Equal(V.Fail, Result(inactive, "ACTIVE_COMMERCIAL_STATUS"));
+        Assert.Equal(V.Fail, Result(inactive, "NOT_RESERVED_CUSTOMER_DRAFT_PROGRAM"));
+        var synthetic = (await V.EvaluateAsync(db, f.Advertiser, f.Synthetic, Staff, null, null, default))!;
+        Assert.Equal(V.Fail, Result(synthetic, "AUTHORITY_CANDIDATE"));
+        Assert.Equal(V.Fail, Result((await V.EvaluateAsync(db, f.Advertiser, f.NoMarket, Staff, null, null, default))!, "MARKET_DECLARED"));
+        var verified = (await V.EvaluateAsync(db, f.Advertiser, f.Verified, Staff, null, null, default))!;
+        Assert.Equal(V.AlreadyVerified, verified.Readiness);
+        AssertNeverEligible(verified);
     }
 
     [Fact]
-    public async Task Reviewer_must_be_independent_of_the_advertiser_and_consent_must_be_current()
+    public async Task Reviewer_conflict_missing_reviewer_revoked_consent_and_multiple_blockers()
     {
-        var f = await Seed();
-        var self = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Candidate, Customer, "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        Assert.Equal(OpportunityAuthorityVerification.Fail, Result(self!, "INDEPENDENT_REVIEWER"));
-        Assert.Equal(OpportunityAuthorityVerification.NotEligible, self!.Readiness);
-        var anonymous = await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.Candidate, " ", "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        Assert.Equal(OpportunityAuthorityVerification.Fail, Result(anonymous!, "INDEPENDENT_REVIEWER"));
+        await using var db = Memory();
+        var f = await Seed(db);
+        var self = (await V.EvaluateAsync(db, f.Advertiser, f.Candidate, Customer, "SIGNED_INSERTION_ORDER", GoodDigest, default))!;   // AP-15
+        Assert.Equal(V.Fail, Result(self, "REVIEWER_MEMBERSHIP_CONFLICT"));
+        var none = (await V.EvaluateAsync(db, f.Advertiser, f.Candidate, " ", "SIGNED_INSERTION_ORDER", GoodDigest, default))!;       // AP-16
+        Assert.Equal(V.Fail, Result(none, "REVIEWER_MEMBERSHIP_CONFLICT"));
 
-        var revoked = await Seed(consent: false);
-        var p = await OpportunityAuthorityVerification.EvaluateAsync(revoked.Db, revoked.Advertiser, revoked.Candidate, Staff, "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        Assert.Equal(OpportunityAuthorityVerification.Fail, Result(p!, "ADVERTISER_CONSENT_CURRENT"));
-        Assert.Equal(OpportunityAuthorityVerification.NotEligible, p!.Readiness);
+        await using var revokedDb = Memory();
+        var r = await Seed(revokedDb, consent: false);
+        var revoked = (await V.EvaluateAsync(revokedDb, r.Advertiser, r.Candidate, Staff, "SIGNED_INSERTION_ORDER", GoodDigest, default))!;  // AP-04/07
+        Assert.Equal(V.Fail, Result(revoked, "BASELINE_ACCOUNT_CONSENT"));
+        // AP-36: several blockers at once; a passing field never overrides another blocker.
+        var many = (await V.EvaluateAsync(revokedDb, r.Advertiser, r.Candidate, Customer, "SCREENSHOT", GoodDigest, default))!;
+        Assert.Equal(V.Blocked, many.Readiness);
+        Assert.True(many.Checks.Count(c => c.Result == V.Fail) >= 3);
+        AssertNeverEligible(many);
     }
 
     [Fact]
     public async Task Opportunity_of_another_advertiser_or_empty_scope_is_not_found()
     {
-        var f = await Seed();
-        Assert.Null(await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, f.OtherAdvertiserOpportunity, Staff, null, null, default));
-        Assert.Null(await OpportunityAuthorityVerification.EvaluateAsync(f.Db, Guid.Empty, f.Candidate, Staff, null, null, default));
-        Assert.Null(await OpportunityAuthorityVerification.EvaluateAsync(f.Db, f.Advertiser, Guid.Empty, Staff, null, null, default));
+        await using var db = Memory();
+        var f = await Seed(db);
+        Assert.Null(await V.EvaluateAsync(db, f.Advertiser, f.OtherAdvertiserOpportunity, Staff, null, null, default));   // AP-19
+        Assert.Null(await V.EvaluateAsync(db, Guid.Empty, f.Candidate, Staff, null, null, default));
+        Assert.Null(await V.EvaluateAsync(db, f.Advertiser, Guid.Empty, Staff, null, null, default));
     }
 
-    private static readonly BlissAuthenticationOptions Auth = new() { Enabled = true, SupabaseEnabled = true };
+    internal static readonly BlissAuthenticationOptions Auth = new() { Enabled = true, SupabaseEnabled = true };
 
-    private static IConfiguration Config(bool preview, bool lane)
+    internal static IConfiguration Config(bool preview, bool lane)
     {
         var settings = new Dictionary<string, string?>
         {
@@ -163,36 +206,51 @@ public sealed class OpportunityAuthorityVerificationPreviewTests
         return new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
     }
 
-    private static ClaimsPrincipal User(string subject, string role, params (string Type, string Value)[] extra)
+    internal static ClaimsPrincipal User(string subject, string role, params (string Type, string Value)[] extra)
     {
         var claims = new List<Claim> { new("sub", subject), new(ClaimTypes.Role, role) };
         claims.AddRange(extra.Select(x => new Claim(x.Type, x.Value)));
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "test", "name", ClaimTypes.Role));
     }
 
-    private static async Task<int> Call(Fixture f, IConfiguration config, ClaimsPrincipal user, Guid? opportunity = null)
+    internal static async Task<(int Status, object? Value)> Call(BlissDbContext db, IConfiguration config, ClaimsPrincipal user, Guid advertiser, Guid opportunity)
     {
-        var controller = new StaffOpportunityAuthorityVerificationController(f.Db, Auth, config)
+        var controller = new StaffOpportunityAuthorityVerificationController(db, Auth, config)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = user } }
         };
-        var result = await controller.Preview(f.Advertiser, opportunity ?? f.Candidate, "SIGNED_INSERTION_ORDER", GoodDigest, default);
-        return ((IStatusCodeActionResult)result).StatusCode ?? 200;
+        var result = await controller.Preview(advertiser, opportunity, "SIGNED_INSERTION_ORDER", GoodDigest, default);
+        return (((IStatusCodeActionResult)result).StatusCode ?? 200, (result as ObjectResult)?.Value);
     }
 
     [Fact]
     public async Task Controller_needs_its_own_switch_and_the_review_lane_and_refuses_customers()
     {
-        var f = await Seed();
+        await using var db = Memory();
+        var f = await Seed(db);
         var staff = User(Staff, "bliss.reviewer");
-        Assert.Equal(403, await Call(f, Config(preview: false, lane: true), staff));            // default off
-        Assert.Equal(403, await Call(f, Config(preview: true, lane: false), staff));            // lane closed
-        Assert.Equal(403, await Call(f, Config(preview: true, lane: true), User("unlisted-staff", "bliss.operator")));
-        Assert.Equal(403, await Call(f, Config(preview: true, lane: true), User(Staff, "bliss.advertiser")));
-        Assert.Equal(403, await Call(f, Config(preview: true, lane: true), User(Staff, "bliss.operator", ("advertiser_id", f.Advertiser.ToString()))));
-        Assert.Equal(200, await Call(f, Config(preview: true, lane: true), staff));
-        Assert.Equal(404, await Call(f, Config(preview: true, lane: true), staff, f.OtherAdvertiserOpportunity));
-        Assert.Equal("UNVERIFIED", (await f.Db.AdvertiserOpportunities.AsNoTracking().SingleAsync(o => o.Id == f.Candidate)).AuthorityStatus);
+        Assert.Equal(403, (await Call(db, Config(preview: false, lane: true), staff, f.Advertiser, f.Candidate)).Status);   // default off
+        Assert.Equal(403, (await Call(db, Config(preview: true, lane: false), staff, f.Advertiser, f.Candidate)).Status);   // lane closed
+        Assert.Equal(403, (await Call(db, Config(true, true), new ClaimsPrincipal(new ClaimsIdentity()), f.Advertiser, f.Candidate)).Status);  // AP-02
+        Assert.Equal(403, (await Call(db, Config(true, true), User("unlisted-staff", "bliss.operator"), f.Advertiser, f.Candidate)).Status);
+        Assert.Equal(403, (await Call(db, Config(true, true), User(Staff, "bliss.advertiser"), f.Advertiser, f.Candidate)).Status);   // AP-03
+        Assert.Equal(403, (await Call(db, Config(true, true), User(Staff, "bliss.operator", ("advertiser_id", f.Advertiser.ToString())), f.Advertiser, f.Candidate)).Status);
+        var ok = await Call(db, Config(true, true), staff, f.Advertiser, f.Candidate);
+        Assert.Equal(200, ok.Status);
+        AssertNeverEligible(Assert.IsType<V.Preview>(ok.Value));
+        Assert.Equal(404, (await Call(db, Config(true, true), staff, f.Advertiser, f.OtherAdvertiserOpportunity)).Status);   // AP-19
+        Assert.Equal("UNVERIFIED", (await db.AdvertiserOpportunities.AsNoTracking().SingleAsync(o => o.Id == f.Candidate)).AuthorityStatus);
+    }
+
+    [Fact]
+    public void Only_a_read_only_GET_exists_and_no_request_field_can_carry_authority_or_actions()
+    {
+        // AP-37/38: the only action is a GET with exactly these inputs; extra query fields such as authorityStatus,
+        // approved, issueQuote, installSchema, fetchPaidProvider or releaseStop are not bound and cannot act.
+        var actions = typeof(StaffOpportunityAuthorityVerificationController).GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+        var action = Assert.Single(actions);
+        Assert.NotNull(action.GetCustomAttribute<HttpGetAttribute>());
+        Assert.Equal(new[] { "advertiserId", "opportunityId", "provenanceKind", "provenanceSha256", "ct" }, action.GetParameters().Select(p => p.Name).ToArray());
     }
 
     [Fact]
