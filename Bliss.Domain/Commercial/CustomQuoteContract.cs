@@ -145,8 +145,8 @@ public static class CustomQuoteCalculator
             r.IssuedAt + r.ValidFor);
     }
 
-    // Integer minor units only; half-up rounding of a basis-point share.
-    private static long RoundHalfUp(long amount, int basisPoints) =>
+    // Integer minor units only; half-up rounding of a basis-point share. Shared with the section 14 comparison.
+    internal static long RoundHalfUp(long amount, int basisPoints) =>
         (long)decimal.Round(amount * (decimal)basisPoints / 10_000m, 0, MidpointRounding.AwayFromZero);
 }
 
