@@ -16,7 +16,7 @@ public sealed class InventoryPlannerTests
 
     private static InventoryCandidate C(string id, int slot, int start, int duration, long price, decimal score,
         string resource = "R", long floor = 0) =>
-        new(id, Slot(slot), resource, start, duration, true, true, true, price, floor, score);
+        new(id, Slot(slot), resource, start, duration, true, true, true, price, floor, score, false, duration, true);
 
     private static InventoryWindow W(int? eligible = 1800, string resource = "R", IReadOnlyList<CommittedInterval>? commitments = null,
         decimal? shadow = null, string? shadowScope = Scope, int start = 0, int end = 1800) =>
@@ -256,6 +256,75 @@ public sealed class InventoryPlannerTests
         var permutations = Permute(tied).ToArray();
         Assert.Equal(24, permutations.Length);
         Assert.All(permutations, p => Assert.Equal(new[] { "A" }, Plan(p).Selected));
+    }
+
+    // alpha7auto AGM-BRIDGE-EXECUTION-001 (7669372641) and executive 7669444602 item 3: adjacent half-open intervals on both
+    // sides of an existing commitment, at the exact available-seconds boundary of one resource window.
+    [Fact]
+    public void Candidates_touching_an_existing_commitment_fit_exactly_at_the_window_capacity_boundary()
+    {
+        var commitment = new CommittedInterval(60, 120);
+        var before = C("before", 1, 0, 60, 10_000, 5m);     // [0,60) ends where the commitment starts
+        var after = C("after", 2, 120, 60, 10_000, 4m);     // [120,180) starts where it ends
+        var both = Plan([before, after], [W(180, commitments: [commitment])]);
+        Assert.Equal(new[] { "after", "before" }, both.Selected);   // 180 gross - 60 committed = 120 = 60 + 60
+        Assert.Equal(InventoryPlanMethods.Exact, both.Method);
+        Assert.Equal(new[] { "before" }, Plan([before, after], [W(179, commitments: [commitment])]).Selected);
+        Assert.Equal(new[] { "before" }, Plan([before, after], [W(120, commitments: [commitment])]).Selected);   // 60 left: one fits exactly
+        var overlapping = Plan([C("into", 1, 1, 60, 10_000, 5m)], [W(180, commitments: [commitment])]);
+        Assert.Equal("OVERLAPS_EXISTING_COMMITMENT", overlapping.Candidates[0].Refusal);
+    }
+
+    // Executive 7669444602 item 1: commitment lengths and sums are 64-bit; an overcommitted window admits nothing.
+    [Fact]
+    public void Commitment_arithmetic_cannot_wrap_and_an_overcommitted_window_admits_nothing()
+    {
+        // int arithmetic would compute 1 - int.MinValue as negative and admit 60s into a window with zero capacity.
+        var witness = Plan([C("x", 1, 1, 60, 10_000, 5m)],
+            [W(0, commitments: [new(int.MinValue, 1)], start: int.MinValue, end: 100)]);
+        Assert.Equal("WINDOW_OVERCOMMITTED", witness.Candidates[0].Refusal);
+        Assert.Equal(InventoryPlanStatuses.NoFeasibleSelection, witness.Status);
+
+        // Two commitments whose total exceeds int.MaxValue.
+        var aggregate = Plan([C("y", 1, int.MaxValue - 100, 60, 10_000, 5m)],
+            [W(int.MaxValue, commitments: [new(int.MinValue, 0), new(0, int.MaxValue - 200)], start: int.MinValue, end: int.MaxValue)]);
+        Assert.Equal("WINDOW_OVERCOMMITTED", aggregate.Candidates[0].Refusal);
+
+        // Gross capacity larger than the window span is invalid input.
+        Assert.Throws<ArgumentException>(() => Plan([C("z", 1, 0, 60, 10_000, 5m)], [W(1801)]));
+    }
+
+    // Executive 7669444602 items 2 and 4: an empty or exact result over the known subset says so.
+    [Fact]
+    public void Empty_or_exact_results_over_the_known_subset_do_not_claim_more_than_they_establish()
+    {
+        var unknown = C("u", 1, 0, 60, 10_000, 9m) with { CreatorConsent = null };
+        var emptyKnown = Plan([unknown, C("z", 2, 100, 60, 10_000, 0m)]);
+        Assert.Equal(InventoryPlanStatuses.EmptyAmongKnown, emptyKnown.Status);
+        Assert.Equal(InventoryPlanMethods.ExactAmongKnown, emptyKnown.Method);
+
+        var partial = Plan([unknown, C("k", 2, 100, 60, 10_000, 4m)]);
+        Assert.Equal(InventoryPlanStatuses.PlannedExcludingUnknown, partial.Status);
+        Assert.Equal(InventoryPlanMethods.ExactAmongKnown, partial.Method);
+
+        var complete = Plan([C("k", 2, 100, 60, 10_000, 4m)]);
+        Assert.Equal(InventoryPlanMethods.Exact, complete.Method);
+        Assert.Equal(InventoryPlanner.BudgetBasis, complete.BudgetBasis);
+        Assert.Equal("PLACEMENT_PRICE_PLUS_TAX_EXCLUDING_SHARED_COSTS", complete.BudgetBasis);
+    }
+
+    // Executive 7669444602 item 3: slot capacity and format/duration approval are explicit, never inferred.
+    [Fact]
+    public void Slot_capacity_and_format_duration_approval_are_explicit_inputs()
+    {
+        var c = C("c", 1, 0, 60, 10_000, 5m);
+        Assert.Equal("EXCEEDS_SLOT_CAPACITY", Plan([c with { SlotCapacitySeconds = 59 }]).Candidates[0].Refusal);
+        Assert.Equal(new[] { "c" }, Plan([c with { SlotCapacitySeconds = 60 }]).Selected);
+        Assert.Equal("FORMAT_OR_DURATION_NOT_APPROVED", Plan([c with { FormatAndDurationApproved = false }]).Candidates[0].Refusal);
+        var unknown = Plan([c with { SlotCapacitySeconds = null, FormatAndDurationApproved = null }]);
+        Assert.Equal(new[] { "SLOT_CAPACITY", "FORMAT_AND_DURATION_APPROVAL" }, unknown.Candidates[0].Unknown);
+        // A large resource window does not stand in for slot capacity.
+        Assert.Equal(InventoryPlanStatuses.UnknownInput, Plan([c with { SlotCapacitySeconds = null }], [W(1800)]).Status);
     }
 
     [Fact]

@@ -24,10 +24,15 @@ public sealed record InventoryWindow(string ResourceId, int WindowStartSecond, i
 /// <param name="ScoreIncludesOpportunityCost">True when the supplied score already nets out finite-capacity
 /// opportunity cost; the window's shadow price is then not subtracted again.</param>
 /// <param name="CreatorFloorMinor">Supplied minimum creator compensation for this placement. Null is unknown.</param>
+/// <param name="SlotCapacitySeconds">Supplied capacity of this individual slot, separate from the resource window's
+/// eligible seconds; neither is inferred from the other. Null is unknown.</param>
+/// <param name="FormatAndDurationApproved">Supplied approval of this candidate's format and duration (for example from
+/// the §14 format/duration checks); false refuses, null is unknown. Never inferred from capacity.</param>
 public sealed record InventoryCandidate(
     string CandidateId, Guid SlotId, string ResourceId, int StartSecond, int DurationSeconds,
     bool? SlotAvailable, bool? CreatorConsent, bool? ExclusivityClear,
-    long? PriceMinor, long? CreatorFloorMinor, decimal? Score, bool ScoreIncludesOpportunityCost = false);
+    long? PriceMinor, long? CreatorFloorMinor, decimal? Score, bool ScoreIncludesOpportunityCost = false,
+    int? SlotCapacitySeconds = null, bool? FormatAndDurationApproved = null);
 
 public static class InventoryPlanStatuses
 {
@@ -35,8 +40,11 @@ public static class InventoryPlanStatuses
     public const string Planned = "PLANNED";
     /// <summary>A plan over the fully supplied candidates only; others had unknown inputs and were not considered.</summary>
     public const string PlannedExcludingUnknown = "PLANNED_EXCLUDING_UNKNOWN_CANDIDATES";
-    /// <summary>Selectable candidates exist, but none adds positive value: the best plan is empty.</summary>
+    /// <summary>Every candidate's inputs were supplied, and none adds positive value: the best plan is empty.</summary>
     public const string EmptyNoPositiveValue = "EMPTY_PLAN_NO_POSITIVE_VALUE";
+    /// <summary>The best plan over the fully supplied candidates is empty, but other candidates had unknown inputs, so
+    /// "no positive value" is established only for the known subset.</summary>
+    public const string EmptyAmongKnown = "EMPTY_PLAN_AMONG_KNOWN_CANDIDATES_UNKNOWN_REMAIN";
     /// <summary>No selectable candidate fits the budget (or every candidate was refused). Distinct from unknown.</summary>
     public const string NoFeasibleSelection = "NO_FEASIBLE_SELECTION";
     public const string MissingBudget = "UNAVAILABLE_MISSING_BUDGET";
@@ -48,8 +56,10 @@ public static class InventoryPlanStatuses
 
 public static class InventoryPlanMethods
 {
-    /// <summary>Exhaustive branch-and-bound over every selectable candidate: optimal for the supplied inputs.</summary>
+    /// <summary>Exhaustive branch-and-bound over every candidate, all fully supplied: optimal for the supplied inputs.</summary>
     public const string Exact = "EXACT_EXHAUSTIVE";
+    /// <summary>Exhaustive over the fully supplied candidates only: optimal among them, not over the unknown ones.</summary>
+    public const string ExactAmongKnown = "EXACT_AMONG_KNOWN_CANDIDATES_ONLY";
     /// <summary>Deterministic greedy pass used above the exact bound. Feasible, but NOT proven optimal.</summary>
     public const string BoundedFallback = "BOUNDED_GREEDY_FALLBACK_NOT_PROVEN_OPTIMAL";
     public const string None = "NONE";
@@ -66,10 +76,14 @@ public sealed record InventoryCandidateAssessment(string CandidateId, bool Selec
 /// <param name="Objective">Sum of selected net scores (0 for an empty plan); null when no plan is available.</param>
 /// <param name="TaxMinor">Half-up tax on the selected total price at the supplied verified basis (existing quote rounding).</param>
 /// <param name="AllInMinor">Total price plus tax: the amount compared with the budget.</param>
+/// <param name="BudgetBasis">Always <see cref="InventoryPlanner.BudgetBasis"/>: the budget covers placement prices plus
+/// tax only, not §14 configuration-level shared costs. A caller with a full customer budget must pass a verified
+/// residual after known shared costs; unknown shared costs are not zero.</param>
 public sealed record InventoryPlanResult(
     string Status, string Method, IReadOnlyList<string> Selected, decimal? Objective,
     long? TotalPriceMinor, long? TaxMinor, long? AllInMinor, long? AlphaMinor, long? CreatorMinor, long? BudgetRemainingMinor,
-    IReadOnlyList<InventoryCandidateAssessment> Candidates, string CurrencyCode, int CurrencyExponent);
+    IReadOnlyList<InventoryCandidateAssessment> Candidates, string CurrencyCode, int CurrencyExponent,
+    string BudgetBasis = InventoryPlanner.BudgetBasis);
 
 /// <summary>AGM-015 section 15: bounded finite temporal inventory planning over supplied inputs. Selects at most one
 /// candidate per slot, within supplied eligible seconds per resource window net of existing commitments, with no
@@ -81,6 +95,7 @@ public sealed record InventoryPlanResult(
 /// and costs are never inferred. Pure: no reservation, hold, quote, payment or write.</summary>
 public static class InventoryPlanner
 {
+    public const string BudgetBasis = "PLACEMENT_PRICE_PLUS_TAX_EXCLUDING_SHARED_COSTS";
     public const int MaximumCandidates = 64;
     public const int MaximumWindows = 32;
     public const int MaximumCommitmentsPerWindow = 32;
@@ -105,6 +120,7 @@ public static class InventoryPlanner
         foreach (var w in windows)
             if (w is null || string.IsNullOrWhiteSpace(w.ResourceId) || w.ResourceId.Length > MaximumLabelLength ||
                 w.WindowEndSecond <= w.WindowStartSecond || w.EligibleSeconds is < 0 ||
+                w.EligibleSeconds > (long)w.WindowEndSecond - w.WindowStartSecond ||
                 w.Commitments is { Count: > MaximumCommitmentsPerWindow } || w.ShadowPricePerSecond is < 0 or > MaximumMagnitude ||
                 w.ShadowPriceScope is { Length: > MaximumLabelLength })
                 throw new ArgumentException("INVALID_INVENTORY_WINDOW");
@@ -159,9 +175,12 @@ public static class InventoryPlanner
 
         var exact = options.Count <= exactCandidateLimit;
         var best = exact ? Exhaustive(options, Fits) : Greedy(options, Fits);
-        var status = best.Ids.Count == 0 ? InventoryPlanStatuses.EmptyNoPositiveValue
+        var status = best.Ids.Count == 0
+            ? anyUnknown ? InventoryPlanStatuses.EmptyAmongKnown : InventoryPlanStatuses.EmptyNoPositiveValue
             : anyUnknown ? InventoryPlanStatuses.PlannedExcludingUnknown : InventoryPlanStatuses.Planned;
-        return Result(status, exact ? InventoryPlanMethods.Exact : InventoryPlanMethods.BoundedFallback, best);
+        var method = !exact ? InventoryPlanMethods.BoundedFallback
+            : anyUnknown ? InventoryPlanMethods.ExactAmongKnown : InventoryPlanMethods.Exact;
+        return Result(status, method, best);
     }
 
     private static InventoryWindow? Window(InventoryCandidate c, IReadOnlyList<InventoryWindow> windows) =>
@@ -179,6 +198,8 @@ public static class InventoryPlanner
         if (c.PriceMinor is <= 0) return Refuse("INVALID_PRICE");
         if (c.CreatorFloorMinor is < 0) return Refuse("INVALID_CREATOR_FLOOR");
         if (c.Score is decimal score && Math.Abs(score) > MaximumMagnitude) return Refuse("SCORE_OUT_OF_RANGE");
+        if (c.SlotCapacitySeconds is int slotCapacity && c.DurationSeconds > slotCapacity) return Refuse("EXCEEDS_SLOT_CAPACITY");
+        if (c.FormatAndDurationApproved == false) return Refuse("FORMAT_OR_DURATION_NOT_APPROVED");
         var window = Window(c, windows);
         if (window is null) return Refuse("OUTSIDE_ELIGIBLE_WINDOW");   // 64-bit end: no int wrap past a window end
         var end = (long)c.StartSecond + c.DurationSeconds;
@@ -187,6 +208,8 @@ public static class InventoryPlanner
         if (c.SlotAvailable is null) unknown.Add("SLOT_AVAILABILITY");
         if (c.CreatorConsent is null) unknown.Add("CREATOR_CONSENT");
         if (c.ExclusivityClear is null) unknown.Add("EXCLUSIVITY");
+        if (c.SlotCapacitySeconds is null) unknown.Add("SLOT_CAPACITY");
+        if (c.FormatAndDurationApproved is null) unknown.Add("FORMAT_AND_DURATION_APPROVAL");
         if (c.PriceMinor is null) unknown.Add("PRICE");
         if (c.CreatorFloorMinor is null) unknown.Add("CREATOR_FLOOR");
         if (c.Score is null) unknown.Add("SCORE");
@@ -203,7 +226,12 @@ public static class InventoryPlanner
                 if (sorted[i].StartSecond < sorted[i - 1].EndSecond) return Refuse("INVALID_COMMITMENT");
             foreach (var k in sorted)
                 if (c.StartSecond < k.EndSecond && k.StartSecond < end) return Refuse("OVERLAPS_EXISTING_COMMITMENT");
-            if (window.EligibleSeconds is int eligible && c.DurationSeconds > eligible - Committed(window)) return Refuse("EXCEEDS_AVAILABLE_SECONDS");
+            if (window.EligibleSeconds is int eligible)
+            {
+                // 64-bit throughout: commitment lengths and their sum cannot wrap.
+                if (Committed(window) > eligible) return Refuse("WINDOW_OVERCOMMITTED");
+                if (c.DurationSeconds > Available(window)) return Refuse("EXCEEDS_AVAILABLE_SECONDS");
+            }
         }
 
         decimal? opportunity = null;
@@ -229,7 +257,8 @@ public static class InventoryPlanner
         return new(c.CandidateId, true, null, [], alpha, creator, opportunity, net);
     }
 
-    private static int Committed(InventoryWindow w) => w.Commitments!.Sum(k => k.EndSecond - k.StartSecond);
+    private static long Committed(InventoryWindow w) => w.Commitments!.Sum(k => (long)k.EndSecond - k.StartSecond);
+    private static long Available(InventoryWindow w) => w.EligibleSeconds!.Value - Committed(w);
 
     private sealed record Option(string Id, Guid Slot, string Resource, InventoryWindow Window, long Start, long End,
         int Seconds, long Price, long Alpha, long Creator, decimal Net);
@@ -251,14 +280,14 @@ public static class InventoryPlanner
 
     private static bool Compatible(Option o, List<Option> chosen)
     {
-        var windowUsed = 0;
+        long windowUsed = 0;
         foreach (var x in chosen)
         {
             if (x.Slot == o.Slot) return false;   // at most one candidate per slot
             if (string.Equals(x.Resource, o.Resource, StringComparison.Ordinal) && o.Start < x.End && x.Start < o.End) return false;
             if (ReferenceEquals(x.Window, o.Window)) windowUsed += x.Seconds;
         }
-        return windowUsed + o.Seconds <= o.Window.EligibleSeconds!.Value - Committed(o.Window);
+        return windowUsed + o.Seconds <= Available(o.Window);
     }
 
     private static Selection Exhaustive(List<Option> options, Func<long, bool> fits)
