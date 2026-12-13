@@ -457,7 +457,7 @@ public sealed class PlacementConfigurationMoneyTests
     {
         var duplicate = C180() with
         {
-            ConfigurationCosts = [.. Shared, new("CREATOR_PLACEMENT", "same placement again", 18_000, "PHP", "SYNTHETIC_TEST_ONLY", true)],
+            ConfigurationCosts = [.. Shared, new CostLine("CREATOR_PLACEMENT", "same placement again", 18_000, "PHP", "SYNTHETIC_TEST_ONLY", true)],
         };
         var a = Assert.Single(PlacementConfigurationComparison.Compare(Products, [duplicate], "PHP", settlement: Terms, tax: Tax).Configurations);
         Assert.False(a.Feasible);
