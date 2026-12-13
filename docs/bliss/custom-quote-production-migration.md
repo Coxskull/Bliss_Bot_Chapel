@@ -1,7 +1,16 @@
-# Custom-quote schema: targeted production migration (issue #891)
+# Custom-quote schema: targeted production migration steps (issue #891)
 
 This applies **only** `20261211060000_CustomQuotePersistence` (schema `commercial`) to the production Bliss database.
 It is **not** run automatically. Executing it is an owner/ChatGPT decision taken after review.
+
+## Steps
+
+The runner applies the reviewed commercial steps **one per invocation, in order**, and rolls back only the **last** applied step:
+
+1. `20261211060000_CustomQuotePersistence` (stage 2). **Applied in production on 2026-12-11** (owner receipt `CUSTOM_QUOTE_SCHEMA_MIGRATION=PASS`, ~06:46Z).
+2. `20261211120000_CustomQuotePayments` (stage 5): append-only payment instructions, provider bindings and attempt lifecycle, plus the scoped `check_settlement`. **Not applied; not authorized.** Running the same command again would apply exactly this step, after review, a fresh recovery receipt and explicit authorization.
+
+Each step is verified by its own objects, by name and by definition. A step can only be applied after the previous one is verified installed. Applying a step never changes another, and the unrelated `CreatorIndustryEvidence` always stays pending.
 
 ## Why a dedicated runner
 
