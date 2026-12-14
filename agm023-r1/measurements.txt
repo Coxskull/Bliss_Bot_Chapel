@@ -1,0 +1,8 @@
+before-mobile-light dark headline_R40: #c8a434 dE=3.23 CR=7.26 | cta_R30: #bc9a2e dE=6.33 CR=6.43 | mark_ring: #c8a02c dE=4.23
+before-mobile-dark dark headline_R40: #c8a434 dE=3.23 CR=7.26 | cta_R30: #bc9a2e dE=6.33 CR=6.43 | mark_ring: #c8a02c dE=4.23
+before-desktop-light dark headline_R40: #d3ae39 dE=0.41 CR=8.14 | cta_R30: #caa634 dE=2.62 CR=7.43 | mark_ring: #c9a02d dE=4.28
+before-desktop-dark dark headline_R40: #d3ae39 dE=0.41 CR=8.14 | cta_R30: #caa634 dE=2.62 CR=7.43 | mark_ring: #c9a02d dE=4.28
+after-mobile-light dark headline_R40: #d4af37 dE=0.00 CR=8.23 | cta_R30: #d4ae36 dE=0.37 CR=8.16 | mark_ring: #d4af37 dE=0.00
+after-mobile-dark dark headline_R40: #d4af37 dE=0.00 CR=8.23 | cta_R30: #d4ae36 dE=0.37 CR=8.16 | mark_ring: #d4af37 dE=0.00
+after-desktop-light dark headline_R40: #d4af39 dE=0.21 CR=8.23 | cta_R30: #d4af37 dE=0.00 CR=8.23 | mark_ring: #d4af37 dE=0.00
+after-desktop-dark dark headline_R40: #d4af39 dE=0.21 CR=8.23 | cta_R30: #d4af37 dE=0.00 CR=8.23 | mark_ring: #d4af37 dE=0.00
