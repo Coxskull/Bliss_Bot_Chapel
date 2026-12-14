@@ -7,7 +7,7 @@
   --agm-navy-mid: #12365a;
   --agm-royal: #12365a;
   --agm-champagne: #e8d39a;
-  --agm-gold-accent-deep: #b8962e;
+  --agm-gold-accent-deep: #d4af37; /* AGM-023-R1: deepest visible gold stop is canonical gold; #b8962e rendered bronze (CIEDE2000 7.6 from #d4af37). */
   --agm-ivory: #f5f3ed;
   --agm-gold: #d4af37;
   --agm-gold-deep: #7a5c12;
@@ -212,7 +212,9 @@ body.agm-cinematic {
   -webkit-font-smoothing: antialiased;
 }
 body.agm-cinematic *, body.agm-cinematic *::before, body.agm-cinematic *::after { box-sizing: border-box; }
-html:has(body.agm-cinematic) { color-scheme: dark; scroll-behavior: smooth; scroll-padding-top: 96px; }
+body.agm-cinematic { color-scheme: dark; } /* AGM-023-R1: kept outside :has() so engines without :has() still opt out of forced dark. */
+html:has(body.agm-cinematic) { color-scheme: dark; }
+html:has(body.agm-cinematic) { scroll-behavior: smooth; scroll-padding-top: 96px; }
 body.agm-cinematic a { color: inherit; }
 body.agm-cinematic :focus-visible { outline: 3px solid var(--agx-gold-soft); outline-offset: 3px; }
 body.agm-cinematic [hidden] { display: none !important; }
@@ -226,7 +228,7 @@ body.agm-cinematic .agx-eyebrow { margin: 0 0 18px; color: var(--agx-gold); font
 body.agm-cinematic .agx-lede { max-width: 62ch; margin: 18px 0 0; color: var(--agx-muted); font-size: clamp(1rem, 1.2vw, 1.12rem); }
 body.agm-cinematic .agx-gold-text { color: var(--agx-gold); }
 @supports (background-clip: text) or (-webkit-background-clip: text) {
-  body.agm-cinematic .agx-gold-text { background: linear-gradient(92deg, var(--agm-champagne, #e8d39a), var(--agx-gold) 45%, var(--agm-gold-accent-deep, #b8962e)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  body.agm-cinematic .agx-gold-text { background: linear-gradient(92deg, var(--agm-champagne, #e8d39a), var(--agx-gold) 45%, var(--agm-gold-accent-deep, #d4af37)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 }
 
 /* Header */
@@ -278,7 +280,7 @@ body.agm-cinematic .agx-btn {
   border: 1px solid transparent; border-radius: 999px; font: inherit; font-weight: 750; line-height: 1.25; text-align: center; text-decoration: none; cursor: pointer;
   transition: transform .2s var(--agx-ease), box-shadow .2s ease, background-color .2s ease, border-color .2s ease, color .2s ease;
 }
-body.agm-cinematic .agx-btn--gold { color: #071b33; background: linear-gradient(135deg, var(--agm-champagne, #e8d39a), var(--agx-gold) 55%, var(--agm-gold-accent-deep, #b8962e)); border-color: #e8d39a; box-shadow: 0 10px 30px rgb(212 175 55 / 22%); }
+body.agm-cinematic .agx-btn--gold { color: #071b33; background: linear-gradient(135deg, var(--agm-champagne, #e8d39a), var(--agx-gold) 55%, var(--agm-gold-accent-deep, #d4af37)); border-color: #e8d39a; box-shadow: 0 10px 30px rgb(212 175 55 / 22%); }
 body.agm-cinematic .agx-btn--gold:hover { transform: translateY(-1px); box-shadow: 0 14px 38px rgb(212 175 55 / 34%); }
 body.agm-cinematic .agx-btn--ghost { color: #fff; background: rgb(255 255 255 / 4%); border-color: var(--agx-line-strong); }
 body.agm-cinematic .agx-btn--ghost:hover { border-color: rgb(212 175 55 / 70%); background: rgb(255 255 255 / 8%); }
@@ -482,7 +484,7 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 .ask-alpha-widget:not(.is-floating) { width: min(var(--agx-wrap, 1240px), calc(100% - 32px)); margin: 48px auto; }
 .ask-alpha-widget .ask-alpha-dialog { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border: 1px solid rgb(212 175 55 / 35%); border-radius: 22px; background: radial-gradient(420px 220px at 100% 0%, rgb(143 179 217 / 16%), transparent 70%), linear-gradient(180deg, #0b2147, #06142c 40%, #050f22); box-shadow: 0 30px 80px rgb(0 0 0 / 55%), 0 0 0 1px rgb(255 255 255 / 4%) inset; }
 .ask-alpha-widget .ask-alpha-head { display: flex; align-items: center; gap: 12px; padding: 14px 14px 14px 16px; border-bottom: 1px solid var(--aw-line); background: rgb(3 10 24 / 45%); }
-.ask-alpha-widget .ask-alpha-mark { flex: 0 0 auto; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #e8d39a, var(--aw-gold) 55%, #a8740f); box-shadow: 0 0 0 3px rgb(212 175 55 / 18%), 0 0 22px rgb(212 175 55 / 35%); color: #071b33; }
+.ask-alpha-widget .ask-alpha-mark { flex: 0 0 auto; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #e8d39a, var(--aw-gold) 55%, var(--aw-gold)); box-shadow: 0 0 0 3px rgb(212 175 55 / 18%), 0 0 22px rgb(212 175 55 / 35%); color: #071b33; }
 .ask-alpha-widget .ask-alpha-mark svg { width: 22px; height: 22px; }
 .ask-alpha-widget .ask-alpha-titles { min-width: 0; flex: 1; }
 .ask-alpha-widget .ask-alpha-titles h2 { margin: 0; color: #fff; font-size: 1.05rem; line-height: 1.2; letter-spacing: -.01em; }
@@ -533,7 +535,7 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 .ask-alpha-widget .ask-alpha-launcher {
   position: fixed; right: max(20px, env(safe-area-inset-right)); bottom: max(20px, env(safe-area-inset-bottom)); z-index: 60;
   display: inline-flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 18px 8px 8px; border: 1px solid #e8d39a; border-radius: 999px;
-  background: linear-gradient(135deg, #0d2652, #071b33); color: #fff; font: inherit; font-weight: 750; cursor: pointer;
+  background: linear-gradient(135deg, var(--agm-royal, #12365a), var(--agm-navy, #071b33)); color: #fff; font: inherit; font-weight: 750; cursor: pointer;
   box-shadow: 0 16px 40px rgb(0 0 0 / 45%), 0 0 0 6px rgb(212 175 55 / 10%), 0 0 34px rgb(212 175 55 / 30%);
   transition: transform .25s cubic-bezier(.2, .7, .2, 1), box-shadow .25s ease;
 }
@@ -550,6 +552,8 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 @keyframes agx-open { from { opacity: 0; transform: translateY(12px) scale(.97); } }
 @media (max-width: 600px) {
   .ask-alpha-widget .ask-alpha-launcher { min-height: 56px; padding-right: 8px; }
+  /* AGM-023-R1: on phones the floating launcher sits over the hero CTA; a tight shadow keeps its 45% black blur from compositing the CTA's gold into bronze. */
+  .ask-alpha-widget .ask-alpha-launcher, .ask-alpha-widget .ask-alpha-launcher:hover { box-shadow: 0 4px 10px rgb(0 0 0 / 30%), 0 0 0 3px rgb(212 175 55 / 12%); }
   .ask-alpha-widget .ask-alpha-launcher .ask-alpha-launcher-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ask-alpha-widget.is-floating .ask-alpha-dialog { inset: 0; width: 100%; height: 100dvh; padding-top: env(safe-area-inset-top); border-radius: 0; border-width: 0; }
   .ask-alpha-widget.is-open .ask-alpha-launcher { display: none; }
