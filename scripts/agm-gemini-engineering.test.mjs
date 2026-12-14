@@ -351,3 +351,23 @@ test('executed-source provenance: only push is positive proof; unknown and futur
   assert.ok(!evidenceOf(packet).checks.some(c => c.disposition === 'INTENTIONAL_EVENT_GATE'));
   assert.match(evidenceOf(packet).dispositionLegend, /only push runs are proven/);
 });
+
+test('refusals surface only allowlisted Bliss codes, never raw bodies', async () => {
+  const packet = buildPacket(['recommend', correlation, repository, '42'], endpoint =>
+    endpoint.includes('/check-runs') ? { check_runs: [] } : pull(originalHead));
+  const refuse = (status, body) => async () => typeof body === 'string'
+    ? new Response(body, { status }) : Response.json(body, { status });
+  const call = stub => advise('https://bliss.example', 'fixture-token', recommendationPermit, packet, stub);
+  await assert.rejects(call(refuse(409, { error: 'AI_COST_RECONCILIATION_REQUIRED', providerCall: false })),
+    { message: 'Bliss advisory returned HTTP 409 (error=AI_COST_RECONCILIATION_REQUIRED providerCall=false)' });
+  await assert.rejects(call(refuse(409, { error: 'AI_BUDGET_UNAVAILABLE', reason: 'SHARED_CAPACITY_EXHAUSTED', providerCall: false })),
+    { message: 'Bliss advisory returned HTTP 409 (error=AI_BUDGET_UNAVAILABLE reason=SHARED_CAPACITY_EXHAUSTED providerCall=false)' });
+  // Free text, secrets-shaped values, oversize and non-JSON bodies are dropped.
+  await assert.rejects(call(refuse(409, { error: 'key AIzaSy-leak', advice: 'provider text', providerCall: 'no' })),
+    { message: 'Bliss advisory returned HTTP 409' });
+  await assert.rejects(call(refuse(502, '<html>upstream secret</html>')), { message: 'Bliss advisory returned HTTP 502' });
+  await assert.rejects(call(refuse(409, { error: 'X'.repeat(3000) })), { message: 'Bliss advisory returned HTTP 409' });
+  await assert.rejects(call(refuse(409, ['AI_COST_RECONCILIATION_REQUIRED'])), { message: 'Bliss advisory returned HTTP 409' });
+  await assert.rejects(readEngineeringReceipt('https://bliss.example', 'fixture-token', recommendationPermit, packet,
+    refuse(403, '')), { message: 'Bliss receipt returned HTTP 403' });
+});
