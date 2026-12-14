@@ -65,7 +65,7 @@ const recurring={recurring_revenue_usd_cents:null,basis:"NO_SUBSCRIPTION_OR_CONT
   repeat_purchases_are_recurring_revenue:false,renewal:"NOT_APPLICABLE_ONE_TIME_PACKAGE"};
 const costAndProfit={repeat_customer_cost:"NOT_ESTABLISHED",compute_cost_usd_cents:null,processor_fees_usd_cents:null,profit_usd_cents:null,manufacturing_capacity:"NOT_ESTABLISHED"};
 const authority={offer:false,message:false,subscription:false,payment:false,outreach:false};
-const candidate={type:"REPEAT_STARTER_PACKAGE",priceCents:14900,currency:"USD",basis:"EXISTING_APPROVED_STARTER_PRICE",status:"HELD_FOR_HUMAN_REVIEW",
+const candidate={type:"HISTORICAL_STARTER_PRICE_REFERENCE",priceCents:14900,currency:"USD",basis:"HISTORICAL_PRICE_REFERENCE_NOT_AN_OFFER",status:"HELD_FOR_HUMAN_REVIEW",
   derivedOnRead:true,durableOffer:false,offerCreated:false,messageSent:false,recurring:false,manufacturingEstablished:false,paymentAuthorized:false};
 const row=(id,o)=>({advertiserId:id,paidOrders:1,completedOrders:1,openOrders:0,repeatOrders:0,historicalGrossCents:14900,currentRefundedCents:0,
   realizedNetOfRefundsCents:14900,repeatEligibility:"NOT_ELIGIBLE",reasons:[],heldCandidates:[],validatedClosures:1,currentContributionCents:6200,
@@ -200,7 +200,7 @@ assert.equal(context.lifecycleView(structuredClone(wire.complete),now).state,"LI
 const wi=context.lifecycleView(structuredClone(wire.incomplete),now);
 assert.equal(wi.rows.find(r=>r[0]==="Paying advertisers")[1],"Unknown");
 assert.match(wi.rows.find(r=>r[0].startsWith("Advertiser 2222"))[1],/Paid Unknown, completed Unknown, open Unknown \(profitability unknown\) — suppressed: ledger incomplete/);
-assert.match(context.lifecycleView(structuredClone(wire.complete),now).rows.find(r=>r[0].startsWith("Advertiser 1111"))[1],/\(prior contribution unknown\) — repeat Starter/);
+assert.match(context.lifecycleView(structuredClone(wire.complete),now).rows.find(r=>r[0].startsWith("Advertiser 1111"))[1],/\(prior contribution unknown\) — historical Starter price reference/);
 assert.equal(context.lifecycleView(structuredClone(wire.empty),now).rows.find(r=>r[0]==="Paying advertisers")[1],"0");
 assert.equal(context.lifecycleView(structuredClone(wire.unavailable),now).state,"UNAVAILABLE");
 // A row whose null keys were dropped (the production defect) is still refused, not silently accepted.
@@ -212,7 +212,7 @@ const v1=JSON.parse(readFileSync("scripts/fixtures/customer-lifecycle-wire-v1.js
 for(const name of ["complete","incomplete","empty","unavailable"])assert.equal(v1[name].schema,"alpha.bliss-customer-lifecycle/v1");
 const v1c=context.lifecycleView(structuredClone(v1.complete),now);
 assert.equal(v1c.state,"LIVE");assert.ok(!v1c.rows.some(r=>/contribution|Referral|Renewal readiness|repeat one-time orders \(not renewals\)/.test(r[0])));
-assert.match(v1c.rows.find(r=>r[0].startsWith("Advertiser 1111"))[1],/^Paid 2, completed 2, open 0 — repeat Starter/);
+assert.match(v1c.rows.find(r=>r[0].startsWith("Advertiser 1111"))[1],/^Paid 2, completed 2, open 0 — historical Starter price reference/);
 assert.match(context.lifecycleView(structuredClone(v1.incomplete),now).rows.find(r=>r[0].startsWith("Advertiser 2222"))[1],
   /^Paid Unknown, completed Unknown, open Unknown — suppressed: ledger incomplete/);
 assert.equal(context.lifecycleView(structuredClone(v1.unavailable),now).state,"UNAVAILABLE");
@@ -222,5 +222,13 @@ assert.equal(context.lifecycleView(structuredClone(v1.unavailable),now).state,"U
 {const x=structuredClone(wire.complete);delete x.sustainable_profitability;assert.throws(()=>context.lifecycleView(x,now),/Unexpected/);}
 {const x=structuredClone(wire.complete);delete x.advertisers[0].nonPositiveCompletedOrders;assert.throws(()=>context.lifecycleView(x,now),/Unexpected/);}
 {const x=structuredClone(wire.complete);x.schema="alpha.bliss-customer-lifecycle/v3";assert.throws(()=>context.lifecycleView(x,now),/Unexpected/);}
+// Pricing closure: a current (v2) server may only label the candidate a historical price reference, never the legacy
+// repeat-package offer label; a cached v1 response may not carry the new label. The labels are never mixed.
+{const x=structuredClone(wire.complete);const c=x.advertisers.find(a=>a.heldCandidates.length).heldCandidates[0];
+  c.type="REPEAT_STARTER_PACKAGE";c.basis="EXISTING_APPROVED_STARTER_PRICE";assert.throws(()=>context.lifecycleView(x,now),/Unexpected/);}
+{const x=structuredClone(wire.complete);x.advertisers.find(a=>a.heldCandidates.length).heldCandidates[0].basis="EXISTING_APPROVED_STARTER_PRICE";
+  assert.throws(()=>context.lifecycleView(x,now),/Unexpected/);}
+{const x=structuredClone(v1.complete);const c=x.advertisers.find(a=>a.heldCandidates.length).heldCandidates[0];
+  c.type="HISTORICAL_STARTER_PRICE_REFERENCE";c.basis="HISTORICAL_PRICE_REFERENCE_NOT_AN_OFFER";assert.throws(()=>context.lifecycleView(x,now),/Unexpected/);}
 console.log("CUSTOMER_LIFECYCLE_WIRE_FIXTURE_PASS");
 console.log("CUSTOMER_LIFECYCLE_V1_V2_COMPAT_PASS");

@@ -31,10 +31,10 @@
     "reasons": [],
     "heldCandidates": [
      {
-      "type": "REPEAT_STARTER_PACKAGE",
+      "type": "HISTORICAL_STARTER_PRICE_REFERENCE",
       "priceCents": 14900,
       "currency": "USD",
-      "basis": "EXISTING_APPROVED_STARTER_PRICE",
+      "basis": "HISTORICAL_PRICE_REFERENCE_NOT_AN_OFFER",
       "status": "HELD_FOR_HUMAN_REVIEW",
       "derivedOnRead": true,
       "durableOffer": false,
