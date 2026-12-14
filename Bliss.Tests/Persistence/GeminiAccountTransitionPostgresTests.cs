@@ -79,12 +79,17 @@ public sealed class GeminiAccountTransitionPostgresTests
             var calls = 0;
             var answer = new GeminiAdvisoryResult("Proceed with the reviewed change.", "fixture-transition-response", 500, 40, .000900m);
             const string evidence = "{\"pull\":{\"pullRequest\":666},\"checks\":[]}";
-            async Task<IActionResult> Submit(Guid permit, string topic, string packet)
+            Task<IActionResult> Submit(Guid permit, string topic, string packet)
             {
                 config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = permit.ToString();
                 config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = topic;
                 config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"] = packet;
                 config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"] = Digest(packet);
+                return Send(permit, topic, packet);
+            }
+            // Sends with the configuration already in place (safe to run concurrently).
+            async Task<IActionResult> Send(Guid permit, string topic, string packet)
+            {
                 await using var db = new BlissDbContext(options);
                 var controller = new Fixture(db, auth, runtime, config, () => { Interlocked.Increment(ref calls); return answer; });
                 controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext {
@@ -118,6 +123,15 @@ public sealed class GeminiAccountTransitionPostgresTests
                 FROM "InternalGeminiAdvisoryReceipts" WHERE "Id" IN ({unknowns[0]}, {unknowns[1]}, {unknowns[2]})
                 """).SingleAsync();
             var historical = await Historical();
+            // Production-like shared ledger: all seven historical reservations (3 UNKNOWN, 4 ANSWERED) remain counted.
+            verify.ControlledAiBudgetLedgers.Add(new Bliss.Domain.Entities.ControlledAiBudgetLedger { Calls = 7, ReservedUsd = .07m, Revision = 7 });
+            await verify.SaveChangesAsync();
+            async Task<(int Calls, decimal Reserved)> Ledger()
+            {
+                var row = await verify.ControlledAiBudgetLedgers.SingleAsync();
+                await verify.Entry(row).ReloadAsync();
+                return (row.Calls, row.ReservedUsd);
+            }
             var permit = Guid.NewGuid();
             config["GEMINI_SECOND_OPINION_AUTHORIZED_MODEL"] = GeminiSecondOpinionProvider.Model;
 
@@ -203,13 +217,25 @@ public sealed class GeminiAccountTransitionPostgresTests
             runtime.ControlledAi.MaxCallsPerDay = 0;
             await Denied("AI_BUDGET_UNAVAILABLE", permit);
             runtime.ControlledAi.MaxCallsPerDay = 10;
-            runtime.ControlledAi.TotalBudgetUsd = .005m;
+            // 0.075 would admit 0.01 if the retained 0.07 were ignored; retained, 0.07 + 0.01 exceeds it.
+            runtime.ControlledAi.TotalBudgetUsd = .075m;
             await Denied("AI_BUDGET_UNAVAILABLE", permit);
             runtime.ControlledAi.TotalBudgetUsd = .10m;
+            Assert.Equal((7, .07m), await Ledger());
 
-            // The single authorized recommendation reserves 0.01 once on the primary model.
-            Assert.IsType<OkObjectResult>(await Submit(permit, "ENGINEERING_RECOMMENDATION", evidence));
+            // The single authorized recommendation reserves 0.01 once on the primary model, even when
+            // the same permit arrives concurrently: at most one provider invocation and one reservation.
+            var receiptsBefore = await Receipts();
+            config["GEMINI_SECOND_OPINION_AUTHORIZATION_ID"] = permit.ToString();
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = "ENGINEERING_RECOMMENDATION";
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"] = evidence;
+            config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"] = Digest(evidence);
+            var together = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Send(permit, "ENGINEERING_RECOMMENDATION", evidence)));
+            Assert.Contains(together, outcome => outcome is OkObjectResult);
+            Assert.All(together, outcome => Assert.True(outcome is OkObjectResult or ConflictObjectResult));
             Assert.Equal(1, calls);
+            Assert.Equal(receiptsBefore + 1, await Receipts());
+            Assert.Equal((8, .08m), await Ledger());
             var replay = Assert.IsType<OkObjectResult>(await Submit(permit, "ENGINEERING_RECOMMENDATION", evidence));
             var payload = JsonSerializer.SerializeToElement(replay.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             Assert.True(payload.GetProperty("replay").GetBoolean());
@@ -218,8 +244,8 @@ public sealed class GeminiAccountTransitionPostgresTests
             Assert.Equal(1, calls);
             // History is byte-for-byte unchanged; the ledger holds only the one new reservation.
             Assert.Equal(historical, await Historical());
-            await verify.Entry(await verify.ControlledAiBudgetLedgers.SingleAsync()).ReloadAsync();
-            Assert.Equal(.01m, (await verify.ControlledAiBudgetLedgers.SingleAsync()).ReservedUsd);
+            // Replay adds nothing: the retained 0.07 plus exactly one new 0.01.
+            Assert.Equal((8, .08m), await Ledger());
             // Exact to this permit: any other new reservation is still blocked by the retained UNKNOWNs.
             await Denied("AI_COST_RECONCILIATION_REQUIRED", Guid.NewGuid());
             Assert.Equal(1, calls);
