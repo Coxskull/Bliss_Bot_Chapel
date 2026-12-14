@@ -104,7 +104,12 @@ public sealed class QuoteCheckoutContractTests
         var off = QuoteCheckoutContract.Verify(offer, Digest, Paid(req!, amount: offer.AmountMinor + 1));
         Assert.False(off.Equivalent);
         Assert.Equal(QuoteCheckoutContract.Mismatch, off.Refusal);
-        Assert.Equal(2, off.DeltaMinor);   // |q - c| + |c - s| with c = s = q + 1
+        Assert.Equal(1, off.DeltaMinor);   // |q - c| + |c - s| = 1 + 0 with c = s = q + 1
+        // Checkout at the quote but settlement one minor unit short: Delta = 0 + 1.
+        var shortPaid = Paid(req!) with { AmountReceived = offer.AmountMinor - 1 };
+        var sp = QuoteCheckoutContract.Verify(offer, Digest, shortPaid);
+        Assert.False(sp.Equivalent);
+        Assert.Equal(1, sp.DeltaMinor);
         Assert.Equal(QuoteCheckoutContract.Mismatch, QuoteCheckoutContract.Verify(offer, Digest, Paid(req!, currency: "usd")).Refusal);
         Assert.Equal(QuoteCheckoutContract.Mismatch, QuoteCheckoutContract.Verify(offer, Digest, Paid(req!, quantity: 2)).Refusal);
         var tampered = new Dictionary<string, string>(req!.Metadata) { ["alpha_binding_digest"] = new string('b', 64) };
