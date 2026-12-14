@@ -184,8 +184,7 @@ public sealed class GeminiAccountTransitionPostgresTests
                 $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'RESERVED', "FinishedAt" = NULL WHERE "Id" = {unknowns[2]}""",
                 $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "ActualUsd" = 0 WHERE "Id" = {unknowns[2]}""",
                 // (The schema pins "ReservedUsd" = 0.01, so a different reservation cannot exist.)
-                $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'ANSWERED', "ProviderResponseId" = 'fixture',
-                    "InputTokens" = 1, "OutputTokens" = 1, "MeteredEstimateUsd" = .001, "Advice" = 'fixture' WHERE "Id" = {unknowns[2]}""" })
+                $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'ANSWERED', "ProviderResponseId" = 'fixture', "InputTokens" = 1, "OutputTokens" = 1, "MeteredEstimateUsd" = .001, "Advice" = 'fixture' WHERE "Id" = {unknowns[2]}""" })
             {
                 await verify.Database.ExecuteSqlInterpolatedAsync(mutation);
                 await Denied("ACCOUNT_TRANSITION_UNKNOWN_MISMATCH", permit);
