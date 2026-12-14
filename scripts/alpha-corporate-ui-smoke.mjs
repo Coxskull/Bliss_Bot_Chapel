@@ -36,4 +36,46 @@ assert.match(page,/Not campaign performance or a guarantee/);
 for(const name of ["global-media.css","alpha-intake.css"])assert.match(read(pub+name),/@import url\("\/alpha-brand-system\.css"\)/);
 for(const path of ["frontend/public/wedding-planner.css","frontend/public/brand-intake.css","frontend/public/creator-dashboard.css","frontend/operations/app.css"])assert.match(read(path),/@import url\("\/alpha-brand-system\.css"\)/);
 for(const name of ["creator-dashboard.html","advertiser-dashboard.html","brand-intake.html","ai-workspace.html","production.html","operations/index.html"])assert.ok(!existsSync(resolve(root,pub+name)),"protected route not published: "+name);
+for (const [token, canonical] of [["ink", "navy"], ["ink-2", "royal"], ["panel", "navy"], ["text", "ivory"], ["gold", "gold"], ["gold-soft", "champagne"]])
+  assert.match(css, new RegExp(`--agx-${token}:\\s*var\\(--agm-${canonical}\\)`), `public alias: ${token}`);
+for (const selector of [".agx-btn--gold", ".agx-header nav a.agx-btn--gold"]) {
+  const rule = css.match(new RegExp(`body\\.agm-cinematic ${selector.replaceAll(".", "\\.")} \\{([^}]+)\\}`))?.[1];
+  assert.ok(rule, `gold label rule: ${selector}`);
+  assert.match(rule, /color:\s*var\(--agm-navy\)/);
+  assert.match(rule, /-webkit-text-fill-color:\s*var\(--agm-navy\)/);
+}
+assert.ok(!css.includes("color: transparent; text-shadow:"), "labels cannot depend on text shadows");
+assert.match(css, /-webkit-text-fill-color:\s*var\(--agm-navy\)/);
+assert.match(css, /-webkit-text-fill-color:\s*ButtonText/);
+assert.match(css, /\.agx-header nav > a\[aria-current="page"\]/);
+assert.match(css, /\.menu-button:is\(:hover, \[aria-expanded="true"\]\)/);
+assert.match(css, /\.agx-btn:disabled[^}]*opacity:\s*1/);
+assert.match(css, /body\.agm-cinematic \.ask-alpha-widget \.ask-alpha-dialog[^}]*var\(--agm-royal\)[^}]*var\(--agm-navy\)/);
+assert.match(css, /body\.agm-cinematic > footer[^}]*background:\s*var\(--agx-ink\)/);
+for (const file of ["frontend/public/global-media.html", "frontend/public/index.html"]) {
+  const html = read(file);
+  assert.match(html, /name="theme-color" content="#071b33"/);
+  assert.match(html, /name="color-scheme" content="dark"/);
+  assert.match(html, /data-ask-alpha-ai="false"/);
+  assert.match(html, /id="ask-alpha-ai-consent-panel" hidden/);
+}
+function luminance(hex) {
+  const channels = hex.match(/[a-f\d]{2}/gi).map(value => {
+    const channel = parseInt(value, 16) / 255;
+    return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+  });
+  return channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+}
+function contrast(foreground, background) {
+  const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
+  return (values[0] + .05) / (values[1] + .05);
+}
+for (const background of ["#071b33", "#12365a"]) {
+  for (const foreground of ["#d4af37", "#e8d39a", "#f5f3ed", "#b4c2d8"])
+    assert.ok(contrast(foreground, background) >= 4.5, `${foreground} on ${background}: normal text AA`);
+  assert.ok(contrast("#8fa0b5", background) >= 3, `control border on ${background}: AA`);
+}
+for (const background of ["#d4af37", "#e8d39a", "#f5f3ed"])
+  assert.ok(contrast("#071b33", background) >= 4.5, `navy label on ${background}: normal text AA`);
+console.log("ALPHA_PUBLIC_PALETTE_PASS — canonical public aliases, opaque labels, states, consent and AA token pairs");
 console.log("ALPHA_CORPORATE_UI_STATIC_PASS — shared logo, palette, public sections and protected publishing boundaries");
