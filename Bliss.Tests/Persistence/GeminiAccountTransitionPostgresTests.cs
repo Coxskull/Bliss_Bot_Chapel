@@ -169,14 +169,16 @@ public sealed class GeminiAccountTransitionPostgresTests
             foreach (var mutation in new FormattableString[] {
                 $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'RESERVED', "FinishedAt" = NULL WHERE "Id" = {unknowns[2]}""",
                 $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "ActualUsd" = 0 WHERE "Id" = {unknowns[2]}""",
-                $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "ReservedUsd" = .02 WHERE "Id" = {unknowns[2]}""",
-                $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'ANSWERED', "MeteredEstimateUsd" = .001 WHERE "Id" = {unknowns[2]}""" })
+                // (The schema pins "ReservedUsd" = 0.01, so a different reservation cannot exist.)
+                $"""UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'ANSWERED', "ProviderResponseId" = 'fixture',
+                    "InputTokens" = 1, "OutputTokens" = 1, "MeteredEstimateUsd" = .001, "Advice" = 'fixture' WHERE "Id" = {unknowns[2]}""" })
             {
                 await verify.Database.ExecuteSqlInterpolatedAsync(mutation);
                 await Denied("ACCOUNT_TRANSITION_UNKNOWN_MISMATCH", permit);
                 await verify.Database.ExecuteSqlInterpolatedAsync($"""
                     UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'UNKNOWN', "FinishedAt" = {finished},
-                        "ActualUsd" = NULL, "ReservedUsd" = .01, "MeteredEstimateUsd" = NULL WHERE "Id" = {unknowns[2]}
+                        "ActualUsd" = NULL, "MeteredEstimateUsd" = NULL, "ProviderResponseId" = NULL,
+                        "InputTokens" = NULL, "OutputTokens" = NULL, "Advice" = NULL WHERE "Id" = {unknowns[2]}
                     """);
             }
             Assert.Equal(historical, await Historical());
@@ -189,7 +191,8 @@ public sealed class GeminiAccountTransitionPostgresTests
                 """);
             await Denied("AI_COST_RECONCILIATION_REQUIRED", permit);
             await verify.Database.ExecuteSqlInterpolatedAsync($"""
-                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'ANSWERED', "MeteredEstimateUsd" = .02 WHERE "Id" = {fourth}
+                UPDATE "InternalGeminiAdvisoryReceipts" SET "Status" = 'ANSWERED', "ProviderResponseId" = 'fixture',
+                    "InputTokens" = 1, "OutputTokens" = 1, "MeteredEstimateUsd" = .02, "Advice" = 'fixture' WHERE "Id" = {fourth}
                 """);
             await Denied("AI_COST_RECONCILIATION_REQUIRED", permit);
             await verify.Database.ExecuteSqlInterpolatedAsync($"""
