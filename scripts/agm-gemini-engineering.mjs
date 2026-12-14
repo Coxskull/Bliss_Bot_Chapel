@@ -9,6 +9,25 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sha = /^[0-9a-f]{40}$/;
 const digest = text => createHash('sha256').update(text).digest('hex');
 
+// Bliss refusals carry machine codes such as {"error":"AI_COST_RECONCILIATION_REQUIRED",
+// "providerCall":false}. Surface only those allowlisted fields: never raw bodies,
+// provider text or anything outside the code pattern.
+const code = /^[A-Z][A-Z0-9_]{2,63}$/;
+export async function refusalDetail(response) {
+  let body;
+  try {
+    const text = await response.text();
+    if (text.length > 2048) return '';
+    body = JSON.parse(text);
+  } catch { return ''; }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return '';
+  const parts = [];
+  if (typeof body.error === 'string' && code.test(body.error)) parts.push(`error=${body.error}`);
+  if (typeof body.reason === 'string' && code.test(body.reason)) parts.push(`reason=${body.reason}`);
+  if (typeof body.providerCall === 'boolean') parts.push(`providerCall=${body.providerCall}`);
+  return parts.length ? ` (${parts.join(' ')})` : '';
+}
+
 export function snapshot(topic, correlationId, facts) {
   if (!uuid.test(correlationId)) throw new Error('Invalid correlation ID');
   const evidence = JSON.stringify({ ...facts, correlationId, observedAt: new Date().toISOString() });
@@ -30,7 +49,7 @@ export async function advise(baseUrl, token, permit, packet, fetcher = fetch) {
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
     body: JSON.stringify({ authorizationId: permit, topic: packet.topic, evidenceSha256: packet.evidenceSha256 })
   });
-  if (!response.ok) throw new Error(`Bliss advisory returned HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`Bliss advisory returned HTTP ${response.status}${await refusalDetail(response)}`);
   const { receipt, executionAuthorized } = await response.json();
   if (executionAuthorized !== false || receipt?.id !== permit || receipt.topic !== packet.topic
       || receipt.evidenceSha256 !== packet.evidenceSha256 || receipt.status !== 'ANSWERED'
@@ -52,7 +71,7 @@ export async function readEngineeringReceipt(baseUrl, token, permit, packet, fet
     method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
     headers: { authorization: `Bearer ${token}` }
   });
-  if (!response.ok) throw new Error(`Bliss receipt returned HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`Bliss receipt returned HTTP ${response.status}${await refusalDetail(response)}`);
   const { receipt, executionAuthorized, providerCall } = await response.json();
   if (executionAuthorized !== false || providerCall !== false || receipt?.id !== permit
       || receipt.topic !== packet.topic || receipt.evidenceSha256 !== packet.evidenceSha256
