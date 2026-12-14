@@ -227,9 +227,8 @@ body.agm-cinematic .agx-skip:focus { top: 12px; }
 body.agm-cinematic .agx-eyebrow { margin: 0 0 18px; color: var(--agx-gold); font-size: .74rem; font-weight: 750; letter-spacing: .22em; text-transform: uppercase; }
 body.agm-cinematic .agx-lede { max-width: 62ch; margin: 18px 0 0; color: var(--agx-muted); font-size: clamp(1rem, 1.2vw, 1.12rem); }
 body.agm-cinematic .agx-gold-text { color: var(--agx-gold); }
-@supports (background-clip: text) or (-webkit-background-clip: text) {
-  body.agm-cinematic .agx-gold-text { background: linear-gradient(92deg, var(--agm-champagne, #e8d39a), var(--agx-gold) 45%, var(--agm-gold-accent-deep, #d4af37)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-}
+/* AGM-023-R1: solid metallic gold, not gradient-clipped text. Forced-dark transforms (Samsung Internet, Chromium
+ * Auto Dark) keep solid foreground colours but re-map gradient images; the gradient headline rendered as bronze. */
 
 /* Header */
 body.agm-cinematic .agx-header {
@@ -258,6 +257,8 @@ body.agm-cinematic .agx-header nav > a {
 }
 body.agm-cinematic .agx-header nav > a:hover { color: #fff; background: rgb(255 255 255 / 7%); }
 body.agm-cinematic .agx-header nav a.agx-btn { min-height: 44px; padding: 8px 18px; border-radius: 999px; color: #071b33; font-size: .9rem; font-weight: 750; }
+body.agm-cinematic .agx-header nav a.agx-btn--gold { color: transparent; text-shadow: 0 0 0 #071b33; }
+@media (forced-colors: active) { body.agm-cinematic .agx-header nav a.agx-btn--gold { color: ButtonText; text-shadow: none; } }
 body.agm-cinematic .agx-header .agx-account { display: flex; align-items: center; gap: 10px; margin-left: 10px; }
 body.agm-cinematic .agx-header .agx-signin { position: relative; }
 body.agm-cinematic .agx-header .agx-signin > summary { list-style: none; cursor: pointer; }
@@ -280,8 +281,11 @@ body.agm-cinematic .agx-btn {
   border: 1px solid transparent; border-radius: 999px; font: inherit; font-weight: 750; line-height: 1.25; text-align: center; text-decoration: none; cursor: pointer;
   transition: transform .2s var(--agx-ease), box-shadow .2s ease, background-color .2s ease, border-color .2s ease, color .2s ease;
 }
-body.agm-cinematic .agx-btn--gold { color: #071b33; background: linear-gradient(135deg, var(--agm-champagne, #e8d39a), var(--agx-gold) 55%, var(--agm-gold-accent-deep, #d4af37)); border-color: #e8d39a; box-shadow: 0 10px 30px rgb(212 175 55 / 22%); }
-body.agm-cinematic .agx-btn--gold:hover { transform: translateY(-1px); box-shadow: 0 14px 38px rgb(212 175 55 / 34%); }
+body.agm-cinematic .agx-btn--gold { color: transparent; text-shadow: 0 0 0 #071b33; background: var(--agx-gold); border-color: transparent; box-shadow: inset 0 1px 0 rgb(255 255 255 / 38%), inset 0 -1px 0 rgb(7 27 51 / 18%), 0 10px 30px rgb(212 175 55 / 22%); }
+body.agm-cinematic .agx-btn--gold:hover { transform: translateY(-1px); background: var(--agm-champagne, #e8d39a); box-shadow: inset 0 1px 0 rgb(255 255 255 / 38%), inset 0 -1px 0 rgb(7 27 51 / 18%), 0 14px 38px rgb(212 175 55 / 34%); }
+/* AGM-023-R1: the label is painted as a zero-blur text shadow because forced-dark engines re-map navy text to near
+ * white on the gold fill (2.1:1); shadows are not re-mapped, so the label stays navy at 8.2:1 in every mode. */
+@media (forced-colors: active) { body.agm-cinematic .agx-btn--gold { color: ButtonText; text-shadow: none; } }
 body.agm-cinematic .agx-btn--ghost { color: #fff; background: rgb(255 255 255 / 4%); border-color: var(--agx-line-strong); }
 body.agm-cinematic .agx-btn--ghost:hover { border-color: rgb(212 175 55 / 70%); background: rgb(255 255 255 / 8%); }
 body.agm-cinematic .agx-btn--sm { min-height: 44px; padding: 8px 16px; font-size: .9rem; }
@@ -351,7 +355,7 @@ body.agm-cinematic .agx-card-link { color: #fff; font-weight: 700; text-decorati
 body.agm-cinematic .agx-card-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 body.agm-cinematic .agx-card-link:focus-visible { outline: none; }
 body.agm-cinematic .agx-card:has(.agx-card-link:focus-visible) { outline: 3px solid var(--agx-gold-soft); outline-offset: 3px; }
-body.agm-cinematic .agx-circle { flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; color: #071b33; background: linear-gradient(135deg, #e8d39a, var(--agx-gold)); box-shadow: 0 8px 22px rgb(212 175 55 / 28%); transition: transform .3s var(--agx-ease); }
+body.agm-cinematic .agx-circle { flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; color: #071b33; background: var(--agx-gold); box-shadow: inset 0 1px 0 rgb(255 255 255 / 38%), inset 0 -1px 0 rgb(7 27 51 / 18%), 0 8px 22px rgb(212 175 55 / 28%); transition: transform .3s var(--agx-ease); }
 body.agm-cinematic .agx-card:hover .agx-circle { transform: translateX(3px) rotate(-8deg); }
 body.agm-cinematic .agx-circle svg { width: 18px; height: 18px; }
 body.agm-cinematic .agx-art { height: 128px; margin: -6px -6px 4px; border-radius: 16px; overflow: hidden; background: radial-gradient(120px 90px at 80% 20%, rgb(143 179 217 / 28%), transparent 70%), radial-gradient(140px 100px at 10% 100%, rgb(212 175 55 / 22%), transparent 70%), linear-gradient(150deg, #0e2a57, #071b33); border: 1px solid var(--agx-line); }
@@ -484,8 +488,15 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 .ask-alpha-widget:not(.is-floating) { width: min(var(--agx-wrap, 1240px), calc(100% - 32px)); margin: 48px auto; }
 .ask-alpha-widget .ask-alpha-dialog { display: flex; flex-direction: column; min-height: 0; overflow: hidden; border: 1px solid rgb(212 175 55 / 35%); border-radius: 22px; background: radial-gradient(420px 220px at 100% 0%, rgb(143 179 217 / 16%), transparent 70%), linear-gradient(180deg, #0b2147, #06142c 40%, #050f22); box-shadow: 0 30px 80px rgb(0 0 0 / 55%), 0 0 0 1px rgb(255 255 255 / 4%) inset; }
 .ask-alpha-widget .ask-alpha-head { display: flex; align-items: center; gap: 12px; padding: 14px 14px 14px 16px; border-bottom: 1px solid var(--aw-line); background: rgb(3 10 24 / 45%); }
-.ask-alpha-widget .ask-alpha-mark { flex: 0 0 auto; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #e8d39a, var(--aw-gold) 55%, var(--aw-gold)); box-shadow: 0 0 0 3px rgb(212 175 55 / 18%), 0 0 22px rgb(212 175 55 / 35%); color: #071b33; }
+.ask-alpha-widget .ask-alpha-mark { flex: 0 0 auto; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--aw-gold); box-shadow: inset 0 1px 0 rgb(255 255 255 / 38%), inset 0 -1px 0 rgb(7 27 51 / 18%), 0 0 0 3px rgb(212 175 55 / 18%), 0 0 22px rgb(212 175 55 / 35%); color: #071b33; }
 .ask-alpha-widget .ask-alpha-mark svg { width: 22px; height: 22px; }
+/* AGM-023-R1: the navy glyph is a mask over a navy fill, which forced-dark engines leave dark, instead of a currentColor
+ * stroke that they re-map to white. Forced-colors mode keeps the original SVG. */
+.ask-alpha-widget .ask-alpha-mark { position: relative; }
+.ask-alpha-widget .ask-alpha-mark svg { visibility: hidden; }
+.ask-alpha-widget .ask-alpha-mark::after { content: ""; position: absolute; inset: 50% auto auto 50%; width: 22px; height: 22px; transform: translate(-50%, -50%); background: #071b33; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16v11H9l-5 4z'/%3E%3Cpath d='M12 8l.9 1.9 2.1.3-1.5 1.5.4 2.1-1.9-1-1.9 1 .4-2.1L9 10.2l2.1-.3z'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 5h16v11H9l-5 4z'/%3E%3Cpath d='M12 8l.9 1.9 2.1.3-1.5 1.5.4 2.1-1.9-1-1.9 1 .4-2.1L9 10.2l2.1-.3z'/%3E%3C/svg%3E") center / contain no-repeat; pointer-events: none; }
+.ask-alpha-widget .ask-alpha-launcher .ask-alpha-mark::after { width: 24px; height: 24px; }
+@media (forced-colors: active) { .ask-alpha-widget .ask-alpha-mark svg { visibility: visible; } .ask-alpha-widget .ask-alpha-mark::after { content: none; } }
 .ask-alpha-widget .ask-alpha-titles { min-width: 0; flex: 1; }
 .ask-alpha-widget .ask-alpha-titles h2 { margin: 0; color: #fff; font-size: 1.05rem; line-height: 1.2; letter-spacing: -.01em; }
 .ask-alpha-widget #ask-alpha-mode { display: inline-flex; align-items: center; gap: 6px; margin-top: 3px; color: #b4c2d8; font-size: .76rem; font-weight: 600; }
@@ -504,7 +515,7 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 .ask-alpha-widget .ask-alpha-bubble { max-width: 92%; margin: 0; padding: 11px 13px; border: 1px solid var(--aw-line); border-radius: 16px 16px 16px 6px; background: rgb(255 255 255 / 6%); color: #eef3fb; font-size: .9rem; line-height: 1.5; overflow-wrap: anywhere; }
 .ask-alpha-widget .ask-alpha-bubble strong { display: block; margin-bottom: 3px; color: #e8d39a; font-size: .72rem; letter-spacing: .04em; }
 .ask-alpha-widget .ask-alpha-bubble span { white-space: pre-wrap; }
-.ask-alpha-widget .ask-alpha-visitor { align-self: flex-end; border-radius: 16px 16px 6px 16px; border-color: #e8d39a; background: linear-gradient(135deg, #e8d39a, var(--aw-gold)); color: #071b33; }
+.ask-alpha-widget .ask-alpha-visitor { align-self: flex-end; border-radius: 16px 16px 6px 16px; border-color: transparent; background: var(--aw-gold); color: #071b33; }
 .ask-alpha-widget .ask-alpha-visitor strong { color: #3d2a05; }
 .ask-alpha-widget .ask-alpha-suggestions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 4px; }
 .ask-alpha-widget .ask-alpha-suggestions button { min-height: 36px; padding: 7px 12px; border: 1px solid rgb(212 175 55 / 40%); border-radius: 999px; background: rgb(212 175 55 / 8%); color: #e8d39a; font: inherit; font-size: .8rem; font-weight: 650; cursor: pointer; }
@@ -514,7 +525,7 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 .ask-alpha-widget .ask-alpha-action:focus-visible { outline: 2px solid #e8d39a; outline-offset: 3px; }
 .ask-alpha-widget .ask-alpha-composer { display: flex; gap: 8px; margin: 0; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--aw-line); background: rgb(3 10 24 / 55%); }
 .ask-alpha-widget .ask-alpha-composer input { flex: 1; min-width: 0; min-height: 46px; padding: 10px 14px; border: 1px solid rgb(255 255 255 / 22%); border-radius: 999px; background: #fff; color: #102a45; font: inherit; font-size: 16px; }
-.ask-alpha-widget .ask-alpha-composer button { min-height: 46px; padding: 0 18px; border: 1px solid #e8d39a; border-radius: 999px; background: linear-gradient(135deg, #e8d39a, var(--aw-gold)); color: #071b33; font: inherit; font-weight: 750; cursor: pointer; }
+.ask-alpha-widget .ask-alpha-composer button { min-height: 46px; padding: 0 18px; border: 1px solid transparent; border-radius: 999px; background: var(--aw-gold); color: #071b33; font: inherit; font-weight: 750; cursor: pointer; }
 .ask-alpha-widget .ask-alpha-composer button:disabled, .ask-alpha-widget .ask-alpha-composer input:disabled { opacity: .55; cursor: not-allowed; }
 .ask-alpha-widget #ask-alpha-ai-consent-panel label { display: flex; gap: 8px; align-items: flex-start; }
 .ask-alpha-widget #ask-alpha-illustration:not([hidden]) { display: grid; gap: 10px; margin: 14px 0; padding: 14px; border: 1px solid var(--aw-line); border-radius: 16px; background: rgb(255 255 255 / 4%); }
@@ -524,7 +535,7 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 .ask-alpha-widget #ask-alpha-illustration label { color: #dbe5f5; font-size: .84rem; font-weight: 650; }
 .ask-alpha-widget #ask-alpha-illustration :is(textarea, select) { width: 100%; padding: 10px; border: 1px solid rgb(255 255 255 / 22%); border-radius: 10px; background: #fff; color: #102a45; font: inherit; font-size: 16px; }
 .ask-alpha-widget #ask-alpha-illustration button { justify-self: start; min-height: 42px; padding: 8px 14px; border: 1px solid rgb(212 175 55 / 55%); border-radius: 10px; background: rgb(212 175 55 / 12%); color: #e8d39a; font: inherit; font-weight: 700; cursor: pointer; }
-.ask-alpha-widget #ask-alpha-illustration .illustration-primary { width: 100%; border-color: #e8d39a; background: linear-gradient(135deg, #e8d39a, var(--aw-gold)); color: #071b33; }
+.ask-alpha-widget #ask-alpha-illustration .illustration-primary { width: 100%; border-color: transparent; background: var(--aw-gold); color: #071b33; }
 .ask-alpha-widget #ask-alpha-illustration .illustration-primary:disabled { opacity: .55; cursor: not-allowed; }
 .ask-alpha-widget #ask-alpha-illustration [hidden] { display: none !important; }
 .ask-alpha-widget #illustration-live:not([hidden]) { display: grid; gap: 10px; }
@@ -534,12 +545,12 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 .ask-alpha-widget .illustration-commercial-next strong { color: #fff; }
 .ask-alpha-widget .ask-alpha-launcher {
   position: fixed; right: max(20px, env(safe-area-inset-right)); bottom: max(20px, env(safe-area-inset-bottom)); z-index: 60;
-  display: inline-flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 18px 8px 8px; border: 1px solid #e8d39a; border-radius: 999px;
-  background: linear-gradient(135deg, var(--agm-royal, #12365a), var(--agm-navy, #071b33)); color: #fff; font: inherit; font-weight: 750; cursor: pointer;
-  box-shadow: 0 16px 40px rgb(0 0 0 / 45%), 0 0 0 6px rgb(212 175 55 / 10%), 0 0 34px rgb(212 175 55 / 30%);
+  display: inline-flex; align-items: center; gap: 10px; min-height: 60px; padding: 8px 18px 8px 8px; border: 0; border-radius: 999px;
+  background: var(--agm-navy, #071b33); color: #fff; font: inherit; font-weight: 750; cursor: pointer;
+  box-shadow: 0 0 0 1px #d4af37, 0 16px 40px rgb(0 0 0 / 45%), 0 0 0 6px rgb(212 175 55 / 10%), 0 0 34px rgb(212 175 55 / 30%);
   transition: transform .25s cubic-bezier(.2, .7, .2, 1), box-shadow .25s ease;
 }
-.ask-alpha-widget .ask-alpha-launcher:hover { transform: translateY(-2px); box-shadow: 0 20px 48px rgb(0 0 0 / 50%), 0 0 0 7px rgb(212 175 55 / 14%), 0 0 44px rgb(212 175 55 / 42%); }
+.ask-alpha-widget .ask-alpha-launcher:hover { transform: translateY(-2px); box-shadow: 0 0 0 1px #d4af37, 0 20px 48px rgb(0 0 0 / 50%), 0 0 0 7px rgb(212 175 55 / 14%), 0 0 44px rgb(212 175 55 / 42%); }
 .ask-alpha-widget .ask-alpha-launcher .ask-alpha-mark { width: 44px; height: 44px; }
 .ask-alpha-widget .ask-alpha-launcher::after { content: ""; position: absolute; inset: -6px; border-radius: inherit; border: 1px solid rgb(212 175 55 / 40%); opacity: 0; animation: agx-halo 4.8s ease-out 1.2s 3; pointer-events: none; }
 .ask-alpha-widget.is-open .ask-alpha-launcher::after { animation: none; }
@@ -553,7 +564,7 @@ body.agm-cinematic .agx-card:hover .agx-art--img img { transform: scale(1.05); f
 @media (max-width: 600px) {
   .ask-alpha-widget .ask-alpha-launcher { min-height: 56px; padding-right: 8px; }
   /* AGM-023-R1: on phones the floating launcher sits over the hero CTA; a tight shadow keeps its 45% black blur from compositing the CTA's gold into bronze. */
-  .ask-alpha-widget .ask-alpha-launcher, .ask-alpha-widget .ask-alpha-launcher:hover { box-shadow: 0 4px 10px rgb(0 0 0 / 30%), 0 0 0 3px rgb(212 175 55 / 12%); }
+  .ask-alpha-widget .ask-alpha-launcher, .ask-alpha-widget .ask-alpha-launcher:hover { box-shadow: 0 0 0 1px #d4af37, 0 4px 10px rgb(0 0 0 / 30%), 0 0 0 3px rgb(212 175 55 / 12%); }
   .ask-alpha-widget .ask-alpha-launcher .ask-alpha-launcher-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .ask-alpha-widget.is-floating .ask-alpha-dialog { inset: 0; width: 100%; height: 100dvh; padding-top: env(safe-area-inset-top); border-radius: 0; border-width: 0; }
   .ask-alpha-widget.is-open .ask-alpha-launcher { display: none; }
