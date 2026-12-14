@@ -259,6 +259,7 @@ body.agm-cinematic .agx-header nav > a:hover { color: #fff; background: rgb(255 
 body.agm-cinematic .agx-header nav a.agx-btn { min-height: 44px; padding: 8px 18px; border-radius: 999px; color: #071b33; font-size: .9rem; font-weight: 750; }
 body.agm-cinematic .agx-header nav a.agx-btn--gold { color: transparent; text-shadow: 0 0 0 #071b33; }
 @media (forced-colors: active) { body.agm-cinematic .agx-header nav a.agx-btn--gold { color: ButtonText; text-shadow: none; } }
+@media print { body.agm-cinematic .agx-header nav a.agx-btn--gold { color: #071b33; text-shadow: none; } }
 body.agm-cinematic .agx-header .agx-account { display: flex; align-items: center; gap: 10px; margin-left: 10px; }
 body.agm-cinematic .agx-header .agx-signin { position: relative; }
 body.agm-cinematic .agx-header .agx-signin > summary { list-style: none; cursor: pointer; }
@@ -286,6 +287,8 @@ body.agm-cinematic .agx-btn--gold:hover { transform: translateY(-1px); backgroun
 /* AGM-023-R1: the label is painted as a zero-blur text shadow because forced-dark engines re-map navy text to near
  * white on the gold fill (2.1:1); shadows are not re-mapped, so the label stays navy at 8.2:1 in every mode. */
 @media (forced-colors: active) { body.agm-cinematic .agx-btn--gold { color: ButtonText; text-shadow: none; } }
+/* Printers drop backgrounds and may drop shadows: print the label as plain navy text. */
+@media print { body.agm-cinematic .agx-btn--gold { color: #071b33; text-shadow: none; } }
 body.agm-cinematic .agx-btn--ghost { color: #fff; background: rgb(255 255 255 / 4%); border-color: var(--agx-line-strong); }
 body.agm-cinematic .agx-btn--ghost:hover { border-color: rgb(212 175 55 / 70%); background: rgb(255 255 255 / 8%); }
 body.agm-cinematic .agx-btn--sm { min-height: 44px; padding: 8px 16px; font-size: .9rem; }
