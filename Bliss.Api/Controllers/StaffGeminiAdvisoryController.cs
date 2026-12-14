@@ -205,6 +205,43 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                         return Conflict(new { error = "AI_COST_RECONCILIATION_REQUIRED", providerCall = false });
                 }
             }
+            // Account transition: the Google account that served earlier reservations is
+            // no longer accessible, so their billing can never be exported. One exact
+            // owner-authorized recommendation may proceed past exactly three named
+            // historical UNKNOWN reservations. They stay UNKNOWN at their original
+            // reservation: never settled, released or deleted, and the ledger keeps them.
+            // Not combinable with a follow-up binding or a capacity exception.
+            var accountTransition = false;
+            if (Guid.TryParse(config["GEMINI_SECOND_OPINION_ACCOUNT_TRANSITION_PERMIT_ID"], out var transitionPermit)
+                && transitionPermit == permit)
+            {
+                var transitionIds = (config["GEMINI_SECOND_OPINION_ACCOUNT_TRANSITION_UNKNOWN_IDS"] ?? "")
+                    .Split(',', StringSplitOptions.TrimEntries)
+                    .Select(value => Guid.TryParse(value, out var parsedTransitionId) ? parsedTransitionId : Guid.Empty).ToArray();
+                if (allowedUnknown != Guid.Empty
+                    || request.Topic != "ENGINEERING_RECOMMENDATION"
+                    || model != GeminiSecondOpinionProvider.Model
+                    || string.IsNullOrEmpty(evidenceSha256)
+                    || !string.Equals(config["GEMINI_SECOND_OPINION_ACCOUNT_TRANSITION_EVIDENCE_SHA256"], evidenceSha256, StringComparison.Ordinal)
+                    || transitionIds.Length != 3 || transitionIds.Distinct().Count() != 3
+                    || transitionIds.Any(named => named == Guid.Empty || named == permit)
+                    || (Guid.TryParse(config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"], out var transitionException)
+                        && transitionException == permit))
+                    return Conflict(new { error = "GEMINI_ACCOUNT_TRANSITION_PERMIT_REQUIRED", providerCall = false });
+                var retained = await db.Database.SqlQuery<int>($"""
+                    SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                    WHERE "Id" IN ({transitionIds[0]}, {transitionIds[1]}, {transitionIds[2]}) AND "Status" = 'UNKNOWN'
+                        AND "ReservedUsd" = {reserve} AND "ActualUsd" IS NULL AND "FinishedAt" IS NOT NULL
+                    """).SingleAsync(ct);
+                if (retained != 3)
+                    return Conflict(new { error = "AI_COST_RECONCILIATION_REQUIRED",
+                        reason = "ACCOUNT_TRANSITION_UNKNOWN_MISMATCH", providerCall = false });
+                allowedUnknown = transitionIds[0];
+                allowedSecondUnknown = transitionIds[1];
+                allowedThirdUnknown = transitionIds[2];
+                namedCount = 3;
+                accountTransition = true;
+            }
             var unresolved = await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
                 WHERE ("ActualUsd" IS NULL AND ("Status" <> 'ANSWERED' OR "MeteredEstimateUsd" IS NULL)
@@ -220,7 +257,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             // Explicit owner approval of one additional $0.01 advisory reservation
             // may exceed the shared capacity ceiling for this exact follow-up only.
             // Do not change the paid image configuration or reduce existing ledger totals.
-            var ownerCapacityException = allowedUnknown != Guid.Empty
+            var ownerCapacityException = !accountTransition && allowedUnknown != Guid.Empty
                 && Guid.TryParse(config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"], out var exceptionPermit)
                 && exceptionPermit == permit
                 && daily is not null && total is not null
