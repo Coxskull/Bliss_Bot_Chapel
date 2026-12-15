@@ -3,15 +3,16 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
 const source=fs.readFileSync('tools/supabase-login/account-setup.js','utf8').replace(/^import .*;\n/,'');
-const validHash='#type=invite&access_token=synthetic-access&refresh_token=synthetic-refresh';
-async function fixture({hash=validHash,available=true,sessionError=false,userError=false,changedUser=false,updateError=false}={}) {
+const jwt=iss=>'e30.'+Buffer.from(JSON.stringify({iss})).toString('base64url')+'.c2ln';
+const validHash='#type=invite&access_token='+jwt('https://provider.example/auth/v1')+'&refresh_token=synthetic-refresh';
+async function fixture({hash=validHash,available=true,offline=false,sessionError=false,userError=false,changedUser=false,updateError=false}={}) {
   const handlers={},calls=[],replaced=[];
   const button={disabled:false};
   const form={hidden:true,password:{value:'synthetic-password'},confirmation:{value:'synthetic-password'},querySelector:()=>button,addEventListener:(n,h)=>handlers[n]=h};
   const elements={'password-setup':form,status:{textContent:''},continue:{hidden:true}};
   let userReads=0;
   const auth={setSession:async()=>{calls.push('set-session');return {error:sessionError};},getUser:async()=>({error:userError,data:{user:{email:'internal@example.invalid',id:changedUser&&++userReads>1?'other-user':'invited-user'}}}),updateUser:async()=>{calls.push('update-password');return {error:updateError};}};
-  vm.runInNewContext(source,{URLSearchParams,location:{hash},history:{replaceState:(...a)=>replaced.push(a[2])},document:{getElementById:id=>elements[id]},sessionStorage:{},fetch:async()=>({ok:available,json:async()=>({url:'https://provider.example',publishableKey:'sb_publishable_fixture'})}),createClient:()=>({auth})});
+  vm.runInNewContext(source,{URLSearchParams,location:{hash},history:{replaceState:(...a)=>replaced.push(a[2])},document:{getElementById:id=>elements[id]},sessionStorage:{},URL,atob,setTimeout,clearTimeout,fetch:async()=>{if(offline)throw new TypeError('offline');return {ok:available,json:async()=>({url:'https://provider.example',publishableKey:'sb_publishable_fixture'})};},createClient:()=>({auth})});
   await new Promise(resolve=>setImmediate(resolve));
   return {handlers,calls,replaced,form,elements,button};
 }
@@ -19,7 +20,7 @@ test('invitation URL secrets are removed before any setup interaction',async()=>
   const f=await fixture();assert.deepEqual(f.replaced,['/account-setup.html']);assert.equal(f.form.hidden,false);
 });
 test('missing, malformed, and unrelated sessions cannot expose password setup',async()=>{
-  for(const hash of ['', '#type=signup&access_token=x&refresh_token=y','#type=invite&access_token=x','#error_code=otp_expired']) {
+  for(const hash of ['', '#type=signup&access_token=x&refresh_token=y','#type=invite&access_token=x','#error_code=otp_expired','#type=invite&access_token=not-a-jwt&refresh_token=y']) {
     const f=await fixture({hash});assert.equal(f.form.hidden,true);assert.deepEqual(f.calls,[]);
   }
 });
@@ -55,4 +56,22 @@ test('setup assets used by invitation and recovery links are reachable and conti
   assert.doesNotMatch(html, /href="\/login\.html"/);
   const entry = fs.readFileSync('frontend/public/invitation-entry.js', 'utf8');
   assert.match(entry, /location\.replace\('\/account-setup\.html' \+ location\.hash\)/);
+});
+
+test('setup failures name the failing stage without exposing link secrets', async () => {
+  const other = '#type=recovery&access_token=' + jwt('https://other-project.example/auth/v1') + '&refresh_token=synthetic-refresh';
+  const cases = [
+    [{ hash: other }, /different ALPHA sign-in system/],
+    [{ hash: '#type=invite&access_token=x' }, /incomplete, expired or already used/],
+    [{ offline: true }, /could not be reached/],
+    [{ sessionError: { status: 403 } }, /unavailable or expired/],
+    [{ sessionError: { status: 0, name: 'AuthRetryableFetchError' } }, /could not be reached/],
+  ];
+  for (const [options, expected] of cases) {
+    const f = await fixture(options);
+    assert.equal(f.form.hidden, true);
+    assert.deepEqual(f.calls, options.sessionError ? ['set-session'] : []);
+    assert.match(f.elements.status.textContent, expected);
+    assert.doesNotMatch(f.elements.status.textContent, /synthetic|access_token|refresh/);
+  }
 });
