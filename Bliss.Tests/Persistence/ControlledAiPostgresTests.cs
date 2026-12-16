@@ -181,6 +181,25 @@ public sealed class ControlledAiPostgresTests
             config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] = "ENGINEERING_RECOMMENDATION";
             config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE"] = evidence;
             config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"] = digest;
+            // A read identifies the server-configured engineering permit, not caller input.
+            // This fixture already consumed the ordinary capacity; reading must not dispatch.
+            var diagnostic = Assert.IsType<OkObjectResult>(await Submit(readOnly: true));
+            var diagnosticPayload = System.Text.Json.JsonSerializer.SerializeToElement(diagnostic.Value,
+                new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            var configured = diagnosticPayload.GetProperty("configured");
+            Assert.Equal(engineeringPermit, configured.GetProperty("permit").GetGuid());
+            Assert.Equal("ENGINEERING_RECOMMENDATION", configured.GetProperty("topic").GetString());
+            Assert.Equal(digest, configured.GetProperty("evidenceSha256").GetString());
+            Assert.Equal("ABSENT", diagnosticPayload.GetProperty("durableReceipt").GetString());
+            Assert.Equal(System.Text.Json.JsonValueKind.Null, diagnosticPayload.GetProperty("receipt").ValueKind);
+            Assert.False(diagnosticPayload.GetProperty("providerCall").GetBoolean());
+            Assert.False(diagnosticPayload.GetProperty("executionAuthorized").GetBoolean());
+            var admission = diagnosticPayload.GetProperty("admission");
+            Assert.Equal("CURRENT_BASELINE_ONLY", admission.GetProperty("scope").GetString());
+            Assert.False(admission.GetProperty("exceptionConfigured").GetBoolean());
+            Assert.False(admission.GetProperty("reconciliationRequired").GetBoolean());
+            Assert.Equal("SHARED_CAPACITY_EXHAUSTED", admission.GetProperty("capacity").GetString());
+            Assert.Equal(1, calls);
             var missingSchema = Assert.IsType<ConflictObjectResult>(await Submit(authorization: engineeringPermit,
                 topic: "ENGINEERING_RECOMMENDATION", evidenceSha: digest));
             Assert.Contains("GEMINI_ENGINEERING_SCHEMA_REQUIRED", System.Text.Json.JsonSerializer.Serialize(missingSchema.Value));
