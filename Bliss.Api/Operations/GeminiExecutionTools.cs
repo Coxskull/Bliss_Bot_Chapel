@@ -57,7 +57,7 @@ public sealed class GeminiExecutionTools(IGeminiRepositoryWriter writer, string 
     public const string BridgeIssueCommentCreate = "bridge_issue_comment_create";
     public const string BridgeSeal = "bridge_seal_message";
     public static readonly IReadOnlyList<string> Names = Array.AsReadOnly(new[] { ReadFile, CreateBranch, CommitFiles, OpenPullRequest,
-        BranchHead, BridgeChecks, BridgeIssueRead, BridgeIssueComments, BridgeIssueCommentRead, BridgeIssueCommentCreate, BridgeSeal });
+        BranchHead, BridgeChecks, BridgeIssueRead, BridgeIssueComments, BridgeIssueCommentRead, BridgeSeal, BridgeIssueCommentCreate });
     // The only threads Gemini may read or post on: the coordination bridges. Never any other issue or PR.
     public static readonly IReadOnlyDictionary<string, int[]> BridgeIssues = new Dictionary<string, int[]>(StringComparer.Ordinal)
     {
