@@ -122,6 +122,37 @@ public sealed class GeminiBridgeToolsTests
         Assert.Equal("pull_checks", Assert.Single(w.Calls).Op);
     }
 
+    [Fact]
+    public async Task Bridge_seal_matches_node_canonical_fixture_without_writes()
+    {
+        var writer = new BridgeWriter();
+        var tools = new GeminiExecutionTools(writer, Owner);
+        var raw = """{"actor":"gemini","attempt":1,"canonicalization":"alpha-sorted-json-v1","correlationId":"5b5713e9-bd9e-4f39-aa21-e0d41af90b2d","envelopeDigest":"07cae4bca4ee3a440359dea09050741765954f0e280d8bb3220d79f094bc58b0","evidence":{"headSha":"b8f4fad2ad4f12a723a711eb24ebc53c3bcfb800"},"from":"INDEPENDENTLY_VERIFIED","idempotencyKey":"agm-native-live-01-accept-02","messageId":"6c14143f-6f3d-4cc4-a97e-c794ee40a5b1","priorReceiptDigest":"f0afa1b663c9fa9219a0beb647a70631bc58107afbc4467ed331de2fe93339ad","receiptId":"e1cdf40c-203d-4963-9500-3fa70a75550e","recordedUtc":"2026-12-17T11:14:06Z","schema":"alpha.executive-transition/v2","taskId":"AGM-NATIVE-20261217-01","to":"ACCEPTED"}""";
+        var args = new JsonObject { ["repo"] = Factory, ["message_json"] = raw };
+        var outcome = await tools.CallAsync(GeminiExecutionTools.BridgeSeal, args, default);
+        Assert.Equal(("OK", ""), Pair(outcome));
+        Assert.Equal("cbc338e5c619dc7b6bb44e74e5281e373b48cd2fffa7ffdb531b829f12d29cf4", outcome.Data!["digest"]!.GetValue<string>());
+        Assert.False(outcome.Data["published"]!.GetValue<bool>());
+        Assert.False(outcome.Data["execution_authorized"]!.GetValue<bool>());
+        var sealedJson = J(outcome.Data["sealed_json"]!.GetValue<string>());
+        Assert.Equal("ACCEPTED", sealedJson["to"]!.GetValue<string>());
+        Assert.Empty(writer.Calls);
+        var reversed = new JsonObject();
+        foreach (var p in J(raw).Reverse()) reversed[p.Key] = p.Value?.DeepClone();
+        args["message_json"] = reversed.ToJsonString();
+        var again = await tools.CallAsync(GeminiExecutionTools.BridgeSeal, args, default);
+        Assert.Equal(outcome.Data["digest"]!.GetValue<string>(), again.Data!["digest"]!.GetValue<string>());
+        foreach (var bad in new[] { raw.Replace("\"actor\":\"gemini\"", "\"actor\":\"claude\""),
+            raw.Replace("\"attempt\":1", "\"attempt\":1,\"attempt\":2"), raw.Replace("\"attempt\":1", "\"attempt\":1.5"),
+            raw.Replace("\"attempt\":1", "\"attempt\":9007199254740992"), raw.Replace("\"ACCEPTED\"", "\"EXECUTING\""),
+            raw.Replace("\"ACCEPTED\"", "\"ACCEPTED\u00e9\""), raw.Insert(1, "\"digest\":\"already\",") })
+        {
+            args["message_json"] = bad;
+            Assert.Equal("ARGUMENTS_NOT_ALLOWED", (await tools.CallAsync(GeminiExecutionTools.BridgeSeal, args, default)).Reason);
+        }
+        Assert.Empty(writer.Calls);
+    }
+
     private sealed class Relay(string op, string status, string data, string reason = "") : HttpMessageHandler
     {
         public JsonObject? Body;

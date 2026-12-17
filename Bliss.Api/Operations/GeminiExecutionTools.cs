@@ -55,8 +55,9 @@ public sealed class GeminiExecutionTools(IGeminiRepositoryWriter writer, string 
     public const string BridgeIssueComments = "bridge_issue_comments";
     public const string BridgeIssueCommentRead = "bridge_issue_comment_read";
     public const string BridgeIssueCommentCreate = "bridge_issue_comment_create";
+    public const string BridgeSeal = "bridge_seal_message";
     public static readonly IReadOnlyList<string> Names = Array.AsReadOnly(new[] { ReadFile, CreateBranch, CommitFiles, OpenPullRequest,
-        BranchHead, BridgeChecks, BridgeIssueRead, BridgeIssueComments, BridgeIssueCommentRead, BridgeIssueCommentCreate });
+        BranchHead, BridgeChecks, BridgeIssueRead, BridgeIssueComments, BridgeIssueCommentRead, BridgeSeal, BridgeIssueCommentCreate });
     // The only threads Gemini may read or post on: the coordination bridges. Never any other issue or PR.
     public static readonly IReadOnlyDictionary<string, int[]> BridgeIssues = new Dictionary<string, int[]>(StringComparer.Ordinal)
     {
@@ -184,6 +185,11 @@ public sealed class GeminiExecutionTools(IGeminiRepositoryWriter writer, string 
             {
                 ["repo"] = repo.DeepClone(), ["issue"] = Int("Bridge thread number.", 1, 1000000), ["comment_id"] = Int("Comment id.", 1, long.MaxValue)
             }, true),
+            Tool(BridgeSeal, "Locally seal an unsigned ASCII-only alpha executive v2 engineering envelope or Gemini acceptance using alpha-sorted-json-v1 SHA-256. No posting or authorization. Read the current journal and independently decide first. Rejects duplicate keys, non-ASCII strings and non-safe-integer numbers.", new JsonObject
+            {
+                ["repo"] = Str("Factory bridge repository.", "Alpha-Galaxy/alpha-shipping-yard-test"),
+                ["message_json"] = Str("Unsigned JSON object, without digest, at most 7000 characters.")
+            }, true),
             Tool(BridgeIssueCommentCreate, "Post one comment on an allowlisted bridge thread. No mentions, no credentials or token-shaped text, up to 7800 characters; attribution is appended. The key is claimed durably before posting: retrying the identical request with the same idempotency_key returns the existing comment, and ERROR BRIDGE_COMMENT_OUTCOME_UNKNOWN means do not post again with a new key until it is reconciled.", new JsonObject
             {
                 ["repo"] = repo.DeepClone(), ["issue"] = Int("Bridge thread number.", 1, 1000000), ["body"] = Str("Comment text."),
@@ -252,12 +258,86 @@ public sealed class GeminiExecutionTools(IGeminiRepositoryWriter writer, string 
         { return Done(name, args, "ERROR", "REPOSITORY_OPERATION_FAILED"); }
     }
 
+    // Strict subset of the Node canonicalizer: printable ASCII keys/strings, safe integral
+    // numbers, arrays, booleans and null. Refuse rather than silently normalize unsupported input.
+    // JsonDocument preserves duplicate properties so ambiguous inputs are rejected.
+    private static string? CanonicalBridgeValue(JsonElement e, int depth = 0)
+    {
+        if (depth > 24) return null;
+        static string? Quote(string s) => s.Any(c => c < ' ' || c > '~') ? null
+            : "\"" + s.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+        switch (e.ValueKind)
+        {
+            case JsonValueKind.String: return Quote(e.GetString()!);
+            case JsonValueKind.True: return "true";
+            case JsonValueKind.False: return "false";
+            case JsonValueKind.Null: return "null";
+            case JsonValueKind.Number:
+                if (!e.TryGetInt64(out var n) || n < -9_007_199_254_740_991L || n > 9_007_199_254_740_991L) return null;
+                return n.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            case JsonValueKind.Array:
+            {
+                var values = new List<string>();
+                foreach (var item in e.EnumerateArray())
+                {
+                    var v = CanonicalBridgeValue(item, depth + 1);
+                    if (v is null) return null;
+                    values.Add(v);
+                }
+                return "[" + string.Join(",", values) + "]";
+            }
+            case JsonValueKind.Object:
+            {
+                var values = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                foreach (var p in e.EnumerateObject())
+                {
+                    var k = Quote(p.Name); var v = CanonicalBridgeValue(p.Value, depth + 1);
+                    if (k is null || v is null || !values.TryAdd(p.Name, k + ":" + v)) return null;
+                }
+                return "{" + string.Join(",", values.Values) + "}";
+            }
+            default: return null;
+        }
+    }
+
+    private Outcome? SealBridgeMessage(string name, JsonObject a, string repo)
+    {
+        if (repo != "Alpha-Galaxy/alpha-shipping-yard-test" || !Exactly(a, "repo", "message_json") ||
+            S(a, "message_json") is not { } raw || raw.Length is 0 or > 7000 || BridgeCommentRefusal(raw) is not null) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(raw, new JsonDocumentOptions { MaxDepth = 24 });
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("digest", out _)) return null;
+            var canonical = CanonicalBridgeValue(root);
+            if (canonical is null) return null;
+            var message = JsonNode.Parse(canonical)!.AsObject();
+            if (S(message, "canonicalization") != "alpha-sorted-json-v1" ||
+                S(message, "idempotencyKey") is not { } key || !Key.IsMatch(key)) return null;
+            var schema = S(message, "schema");
+            var allowed = schema == "alpha.executive-envelope/v2" && S(message, "sender") == "gemini" &&
+                S(message, "repository") == repo && S(message, "stage") == "engineering" ||
+                schema == "alpha.executive-transition/v2" && S(message, "actor") == "gemini" &&
+                S(message, "from") == "INDEPENDENTLY_VERIFIED" && S(message, "to") == "ACCEPTED";
+            if (!allowed) return null;
+            var digest = Hex(Encoding.UTF8.GetBytes(canonical));
+            message["digest"] = digest;
+            using var sealedDoc = JsonDocument.Parse(message.ToJsonString());
+            var sealedJson = CanonicalBridgeValue(sealedDoc.RootElement);
+            if (sealedJson is null || BridgeCommentRefusal(sealedJson) is not null) return null;
+            return Done(name, a, "OK", "", new JsonObject { ["sealed_json"] = sealedJson, ["digest"] = digest,
+                ["idempotency_key"] = key, ["published"] = false, ["execution_authorized"] = false });
+        }
+        catch (JsonException) { return null; }
+    }
+
     private async Task<Outcome?> InvokeAsync(string name, JsonObject a, CancellationToken ct)
     {
         var repo = S(a, "repo");
         if (repo is null || !Targets.TryGetValue(repo, out var targets)) return null;
         switch (name)
         {
+            case BridgeSeal: return SealBridgeMessage(name, a, repo);
             case ReadFile:
             {
                 if (!Exactly(a, "repo", "path", "ref")) return null;
