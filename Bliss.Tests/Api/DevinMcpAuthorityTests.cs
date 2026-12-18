@@ -1,0 +1,106 @@
+using Bliss.Api.Controllers;
+using Bliss.Api.Operations;
+using Bliss.Api.Runtime;
+using Bliss.Api.Security;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.DataProtection;
+
+namespace Bliss.Tests.Api;
+
+public sealed class DevinMcpAuthorityTests
+{
+    private const string Origin = "https://bliss.example";
+    private const string Client = "https://api.devin.ai/mcp/oauth/client-metadata.json";
+    private const string Callback = "https://api.devin.ai/mcp/oauth/document-callback";
+    private const string Google = "https://oauth-redirect.googleusercontent.com/r/fixture";
+    private const string Verifier = "fixture-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
+    private readonly IDataProtectionProvider keys = new EphemeralDataProtectionProvider();
+
+    private GeminiMcpAuthority Authority(string? callback = null) =>
+        new(keys, Origin, "1", "owner", executionEnabled: true, devinRedirectUri: callback);
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(Callback + "/", false)]
+    [InlineData(Callback, true)]
+    public void Discovery_offers_both_required_Devin_flags_only_for_the_pinned_callback(string? callback, bool enabled)
+    {
+        const string owner = "11111111-1111-4111-8111-111111111111";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [GeminiMcpController.EnabledKey] = "true",
+            ["Runtime:GeminiMcp:PublicOrigin"] = Origin,
+            ["Runtime:GeminiMcp:OwnerSubject"] = owner,
+            ["Runtime:GeminiMcp:DevinRedirectUri"] = callback
+        }).Build();
+        var auth = new BlissAuthenticationOptions
+        {
+            Enabled = true, SupabaseEnabled = true, StaffCreativeReadinessRequested = true,
+            Authority = "https://issuer.example", ApprovedTestSubjects = [owner]
+        };
+        var controller = new GeminiMcpController(config, keys, auth, null!);
+        var response = Assert.IsType<OkObjectResult>(controller.AuthorizationServer());
+        var metadata = Assert.IsType<Dictionary<string, object>>(response.Value);
+        Assert.Equal(Origin, metadata["issuer"]);
+        foreach (var flag in new[] { "client_id_metadata_document_supported", "authorization_response_iss_parameter_supported" })
+        {
+            if (enabled) Assert.True(Assert.IsType<bool>(metadata[flag]));
+            else Assert.DoesNotContain(flag, metadata.Keys);
+        }
+    }
+
+    [Fact]
+    public void Only_the_pinned_public_client_can_use_the_exact_opt_in_redirect()
+    {
+        var enabled = Authority(Callback);
+        Assert.Null(Authority().RedirectsOf(Client));
+        Assert.Equal(Callback, Assert.Single(enabled.RedirectsOf(Client)!));
+        Assert.Null(enabled.RedirectsOf(Client + "?other"));
+        Assert.Null(enabled.Register([Callback]));
+        Assert.Null(enabled.Register([Google, Callback]));
+        var google = enabled.Register([Google]);
+        Assert.Equal(Google, Assert.Single(Authority().RedirectsOf(google)!));
+        foreach (var invalid in new[] { Callback + "/", Callback + "?extra", Callback + "#part",
+                     Callback.Replace("https:", "http:"), Callback.Replace(".ai/", ".ai.example/"),
+                     Callback.Replace("document-callback", "callback") })
+        {
+            Assert.Null(Authority(invalid).RedirectsOf(Client));
+            Assert.Null(enabled.Validate("code", Client, invalid, GeminiMcpAuthority.ChallengeOf(Verifier),
+                "S256", null, null, enabled.Resource));
+        }
+    }
+
+    [Fact]
+    public async Task Inspection_only_consent_pkce_replay_and_disable_are_enforced()
+    {
+        var on = Authority(Callback);
+        var off = Authority();
+        var challenge = GeminiMcpAuthority.ChallengeOf(Verifier);
+        GeminiMcpAuthority.AuthorizationRequest? Request(string? scope, string method = "S256") =>
+            on.Validate("code", Client, Callback, challenge, method, "state", scope, on.Resource);
+        Assert.Null(Request(null, "plain"));
+        Assert.Null(Request(GeminiMcpAuthority.ExecutionScope));
+        Assert.Null(Request(GeminiMcpAuthority.CombinedScope));
+        var request = Request(null)!;
+        var ticket = on.Ticket(request, "owner");
+        Assert.Null(on.ReadTicket(ticket, "other"));
+        Assert.Null(off.ReadTicket(ticket, "owner"));
+        var approved = on.ReadTicket(ticket, "owner")!.Value.Request;
+        var code = on.IssueCode(approved, "owner");
+        var consumed = new HashSet<string>();
+        Task<bool> Consume(string digest, CancellationToken _) => Task.FromResult(consumed.Add(digest));
+        Assert.Null(await on.RedeemAsync(code, Client, Callback, Verifier + "x", Consume, default));
+        Assert.Null(await on.RedeemAsync(code, Client, Google, Verifier, Consume, default));
+        Assert.Null(await off.RedeemAsync(code, Client, Callback, Verifier, Consume, default));
+        var tokens = (await on.RedeemAsync(code, Client, Callback, Verifier, Consume, default))!;
+        Assert.Null(await on.RedeemAsync(code, Client, Callback, Verifier, Consume, default));
+        var header = "Bearer " + tokens.AccessToken;
+        Assert.Equal("owner", on.Authenticate(header));
+        Assert.False(on.AuthenticateGrant(header)!.CanExecute);
+        Assert.Null(off.AuthenticateGrant(header));
+        Assert.NotNull(on.Refresh(tokens.RefreshToken, Client, null));
+        Assert.Null(on.Refresh(tokens.RefreshToken, Client, GeminiMcpAuthority.ExecutionScope));
+        Assert.Null(off.Refresh(tokens.RefreshToken, Client, null));
+    }
+}
