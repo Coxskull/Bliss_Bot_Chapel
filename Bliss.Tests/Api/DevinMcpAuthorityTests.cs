@@ -81,8 +81,13 @@ public sealed class DevinMcpAuthorityTests
             on.Validate("code", Client, Callback, challenge, method, "state", scope, on.Resource);
         Assert.Null(Request(null, "plain"));
         Assert.Null(Request(GeminiMcpAuthority.ExecutionScope));
-        Assert.Null(Request(GeminiMcpAuthority.CombinedScope));
-        var request = Request(null)!;
+        Assert.Null(Request(GeminiMcpAuthority.Scope + " other"));
+        Assert.Null(Request(GeminiMcpAuthority.CombinedScope + " " + GeminiMcpAuthority.Scope));
+        Assert.Equal(GeminiMcpAuthority.Scope, Request(null)!.GrantedScope);
+        Assert.Equal(GeminiMcpAuthority.Scope,
+            Request(GeminiMcpAuthority.ExecutionScope + " " + GeminiMcpAuthority.Scope)!.GrantedScope);
+        var request = Request(GeminiMcpAuthority.CombinedScope)!;
+        Assert.Equal(GeminiMcpAuthority.Scope, request.GrantedScope);
         var ticket = on.Ticket(request, "owner");
         Assert.Null(on.ReadTicket(ticket, "other"));
         Assert.Null(off.ReadTicket(ticket, "owner"));
@@ -97,10 +102,13 @@ public sealed class DevinMcpAuthorityTests
         Assert.Null(await on.RedeemAsync(code, Client, Callback, Verifier, Consume, default));
         var header = "Bearer " + tokens.AccessToken;
         Assert.Equal("owner", on.Authenticate(header));
+        Assert.Equal(GeminiMcpAuthority.Scope, tokens.GrantedScope);
+        Assert.True(on.AuthenticateGrant(header)!.CanInspect);
         Assert.False(on.AuthenticateGrant(header)!.CanExecute);
         Assert.Null(off.AuthenticateGrant(header));
         Assert.NotNull(on.Refresh(tokens.RefreshToken, Client, null));
         Assert.Null(on.Refresh(tokens.RefreshToken, Client, GeminiMcpAuthority.ExecutionScope));
+        Assert.Null(on.Refresh(tokens.RefreshToken, Client, GeminiMcpAuthority.CombinedScope));
         Assert.Null(off.Refresh(tokens.RefreshToken, Client, null));
     }
 }
