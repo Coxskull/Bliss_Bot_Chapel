@@ -201,8 +201,8 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
   const ready=[], overBudget=[], rejected=[];
   for(const offer of offers||[]) {
     if (!offer || offer.status!=="AVAILABLE" || offer.verifiedInventory!==true ||
-        offer.marketCode?.toUpperCase()!==brief.marketCode ||
-        offer.currency?.toUpperCase()!==brief.currency ||
+        typeof offer.marketCode!=="string" || offer.marketCode.toUpperCase()!==brief.marketCode ||
+        typeof offer.currency!=="string" || offer.currency.toUpperCase()!==brief.currency ||
         !media.has(offer.mediaFormat) || !brief.preferredMediaFormats.includes(offer.mediaFormat) ||
         !overlap(offer.languages,brief.languages) ||
         !Number.isSafeInteger(offer.verifiedAudience) || offer.verifiedAudience<=0 ||
@@ -216,13 +216,14 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
       rejected.push({offerId:offer?.offerId||null,reason:"INVENTORY_EVIDENCE_OR_FIT_FAILED"});
       continue;
     }
-    const quote=calculateSustainableQuote(offer,policy,now);
+    // Both codes matched above. Keep the validated spelling through quoting and ranking.
+    const quote=calculateSustainableQuote({...offer,currency:brief.currency},policy,now);
     if(!quote.eligible) {
       rejected.push({offerId:offer.offerId,reason:quote.reason});
       continue;
     }
     const result={offerId:offer.offerId,creatorId:offer.creatorId,scope:offer.scope,
-      mediaFormat:offer.mediaFormat,marketCode:offer.marketCode,languages:offer.languages,
+      mediaFormat:offer.mediaFormat,marketCode:brief.marketCode,languages:offer.languages,
       verifiedAudience:offer.verifiedAudience,targetMarketShareBasisPoints:offer.targetMarketShareBasisPoints,quote};
     if(quote.costs.totalAdvertiserCostMinor<=brief.budgetMinor) ready.push(result);
     else overBudget.push(result);
