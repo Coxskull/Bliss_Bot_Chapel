@@ -304,6 +304,10 @@
     const seen=new Set();let eligibleRows=0;
     const rowKeys=v2?"advertiserId,completedOrders,currentContributionCents,currentRefundedCents,firstPaymentReceiptUtc,heldCandidates,historicalGrossCents,lastClosedUtc,lastPaymentReceiptUtc,nonPositiveCompletedOrders,openOrders,paidOrders,profitability,realizedNetOfRefundsCents,reasons,repeatEligibility,repeatOrders,validatedClosures"
       :"advertiserId,completedOrders,currentRefundedCents,heldCandidates,historicalGrossCents,openOrders,paidOrders,realizedNetOfRefundsCents,reasons,repeatEligibility,repeatOrders";
+    // Current (v2) servers label the candidate as a historical price reference, never an offer. Only a cached v1
+    // response from a pre-relabel server may carry the legacy label; the two labels are never mixed.
+    const candidateLabelOk=(c,isV2)=>isV2?c.type==="HISTORICAL_STARTER_PRICE_REFERENCE"&&c.basis==="HISTORICAL_PRICE_REFERENCE_NOT_AN_OFFER"
+      :c.type==="REPEAT_STARTER_PACKAGE"&&c.basis==="EXISTING_APPROVED_STARTER_PRICE";
     const candidateKeys="basis,currency,derivedOnRead,durableOffer,manufacturingEstablished,messageSent,offerCreated,paymentAuthorized,priceCents,recurring,status,type";
     const rows=[["Ledger",{live:"Live production ledger",test:"TEST DATA — not production revenue"}[d.environment]],["Generated (UTC)",d.generated_utc],
       ["Completeness",complete?"Complete":"Incomplete — review required; totals unknown and candidates suppressed"],
@@ -338,11 +342,11 @@
       if(eligible){eligibleRows++;
         if(a.heldCandidates.length!==1||a.reasons.length)bad();
         const c=a.heldCandidates[0];
-        if(keys(c)!==candidateKeys||c.type!=="REPEAT_STARTER_PACKAGE"||c.priceCents!==14900||c.currency!=="USD"||c.basis!=="EXISTING_APPROVED_STARTER_PRICE"
+        if(keys(c)!==candidateKeys||!candidateLabelOk(c,v2)||c.priceCents!==14900||c.currency!=="USD"
           ||c.status!=="HELD_FOR_HUMAN_REVIEW"||c.derivedOnRead!==true||c.durableOffer!==false||c.offerCreated!==false||c.messageSent!==false
           ||c.recurring!==false||c.manufacturingEstablished!==false||c.paymentAuthorized!==false)bad();
       }else if(a.heldCandidates.length)bad();
-      const status=eligible?"repeat Starter candidate from historical legacy records (new issuance retired) — not an offer, not authorized for manufacturing or payment"
+      const status=eligible?"historical Starter price reference from legacy records (new issuance retired; any new work needs a custom quote) — not an offer, not authorized for manufacturing or payment"
         :a.repeatEligibility==="SUPPRESSED_INCOMPLETE_LEDGER"?"suppressed: ledger incomplete":"not eligible: "+(a.reasons.join(", ")||"—");
       const profit=!v2?"":" ("+({POSITIVE_BEFORE_UNMETERED_COMPUTE:"every completed order's contribution positive before unmetered compute",
         NOT_POSITIVE_BEFORE_UNMETERED_COMPUTE:a.nonPositiveCompletedOrders+" completed order(s) with non-positive contribution",

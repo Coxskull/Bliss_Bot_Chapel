@@ -11,6 +11,8 @@ namespace Bliss.Api.Operations;
 // establishes neither manufacturing capacity nor cost or profit.
 public static class StarterCustomerLifecycle
 {
+    public const string HistoricalReferenceType="HISTORICAL_STARTER_PRICE_REFERENCE";
+    public const string HistoricalReferenceBasis="HISTORICAL_PRICE_REFERENCE_NOT_AN_OFFER";
     // v2 (AGM-015 T11) adds per-advertiser profitability and payment-receipt timing plus the retention,
     // sustainable_profitability and referrals blocks. The renderer accepts v1 and v2 explicitly.
     public const string Schema="alpha.bliss-customer-lifecycle/v2";
@@ -127,7 +129,8 @@ public static class StarterCustomerLifecycle
             :reasons.Count==0&&paid.All(x=>x.Stripe is not null&&StarterLivePaymentReadback.DeliveryAllowed(x.Stripe))?Eligible:NotEligible;
         object[] candidates=eligibility==Eligible?
         [
-            new{type="REPEAT_STARTER_PACKAGE",priceCents=StarterPriceCents,currency="USD",basis="EXISTING_APPROVED_STARTER_PRICE",
+            // A historical price reference from legacy records only. It is not an offer; any new work is priced by an individual custom quote.
+            new{type=HistoricalReferenceType,priceCents=StarterPriceCents,currency="USD",basis=HistoricalReferenceBasis,
                 status="HELD_FOR_HUMAN_REVIEW",derivedOnRead=true,durableOffer=false,offerCreated=false,messageSent=false,recurring=false,
                 manufacturingEstablished=false,paymentAuthorized=false}
         ]:[];
