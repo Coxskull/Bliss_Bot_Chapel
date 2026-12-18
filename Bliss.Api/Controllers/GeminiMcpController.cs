@@ -198,7 +198,17 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var request = a.Validate(responseType, clientId, redirectUri, codeChallenge, codeChallengeMethod, state, scope, resource);
         if (request is null) return BadRequest(new { error = "invalid_request" });
         if (User.Identity?.IsAuthenticated != true)
+        {
+            // The Supabase consent page requires /signin-oidc on its own origin.
+            // Start the challenge there so correlation cookies and the callback
+            // agree. Keep the MCP issuer, resource and validated client unchanged.
+            // Never use inbound host, forwarded headers or a caller-supplied return URL.
+            if (request.ClientId == GeminiMcpAuthority.DevinClient &&
+                a.Origin == "https://bliss-bot-production-5eb8.up.railway.app")
+                return Redirect("https://app.alphacreativecontent.com/api/auth/login?returnUrl=" +
+                    Uri.EscapeDataString("/oauth/authorize" + Request.QueryString.Value));
             return Redirect("/api/auth/login?returnUrl=" + Uri.EscapeDataString(Request.Path + Request.QueryString));
+        }
         var app = request.ClientId == GeminiMcpAuthority.DevinClient ? "Devin" : "Gemini";
         if (!IsOwner()) return new ContentResult
         {

@@ -21,6 +21,46 @@ public sealed class DevinMcpAuthorityTests
         new(keys, Origin, "1", "owner", executionEnabled: true, devinRedirectUri: callback);
 
     [Theory]
+    [InlineData("https://bliss-bot-production-5eb8.up.railway.app", "https://app.alphacreativecontent.com")]
+    [InlineData(Origin, "")]
+    public void Validated_Devin_login_binds_the_callback_to_the_consent_origin(string issuer, string expectedOrigin)
+    {
+        const string owner = "11111111-1111-4111-8111-111111111111";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [GeminiMcpController.EnabledKey] = "true",
+            ["Runtime:GeminiMcp:PublicOrigin"] = issuer,
+            ["Runtime:GeminiMcp:OwnerSubject"] = owner,
+            ["Runtime:GeminiMcp:DevinRedirectUri"] = Callback
+        }).Build();
+        var auth = new BlissAuthenticationOptions
+        {
+            Enabled = true, SupabaseEnabled = true, StaffCreativeReadinessRequested = true,
+            Authority = "https://issuer.example", ApprovedTestSubjects = [owner]
+        };
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        http.Request.Host = new Microsoft.AspNetCore.Http.HostString("wrong.example");
+        http.Request.Path = "/oauth/authorize";
+        var challenge = GeminiMcpAuthority.ChallengeOf(Verifier);
+        var resource = issuer + "/mcp";
+        var query = "?response_type=code&client_id=" + Uri.EscapeDataString(Client) +
+            "&redirect_uri=" + Uri.EscapeDataString(Callback) +
+            "&code_challenge=" + challenge + "&code_challenge_method=S256" +
+            "&resource=" + Uri.EscapeDataString(resource) + "&state=a%2Bb%26c";
+        http.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString(query);
+        var controller = new GeminiMcpController(config, keys, auth, null!)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http }
+        };
+        IActionResult Start(string callback) =>
+            controller.Authorize("code", Client, callback, challenge, "S256", "a+b&c", null, resource);
+        var result = Assert.IsType<RedirectResult>(Start(Callback));
+        Assert.Equal(expectedOrigin + "/api/auth/login?returnUrl=" +
+            Uri.EscapeDataString("/oauth/authorize" + query), result.Url);
+        Assert.IsType<ObjectResult>(Start(Callback + "/"));
+    }
+
+    [Theory]
     [InlineData(null, false)]
     [InlineData(Callback + "/", false)]
     [InlineData(Callback, true)]
