@@ -1,4 +1,9 @@
+using Bliss.Api.Controllers;
 using Bliss.Api.Operations;
+using Bliss.Api.Runtime;
+using Bliss.Api.Security;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
 using Microsoft.AspNetCore.DataProtection;
 
 namespace Bliss.Tests.Api;
@@ -14,6 +19,36 @@ public sealed class DevinMcpAuthorityTests
 
     private GeminiMcpAuthority Authority(string? callback = null) =>
         new(keys, Origin, "1", "owner", executionEnabled: true, devinRedirectUri: callback);
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(Callback + "/", false)]
+    [InlineData(Callback, true)]
+    public void Discovery_offers_both_required_Devin_flags_only_for_the_pinned_callback(string? callback, bool enabled)
+    {
+        const string owner = "11111111-1111-4111-8111-111111111111";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [GeminiMcpController.EnabledKey] = "true",
+            ["Runtime:GeminiMcp:PublicOrigin"] = Origin,
+            ["Runtime:GeminiMcp:OwnerSubject"] = owner,
+            ["Runtime:GeminiMcp:DevinRedirectUri"] = callback
+        }).Build();
+        var auth = new BlissAuthenticationOptions
+        {
+            Enabled = true, SupabaseEnabled = true, StaffCreativeReadinessRequested = true,
+            Authority = "https://issuer.example", ApprovedTestSubjects = [owner]
+        };
+        var controller = new GeminiMcpController(config, keys, auth, null!);
+        var response = Assert.IsType<OkObjectResult>(controller.AuthorizationServer());
+        var metadata = Assert.IsType<Dictionary<string, object>>(response.Value);
+        Assert.Equal(Origin, metadata["issuer"]);
+        foreach (var flag in new[] { "client_id_metadata_document_supported", "authorization_response_iss_parameter_supported" })
+        {
+            if (enabled) Assert.True(Assert.IsType<bool>(metadata[flag]));
+            else Assert.DoesNotContain(flag, metadata.Keys);
+        }
+    }
 
     [Fact]
     public void Only_the_pinned_public_client_can_use_the_exact_opt_in_redirect()

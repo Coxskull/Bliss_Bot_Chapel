@@ -145,7 +145,12 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["code_challenge_methods_supported"] = new[] { "S256" },
             ["token_endpoint_auth_methods_supported"] = new[] { "none" }
         };
-        if (a.DevinEnabled) metadata["client_id_metadata_document_supported"] = true;
+        if (a.DevinEnabled)
+        {
+            // Devin requires both flags for discovery. Approve returns the same issuer as iss.
+            metadata["client_id_metadata_document_supported"] = true;
+            metadata["authorization_response_iss_parameter_supported"] = true;
+        }
         return Ok(metadata);
     }
 
