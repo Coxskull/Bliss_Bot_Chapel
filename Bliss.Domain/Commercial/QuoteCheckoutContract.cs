@@ -85,9 +85,14 @@ public static class QuoteCheckoutContract
         var checkout = r.LineItemQuantity == 1 ? r.LineItemUnitAmount : -1;
         long Abs(long x) => x < 0 ? checked(-x) : x;
         var sameCurrency = string.Equals(r.Currency, req.Currency, StringComparison.Ordinal);
-        if (!sameCurrency || checkout < 0)
+        if (!sameCurrency || checkout < 0 || r.AmountReceived < 0 || r.Metadata is null)
             return new Equivalence(false, Mismatch, -1, o.AmountMinor, checkout, r.AmountReceived, currency);
-        var delta = checked(Abs(o.AmountMinor - checkout) + Abs(checkout - r.AmountReceived));
+        // Nonnegative inputs keep both differences representable. Their sum may still overflow.
+        var quoteGap = Abs(o.AmountMinor - checkout);
+        var settlementGap = Abs(checkout - r.AmountReceived);
+        if (quoteGap > long.MaxValue - settlementGap)
+            return new Equivalence(false, Mismatch, -1, o.AmountMinor, checkout, r.AmountReceived, currency);
+        var delta = quoteGap + settlementGap;
         var bound = r.Mode == "payment" && r.AmountSubtotal == checkout && r.AmountTotal == checkout
             && r.ClientReferenceId == req.ClientReferenceId
             && req.Metadata.All(kv => r.Metadata.TryGetValue(kv.Key, out var v) && v == kv.Value);

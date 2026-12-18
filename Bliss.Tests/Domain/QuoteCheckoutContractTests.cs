@@ -121,6 +121,30 @@ public sealed class QuoteCheckoutContractTests
     }
 
     [Fact]
+    public void Malformed_settlement_readbacks_fail_closed_without_throwing()
+    {
+        var (offer, _, _) = Offer("ES", "EUR", 42_000, 15_000, 2_100);
+        var (req, _) = QuoteCheckoutContract.Build(offer, Digest, Issued.AddMinutes(5));
+        var paid = Paid(req!);
+        foreach (var bad in new[]
+        {
+            paid with { AmountReceived = long.MinValue },
+            paid with { AmountReceived = -1 },
+            paid with { Metadata = null! },
+            paid with { LineItemUnitAmount = long.MaxValue, AmountReceived = 0 }
+        })
+        {
+            var result = QuoteCheckoutContract.Verify(offer, Digest, bad);
+            Assert.False(result.Equivalent);
+            Assert.Equal(QuoteCheckoutContract.Mismatch, result.Refusal);
+            Assert.Equal(-1L, result.DeltaMinor);
+        }
+        var validGap = QuoteCheckoutContract.Verify(offer, Digest, paid with { AmountReceived = long.MaxValue });
+        Assert.False(validGap.Equivalent);
+        Assert.Equal(long.MaxValue - offer.AmountMinor, validGap.DeltaMinor);
+    }
+
+    [Fact]
     public void Checkout_creation_refuses_expired_offers_unsupported_currencies_and_missing_binding()
     {
         var (offer, _, _) = Offer("MY", "MYR", 120_000, 30_000, 800);
