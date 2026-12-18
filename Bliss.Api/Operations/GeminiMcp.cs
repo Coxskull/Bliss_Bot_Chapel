@@ -10,10 +10,20 @@ namespace Bliss.Api.Operations;
 // AGM-MCIOI-013-15: OAuth 2.1 authority for the native MCP endpoint.
 // Client registrations, codes and tokens are data-protected with the
 // application's persisted keys; rotating Runtime:GeminiMcp:TokenVersion revokes
-// every issued token. Only Gemini's OAuth relay may receive codes, and only an
+// every issued token. Only registered relays may receive codes, and only an
 // explicitly configured, issuer-bound ALPHA owner may approve a client.
-public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string origin, string tokenVersion, string ownerSubject, bool executionEnabled = false)
+public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string origin, string tokenVersion, string ownerSubject, bool executionEnabled = false,
+    string? devinRedirectUri = null)
 {
+    // https://docs.devin.ai/work-with-devin/mcp — hosted public client.
+    // Pin the documented pair locally. Never fetch a caller-supplied URL.
+    public const string DevinClient = "https://api.devin.ai/mcp/oauth/client-metadata.json";
+    public const string DevinRelay = "https://api.devin.ai/mcp/oauth/document-callback";
+    public bool DevinEnabled => devinRedirectUri == DevinRelay;
+
+    private bool ClientAllows(string clientId, string? scope) =>
+        clientId != DevinClient || (DevinEnabled && scope == Scope);
+
     public const string Scope = "alpha.inspect.read";
     public const string ExecutionScope = "alpha.engineering.execute";
     public const string CombinedScope = Scope + " " + ExecutionScope;
@@ -87,6 +97,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
 
     public IReadOnlyList<string>? RedirectsOf(string? clientId)
     {
+        if (clientId == DevinClient) return DevinEnabled ? new[] { DevinRelay } : null;
         var client = Open("Client", clientId);
         if (client is null || Str(client, "origin") != origin || client["redirect_uris"] is not JsonArray uris) return null;
         var list = uris.Select(u => u is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null).ToList();
@@ -108,7 +119,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         if (!ValidChallenge(codeChallenge, codeChallengeMethod)) return null;
         if (state is not null && (state.Length > 512 || state.Any(char.IsControl))) return null;
         var granted = ResolveScope(scope);
-        if (granted is null || (resource is not null && resource != Resource)) return null;
+        if (granted is null || !ClientAllows(clientId, granted) || (resource is not null && resource != Resource)) return null;
         return new(clientId, redirectUri, codeChallenge!, state, granted);
     }
 
@@ -128,7 +139,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         var granted = Str(t, "scope");
         if (granted is null || ResolveScope(granted) != granted) return null;
         var clientId = Str(t, "client_id"); var redirect = Str(t, "redirect_uri"); var challenge = Str(t, "code_challenge");
-        if (clientId is null || redirect is null || challenge is null) return null;
+        if (clientId is null || redirect is null || challenge is null || !ClientAllows(clientId, granted)) return null;
         var redirects = RedirectsOf(clientId);
         if (redirects is null || !redirects.Contains(redirect, StringComparer.Ordinal)) return null;
         return (new AuthorizationRequest(clientId, redirect, challenge, Str(t, "state"), granted), subject);
@@ -160,7 +171,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         var subject = Str(c, "sub");
         var granted = Str(c, "scope");
         if (subject is null || subject != ownerSubject || Str(c, "aud") != Resource || granted is null ||
-            ResolveScope(granted) != granted || !await consume(Hash(code!), ct)) return null;
+            ResolveScope(granted) != granted || !ClientAllows(clientId, granted) || !await consume(Hash(code!), ct)) return null;
         return Issue(subject, clientId, granted);
     }
 
@@ -186,6 +197,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
             Str(r, "ver") != tokenVersion || Str(r, "aud") != Resource || Str(r, "sub") != ownerSubject) return null;
         var granted = Str(r, "scope");
         if (granted is null || ResolveScope(granted) != granted) return null;
+        if (!ClientAllows(clientId, granted)) return null;
         if (requestedScope is not null && ResolveScope(requestedScope) != granted) return null;
         return Issue(ownerSubject, clientId, granted, refreshToken);
     }
@@ -203,6 +215,7 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         var a = Open("Access", authorizationHeader["Bearer ".Length..].Trim());
         if (a is null || Str(a, "aud") != Resource || Str(a, "ver") != tokenVersion || Str(a, "sub") != ownerSubject) return null;
         var granted = Str(a, "scope");
+        if (Str(a, "cid") == Hash(DevinClient) && !ClientAllows(DevinClient, granted)) return null;
         return granted is not null && ResolveScope(granted) == granted ? new(ownerSubject, granted) : null;
     }
     public string? Authenticate(string? authorizationHeader) =>
