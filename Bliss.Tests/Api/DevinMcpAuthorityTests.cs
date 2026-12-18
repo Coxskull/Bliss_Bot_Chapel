@@ -57,7 +57,7 @@ public sealed class DevinMcpAuthorityTests
         var result = Assert.IsType<RedirectResult>(Start(Callback));
         Assert.Equal(expectedOrigin + "/api/auth/login?returnUrl=" +
             Uri.EscapeDataString("/oauth/authorize" + query), result.Url);
-        Assert.IsType<ObjectResult>(Start(Callback + "/"));
+        Assert.IsType<BadRequestObjectResult>(Start(Callback + "/"));
     }
 
     [Theory]
