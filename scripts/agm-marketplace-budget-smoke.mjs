@@ -177,3 +177,26 @@ for(const [market,currency] of [["BUCHAREST","RON"],["MADRID","EUR"],["LISBON","
   assert.throws(()=>evaluateVerifiedInventory({...euBrief,currency:"USD"},[euOffer],policy,{now}),/INVALID_OR_UNCONSENTED_BUDGET_BRIEF/);
 }
 console.log("AGM-015 local reach and European market parity fixtures verified.");
+
+/* Every accepted offer uses the same market and currency as its validated brief,
+   including on the over-budget path. A malformed offer cannot hide a good one. */
+for (const marketCode of ["MADRID","LISBON","BUCHAREST","VILNIUS","MEDELLIN","SANTO_DOMINGO","MANILA","KUALA_LUMPUR"]) {
+  const currency=MARKET_CURRENCIES[marketCode];
+  const request={...brief,marketCode,currency};
+  const lower=Object.freeze({...offers[1],marketCode:marketCode.toLowerCase(),currency:currency.toLowerCase()});
+  const exact=lower.costs.creatorCompensationMinor+lower.costs.alphaFeeMinor+
+    lower.costs.paymentProcessingMinor+lower.costs.fulfillmentMinor+lower.costs.taxMinor;
+  const fit=evaluateVerifiedInventory({...request,budgetMinor:exact},[lower],policy,{now});
+  const short=evaluateVerifiedInventory({...request,budgetMinor:exact-1},[lower],policy,{now});
+  assert.equal(short.preferred,null);
+  for (const item of [fit.preferred, short.overBudget[0]]) {
+    assert.equal(item.marketCode,marketCode);
+    assert.equal(item.quote.currency,currency);
+    assert.equal(item.quote.costs.totalAdvertiserCostMinor,exact);
+  }
+  const mixed=evaluateVerifiedInventory(request,[{...lower,currency:123},
+    {...lower,marketCode:{}},lower],policy,{now});
+  assert.equal(mixed.rejectedCount,2);
+  assert.equal(mixed.preferred.offerId,lower.offerId);
+}
+console.log("Eight pilot markets verified at and one minor unit below the quote, including malformed inventory.");
