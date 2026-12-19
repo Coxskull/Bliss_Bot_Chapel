@@ -172,8 +172,12 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var clientId = a.Register(redirects);
         if (clientId is null) return OAuthError("invalid_redirect_uri");
         var native = a.IsDevinCliClient(clientId);
+        // RFC 7591: requested DCR metadata is advisory and may be replaced.
+        // Native CLI registration never grants access. Even when a client sends its
+        // own default metadata, register it with exactly the inspection scope.
+        // Authorization, consent, token issuance and refresh enforce the grant separately.
         if (native && body.TryGetProperty("scope", out var requestedScope) &&
-            (requestedScope.ValueKind != JsonValueKind.String || requestedScope.GetString() != GeminiMcpAuthority.Scope))
+            requestedScope.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
             return OAuthError("invalid_scope");
         return StatusCode(201, new Dictionary<string, object>
         {

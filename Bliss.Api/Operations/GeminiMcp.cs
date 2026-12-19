@@ -145,11 +145,12 @@ public sealed class GeminiMcpAuthority(IDataProtectionProvider provider, string 
         if (!ValidChallenge(codeChallenge, codeChallengeMethod)) return null;
         if (state is not null && (state.Length > 512 || state.Any(char.IsControl))) return null;
         var granted = ResolveScope(scope);
-        // Devin requests both advertised scopes when Gemini execution is enabled.
+        // Devin clients may request both advertised scopes when Gemini execution is enabled.
         // RFC 6749 §3.3 permits a subset. Consent and the token response use GrantedScope.
-        // Never turn an execution-only request into an inspection grant.
-        if (clientId == DevinClient && granted == CombinedScope) granted = Scope;
-        if (IsDevinCliClient(clientId) && scope is not null && scope != Scope) return null;
+        // Both hosted and native client classes remain inspection-only; an execution-only
+        // or unknown request still fails ClientAllows/ResolveScope without a grant.
+        if ((clientId == DevinClient || IsDevinCliClient(clientId)) && granted == CombinedScope)
+            granted = Scope;
         if (granted is null || !ClientAllows(clientId, granted) || (resource is not null && resource != Resource)) return null;
         return new(clientId, redirectUri, codeChallenge!, state, granted);
     }
