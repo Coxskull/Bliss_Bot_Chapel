@@ -6,8 +6,11 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const read=p=>readFileSync(resolve(root,p),"utf8");
 const pub=".vercel-portal/";
 const css=read(pub+"alpha-brand-system.css");
-assert.match(css,/--agm-navy:\s*#071c3c/);
-assert.match(css,/--agm-gold:\s*#d5a333/);
+assert.match(css,/--agm-navy:\s*#071b33/);
+assert.match(css,/--agm-gold:\s*#d4af37/);
+// AGM-023 maritime design tokens (owner #575 7676001214).
+for (const [token, value] of [["royal","#12365a"],["champagne","#e8d39a"],["ivory","#f5f3ed"]])
+  assert.match(css,new RegExp(`--agm-${token}:\\s*${value}`));
 assert.match(css,/--agm-radius-md/);
 assert.match(css,/\.agm-app-shell/);
 assert.match(css,/\.agm-table/);
