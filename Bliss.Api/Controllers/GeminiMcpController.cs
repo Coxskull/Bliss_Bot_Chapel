@@ -26,6 +26,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     BlissAuthenticationOptions authentication, IServiceProvider services) : ControllerBase
 {
     public const string EnabledKey = "Runtime:GeminiMcp:Enabled";
+    public const string DevinCliEnabledKey = "Runtime:GeminiMcp:DevinCliEnabled";
     private const int MaxBodyBytes = 64 * 1024;
 
     public static bool IsEnabled(IConfiguration configuration, BlissAuthenticationOptions authentication) =>
@@ -43,7 +44,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var version = configuration["Runtime:GeminiMcp:TokenVersion"];
         return new GeminiMcpAuthority(protection, GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"])!,
             string.IsNullOrWhiteSpace(version) ? "1" : version, configuration["Runtime:GeminiMcp:OwnerSubject"]!, ExecutionAvailable(configuration),
-            configuration["Runtime:GeminiMcp:DevinRedirectUri"]);
+            configuration["Runtime:GeminiMcp:DevinRedirectUri"], configuration.GetValue<bool>(DevinCliEnabledKey));
     }
 
     // The execution scope is offered only when explicitly enabled AND the Factory relay transport is configured.
@@ -170,6 +171,10 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var redirects = uris.EnumerateArray().Select(u => u.GetString()!).ToList();
         var clientId = a.Register(redirects);
         if (clientId is null) return OAuthError("invalid_redirect_uri");
+        var native = a.IsDevinCliClient(clientId);
+        if (native && body.TryGetProperty("scope", out var requestedScope) &&
+            (requestedScope.ValueKind != JsonValueKind.String || requestedScope.GetString() != GeminiMcpAuthority.Scope))
+            return OAuthError("invalid_scope");
         return StatusCode(201, new Dictionary<string, object>
         {
             ["client_id"] = clientId,
@@ -180,7 +185,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["response_types"] = new[] { "code" },
             // Registration advertises available client scopes, not an access grant.
             // Authorize still defaults to inspection and requires explicit owner consent for execution.
-            ["scope"] = string.Join(" ", a.SupportedScopes)
+            ["scope"] = native ? GeminiMcpAuthority.Scope : string.Join(" ", a.SupportedScopes)
         });
     }
 
@@ -203,13 +208,13 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             // Start the challenge there so correlation cookies and the callback
             // agree. Keep the MCP issuer, resource and validated client unchanged.
             // Never use inbound host, forwarded headers or a caller-supplied return URL.
-            if (request.ClientId == GeminiMcpAuthority.DevinClient &&
+            if ((request.ClientId == GeminiMcpAuthority.DevinClient || a.IsDevinCliClient(request.ClientId)) &&
                 a.Origin == "https://bliss-bot-production-5eb8.up.railway.app")
                 return Redirect("https://app.alphacreativecontent.com/api/auth/login?returnUrl=" +
                     Uri.EscapeDataString("/oauth/authorize" + Request.QueryString.Value));
             return Redirect("/api/auth/login?returnUrl=" + Uri.EscapeDataString(Request.Path + Request.QueryString));
         }
-        var app = request.ClientId == GeminiMcpAuthority.DevinClient ? "Devin" : "Gemini";
+        var app = ClientDisplayName(a, request.ClientId);
         if (!IsOwner()) return new ContentResult
         {
             StatusCode = StatusCodes.Status403Forbidden,
@@ -265,8 +270,14 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var code = a.IssueCode(request, subject);
         var target = request.RedirectUri + (request.RedirectUri.Contains('?') ? "&" : "?") + "code=" + Uri.EscapeDataString(code)
             + (request.State is null ? "" : "&state=" + Uri.EscapeDataString(request.State)) + "&iss=" + Uri.EscapeDataString(a.Origin);
-        return Continue(target, request.ClientId == GeminiMcpAuthority.DevinClient ? "Devin" : "Gemini");
+        return Continue(target, ClientDisplayName(a, request.ClientId));
     }
+
+    // Dynamic registration is a public client, not cryptographic proof of the
+    // executable's identity. Label it as CLI-compatible, not a verified Devin app.
+    private static string ClientDisplayName(GeminiMcpAuthority authority, string clientId) =>
+        clientId == GeminiMcpAuthority.DevinClient ? "Devin"
+        : authority.IsDevinCliClient(clientId) ? "Devin CLI-compatible local client" : "Gemini";
 
     // Hand the code back to Gemini with a fresh top-level navigation (meta refresh plus a visible link)
     // rather than an HTTP redirect from the consent POST. Browsers enforce the consent page's CSP form-action
@@ -301,6 +312,8 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var a = Authority();
         if (a is null) return NotFound();
         if (resource is not null && resource != a.Resource) return OAuthError("invalid_target");
+        if (a.IsDevinCliClient(clientId) && scope is not null && scope != GeminiMcpAuthority.Scope)
+            return OAuthError("invalid_scope");
         GeminiMcpAuthority.Tokens? tokens;
         if (grantType == "refresh_token") tokens = a.Refresh(refreshToken, clientId, scope);
         else if (grantType == "authorization_code")
