@@ -151,4 +151,182 @@ public sealed class DevinMcpAuthorityTests
         Assert.Null(on.Refresh(tokens.RefreshToken, Client, GeminiMcpAuthority.CombinedScope));
         Assert.Null(off.Refresh(tokens.RefreshToken, Client, null));
     }
+
+    private const string CliCallback = "http://localhost:8765/callback";
+    private const string CliEphemeral = "http://localhost:54123/callback";
+
+    private GeminiMcpAuthority CliAuthority(bool enabled = true, string version = "1", string owner = "owner") =>
+        new(keys, Origin, version, owner, executionEnabled: true, devinRedirectUri: Callback, devinCliEnabled: enabled);
+
+    [Theory]
+    [InlineData(CliCallback, true)]
+    [InlineData(CliEphemeral, true)]
+    [InlineData("http://localhost:65535/callback", true)]
+    [InlineData("http://localhost:65536/callback", false)]
+    [InlineData("http://localhost:0/callback", false)]
+    [InlineData("http://localhost:80/callback", false)]
+    [InlineData("http://localhost/callback", false)]
+    [InlineData("http://localhost:08765/callback", false)]
+    [InlineData("https://localhost:8765/callback", false)]
+    [InlineData("http://localhost:8765/callback?x=1", false)]
+    [InlineData("http://localhost:8765/callback#x", false)]
+    [InlineData("http://localhost:8765/callback/", false)]
+    [InlineData("http://localhost:8765/x/../callback", false)]
+    [InlineData("http://localhost:8765/%63allback", false)]
+    [InlineData("http://localhost:8765/Callback", false)]
+    [InlineData("http://localhost.evil.test:8765/callback", false)]
+    [InlineData("http://localhost@evil.test:8765/callback", false)]
+    [InlineData("http://evil@localhost:8765/callback", false)]
+    [InlineData("http://127.0.0.1:8765/callback", false)]
+    [InlineData("http://[::1]:8765/callback", false)]
+    [InlineData("http://LOCALHOST:8765/callback", false)]
+    public void Local_callback_accepts_only_the_observed_canonical_shape(string callback, bool valid)
+    {
+        Assert.Equal(valid, GeminiMcpAuthority.ValidDevinCliRedirect(callback));
+        Assert.Null(CliAuthority(false).Register([callback]));
+        Assert.Equal(valid, CliAuthority().Register([callback]) is not null);
+    }
+
+    [Fact]
+    public async Task Native_registration_is_distinct_exact_bound_read_only_and_revocable()
+    {
+        var on = CliAuthority();
+        var off = CliAuthority(false);
+        var client = on.Register([CliCallback])!;
+        var another = on.Register([CliEphemeral])!;
+        var google = on.Register([Google])!;
+        Assert.True(on.IsDevinCliClient(client));
+        Assert.True(on.IsDevinCliClient(another));
+        Assert.False(on.IsDevinCliClient(Client));
+        Assert.False(on.IsDevinCliClient(google));
+        Assert.NotEqual(client, another);
+        Assert.Equal(CliCallback, Assert.Single(on.RedirectsOf(client)!));
+        Assert.Equal(CliEphemeral, Assert.Single(on.RedirectsOf(another)!));
+        Assert.Null(off.RedirectsOf(client));
+        Assert.Null(on.Register([CliCallback, CliEphemeral]));
+        Assert.Null(on.Register([CliCallback, Google]));
+        Assert.Null(on.Register([CliCallback, Callback]));
+        Assert.Equal(Google, Assert.Single(off.RedirectsOf(google)!));
+        Assert.Equal(Callback, Assert.Single(off.RedirectsOf(Client)!));
+        var challenge = GeminiMcpAuthority.ChallengeOf(Verifier);
+        GeminiMcpAuthority.AuthorizationRequest? Request(string? scope, string callback = CliCallback, string method = "S256")
+            => on.Validate("code", client, callback, challenge, method, "state", scope, on.Resource);
+        foreach (var scope in new[] { GeminiMcpAuthority.ExecutionScope, GeminiMcpAuthority.CombinedScope,
+                     GeminiMcpAuthority.ExecutionScope + " " + GeminiMcpAuthority.Scope,
+                     GeminiMcpAuthority.Scope + " " + GeminiMcpAuthority.Scope, "unknown", "" })
+            Assert.Null(Request(scope));
+        Assert.Null(Request(null, CliEphemeral));
+        Assert.Null(Request(null, method: "plain"));
+        Assert.Null(on.Validate("code", Client, CliCallback, challenge, "S256", null, null, on.Resource));
+        Assert.Null(on.Validate("code", google, CliCallback, challenge, "S256", null, null, on.Resource));
+        Assert.Null(on.Validate("code", client, CliCallback, challenge, "S256", null, null, on.Resource + "/wrong"));
+        Assert.Equal(GeminiMcpAuthority.Scope, Request(null)!.GrantedScope);
+        var request = Request(GeminiMcpAuthority.Scope)!;
+        var ticket = on.Ticket(request, "owner");
+        Assert.Null(on.ReadTicket(ticket, "other"));
+        Assert.Null(off.ReadTicket(ticket, "owner"));
+        Assert.Null(CliAuthority(version: "2").ReadTicket(ticket, "owner"));
+        var code = on.IssueCode(on.ReadTicket(ticket, "owner")!.Value.Request, "owner");
+        var consumed = new HashSet<string>();
+        Task<bool> Consume(string digest, CancellationToken _) => Task.FromResult(consumed.Add(digest));
+        Assert.Null(await on.RedeemAsync(code, client, CliEphemeral, Verifier, Consume, default));
+        Assert.Null(await on.RedeemAsync(code, another, CliCallback, Verifier, Consume, default));
+        Assert.Null(await on.RedeemAsync(code, client, CliCallback, Verifier + "x", Consume, default));
+        Assert.Null(await off.RedeemAsync(code, client, CliCallback, Verifier, Consume, default));
+        Assert.Empty(consumed);
+        var tokens = (await on.RedeemAsync(code, client, CliCallback, Verifier, Consume, default))!;
+        Assert.Equal(GeminiMcpAuthority.Scope, tokens.GrantedScope);
+        Assert.NotNull(tokens.RefreshToken);
+        Assert.Null(await on.RedeemAsync(code, client, CliCallback, Verifier, Consume, default));
+        var header = "Bearer " + tokens.AccessToken;
+        Assert.True(on.AuthenticateGrant(header)!.CanInspect);
+        Assert.False(on.AuthenticateGrant(header)!.CanExecute);
+        Assert.Null(off.AuthenticateGrant(header));
+        Assert.Null(CliAuthority(version: "2").AuthenticateGrant(header));
+        Assert.Null(CliAuthority(owner: "other").AuthenticateGrant(header));
+        Assert.NotNull(on.Refresh(tokens.RefreshToken, client, null));
+        Assert.NotNull(on.Refresh(tokens.RefreshToken, client, GeminiMcpAuthority.Scope));
+        Assert.Null(on.Refresh(tokens.RefreshToken, another, null));
+        Assert.Null(on.Refresh(tokens.RefreshToken, Client, null));
+        Assert.Null(on.Refresh(tokens.RefreshToken, client, GeminiMcpAuthority.ExecutionScope));
+        Assert.Null(on.Refresh(tokens.RefreshToken, client, GeminiMcpAuthority.CombinedScope));
+        Assert.Null(off.Refresh(tokens.RefreshToken, client, null));
+        Assert.Null(CliAuthority(version: "2").Refresh(tokens.RefreshToken, client, null));
+    }
+
+    [Fact]
+    public void Native_dcr_is_opt_in_and_advertises_inspection_only()
+    {
+        const string owner = "11111111-1111-4111-8111-111111111111";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [GeminiMcpController.EnabledKey] = "true",
+            [GeminiMcpController.DevinCliEnabledKey] = "true",
+            ["Runtime:GeminiMcp:PublicOrigin"] = Origin,
+            ["Runtime:GeminiMcp:OwnerSubject"] = owner
+        }).Build();
+        var auth = new BlissAuthenticationOptions
+        {
+            Enabled = true, SupabaseEnabled = true, StaffCreativeReadinessRequested = true,
+            Authority = "https://issuer.example", ApprovedTestSubjects = [owner]
+        };
+        var controller = new GeminiMcpController(config, keys, auth, null!)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        IActionResult Register(string scope) => controller.Register(System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            redirect_uris = new[] { CliCallback }, token_endpoint_auth_method = "none", scope
+        }));
+        var result = Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.Scope));
+        Assert.Equal(201, result.StatusCode);
+        var body = Assert.IsType<Dictionary<string, object>>(result.Value);
+        Assert.Equal(GeminiMcpAuthority.Scope, body["scope"]);
+        Assert.DoesNotContain(GeminiMcpAuthority.ExecutionScope, Assert.IsType<string>(body["scope"]));
+        Assert.Equal(400, Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.ExecutionScope)).StatusCode);
+        Assert.Equal(400, Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.CombinedScope)).StatusCode);
+        config[GeminiMcpController.DevinCliEnabledKey] = "false";
+        Assert.Equal(400, Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.Scope)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("https://bliss-bot-production-5eb8.up.railway.app", "https://app.alphacreativecontent.com")]
+    [InlineData(Origin, "")]
+    public void Native_client_uses_existing_validated_owner_consent_origin(string issuer, string expectedOrigin)
+    {
+        const string owner = "11111111-1111-4111-8111-111111111111";
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [GeminiMcpController.EnabledKey] = "true",
+            [GeminiMcpController.DevinCliEnabledKey] = "true",
+            ["Runtime:GeminiMcp:PublicOrigin"] = issuer,
+            ["Runtime:GeminiMcp:OwnerSubject"] = owner
+        }).Build();
+        var auth = new BlissAuthenticationOptions
+        {
+            Enabled = true, SupabaseEnabled = true, StaffCreativeReadinessRequested = true,
+            Authority = "https://issuer.example", ApprovedTestSubjects = [owner]
+        };
+        var authority = new GeminiMcpAuthority(keys, issuer, "1", owner, devinCliEnabled: true);
+        var client = authority.Register([CliCallback])!;
+        var challenge = GeminiMcpAuthority.ChallengeOf(Verifier);
+        var resource = issuer + "/mcp";
+        var query = "?response_type=code&client_id=" + Uri.EscapeDataString(client) +
+            "&redirect_uri=" + Uri.EscapeDataString(CliCallback) +
+            "&code_challenge=" + challenge + "&code_challenge_method=S256&resource=" + Uri.EscapeDataString(resource);
+        var http = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        http.Request.Host = new Microsoft.AspNetCore.Http.HostString("wrong.example");
+        http.Request.Path = "/oauth/authorize";
+        http.Request.QueryString = new Microsoft.AspNetCore.Http.QueryString(query);
+        var controller = new GeminiMcpController(config, keys, auth, null!)
+        {
+            ControllerContext = new ControllerContext { HttpContext = http }
+        };
+        IActionResult Start(string callback) => controller.Authorize("code", client, callback, challenge, "S256", null, null, resource);
+        var result = Assert.IsType<RedirectResult>(Start(CliCallback));
+        Assert.Equal(expectedOrigin + "/api/auth/login?returnUrl=" + Uri.EscapeDataString("/oauth/authorize" + query), result.Url);
+        Assert.IsType<BadRequestObjectResult>(Start(CliEphemeral));
+        config[GeminiMcpController.DevinCliEnabledKey] = "false";
+        Assert.IsType<BadRequestObjectResult>(Start(CliCallback));
+    }
 }
