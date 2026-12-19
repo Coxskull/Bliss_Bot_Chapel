@@ -211,17 +211,21 @@ public sealed class DevinMcpAuthorityTests
         var challenge = GeminiMcpAuthority.ChallengeOf(Verifier);
         GeminiMcpAuthority.AuthorizationRequest? Request(string? scope, string callback = CliCallback, string method = "S256")
             => on.Validate("code", client, callback, challenge, method, "state", scope, on.Resource);
-        foreach (var scope in new[] { GeminiMcpAuthority.ExecutionScope, GeminiMcpAuthority.CombinedScope,
-                     GeminiMcpAuthority.ExecutionScope + " " + GeminiMcpAuthority.Scope,
+        foreach (var scope in new[] { GeminiMcpAuthority.ExecutionScope,
                      GeminiMcpAuthority.Scope + " " + GeminiMcpAuthority.Scope, "unknown", "" })
             Assert.Null(Request(scope));
+        Assert.Equal(GeminiMcpAuthority.Scope, Request(GeminiMcpAuthority.CombinedScope)!.GrantedScope);
+        Assert.Equal(GeminiMcpAuthority.Scope,
+            Request(GeminiMcpAuthority.ExecutionScope + " " + GeminiMcpAuthority.Scope)!.GrantedScope);
+        Assert.Equal(GeminiMcpAuthority.Scope, Request(" " + GeminiMcpAuthority.Scope + " ")!.GrantedScope);
         Assert.Null(Request(null, CliEphemeral));
         Assert.Null(Request(null, method: "plain"));
         Assert.Null(on.Validate("code", Client, CliCallback, challenge, "S256", null, null, on.Resource));
         Assert.Null(on.Validate("code", google, CliCallback, challenge, "S256", null, null, on.Resource));
         Assert.Null(on.Validate("code", client, CliCallback, challenge, "S256", null, null, on.Resource + "/wrong"));
         Assert.Equal(GeminiMcpAuthority.Scope, Request(null)!.GrantedScope);
-        var request = Request(GeminiMcpAuthority.Scope)!;
+        var request = Request(GeminiMcpAuthority.CombinedScope)!;
+        Assert.Equal(GeminiMcpAuthority.Scope, request.GrantedScope);
         var ticket = on.Ticket(request, "owner");
         Assert.Null(on.ReadTicket(ticket, "other"));
         Assert.Null(off.ReadTicket(ticket, "owner"));
@@ -274,17 +278,41 @@ public sealed class DevinMcpAuthorityTests
         {
             ControllerContext = new ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
         };
-        IActionResult Register(string scope) => controller.Register(System.Text.Json.JsonSerializer.SerializeToElement(new
+        IActionResult Register(object? scope) => controller.Register(System.Text.Json.JsonSerializer.SerializeToElement(new
         {
             redirect_uris = new[] { CliCallback }, token_endpoint_auth_method = "none", scope
         }));
-        var result = Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.Scope));
-        Assert.Equal(201, result.StatusCode);
-        var body = Assert.IsType<Dictionary<string, object>>(result.Value);
-        Assert.Equal(GeminiMcpAuthority.Scope, body["scope"]);
-        Assert.DoesNotContain(GeminiMcpAuthority.ExecutionScope, Assert.IsType<string>(body["scope"]));
-        Assert.Equal(400, Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.ExecutionScope)).StatusCode);
-        Assert.Equal(400, Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.CombinedScope)).StatusCode);
+        IActionResult RegisterWithoutScope() => controller.Register(System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            redirect_uris = new[] { CliCallback }, token_endpoint_auth_method = "none"
+        }));
+        var authority = new GeminiMcpAuthority(keys, Origin, "1", owner,
+            executionEnabled: true, devinCliEnabled: true);
+        var challenge = GeminiMcpAuthority.ChallengeOf(Verifier);
+        void AssertInspectionRegistration(IActionResult action)
+        {
+            var result = Assert.IsType<ObjectResult>(action);
+            Assert.Equal(201, result.StatusCode);
+            var body = Assert.IsType<Dictionary<string, object>>(result.Value);
+            Assert.Equal(GeminiMcpAuthority.Scope, body["scope"]);
+            Assert.DoesNotContain(GeminiMcpAuthority.ExecutionScope, Assert.IsType<string>(body["scope"]));
+            var clientId = Assert.IsType<string>(body["client_id"]);
+            Assert.True(authority.IsDevinCliClient(clientId));
+            // Registration metadata can never authorize extra scopes or skip owner consent.
+            Assert.Null(authority.Validate("code", clientId, CliCallback, challenge, "S256",
+                null, GeminiMcpAuthority.ExecutionScope, authority.Resource));
+            Assert.Null(authority.Validate("code", clientId, CliCallback, challenge, "S256",
+                null, "unknown", authority.Resource));
+            Assert.Equal(GeminiMcpAuthority.Scope, authority.Validate("code", clientId,
+                CliCallback, challenge, "S256", null, GeminiMcpAuthority.CombinedScope, authority.Resource)!.GrantedScope);
+        }
+        AssertInspectionRegistration(RegisterWithoutScope());
+        AssertInspectionRegistration(Register(null));
+        foreach (var scope in new[] { GeminiMcpAuthority.Scope, GeminiMcpAuthority.CombinedScope,
+                     GeminiMcpAuthority.ExecutionScope + " " + GeminiMcpAuthority.Scope,
+                     GeminiMcpAuthority.ExecutionScope, "openid profile", "", " " + GeminiMcpAuthority.Scope + " " })
+            AssertInspectionRegistration(Register(scope));
+        Assert.Equal(400, Assert.IsType<ObjectResult>(Register(new[] { GeminiMcpAuthority.Scope })).StatusCode);
         config[GeminiMcpController.DevinCliEnabledKey] = "false";
         Assert.Equal(400, Assert.IsType<ObjectResult>(Register(GeminiMcpAuthority.Scope)).StatusCode);
     }
