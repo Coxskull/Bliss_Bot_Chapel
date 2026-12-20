@@ -19,10 +19,27 @@ public sealed record CheckoutCreation(CheckoutCreationStatus Status, string? Ses
 // ReversalHold: null only when the provider's charge evidence shows no refund (full or partial) and no dispute; otherwise
 // REFUNDED, PARTIALLY_REFUNDED, DISPUTED or REVERSAL_EVIDENCE_MISSING. A paid session with a reversal hold is never
 // linked or settled: it is held for staff (no automatic refund or correction).
+// AmountSubtotal, PaymentIntentAmountReceived and PaymentIntentCurrency are the provider's independent money readback
+// (session subtotal; money actually received on the PaymentIntent and its currency). A paid session is matched only when
+// all three are present and equal the session total and currency; anything missing or contradictory is held.
 public sealed record CheckoutSessionState(bool Found, string? Status, string? PaymentStatus, string? PaymentIntentId,
     long AmountTotal, string? Currency, bool LiveMode, string? ClientReferenceId, IReadOnlyDictionary<string, string> Metadata,
     IReadOnlyDictionary<string, string> PaymentIntentMetadata, string? PaymentIntentStatus, DateTimeOffset? PaidAt, string? Url,
-    string? ReversalHold = null);
+    string? ReversalHold = null, long? AmountSubtotal = null, long? PaymentIntentAmountReceived = null, string? PaymentIntentCurrency = null)
+{
+    // Null when the independent readback agrees with the session total; otherwise why the money cannot be confirmed.
+    public string? MoneyHold()
+    {
+        if (AmountTotal <= 0 || string.IsNullOrEmpty(Currency)) return "SESSION_AMOUNT_MISSING";
+        if (AmountSubtotal is not long subtotal) return "SUBTOTAL_MISSING";
+        if (subtotal != AmountTotal) return "SUBTOTAL_MISMATCH";
+        if (PaymentIntentAmountReceived is not long received) return "RECEIVED_AMOUNT_MISSING";
+        if (received != AmountTotal) return "RECEIVED_AMOUNT_MISMATCH";
+        if (string.IsNullOrEmpty(PaymentIntentCurrency)) return "RECEIVED_CURRENCY_MISSING";
+        if (!string.Equals(PaymentIntentCurrency, Currency, StringComparison.OrdinalIgnoreCase)) return "RECEIVED_CURRENCY_MISMATCH";
+        return null;
+    }
+}
 
 public interface ICustomQuoteCheckoutProvider
 {
@@ -430,6 +447,15 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
                     if (!namesThisOffer)
                     {
                         await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:held:" + session + ":identity",
+                            AttemptEvent.HeldForReconciliation, null, DateTimeOffset.UtcNow, ct);
+                        recorded.Add("HELD_FOR_RECONCILIATION");
+                        continue;
+                    }
+                    // Independent money readback: the session subtotal and the PaymentIntent's received amount and currency must
+                    // equal the session total before anything is linked or matched. Missing or contradictory money is held.
+                    if (s.MoneyHold() is { } money)
+                    {
+                        await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:held:" + session + ":money:" + money,
                             AttemptEvent.HeldForReconciliation, null, DateTimeOffset.UtcNow, ct);
                         recorded.Add("HELD_FOR_RECONCILIATION");
                         continue;

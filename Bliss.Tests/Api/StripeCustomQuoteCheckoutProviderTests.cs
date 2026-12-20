@@ -87,6 +87,30 @@ public sealed class StripeCustomQuoteCheckoutProviderTests
         Assert.Null(unpaid.PaidAt);
     }
 
+    // Independent money readback: session amount_subtotal and the expanded PaymentIntent's amount_received and currency are
+    // projected separately from amount_total; anything absent stays null and is held by MoneyHold, never assumed equal.
+    [Fact]
+    public void Session_read_projects_independent_subtotal_and_received_money()
+    {
+        var state = StripeCustomQuoteCheckoutProvider.ParseSession("""
+            {"object":"checkout.session","status":"complete","payment_status":"paid","amount_total":1344000,"amount_subtotal":1344000,"currency":"php",
+             "payment_intent":{"id":"pi_test_9","status":"succeeded","amount_received":1344000,"currency":"php"}}
+            """);
+        Assert.Equal((1_344_000L, 1_344_000L, "php"), (state.AmountSubtotal, state.PaymentIntentAmountReceived, state.PaymentIntentCurrency));
+        Assert.Null(state.MoneyHold());
+        Assert.Equal("RECEIVED_AMOUNT_MISMATCH", (state with { PaymentIntentAmountReceived = 1_343_999 }).MoneyHold());
+        Assert.Equal("RECEIVED_CURRENCY_MISMATCH", (state with { PaymentIntentCurrency = "usd" }).MoneyHold());
+        Assert.Equal("SUBTOTAL_MISMATCH", (state with { AmountSubtotal = 1_344_001 }).MoneyHold());
+        var bare = StripeCustomQuoteCheckoutProvider.ParseSession("""
+            {"object":"checkout.session","status":"complete","payment_status":"paid","amount_total":1344000,"currency":"php","payment_intent":"pi_test_9"}
+            """);
+        Assert.Equal(((long?)null, (long?)null, (string?)null), (bare.AmountSubtotal, bare.PaymentIntentAmountReceived, bare.PaymentIntentCurrency));
+        Assert.Equal("SUBTOTAL_MISSING", bare.MoneyHold());
+        Assert.Equal("RECEIVED_AMOUNT_MISSING", (bare with { AmountSubtotal = 1_344_000 }).MoneyHold());
+        Assert.Equal("RECEIVED_CURRENCY_MISSING", (bare with { AmountSubtotal = 1_344_000, PaymentIntentAmountReceived = 1_344_000 }).MoneyHold());
+        Assert.Equal("SESSION_AMOUNT_MISSING", (state with { AmountTotal = 0 }).MoneyHold());
+    }
+
     // Factory P1 (reversal evidence discarded): the Stripe Charge documents disputed, refunded and amount_refunded; a
     // partial refund leaves refunded=false. Any reversal, or absent/malformed evidence, is a hold.
     [Theory]

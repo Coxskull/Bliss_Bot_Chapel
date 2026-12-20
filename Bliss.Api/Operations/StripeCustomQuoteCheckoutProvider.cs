@@ -99,6 +99,8 @@ public sealed class StripeCustomQuoteCheckoutProvider(HttpClient client, IConfig
     {
         using var json = JsonDocument.Parse(body);
         var root = json.RootElement;
+        static long? N(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v)
+            && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : null;
         static string? S(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         static IReadOnlyDictionary<string, string> M(JsonElement e) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("metadata", out var m) && m.ValueKind == JsonValueKind.Object
             ? m.EnumerateObject().Where(x => x.Value.ValueKind == JsonValueKind.String).ToDictionary(x => x.Name, x => x.Value.GetString()!)
@@ -111,7 +113,8 @@ public sealed class StripeCustomQuoteCheckoutProvider(HttpClient client, IConfig
         return new(S(root, "object") == "checkout.session", S(root, "status"), S(root, "payment_status"), intentId,
             root.TryGetProperty("amount_total", out var amount) && amount.ValueKind == JsonValueKind.Number && amount.TryGetInt64(out var total) ? total : 0, S(root, "currency"),
             root.TryGetProperty("livemode", out var live) && live.ValueKind == JsonValueKind.True, S(root, "client_reference_id"), M(root), M(intent),
-            S(intent, "status"), paidAt, S(root, "url"), Reversal(charge));
+            S(intent, "status"), paidAt, S(root, "url"), Reversal(charge), N(root, "amount_subtotal"), N(intent, "amount_received"),
+            S(intent, "currency"));
     }
 
     // Charge reversal evidence (Stripe Charge object): disputed, refunded and amount_refunded must all be present with the

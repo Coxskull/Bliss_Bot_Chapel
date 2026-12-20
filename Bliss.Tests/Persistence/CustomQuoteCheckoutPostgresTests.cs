@@ -66,9 +66,12 @@ public sealed class CustomQuoteCheckoutPostgresTests
             var root = json.RootElement;
             var metadata = root.GetProperty("metadata").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetString()!);
             if (!nameOffer) metadata["alpha_offer_id"] = Guid.NewGuid().ToString("D");
-            Sessions[session] = new(true, "complete", "paid", intent, amountOverride ?? root.GetProperty("unit_amount").GetInt64(),
-                root.GetProperty("currency").GetString(), true, root.GetProperty("client_reference_id").GetString(), metadata, metadata, "succeeded",
-                DateTimeOffset.UtcNow, null, reversal);
+            var paid = amountOverride ?? root.GetProperty("unit_amount").GetInt64();
+            var currency = root.GetProperty("currency").GetString();
+            // The provider's subtotal and the PaymentIntent's received money agree with the session total.
+            Sessions[session] = new(true, "complete", "paid", intent, paid,
+                currency, true, root.GetProperty("client_reference_id").GetString(), metadata, metadata, "succeeded",
+                DateTimeOffset.UtcNow, null, reversal, paid, paid, currency);
         }
 
         public void Expire(string session) => Sessions[session] = Sessions[session] with { Status = "expired", Url = null };

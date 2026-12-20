@@ -13,7 +13,9 @@ namespace Bliss.Tests.Persistence;
 //   CustomQuoteDesk.Compose -> CustomQuoteOfferStore.IssueAsync -> CustomQuoteAcceptance.AcceptAsync
 //   -> CustomQuoteCheckoutService.StartAsync (instruction persisted, then provider request, then binding)
 //   -> fake provider settlement -> CustomQuoteCheckoutService.ReconcileAsync -> exactly one MATCHED receipt outcome.
-// A paid session in the wrong currency or for the wrong amount never settles, in any market.
+// A paid session in the wrong currency or for the wrong amount never settles, in any market. Settlement also requires the
+// provider's independent readback (session subtotal, PaymentIntent amount received and currency) to equal the session
+// total; a received amount off by one, a wrong or missing received currency, or a missing subtotal is held for staff.
 // Every market, amount, tax rate and key below is FICTIONAL. No network, no real provider, no live payment: the fake's
 // "live mode" flag is only the field the matcher requires before it records MATCHED. Nothing here enables a route;
 // stage 4 and stage 5 stay default-off in configuration.
@@ -59,15 +61,19 @@ public sealed class CommercialBridgeEightMarketCheckoutPostgresTests
                 : new CheckoutSessionState(false, null, null, null, 0, null, false, null, new Dictionary<string, string>(),
                     new Dictionary<string, string>(), null, null, null));
 
-        // The fake provider's record of a completed payment, exactly as requested unless amount or currency is overridden.
-        public void Pay(string session, string intent, long? amount = null, string? currency = null)
+        // The fake provider's record of a completed payment, exactly as requested unless overridden. By default the session
+        // subtotal and the PaymentIntent's independently received amount and currency agree with the session total.
+        public void Pay(string session, string intent, long? amount = null, string? currency = null,
+            Func<CheckoutSessionState, CheckoutSessionState>? readback = null)
         {
             using var json = JsonDocument.Parse(SnapshotBySession[session]);
             var root = json.RootElement;
             var metadata = root.GetProperty("metadata").EnumerateObject().ToDictionary(x => x.Name, x => x.Value.GetString()!);
-            Sessions[session] = new(true, "complete", "paid", intent, amount ?? root.GetProperty("unit_amount").GetInt64(),
-                currency ?? root.GetProperty("currency").GetString(), true, root.GetProperty("client_reference_id").GetString(),
-                metadata, metadata, "succeeded", DateTimeOffset.UtcNow, null, null);
+            var paid = amount ?? root.GetProperty("unit_amount").GetInt64();
+            var cur = currency ?? root.GetProperty("currency").GetString();
+            CheckoutSessionState state = new(true, "complete", "paid", intent, paid, cur, true, root.GetProperty("client_reference_id").GetString(),
+                metadata, metadata, "succeeded", DateTimeOffset.UtcNow, null, null, paid, paid, cur);
+            Sessions[session] = readback is null ? state : readback(state);
         }
     }
 
@@ -203,11 +209,38 @@ public sealed class CommercialBridgeEightMarketCheckoutPostgresTests
                 provider.Pay(SessionFor(short1), "pi_test_amt_" + market.ToLowerInvariant(), amount: providerAmount - 1);
                 Assert.DoesNotContain("MATCHED", (await service.ReconcileAsync(target, short1.Id, Key, true, default)).Recorded);
                 Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{short1.Id}' AND outcome='MATCHED'"));
+
+                // 4. Session total exact but the independent readback disagrees or is missing: held before any link or match,
+                //    and no further attempt or session is started for that offer.
+                var holds = new (string Name, Func<CheckoutSessionState, CheckoutSessionState> Readback)[]
+                {
+                    ("received_plus_one", x => x with { PaymentIntentAmountReceived = x.AmountTotal + 1 }),
+                    ("received_minus_one", x => x with { PaymentIntentAmountReceived = x.AmountTotal - 1 }),
+                    ("received_missing", x => x with { PaymentIntentAmountReceived = null }),
+                    ("received_zero", x => x with { PaymentIntentAmountReceived = 0 }),
+                    ("received_currency_wrong", x => x with { PaymentIntentCurrency = currency == "USD" ? "eur" : "usd" }),
+                    ("received_currency_missing", x => x with { PaymentIntentCurrency = null }),
+                    ("subtotal_mismatch", x => x with { AmountSubtotal = x.AmountTotal - 1 }),
+                    ("subtotal_missing", x => x with { AmountSubtotal = null }),
+                };
+                foreach (var (name, readback) in holds)
+                {
+                    var held = await IssueAndAccept(country, currency, floor, taxBp);
+                    Assert.Equal("CHECKOUT_READY", (await Start(held)).Outcome);
+                    var heldSession = SessionFor(held);
+                    provider.Pay(heldSession, $"pi_test_{name}_{market.ToLowerInvariant()}", readback: readback);
+                    Assert.Equal(["HELD_FOR_RECONCILIATION"], (await service.ReconcileAsync(target, held.Id, Key, true, default)).Recorded);
+                    Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{held.Id}'"));
+                    Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{held.Id}' AND e.event='PAYMENT_LINKED'"));
+                    var sessions = provider.Sessions.Count;
+                    Assert.Equal("HELD_FOR_RECONCILIATION", (await Start(held)).Outcome);
+                    Assert.Equal(sessions, provider.Sessions.Count);
+                }
             }
 
             Assert.Equal(new[] { "COP", "DOP", "EUR", "MYR", "PHP", "RON" }, settledCurrencies.Order(StringComparer.Ordinal).ToArray());
             Assert.Equal(Markets.Length, await Count("SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE outcome='MATCHED'"));
-            Assert.Equal(Markets.Length * 3, provider.Requests.Count);   // one request per offer: reuse never re-sends
+            Assert.Equal(Markets.Length * 11, provider.Requests.Count);   // one request per offer: reuse and holds never re-send
         }
         finally
         {
