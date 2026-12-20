@@ -47,7 +47,7 @@ public sealed class StarterCustomerLifecycleTests
         var eligible=Eval(Paid(A,"pi_1"));
         Assert.Equal(StarterCustomerLifecycle.Eligible,eligible.RepeatEligibility);Assert.Empty(eligible.Reasons);
         var c=Node(eligible.HeldCandidates.Single());
-        Assert.Equal("REPEAT_STARTER_PACKAGE",(string?)c["type"]);Assert.Equal(14900,(long?)c["priceCents"]);Assert.Equal("USD",(string?)c["currency"]);
+        Assert.Equal("HISTORICAL_STARTER_PRICE_REFERENCE",(string?)c["type"]);Assert.Equal("HISTORICAL_PRICE_REFERENCE_NOT_AN_OFFER",(string?)c["basis"]);Assert.Equal(14900,(long?)c["priceCents"]);Assert.Equal("USD",(string?)c["currency"]);
         Assert.Equal("HELD_FOR_HUMAN_REVIEW",(string?)c["status"]);Assert.True((bool)c["derivedOnRead"]!);
         foreach(var flag in new[]{"durableOffer","offerCreated","messageSent","recurring","manufacturingEstablished","paymentAuthorized"})
             Assert.False((bool)c[flag]!,flag);
