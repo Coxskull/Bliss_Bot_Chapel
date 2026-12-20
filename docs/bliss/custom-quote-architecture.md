@@ -98,13 +98,37 @@ reporting rules.
      - Stored terms that don't hash to their digest, or a binding that doesn't verify, are hidden from the list and refused as `STORED_OFFER_INTEGRITY_FAILED`.
      - This limited API is not an end-to-end purchase: no payment, delivery or legal terms are represented.
    - Switches: `Runtime:CustomQuoteAcceptance:Enabled` (default off), plus `CustomQuotes:BindingKey` and the schema. The paths are not on the restricted-preview edge allowlist. Responses state `paymentInitiated: false` and `paymentInstructions: NOT_AVAILABLE`.
-4. **Payment instructions.** These are generated per accepted offer, carrying the quote ID, version and digest in
-   provider metadata. **They stay disabled until stage 5 is verified.** No automatic charging and no amount supplied
-   by the client.
-5. **Reconciliation.** Generalize the read-only provider readback from the fixed `14900`/`usd` checks to
-   `QuoteReceiptMatcher`. Settlement, artwork delivery and closure require `Matched`. Mission Control and the Factory
-   readback report per currency.
-
+4. **Payment instructions (implemented offline; schema NOT applied; default-off; inert without the provider key).**
+   - **Plan** (`Bliss.Domain/Commercial/CustomQuotePayment.cs`):
+     - only an accepted, current, unexpired offer, with acceptance inside `[issuedAt, now]`;
+     - the exact provider amount via `StripeCurrencyRules`; unconfigured currencies such as THB are refused;
+     - a session expiry that never outlives the offer, checked against the 30-minute minimum on the actual whole-second value and **re-checked immediately before the request**, with a 2-minute margin;
+     - metadata carrying the server binding digest.
+   - **The complete provider request is a canonical snapshot**, including the success and cancel URLs, which only display state. It is persisted with its SHA-256 **before** any request and re-sent byte-for-byte with its deterministic idempotency key (`alpha-cq-<offer>-a<n>`).
+   - **Attempt rule (`NextAttempt`):** a new attempt is allocated only after terminal unpaid evidence: a confirmed non-creation or a session that expired unpaid.
+     - An unknown creation retries the **same** attempt within the provider's 24-hour key retention, and is held for reconciliation after that.
+     - An open session is reused.
+     - Pending, linked, settled or held payments refuse.
+     - At most 5 attempts.
+   - **Schema `20261211120000_CustomQuotePayments`** (additive, append-only; **not applied in production**):
+     - `custom_quote_payment_instructions`: bound by trigger, under `commercial.lock_quote`, to the current accepted unexpired offer. Currency and expiry are derived from it. The snapshot must hash and must name the offer and binding digest; the key must be deterministic; attempts must be sequential with the previous one terminal; no payment may be in progress and the offer must not be settled.
+     - `custom_quote_payment_bindings`: the Checkout Session identity, unique per provider, recorded **before** any link.
+     - `custom_quote_payment_events`: the lifecycle. `PAYMENT_LINKED` carries the **PaymentIntent**, distinct from the session and unique per provider and per instruction. Session and payment events need a binding, and an expiry can't follow a payment.
+     - A scoped `check_settlement`: `MATCHED` additionally requires a pre-recorded session **and** a linked PaymentIntent of the same offer and instruction.
+     - Down is one statement: it locks first, refuses while evidence exists, and restores the stage 2 check verbatim.
+   - **Service (`CustomQuoteCheckoutService`):** in one locked transaction, check ownership, then binding integrity (v2 terms), then the attempt decision, then persist the instruction. Then, before sending: the window re-check and **live merchant identity** (the existing restricted readback). An instruction created in this request but never sent is closed as `CREATION_FAILED_CONFIRMED`. Then the provider request with the persisted snapshot, then the binding (a link is returned only after it), then the URL. A rejection closes the attempt; an unknown outcome leaves it for an identical retry.
+   - **Endpoints, default-off** via `Runtime:CustomQuotePayments:Enabled` (plus acceptance, binding key and provider key):
+     - `POST /api/advertisers/my-custom-quotes/checkout {offerId}` returns `{checkoutUrl, attempt, reused}`, or 403, 404, 409 `{error}` or 503 `{error}`.
+     - `POST /api/internal/custom-quote-desk/reconcile {offerId}` (staff) returns `{recorded: [...]}`.
+   - **Stripe adapter (`StripeCustomQuoteCheckoutProvider`):** **inert** until the owner provisions `ALPHA_STRIPE_CUSTOM_QUOTE_CHECKOUT_KEY`, a restricted `rk_` key, never `sk_`. It converts the snapshot field for field (`price_data`, never a fixed Price) and sends the `Idempotency-Key`.
+     - 400, 402, 403 and 404 mean rejected (nothing created); 409, 429, 5xx and transport failures mean unknown.
+     - Session reads expand `payment_intent.latest_charge`; the paid time comes from the succeeded charge.
+   - **Currencies:** the merchant account is US-domiciled with a USD default. Presentment currencies beyond the configured list, and THB, stay refused until verified against provider capability.
+5. **Reconciliation (implemented offline).** Staff-triggered provider **reads** only, never webhook payloads or return URLs.
+   - A paid, succeeded session is linked only if the provider's own records name this offer: the client reference, plus the offer id and binding digest in both the session and PaymentIntent metadata. Otherwise it is `HELD_FOR_RECONCILIATION`.
+   - `QuoteReceiptMatcher` then records exactly one event-keyed observation. Only an exact match is `MATCHED`, and it settles once; mismatched amounts are recorded as observations and never settle.
+   - An expired unpaid session gives `SESSION_EXPIRED_UNPAID`. A completed but unpaid session gives `PAYMENT_PENDING`.
+   - Refunds, disputes and partial payments are held for staff, never auto-corrected. Fulfillment integration is the next stage: Creative Factory, Wedding Planner and Mission Control react only to `MATCHED`.
 ## Legacy Starter path (kept, not extended)
 
 `StarterLivePaymentReadback`, `StarterArtworkDelivery`, `StarterCustomerLifecycle` and the Stripe receipt journal keep

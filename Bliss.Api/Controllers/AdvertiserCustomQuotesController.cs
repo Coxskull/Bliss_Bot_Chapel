@@ -23,6 +23,7 @@ namespace Bliss.Api.Controllers;
 public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAuthenticationOptions auth, IConfiguration config) : ControllerBase
 {
     public sealed record AcceptRequest(Guid OfferId, string? OfferDigest, string? TermsSha256, Guid IdempotencyKey, bool AcceptedExactTerms);
+    public sealed record CheckoutRequest(Guid OfferId);
 
     private static bool Hex64(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
@@ -97,6 +98,39 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
                 "NOT_FOUND" => NotFound(),
                 "ISSUER_CANNOT_ACCEPT" => StatusCode(403),
                 _ => Conflict(new { error = result.Outcome, accepted = false, paymentInitiated = false })
+            };
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
+    // Issue #891 stage 5: checkout for the advertiser's own ACCEPTED offer. Default-off (Runtime:CustomQuotePayments:Enabled)
+    // and inert without the owner-provisioned provider key; requires live merchant identity before any provider request.
+    // The amount, currency and expiry come only from the stored offer; the response carries only the provider's URL.
+    [HttpPost("checkout")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(256)]
+    public async Task<IActionResult> Checkout([FromBody] CheckoutRequest request, [FromServices] CustomQuoteCheckoutService checkout,
+        [FromServices] ICustomQuoteCheckoutProvider provider, [FromServices] StarterLivePaymentReadback stripe, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var subject = User.FindFirst("sub")?.Value;
+        var key = CustomQuoteDesk.BindingKey(config);
+        if (!CustomQuoteAcceptance.Enabled(config) || !CustomQuoteCheckout.Enabled(config) || key is null || string.IsNullOrWhiteSpace(subject)
+            || subject.Length > 128) return StatusCode(403);
+        if (request.OfferId == Guid.Empty) return BadRequest();
+        if (!provider.Configured) return StatusCode(503, new { error = "PAYMENT_PROVIDER_NOT_CONFIGURED", paymentInitiated = false });
+        try
+        {
+            if (await Customer(subject, ct) is not Guid advertiserId) return StatusCode(403);
+            var result = await checkout.StartAsync(db.Database.GetConnectionString()!, request.OfferId, advertiserId, subject, key,
+                async token => (await stripe.ReadMerchantAsync(token)).MerchantVerified == true,
+                config[CustomQuoteCheckout.ReturnBaseUrlKey] ?? Bliss.Domain.Commercial.CustomQuotePayment.DefaultReturnBaseUrl, ct);
+            return result.Outcome switch
+            {
+                "CHECKOUT_READY" or "OPEN_SESSION_REUSED" => Ok(new { checkoutUrl = result.Url, attempt = result.Attempt, reused = result.Outcome == "OPEN_SESSION_REUSED" }),
+                "NOT_FOUND" => NotFound(),
+                "PROVIDER_OUTCOME_UNKNOWN" or "MERCHANT_NOT_VERIFIED" or "PROVIDER_NOT_CONFIGURED" or "RETURN_ORIGIN_NOT_AUTHORIZED" => StatusCode(503, new { error = result.Outcome, paymentInitiated = false }),
+                _ => Conflict(new { error = result.Outcome, paymentInitiated = false })
             };
         }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
