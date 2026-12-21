@@ -39,7 +39,15 @@ async function run(name, size, fn) {
     console.log("PASS " + name + " " + size);
   } finally {await context.close();}
 }
-async function preview(page, state) {
+function apiPosts(page) {
+  const posts = [];
+  page.on("request", request => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === "POST" && pathname.startsWith("/api/")) posts.push(pathname);
+  });
+  return posts;
+}
+async function preview(page, state, expectRefusal = false) {
   await configure(page, "staff", state);
   await page.goto(base + "/commercial-desk.html");
   await page.waitForFunction(() => document.getElementById("desk-workspace").hidden === false
@@ -51,8 +59,9 @@ async function preview(page, state) {
   await page.locator("#desk-tax-source").fill("SYNTHETIC-LOCAL-TEST");
   await page.locator("#desk-tax-verified").check();
   await page.getByRole("button", {name:"Preview quotation",exact:true}).click();
-  await page.waitForFunction(() => !document.getElementById("desk-preview").disabled
-    && document.getElementById("desk-preview-result").children.length > 0);
+  await page.waitForFunction(refusal => !document.getElementById("desk-preview").disabled
+    && (refusal ? document.getElementById("desk-preview-status").classList.contains("error")
+      : document.getElementById("desk-preview-result").children.length > 0), expectRefusal);
 }
 (async () => {
   fs.mkdirSync(out, {recursive:true});
@@ -238,10 +247,83 @@ async function preview(page, state) {
     await page.reload(); await page.locator("#desk-recovery").waitFor();
     assert.equal((await receipt(page)).issues.length,before.issues.length+1);
     assert.equal(await page.locator("#desk-quote-id").isDisabled(),true);
+    assert.equal(await page.locator("#desk-commission").isDisabled(),true);
+    assert.equal(await page.locator("#desk-commission").inputValue(),"1000");
     await page.locator("#desk-retry-confirmed").check();
     await page.getByRole("button",{name:"Retry saved issuance",exact:true}).click();
     await page.getByText("Offer issuance confirmed.",{exact:false}).waitFor();
     const r = await receipt(page); assert.deepEqual(r.issues.at(-1),r.issues.at(-2));
+  });
+  const productionStages = ["IN_PRODUCTION", "PRODUCTION_ON_HOLD", "DELIVERED", "COMPLETED"];
+  for (const size of Object.keys(sizes)) {
+    for (const stage of productionStages) {
+      await run("staff-readonly-" + stage, size, async page => {
+        const posts = apiPosts(page), before = await receipt();
+        await configure(page, "staff", "STAFF_" + stage); await page.goto(base + "/commercial-desk.html");
+        await page.waitForFunction(() => !document.getElementById("desk-orders-refresh").disabled);
+        await page.locator("#desk-orders-refresh").click();
+        await page.getByText("1 staff order(s) read.", {exact:false}).waitFor();
+        assert.match(await page.locator("#desk-orders").innerText(), new RegExp(stage));
+        assert.equal(await page.getByRole("button", {name:"Select offer for explicit reconciliation", exact:true}).isDisabled(), true);
+        await page.locator("#desk-offer-id").fill("00000000-0000-4000-8000-000000000891");
+        assert.equal(await page.locator("#desk-reconcile").isDisabled(), true);
+        assert.equal(await page.locator("#desk-orders button").count(), 1);
+        assert.deepEqual(posts, []);
+        assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+      });
+      await run("customer-readonly-" + stage, size, async page => {
+        const posts = apiPosts(page), before = await receipt();
+        await configure(page, "advertiser", "CUSTOMER_" + stage); await quotes(page);
+        const card = page.locator(".commercial-card");
+        assert.match(await card.innerText(), new RegExp(stage));
+        assert.equal(await page.getByRole("button", {name:"Get payment instructions", exact:true}).isDisabled(), true);
+        assert.equal(await page.getByRole("button", {name:"Accept exact quotation", exact:true}).count(), 0);
+        assert.equal(await card.locator("button").count(), 1);
+        assert.equal(await page.locator(".commercial-checkout-link").isVisible(), false);
+        assert.deepEqual(posts, []);
+        assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+      });
+    }
+    for (const state of ["STAFF_BAD_COMMISSION_SPLIT", "STAFF_MISSING_COMMISSION_SPLIT"]) {
+      await run("refuse-" + state, size, async page => {
+        const posts = apiPosts(page), before = await receipt();
+        await preview(page, state, true);
+        assert.match(await page.locator("#desk-preview-status").innerText(), /commission evidence is incomplete or inconsistent/i);
+        assert.equal(await page.locator("#desk-issue").isDisabled(), true);
+        assert.equal(await page.locator("#desk-terms-reviewed").isDisabled(), true);
+        assert.equal(await page.locator("#desk-preview-result").locator("*").count(), 0);
+        const after = await receipt();
+        assert.equal(after.previews, before.previews + 1);
+        assert.equal(after.issues.length, before.issues.length);
+        assert.equal(after.syntheticWrites, before.syntheticWrites);
+        assert.deepEqual(posts, ["/api/internal/custom-quote-desk/preview"]);
+      });
+    }
+    await run("commission-edit-invalidates-reviewed-terms", size, async page => {
+      const posts = apiPosts(page), before = await receipt();
+      await preview(page, "STAFF_READY");
+      await page.locator("#desk-terms-reviewed").check();
+      assert.equal(await page.locator("#desk-issue").isEnabled(), true);
+      await page.locator("#desk-commission").fill("1001");
+      assert.equal(await page.locator("#desk-issue").isDisabled(), true);
+      assert.equal(await page.locator("#desk-terms-reviewed").isChecked(), false);
+      assert.match(await page.locator("#desk-preview-status").innerText(), /Inputs changed/);
+      await page.locator("#desk-commission").fill("");
+      await page.getByRole("button", {name:"Preview quotation", exact:true}).click();
+      assert.equal(await page.locator("#desk-commission").evaluate(el => el.validity.valueMissing), true);
+      const after = await receipt();
+      assert.equal(after.previews, before.previews + 1);
+      assert.equal(after.syntheticWrites, before.syntheticWrites);
+      assert.deepEqual(posts, ["/api/internal/custom-quote-desk/preview"]);
+    });
+  }
+  for (const stage of productionStages) await run("reject-contradictory-" + stage, "mobile", async page => {
+    const posts = apiPosts(page), before = await receipt();
+    await configure(page, "advertiser", "CONTRADICTORY_" + stage); await quotes(page);
+    assert.equal(await page.locator(".commercial-card").count(), 0);
+    assert.match(await page.locator("#custom-quote-status").innerText(), /Unable to verify the quotation response/i);
+    assert.deepEqual(posts, []);
+    assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
   });
   await run("ask-alpha-twelve-stages-local","mobile",async page => {
     await configure(page,"anonymous"); const before = await receipt(page);

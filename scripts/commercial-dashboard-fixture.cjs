@@ -3,6 +3,13 @@ const http = require("node:http"), fs = require("node:fs"), path = require("node
 const root = path.resolve(__dirname, "../frontend/public");
 const tenant = "00000000-0000-4000-8000-000000000011", other = "00000000-0000-4000-8000-000000000012";
 const sha = value => createHash("sha256").update(value).digest("hex");
+// Readback-only stage-7 fixture mirrors the existing backend's role-specific projection.
+const productionStages = ["IN_PRODUCTION", "PRODUCTION_ON_HOLD", "DELIVERED", "COMPLETED"];
+function productionEvidence(stage) {
+  return {stage, nextStep: {IN_PRODUCTION:"Your advertisement is in production.", PRODUCTION_ON_HOLD:"Production is paused. ALPHA will contact you.",
+    DELIVERED:"Your advertisement has been delivered. Please review it.", COMPLETED:"Your order is complete."}[stage],
+    nextActor: stage === "DELIVERED" ? "CUSTOMER" : stage === "COMPLETED" ? "NONE" : "ALPHA"};
+}
 function offer(currency = "PHP", state = "AWAITING_ACCEPTANCE") {
   const amountMinor = currency === "PHP" ? 115500 : 11550, taxMinor = currency === "PHP" ? 10500 : 1050;
   const result = {offerId: "00000000-0000-4000-8000-000000000891", quoteId: tenant, offerDigest: "a".repeat(64),
@@ -80,16 +87,27 @@ function serve(port = 18772) {
           nextActor: held || paid ? "ALPHA" : "CUSTOMER"};
         item.capabilities = {acceptOffer: false, startCheckout: false, resumeCheckout: !held && !paid};
       }
+      const productionStage = productionStages.find(stage => scenario === "CUSTOMER_" + stage || scenario === "CONTRADICTORY_" + stage);
+      if (productionStage) {
+        item.state = "ACCEPTED"; item.acceptedAt = "2026-12-11T07:00:00Z";
+        item.fulfillment = {...productionEvidence(productionStage), deliveredArtifactSha256: productionStage === "DELIVERED" ? "d".repeat(64) : null};
+        const contradictory = scenario === "CONTRADICTORY_" + productionStage;
+        item.capabilities = {acceptOffer: contradictory, startCheckout: contradictory, resumeCheckout: contradictory,
+          acceptDelivery: productionStage === "DELIVERED"};
+      }
       return json(200, {items: scenario === "EMPTY" || lane === "advertiser-b" ? [] : [item], paymentInitiated: record.checkedOut || Boolean(item.fulfillment),
         paymentInstructions: "AVAILABLE"});
     }
     if (p === "/api/internal/custom-quote-desk/orders") {
       if (lane !== "staff") return json(403, {});
       const item = offer("PHP", "ACCEPTED"), held = scenario === "STAFF_PAYMENT_REVIEW";
+      const productionStage = productionStages.find(stage => scenario === "STAFF_" + stage);
+      const ready = !held && !productionStage;
       return json(200, {schema: "PRESENT", items: [{...item, advertiserId: tenant, offerState: "ACCEPTED",
-        fulfillment: {stage: held ? "PAYMENT_REVIEW" : "PAID_READY_FOR_PRODUCTION", nextStep: held ? "Review held payment. Do not manufacture." : "Prepare production.",
-          nextActor: "ALPHA", productionAuthorized: !held},
-        capabilities: {reconcile: held, startProduction: !held, resolvePaymentReview: held},
+        fulfillment: {...(productionStage ? productionEvidence(productionStage) : {stage: held ? "PAYMENT_REVIEW" : "PAID_READY_FOR_PRODUCTION",
+          nextStep: held ? "Review held payment. Do not manufacture." : "Prepare production.", nextActor: "ALPHA"}), productionAuthorized: ready},
+        capabilities: {reconcile: held, startProduction: ready, resolvePaymentReview: held,
+          recordProduction: Boolean(productionStage && productionStage !== "COMPLETED")},
         payment: {available: true, attempts: [{attempt: 1, bound: true, events: held ? ["HELD_FOR_RECONCILIATION"] : ["PAYMENT_LINKED"]}],
           observations: ["MATCHED"]}}]});
     }
@@ -135,7 +153,7 @@ function serve(port = 18772) {
             taxBasisPoints: b.taxBasisPoints, taxJurisdiction: b.taxJurisdiction, validDays: b.validDays};
           item.terms.totalMinor = item.terms.servicesMinor + item.terms.taxMinor;
           const termsJson = JSON.stringify(item.terms), termsSha256 = sha(termsJson);
-          const ready = scenario === "STAFF_READY" || scenario === "ISSUE_UNKNOWN";
+          const ready = ["STAFF_READY", "ISSUE_UNKNOWN", "STAFF_BAD_COMMISSION_SPLIT", "STAFF_MISSING_COMMISSION_SPLIT"].includes(scenario);
           const enabled = ready || scenario === "STAFF_MISSING_TERMS";
           const preview = {quoteId: b.quoteId, status: "READY", offerVersion: 1, currency: "PHP", subtotalMinor,
             scope: item.terms.scope, customerBudget: "NOT_EVALUATED",
@@ -147,6 +165,9 @@ function serve(port = 18772) {
             previewSha256: sha(JSON.stringify(b)), issuable: enabled, informationRequired: [], issuanceBlockers: enabled ? [] : ["CUSTOM_QUOTE_ISSUANCE_DISABLED"],
             offered: false, shownToCustomer: false, paymentInitiated: false};
           if (ready) Object.assign(preview, {termsJson, termsSha256});
+          // Leave the original terms valid and issuable=true: only split evidence is contradictory/absent.
+          if (scenario === "STAFF_BAD_COMMISSION_SPLIT" && preview.commission) preview.commission.alphaMinor++;
+          if (scenario === "STAFF_MISSING_COMMISSION_SPLIT") delete preview.commission;
           record.preview = preview;
           record.previewInput = b;
           return json(200, preview);
