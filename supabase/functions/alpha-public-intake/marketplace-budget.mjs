@@ -33,6 +33,7 @@ const nowMs = value => new Date(value).getTime();
 
 export function validateAdvertiserBrief(brief) {
   const formats = brief?.preferredMediaFormats;
+  const minimumShare = brief?.minimumTargetMarketShareBasisPoints;
   if (!brief || brief.kind !== "advertiser" ||
       !Number.isSafeInteger(brief.budgetMinor) || brief.budgetMinor <= 0 ||
       !validText(brief.currency,3) || !validText(brief.marketCode,80) ||
@@ -43,6 +44,7 @@ export function validateAdvertiserBrief(brief) {
       !Array.isArray(brief.languages) || !brief.languages.length ||
       brief.languages.some(x => !validText(x,80)) ||
       !(brief.audienceRequirements == null || (typeof brief.audienceRequirements === "string" && brief.audienceRequirements.length <= 500)) ||
+      (minimumShare !== undefined && (!Number.isSafeInteger(minimumShare) || minimumShare < 0 || minimumShare > 10000)) ||
       brief.contactConsent !== true)
     throw new Error("INVALID_OR_UNCONSENTED_BUDGET_BRIEF");
   return Object.freeze({
@@ -167,6 +169,11 @@ export function calculateSustainableQuote(offer, policy, now = new Date()) {
       policy.minimumContributionBasisPoints < 0 || policy.minimumContributionBasisPoints > 10000)
     return {eligible:false,reason:"MARGIN_POLICY_MISSING"};
   if (offer?.kind === "PLANNING_ONLY") return calculatePlanningServiceQuote(offer,policy,now);
+  const market=typeof offer.marketCode==="string" ? offer.marketCode.toUpperCase() : "";
+  const currency=typeof offer.currency==="string" ? offer.currency.toUpperCase() : "";
+  if (!Object.hasOwn(MARKET_CURRENCIES,market) || MARKET_CURRENCIES[market]!==currency ||
+      !Object.hasOwn(currencyExponent,currency))
+    return {eligible:false,reason:"UNSUPPORTED_MARKET_OR_CURRENCY"};
   if (!offer.creatorAgreement || offer.creatorAgreement.status !== "ACCEPTED" ||
       !validText(offer.creatorAgreement.agreementRef,120) ||
       !evidenceIsCurrent(offer.priceEvidence,now) ||
@@ -189,7 +196,7 @@ export function calculateSustainableQuote(offer, policy, now = new Date()) {
   return {
     eligible:meetsMargin,
     reason:meetsMargin?"SUSTAINABLE":"MINIMUM_MARGIN_NOT_MET",
-    currency:offer.currency,
+    currency,
     costs:{...c,totalAdvertiserCostMinor,contributionMinor,contributionBasisPoints},
     policyId:policy.policyId
   };
@@ -201,8 +208,8 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
   const ready=[], overBudget=[], rejected=[];
   for(const offer of offers||[]) {
     if (!offer || offer.status!=="AVAILABLE" || offer.verifiedInventory!==true ||
-        offer.marketCode?.toUpperCase()!==brief.marketCode ||
-        offer.currency?.toUpperCase()!==brief.currency ||
+        typeof offer.marketCode!=="string" || offer.marketCode.toUpperCase()!==brief.marketCode ||
+        typeof offer.currency!=="string" || offer.currency.toUpperCase()!==brief.currency ||
         !media.has(offer.mediaFormat) || !brief.preferredMediaFormats.includes(offer.mediaFormat) ||
         !overlap(offer.languages,brief.languages) ||
         !Number.isSafeInteger(offer.verifiedAudience) || offer.verifiedAudience<=0 ||
@@ -210,19 +217,20 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
         !evidenceIsCurrent(offer.availabilityEvidence,now) ||
         !validText(offer.scope,160) || !validText(offer.offerId,120) ||
         !Number.isSafeInteger(offer.targetMarketShareBasisPoints) ||
-        offer.targetMarketShareBasisPoints < (brief.minimumTargetMarketShareBasisPoints || 0) ||
+        offer.targetMarketShareBasisPoints < (brief.minimumTargetMarketShareBasisPoints ?? 0) ||
         offer.targetMarketShareBasisPoints > 10000 ||
         !evidenceIsCurrent(offer.geographyEvidence,now)) {
       rejected.push({offerId:offer?.offerId||null,reason:"INVENTORY_EVIDENCE_OR_FIT_FAILED"});
       continue;
     }
-    const quote=calculateSustainableQuote(offer,policy,now);
+    // Both codes matched above. Keep the validated spelling through quoting and ranking.
+    const quote=calculateSustainableQuote({...offer,currency:brief.currency},policy,now);
     if(!quote.eligible) {
       rejected.push({offerId:offer.offerId,reason:quote.reason});
       continue;
     }
     const result={offerId:offer.offerId,creatorId:offer.creatorId,scope:offer.scope,
-      mediaFormat:offer.mediaFormat,marketCode:offer.marketCode,languages:offer.languages,
+      mediaFormat:offer.mediaFormat,marketCode:brief.marketCode,languages:offer.languages,
       verifiedAudience:offer.verifiedAudience,targetMarketShareBasisPoints:offer.targetMarketShareBasisPoints,quote};
     if(quote.costs.totalAdvertiserCostMinor<=brief.budgetMinor) ready.push(result);
     else overBudget.push(result);

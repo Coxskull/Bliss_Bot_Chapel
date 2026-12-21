@@ -3,6 +3,11 @@
   "framework": null,
   "buildCommand": "node scripts/build-vercel-portal.mjs",
   "outputDirectory": ".vercel-portal",
+  "git": {
+    "deploymentEnabled": {
+      "codex/pilot-inventory-market-guards": false
+    }
+  },
   "headers": [
     {
       "source": "/support-operator.css",
