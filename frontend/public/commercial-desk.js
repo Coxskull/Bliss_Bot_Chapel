@@ -114,6 +114,14 @@
           ["Production authorized", o.fulfillment.productionAuthorized ? "Yes, gate only" : "No"],
           ["Reconciliation available", o.capabilities.reconcile ? "Yes" : "No"],
           ["Payment review required", o.capabilities.resolvePaymentReview ? "Yes" : "No"]]);
+        if (o.production) {
+          add(card, "h4", "Recorded production history (read-only)");
+          rows(card, [["Production order ID", o.production.orderId], ["Production recording capability",
+            o.capabilities.recordProduction ? "Reported available; no action in this dashboard" : "Unavailable"]]);
+          if (!o.production.events.length) add(card, "p", "No production lifecycle events recorded.");
+          for (const e of o.production.events) add(card, "p", "Recorded event: " + e.event
+            + (e.artifactSha256 ? " · Artifact SHA-256: " + e.artifactSha256 : ""));
+        }
         add(card, "p", o.payment.available ? "Recorded payment evidence available" : "Payment evidence schema unavailable");
         for (const a of o.payment.attempts) add(card, "p", "Attempt " + a.attempt + " · " + (a.bound ? "Bound" : "Unbound") + " · " + a.events.join(", "));
         for (const observation of o.payment.observations) add(card, "p", "Recorded observation: " + observation);

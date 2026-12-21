@@ -263,7 +263,15 @@ async function preview(page, state, expectRefusal = false) {
         await page.waitForFunction(() => !document.getElementById("desk-orders-refresh").disabled);
         await page.locator("#desk-orders-refresh").click();
         await page.getByText("1 staff order(s) read.", {exact:false}).waitFor();
-        assert.match(await page.locator("#desk-orders").innerText(), new RegExp(stage));
+        const history = await page.locator("#desk-orders").innerText();
+        assert.match(history, new RegExp(stage));
+        assert.match(history, /Recorded production history \(read-only\)/);
+        assert.match(history, /00000000-0000-4000-8000-000000000892/);
+        assert.match(history, /Recorded event: BRIEF_RECORDED/);
+        assert.match(history, /Recorded event: IN_PRODUCTION/);
+        if (stage === "PRODUCTION_ON_HOLD") assert.match(history, /Recorded event: ON_HOLD/);
+        if (["DELIVERED","COMPLETED"].includes(stage)) assert.ok(history.includes("Recorded event: DELIVERED · Artifact SHA-256: " + "d".repeat(64)));
+        if (stage === "COMPLETED") assert.match(history, /Recorded event: CUSTOMER_ACCEPTED/);
         assert.equal(await page.getByRole("button", {name:"Select offer for explicit reconciliation", exact:true}).isDisabled(), true);
         await page.locator("#desk-offer-id").fill("00000000-0000-4000-8000-000000000891");
         assert.equal(await page.locator("#desk-reconcile").isDisabled(), true);
@@ -275,7 +283,12 @@ async function preview(page, state, expectRefusal = false) {
         const posts = apiPosts(page), before = await receipt();
         await configure(page, "advertiser", "CUSTOMER_" + stage); await quotes(page);
         const card = page.locator(".commercial-card");
-        assert.match(await card.innerText(), new RegExp(stage));
+        const contents = await card.innerText();
+        assert.match(contents, new RegExp(stage));
+        if (stage === "DELIVERED") {
+          assert.ok(contents.includes("Delivered artifact SHA-256: " + "d".repeat(64)));
+          assert.match(contents, /no delivery acceptance was sent/);
+        }
         assert.equal(await page.getByRole("button", {name:"Get payment instructions", exact:true}).isDisabled(), true);
         assert.equal(await page.getByRole("button", {name:"Accept exact quotation", exact:true}).count(), 0);
         assert.equal(await card.locator("button").count(), 1);
@@ -317,13 +330,57 @@ async function preview(page, state, expectRefusal = false) {
       assert.deepEqual(posts, ["/api/internal/custom-quote-desk/preview"]);
     });
   }
-  for (const stage of productionStages) await run("reject-contradictory-" + stage, "mobile", async page => {
+  for (const stage of [...productionStages,"PAYMENT_PENDING","PAYMENT_VERIFICATION","PAYMENT_REVIEW","PAID_READY_FOR_PRODUCTION","REVIEW_REQUIRED"]) await run("reject-contradictory-" + stage, "mobile", async page => {
     const posts = apiPosts(page), before = await receipt();
     await configure(page, "advertiser", "CONTRADICTORY_" + stage); await quotes(page);
     assert.equal(await page.locator(".commercial-card").count(), 0);
     assert.match(await page.locator("#custom-quote-status").innerText(), /Unable to verify the quotation response/i);
     assert.deepEqual(posts, []);
     assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+  });
+  for (const state of ["CUSTOMER_BAD_DELIVERY_DIGEST","CUSTOMER_WRONG_DELIVERY_FLAG"]) await run("reject-" + state, "mobile", async page => {
+    const posts = apiPosts(page), before = await receipt();
+    await configure(page, "advertiser", state); await quotes(page);
+    assert.equal(await page.locator(".commercial-card").count(), 0);
+    assert.match(await page.locator("#custom-quote-status").innerText(), /Unable to verify the quotation response/i);
+    assert.deepEqual(posts, []);
+    assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
+  });
+  for (const state of ["STAFF_INVALID_PRODUCTION","STAFF_INVALID_RECORD_FLAG","STAFF_REVIEW_WITH_PRODUCTION"])
+    await run("production-evidence-" + state, "mobile", async page => {
+      const posts = apiPosts(page), before = await receipt();
+      await configure(page, "staff", state); await page.goto(base + "/commercial-desk.html");
+      await page.waitForFunction(() => !document.getElementById("desk-orders-refresh").disabled);
+      await page.locator("#desk-orders-refresh").click();
+      if (state === "STAFF_REVIEW_WITH_PRODUCTION") {
+        await page.getByText("1 staff order(s) read.", {exact:false}).waitFor();
+        const evidence = await page.locator("#desk-orders").innerText();
+        assert.match(evidence, /PAYMENT_REVIEW/);
+        assert.match(evidence, /Recorded event: DELIVERED/);
+        assert.match(evidence, /Production recording capability\s+Unavailable/);
+        assert.equal(await page.getByRole("button",{name:"Select offer for explicit reconciliation",exact:true}).isEnabled(),true);
+      } else {
+        await page.getByText("Staff order evidence is incomplete.", {exact:false}).waitFor();
+        assert.equal(await page.locator("#desk-orders .commercial-card").count(),0);
+      }
+      assert.deepEqual(posts, []);
+      assert.equal((await receipt()).syntheticWrites,before.syntheticWrites);
+    });
+  for (const size of Object.keys(sizes)) await run("creator-floor-gross-up",size,async page=>{
+    const posts=apiPosts(page),before=await receipt();
+    await preview(page,"STAFF_CREATOR_FLOOR_GROSS_UP");
+    const p=await page.locator("#desk-preview-result").innerText();
+    assert.match(p,/Sourced cost subtotal\s+1111.11 PHP/);
+    assert.match(p,/ALPHA allocation\s+111.11 PHP/);
+    assert.match(p,/Creator allocation\s+1000.00 PHP/);
+    assert.match(await page.locator("#desk-exact-terms").innerText(),/Total\s+1222.22 PHP/);
+    assert.equal(await page.locator("#desk-issue").isDisabled(),true);
+    await page.locator("#desk-terms-reviewed").check();
+    assert.equal(await page.locator("#desk-issue").isEnabled(),true);
+    assert.deepEqual(posts,["/api/internal/custom-quote-desk/preview"]);
+    const after=await receipt();
+    assert.equal(after.syntheticWrites,before.syntheticWrites);
+    assert.equal(after.issues.length,before.issues.length);
   });
   await run("ask-alpha-twelve-stages-local","mobile",async page => {
     await configure(page,"anonymous"); const before = await receipt(page);

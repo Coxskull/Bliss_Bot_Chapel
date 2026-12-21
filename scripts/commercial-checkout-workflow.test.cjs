@@ -210,3 +210,65 @@ test("malformed, duplicate and falsely production-authorized staff orders fail c
   const m = mock({"/api/auth/session": staff, "/api/internal/custom-quote-desk/orders": {schema: "PRESENT", items: [order(), order()]}});
   await assert.rejects(c.createAdapter({fetchImpl: m.fetchImpl}).orders(), /incomplete/);
 });
+
+test("contradictory checkout flags fail closed for every payment hold or production gate", async () => {
+  for (const stage of ["PAYMENT_PENDING","PAYMENT_VERIFICATION","PAYMENT_REVIEW","PAID_READY_FOR_PRODUCTION","REVIEW_REQUIRED"]) {
+    for (const flag of ["acceptOffer","startCheckout","resumeCheckout"]) {
+      const item = {...ready(), fulfillment:{stage,nextStep:"Read evidence only.",nextActor:"ALPHA"},
+        capabilities:{acceptOffer:false,startCheckout:false,resumeCheckout:false,[flag]:true}};
+      const m = mock({}, item), a = c.createAdapter({fetchImpl:m.fetchImpl,advertiserId:tenant});
+      assert.match(c.offerProblem(item), /Fulfillment evidence/, stage+" "+flag);
+      await assert.rejects(a.list());
+      assert.equal(a.transactionsEnabled,false);
+      assert.ok(m.calls.every(x=>x.options.method!=="POST"));
+    }
+  }
+});
+test("valid payment hold stays read-only even on direct acceptance or forged checkout attempts", async () => {
+  const item={...ready(),fulfillment:{stage:"PAYMENT_REVIEW",nextStep:"Read evidence only.",nextActor:"ALPHA"},
+    capabilities:{acceptOffer:false,startCheckout:false,resumeCheckout:false}};
+  const m=mock({},item), a=c.createAdapter({fetchImpl:m.fetchImpl,advertiserId:tenant});
+  await a.list();
+  await assert.rejects(a.accept(c.acceptanceBody(item,other)), /recorded fulfillment stage/);
+  await assert.rejects(a.checkout(ready()), /own accepted quotation/);
+  assert.ok(m.calls.every(x=>x.options.method!=="POST"));
+});
+test("stage 7 delivery evidence requires the exact artifact and stage-specific capability", async () => {
+  const item={...ready(),fulfillment:{stage:"DELIVERED",nextStep:"Review delivery.",nextActor:"CUSTOMER",deliveredArtifactSha256:"d".repeat(64)},
+    capabilities:{acceptOffer:false,startCheckout:false,resumeCheckout:false,acceptDelivery:true}};
+  assert.equal(c.offerProblem(item),null);
+  for(const digest of [undefined,null,"d".repeat(63),"D".repeat(64),"g".repeat(64)]) {
+    assert.match(c.offerProblem({...item,fulfillment:{...item.fulfillment,deliveredArtifactSha256:digest}}),/Fulfillment evidence/);
+  }
+  assert.match(c.offerProblem({...item,capabilities:{acceptOffer:false,startCheckout:false,resumeCheckout:false}}),/Fulfillment evidence/);
+  assert.match(c.offerProblem({...item,fulfillment:{...item.fulfillment,stage:"IN_PRODUCTION",deliveredArtifactSha256:null}}),/Fulfillment evidence/);
+  assert.match(c.offerProblem({...item,fulfillment:{...item.fulfillment,nextActor:"NOBODY"}}),/Fulfillment evidence/);
+});
+test("staff history respects ordered progression, exact artifact, payment hold and record capability", async () => {
+  const digest="d".repeat(64), events=["BRIEF_RECORDED","IN_PRODUCTION","ON_HOLD","RESUMED","QA_PASSED","DELIVERED"]
+    .map(event=>({event,artifactSha256:["QA_PASSED","DELIVERED"].includes(event)?digest:null}));
+  const item=order({fulfillment:{stage:"DELIVERED",nextStep:"Review delivery.",nextActor:"CUSTOMER",productionAuthorized:false},
+    capabilities:{reconcile:false,startProduction:false,resolvePaymentReview:false,recordProduction:true},
+    production:{orderId:other,events}});
+  const inspect=async value=>{
+    const m=mock({"/api/auth/session":staff,"/api/internal/custom-quote-desk/orders":{schema:"PRESENT",items:[value]}});
+    const a=c.createAdapter({fetchImpl:m.fetchImpl});
+    try{return await a.orders();}finally{assert.ok(m.calls.every(x=>x.options.method!=="POST"));}
+  };
+  assert.deepEqual((await inspect(item)).items[0].production.events,events);
+  const held=order({production:item.production,capabilities:{...order().capabilities,recordProduction:false}});
+  assert.deepEqual((await inspect(held)).items[0].production.events,events);
+  assert.equal((await inspect(order())).items[0].production,undefined);
+  for(const value of [
+    {...item,production:null},
+    {...item,capabilities:{...item.capabilities,recordProduction:undefined}},
+    {...item,capabilities:{...item.capabilities,startProduction:true}},
+    {...held,capabilities:{...held.capabilities,recordProduction:true}},
+    {...item,production:{...item.production,orderId:"bad"}},
+    {...item,production:{...item.production,events:events.slice(1)}},
+    {...item,production:{...item.production,events:events.filter(e=>e.event!=="RESUMED")}},
+    {...item,production:{...item.production,events:[...events.slice(0,-1),{event:"DELIVERED",artifactSha256:"e".repeat(64)}]}},
+    {...item,production:{...item.production,events:[...events,{event:"CUSTOMER_ACCEPTED",artifactSha256:null}]}},
+    {...item,production:{...item.production,events:[...events,{event:"ON_HOLD",artifactSha256:null}]}}
+  ]) await assert.rejects(inspect(value),/Staff order evidence is incomplete/);
+});

@@ -57,14 +57,60 @@
       || (t.scope === "PLACEMENT_AND_SERVICES" && !t.lines.some(l => l.kind !== "CREATOR_PLACEMENT"))) return "Unsupported or inconsistent quotation scope.";
     return null;
   }
+  // Positive flags are allowed only at the server's matching action stage (disabled is always safe).
+  const customerCapabilityStages = {acceptOffer: ["AWAITING_ACCEPTANCE"], startCheckout: ["AWAITING_CHECKOUT"],
+    resumeCheckout: ["AWAITING_PAYMENT"]};
+  const staffCapabilityStages = {reconcile: ["AWAITING_PAYMENT", "PAYMENT_PENDING", "PAYMENT_VERIFICATION", "PAYMENT_REVIEW"],
+    startProduction: ["PAID_READY_FOR_PRODUCTION"], resolvePaymentReview: ["PAYMENT_REVIEW", "REVIEW_REQUIRED"]};
+  const productionProgress = ["BRIEF_RECORDED", "IN_PRODUCTION", "QA_PASSED", "DELIVERED", "CUSTOMER_ACCEPTED"];
   function fulfillmentProblem(f, capabilities, staff = false) {
-    const names = staff ? ["reconcile", "startProduction", "resolvePaymentReview"] : ["acceptOffer", "startCheckout", "resumeCheckout"];
-    if (!f || !stages.has(f.stage) || !label(f.nextStep) || !label(f.nextActor)
-      || !capabilities || !names.every(name => typeof capabilities[name] === "boolean")
-      || (!staff && fulfilledStages.has(f.stage) && names.some(name => capabilities[name]))
-      || (staff && (typeof f.productionAuthorized !== "boolean"
+    const allowed = staff ? staffCapabilityStages : customerCapabilityStages;
+    if (!f || !stages.has(f.stage) || !label(f.nextStep) || !["CUSTOMER", "ALPHA", "NONE"].includes(f.nextActor)
+      || !capabilities || !Object.keys(allowed).every(name => typeof capabilities[name] === "boolean"
+        && (!capabilities[name] || allowed[name].includes(f.stage)))) return "Fulfillment evidence is incomplete.";
+    if (staff) {
+      if (typeof f.productionAuthorized !== "boolean"
         || f.productionAuthorized !== (f.stage === "PAID_READY_FOR_PRODUCTION")
-        || (capabilities.startProduction && !f.productionAuthorized)))) return "Fulfillment evidence is incomplete.";
+        || ((fulfilledStages.has(f.stage) || Object.hasOwn(capabilities, "recordProduction"))
+          && (typeof capabilities.recordProduction !== "boolean"
+            || (capabilities.recordProduction && !["IN_PRODUCTION", "PRODUCTION_ON_HOLD", "DELIVERED"].includes(f.stage)))))
+        return "Fulfillment evidence is incomplete.";
+    } else if (fulfilledStages.has(f.stage) || Object.hasOwn(capabilities, "acceptDelivery") || Object.hasOwn(f, "deliveredArtifactSha256")) {
+      if (typeof capabilities.acceptDelivery !== "boolean"
+        || (capabilities.acceptDelivery && f.stage !== "DELIVERED")
+        || (f.stage === "DELIVERED" ? !HEX.test(f.deliveredArtifactSha256 || "") : f.deliveredArtifactSha256 != null))
+        return "Fulfillment evidence is incomplete.";
+    }
+    return null;
+  }
+  // Read-only consistency check of the stage-7 projection; it grants no production action.
+  // Stage 6 installations have no production object, while late payment holds may retain history.
+  function productionProblem(o) {
+    const {production, fulfillment: f, capabilities: can} = o;
+    const stage7 = fulfilledStages.has(f.stage), bad = "Production history is incomplete or inconsistent.";
+    if (production == null) return stage7 || can.recordProduction ? bad : null;
+    if (!uuid(production.orderId) || !Array.isArray(production.events) || production.events.length > 1000) return bad;
+    let progress = -1, held = false, qa = null;
+    for (const item of production.events) {
+      if (!item || ![...productionProgress, "ON_HOLD", "RESUMED"].includes(item.event)) return bad;
+      const artifactRequired = ["QA_PASSED", "DELIVERED"].includes(item.event);
+      if (artifactRequired ? !HEX.test(item.artifactSha256 || "") : item.artifactSha256 != null) return bad;
+      if (item.event === "ON_HOLD") {
+        if (held || progress === 4) return bad;
+        held = true;
+      } else if (item.event === "RESUMED") {
+        if (!held) return bad;
+        held = false;
+      } else {
+        if (held || productionProgress.indexOf(item.event) !== progress + 1) return bad;
+        progress++;
+        if (item.event === "QA_PASSED") qa = item.artifactSha256;
+        if (item.event === "DELIVERED" && item.artifactSha256 !== qa) return bad;
+      }
+    }
+    const recordedStage = progress === 4 ? "COMPLETED" : held ? "PRODUCTION_ON_HOLD" : progress === 3 ? "DELIVERED" : "IN_PRODUCTION";
+    if (stage7 && recordedStage !== f.stage) return bad;
+    if (!stage7 && !["PAYMENT_REVIEW", "REVIEW_REQUIRED"].includes(f.stage)) return bad;
     return null;
   }
   function checkoutReturnNotice(search) {
@@ -219,7 +265,7 @@
             && o.amountMinor > 0 && money(o.amountMinor, o.currency) && Number.isFinite(Date.parse(o.issuedAt))
             && Number.isFinite(Date.parse(o.expiresAt)) && Date.parse(o.expiresAt) > Date.parse(o.issuedAt)
             && (o.offerState !== "ACCEPTED" || Number.isFinite(Date.parse(o.acceptedAt)))
-            && !fulfillmentProblem(o.fulfillment, o.capabilities, true) && typeof o.payment?.available === "boolean"
+            && !fulfillmentProblem(o.fulfillment, o.capabilities, true) && !productionProblem(o) && typeof o.payment?.available === "boolean"
             && Array.isArray(o.payment.attempts) && o.payment.attempts.length <= 5
             && new Set(o.payment.attempts.map(a => a?.attempt)).size === o.payment.attempts.length
             && o.payment.attempts.every(a => Number.isInteger(a?.attempt) && a.attempt >= 1 && a.attempt <= 5
@@ -236,8 +282,8 @@
             || Object.keys(body).sort().join(",") !== "acceptedExactTerms,idempotencyKey,offerDigest,offerId,termsSha256")
           throw Error("Invalid acceptance request.");
         const known = knownOffers.get(body.offerId);
-        if (known?.fulfillment && fulfilledStages.has(known.fulfillment.stage))
-          throw Error("Fulfillment has already begun. No acceptance request was sent.");
+        if (known?.fulfillment && (known.fulfillment.stage !== "AWAITING_ACCEPTANCE" || !known.capabilities.acceptOffer))
+          throw Error("The recorded fulfillment stage does not permit acceptance. No acceptance request was sent.");
         if (!transactionsEnabled && (!known || known.offerDigest !== body.offerDigest || known.termsSha256 !== body.termsSha256))
           throw Error("Refresh and review your own quotation before accepting.");
         const s = await customer();
@@ -255,8 +301,8 @@
         const invalid = checkoutProblem(offer);
         if (invalid) throw Error(invalid);
         const known = knownOffers.get(offer.offerId);
-        if (!transactionsEnabled && (!known || checkoutProblem(known) || known.offerDigest !== offer.offerDigest
-          || known.termsSha256 !== offer.termsSha256 || known.amountMinor !== offer.amountMinor || known.currency !== offer.currency))
+        if ((known?.fulfillment && checkoutProblem(known)) || (!transactionsEnabled && (!known || checkoutProblem(known) || known.offerDigest !== offer.offerDigest
+          || known.termsSha256 !== offer.termsSha256 || known.amountMinor !== offer.amountMinor || known.currency !== offer.currency)))
           throw Error("Refresh your own accepted quotation before requesting payment instructions.");
         const s = await customer();
         if (typeof s.csrfToken !== "string" || !s.csrfToken) throw new RequestError(403);
@@ -444,6 +490,12 @@
       add(card, "h4", "Recorded fulfillment stage");
       add(card, "p", offer.fulfillment.stage);
       add(card, "p", "Next step: " + offer.fulfillment.nextStep + " · Actor: " + offer.fulfillment.nextActor);
+      if (offer.fulfillment.stage === "DELIVERED") {
+        add(card, "p", "Delivered artifact SHA-256: " + offer.fulfillment.deliveredArtifactSha256, "muted");
+        add(card, "p", offer.capabilities.acceptDelivery
+          ? "Delivery review is available through the service. This dashboard is read-only; no delivery acceptance was sent."
+          : "Delivery acceptance is unavailable. Contact ALPHA for the recorded next step.");
+      }
     }
     return card;
   }

@@ -217,3 +217,54 @@ test("Ask Alpha quotation guidance is local, no private lookups or payment claim
   assert.match(r.answer, /cannot read, accept or confirm/); assert.match(r.answer, /separately enabled/);
 });
 module.exports = {offer, tenant, other};
+
+test("loopback fixture preserves exact creator floor and role-specific readbacks without mutations", async () => {
+  const {serve} = require("./commercial-dashboard-fixture.cjs");
+  const desk=require("../frontend/public/commercial-desk-model.js"), {webcrypto}=require("node:crypto");
+  const server=serve(0);
+  try {
+    if(!server.listening) await require("node:events").once(server,"listening");
+    const base="http://127.0.0.1:"+server.address().port;
+    const receipt=async()=> (await fetch(base+"/__fixture/receipt")).json();
+    const adapter=async(lane,state)=>{
+      const configured=await fetch(base+"/__fixture?"+new URLSearchParams({lane,state}));
+      const cookie=configured.headers.getSetCookie().map(x=>x.split(";")[0]).join("; ");
+      const calls=[];
+      const a=c.createAdapter({advertiserId:tenant,fetchImpl:(route,opt)=>{
+        calls.push({route,method:opt.method});
+        return fetch(base+route,{...opt,headers:{...opt.headers,cookie}});
+      }});
+      return {a,calls};
+    };
+    const before=await receipt();
+    const {a:staff,calls}=await adapter("staff","STAFF_CREATOR_FLOOR_GROSS_UP");
+    const input={quoteId:tenant,marginBasisPoints:0,commissionBasisPoints:1000,taxJurisdiction:"SYNTHETIC",taxBasisPoints:1000,
+      taxSourceReference:"SYNTHETIC-LOCAL-TEST",taxVerified:true,validDays:2};
+    const preview=await staff.preview(input);
+    assert.deepEqual(preview.commission,{requestedBasisPoints:1000,alphaMinor:11111,creatorMinor:100000,
+      placements:[{placementMinor:111111,alphaMinor:11111,creatorMinor:100000}]});
+    assert.equal(preview.commission.placements[0].placementMinor-1-Math.floor((111111-1)*1000/10000),99999);
+    assert.equal((await desk.reviewTerms(preview,input,webcrypto)).totalMinor,122222);
+    assert.deepEqual(calls.filter(x=>x.method==="POST").map(x=>x.route),["/api/internal/custom-quote-desk/preview"]);
+    for(const stage of ["DELIVERED","COMPLETED","IN_PRODUCTION","PRODUCTION_ON_HOLD"]){
+      const {a:customer,calls:customerCalls}=await adapter("advertiser","CUSTOMER_"+stage);
+      const [o]=await customer.list();
+      assert.equal(o.fulfillment.stage,stage);
+      assert.equal(o.capabilities.acceptDelivery,stage==="DELIVERED");
+      assert.equal(o.fulfillment.deliveredArtifactSha256,stage==="DELIVERED"?"d".repeat(64):null);
+      assert.ok(customerCalls.every(x=>x.method!=="POST"));
+      const {a:operator,calls:operatorCalls}=await adapter("staff","STAFF_"+stage);
+      const [e]=(await operator.orders()).items;
+      assert.equal(e.fulfillment.stage,stage);
+      assert.equal(e.capabilities.recordProduction,stage!=="COMPLETED");
+      assert.ok(e.production.events.length>=2);
+      assert.ok(operatorCalls.every(x=>x.method!=="POST"));
+    }
+    const after=await receipt();
+    assert.equal(after.syntheticWrites,before.syntheticWrites);
+    assert.equal(after.issues.length,before.issues.length);
+    assert.equal(after.previews,before.previews+1);
+    assert.equal(after.provider,"NONE");
+    assert.equal(after.database,"NONE");
+  } finally {server.close();server.closeAllConnections();}
+});

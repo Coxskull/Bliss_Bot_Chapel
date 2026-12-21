@@ -32,11 +32,12 @@ async function run(c, desk, {cryptoImpl, executeDesk, html, yieldTick = () => Pr
     const currency=markets[i], o={offerId:key,quoteId:id,offerDigest:"b".repeat(64),termsSha256:"a".repeat(64),
       state:"ACCEPTED",offerVersion:1,currentVersion:1,orderReference:"FICTIONAL",amountMinor:11000,currency,
       issuedAt:"2026-12-11T00:00:00Z",expiresAt:"2026-12-13T00:00:00Z",acceptedAt:"2026-12-11T00:00:01Z",
-      terms:{...terms,currency},fulfillment:{stage,nextStep:"Read evidence",nextActor:"ALPHA",productionAuthorized:false},
-      capabilities:{acceptOffer:false,startCheckout:false,resumeCheckout:false}};
+      terms:{...terms,currency},fulfillment:{stage,nextStep:"Read evidence",nextActor:stage==="DELIVERED"?"CUSTOMER":stage==="COMPLETED"?"NONE":"ALPHA",
+        productionAuthorized:false,deliveredArtifactSha256:stage==="DELIVERED"?"d".repeat(64):null},
+      capabilities:{acceptOffer:false,startCheckout:false,resumeCheckout:false,acceptDelivery:stage==="DELIVERED"}};
     await check(i+" "+stage+" advertiser readback",()=>equal(c.offerProblem(o),null,"stage rejected"));
     await check(i+" "+stage+" checkout disabled",()=>assert(c.checkoutProblem(o,Date.parse("2026-12-12")),"checkout permitted"));
-    for(const cap of Object.keys(o.capabilities))await check(i+" "+stage+" contradictory "+cap,()=>{
+    for(const cap of ["acceptOffer","startCheckout","resumeCheckout"])await check(i+" "+stage+" contradictory "+cap,()=>{
       assert(c.offerProblem({...o,capabilities:{...o.capabilities,[cap]:true}}),"contradictory capability accepted");
     });
     await check(i+" "+stage+" adapter refuses customer mutations",async()=>{
@@ -52,13 +53,20 @@ async function run(c, desk, {cryptoImpl, executeDesk, html, yieldTick = () => Pr
     });
     await check(i+" "+stage+" staff list readback",async()=>{
       let writes=0;
-      const order={...o,advertiserId:id,offerState:"ACCEPTED",capabilities:{reconcile:false,startProduction:false,resolvePaymentReview:false},
+      const events=[{event:"BRIEF_RECORDED",artifactSha256:null},{event:"IN_PRODUCTION",artifactSha256:null}];
+      if(stage==="PRODUCTION_ON_HOLD")events.push({event:"ON_HOLD",artifactSha256:null});
+      if(["DELIVERED","COMPLETED"].includes(stage))events.push({event:"QA_PASSED",artifactSha256:"d".repeat(64)},{event:"DELIVERED",artifactSha256:"d".repeat(64)});
+      if(stage==="COMPLETED")events.push({event:"CUSTOMER_ACCEPTED",artifactSha256:null});
+      const order={...o,advertiserId:id,offerState:"ACCEPTED",capabilities:{reconcile:false,startProduction:false,resolvePaymentReview:false,recordProduction:stage!=="COMPLETED"},
+        production:{orderId:key,events},
         payment:{available:true,attempts:[],observations:[]}};
       const a=c.createAdapter({fetchImpl:async(path,opt)=>{
         if(opt.method==="POST") writes++;
         return response(path==="/api/auth/session"?staff:{schema:"PRESENT",items:[order]});
       }});
-      equal((await a.orders()).items[0].fulfillment.stage,stage,"staff stage mismatch");
+      const recorded=(await a.orders()).items[0];
+      equal(recorded.fulfillment.stage,stage,"staff stage mismatch");
+      equal(recorded.production.events,events,"production history mismatch");
       equal(writes,0,"staff read wrote data");
     });
   }

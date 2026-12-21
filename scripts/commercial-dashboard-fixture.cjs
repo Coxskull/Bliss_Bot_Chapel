@@ -10,6 +10,15 @@ function productionEvidence(stage) {
     DELIVERED:"Your advertisement has been delivered. Please review it.", COMPLETED:"Your order is complete."}[stage],
     nextActor: stage === "DELIVERED" ? "CUSTOMER" : stage === "COMPLETED" ? "NONE" : "ALPHA"};
 }
+const productionOrderId = "00000000-0000-4000-8000-000000000892";
+function productionHistory(stage) {
+  const events = [{event:"BRIEF_RECORDED",artifactSha256:null},{event:"IN_PRODUCTION",artifactSha256:null}];
+  if (stage === "PRODUCTION_ON_HOLD") events.push({event:"ON_HOLD",artifactSha256:null});
+  if (["DELIVERED","COMPLETED"].includes(stage)) events.push({event:"QA_PASSED",artifactSha256:"d".repeat(64)},
+    {event:"DELIVERED",artifactSha256:"d".repeat(64)});
+  if (stage === "COMPLETED") events.push({event:"CUSTOMER_ACCEPTED",artifactSha256:null});
+  return {orderId:productionOrderId,events};
+}
 function offer(currency = "PHP", state = "AWAITING_ACCEPTANCE") {
   const amountMinor = currency === "PHP" ? 115500 : 11550, taxMinor = currency === "PHP" ? 10500 : 1050;
   const result = {offerId: "00000000-0000-4000-8000-000000000891", quoteId: tenant, offerDigest: "a".repeat(64),
@@ -95,19 +104,37 @@ function serve(port = 18772) {
         item.capabilities = {acceptOffer: contradictory, startCheckout: contradictory, resumeCheckout: contradictory,
           acceptDelivery: productionStage === "DELIVERED"};
       }
+      const blockedPaymentStage = ["PAYMENT_PENDING","PAYMENT_VERIFICATION","PAYMENT_REVIEW","PAID_READY_FOR_PRODUCTION","REVIEW_REQUIRED"]
+        .find(stage => scenario === "CONTRADICTORY_" + stage);
+      if (blockedPaymentStage) {
+        item.state = "ACCEPTED"; item.acceptedAt = "2026-12-11T07:00:00Z";
+        item.fulfillment = {stage:blockedPaymentStage,nextStep:"Read payment evidence only.",nextActor:"ALPHA"};
+        item.capabilities = {acceptOffer:false,startCheckout:true,resumeCheckout:true};
+      }
+      if (["CUSTOMER_BAD_DELIVERY_DIGEST","CUSTOMER_WRONG_DELIVERY_FLAG"].includes(scenario)) {
+        const stage = scenario === "CUSTOMER_BAD_DELIVERY_DIGEST" ? "DELIVERED" : "IN_PRODUCTION";
+        item.state = "ACCEPTED"; item.acceptedAt = "2026-12-11T07:00:00Z";
+        item.fulfillment = {...productionEvidence(stage),deliveredArtifactSha256:stage === "DELIVERED" ? "invalid" : null};
+        item.capabilities = {acceptOffer:false,startCheckout:false,resumeCheckout:false,acceptDelivery:true};
+      }
       return json(200, {items: scenario === "EMPTY" || lane === "advertiser-b" ? [] : [item], paymentInitiated: record.checkedOut || Boolean(item.fulfillment),
         paymentInstructions: "AVAILABLE"});
     }
     if (p === "/api/internal/custom-quote-desk/orders") {
       if (lane !== "staff") return json(403, {});
-      const item = offer("PHP", "ACCEPTED"), held = scenario === "STAFF_PAYMENT_REVIEW";
-      const productionStage = productionStages.find(stage => scenario === "STAFF_" + stage);
+      const item = offer("PHP", "ACCEPTED"), held = ["STAFF_PAYMENT_REVIEW","STAFF_REVIEW_WITH_PRODUCTION"].includes(scenario);
+      const productionStage = ["STAFF_INVALID_PRODUCTION","STAFF_INVALID_RECORD_FLAG"].includes(scenario) ? "DELIVERED"
+        : productionStages.find(stage => scenario === "STAFF_" + stage);
       const ready = !held && !productionStage;
+      const production = productionStage ? productionHistory(productionStage) : scenario === "STAFF_REVIEW_WITH_PRODUCTION" ? productionHistory("DELIVERED") : null;
+      if (scenario === "STAFF_INVALID_PRODUCTION") production.events.at(-1).artifactSha256 = "e".repeat(64);
+      if (scenario === "STAFF_INVALID_RECORD_FLAG") production.events.push({event:"CUSTOMER_ACCEPTED",artifactSha256:null});
       return json(200, {schema: "PRESENT", items: [{...item, advertiserId: tenant, offerState: "ACCEPTED",
         fulfillment: {...(productionStage ? productionEvidence(productionStage) : {stage: held ? "PAYMENT_REVIEW" : "PAID_READY_FOR_PRODUCTION",
           nextStep: held ? "Review held payment. Do not manufacture." : "Prepare production.", nextActor: "ALPHA"}), productionAuthorized: ready},
         capabilities: {reconcile: held, startProduction: ready, resolvePaymentReview: held,
           recordProduction: Boolean(productionStage && productionStage !== "COMPLETED")},
+        production,
         payment: {available: true, attempts: [{attempt: 1, bound: true, events: held ? ["HELD_FOR_RECONCILIATION"] : ["PAYMENT_LINKED"]}],
           observations: ["MATCHED"]}}]});
     }
@@ -141,11 +168,17 @@ function serve(port = 18772) {
         }
         if (p.endsWith("/preview")) {
           counts.previews++;
-          const item = offer(), extras = b.extraCosts || [], subtotalMinor = 100000 + extras.reduce((sum, x) => sum + 20000 * x.quantity, 0);
+          const item = offer(), extras = b.extraCosts || [];
           const commissionMode = Object.hasOwn(b, "commissionBasisPoints");
           if (commissionMode && (!Number.isInteger(b.commissionBasisPoints) || b.commissionBasisPoints < 0
             || b.commissionBasisPoints > 10000 || b.marginBasisPoints !== 0)) return json(400, {});
-          const alphaMinor = commissionMode ? Math.round(100000 * b.commissionBasisPoints / 10000) : 0;
+          // Exact backend MinimumPlacement vector at 1,000 bps and a 100,000-minor creator floor.
+          // Other fictional scenarios preserve their original fixed placement fixtures.
+          const grossUp = scenario === "STAFF_CREATOR_FLOOR_GROSS_UP";
+          if (grossUp && b.commissionBasisPoints !== 1000) return json(400, {});
+          const placementMinor = grossUp ? 111111 : 100000;
+          const subtotalMinor = placementMinor + extras.reduce((sum, x) => sum + 20000 * x.quantity, 0);
+          const alphaMinor = grossUp ? 11111 : commissionMode ? Math.round(placementMinor * b.commissionBasisPoints / 10000) : 0;
           const servicesMinor = subtotalMinor + Math.round(subtotalMinor * b.marginBasisPoints / 10000);
           item.terms = {...item.terms, servicesMinor, taxMinor: Math.round(servicesMinor * b.taxBasisPoints / 10000),
             scope: extras.length ? "PLACEMENT_AND_SERVICES" : "SINGLE_PLACEMENT_ONLY",
@@ -153,14 +186,14 @@ function serve(port = 18772) {
             taxBasisPoints: b.taxBasisPoints, taxJurisdiction: b.taxJurisdiction, validDays: b.validDays};
           item.terms.totalMinor = item.terms.servicesMinor + item.terms.taxMinor;
           const termsJson = JSON.stringify(item.terms), termsSha256 = sha(termsJson);
-          const ready = ["STAFF_READY", "ISSUE_UNKNOWN", "STAFF_BAD_COMMISSION_SPLIT", "STAFF_MISSING_COMMISSION_SPLIT"].includes(scenario);
+          const ready = ["STAFF_READY", "ISSUE_UNKNOWN", "STAFF_BAD_COMMISSION_SPLIT", "STAFF_MISSING_COMMISSION_SPLIT", "STAFF_CREATOR_FLOOR_GROSS_UP"].includes(scenario);
           const enabled = ready || scenario === "STAFF_MISSING_TERMS";
           const preview = {quoteId: b.quoteId, status: "READY", offerVersion: 1, currency: "PHP", subtotalMinor,
             scope: item.terms.scope, customerBudget: "NOT_EVALUATED",
-            costs: [{kind:"CREATOR_PLACEMENT",description:item.terms.lines[0].description,amountMinor:100000,evidence:"synthetic:placement"},
+            costs: [{kind:"CREATOR_PLACEMENT",description:item.terms.lines[0].description,amountMinor:placementMinor,evidence:"synthetic:placement"},
               ...extras.map(x => ({kind: x.kind, description: x.description, amountMinor: 20000 * x.quantity, evidence: "benchmark:" + x.benchmarkObservationId}))],
-            ...(commissionMode ? {commission:{requestedBasisPoints:b.commissionBasisPoints,alphaMinor,creatorMinor:100000-alphaMinor,
-              placements:[{placementMinor:100000,alphaMinor,creatorMinor:100000-alphaMinor}]}} : {}),
+            ...(commissionMode ? {commission:{requestedBasisPoints:b.commissionBasisPoints,alphaMinor,creatorMinor:placementMinor-alphaMinor,
+              placements:[{placementMinor,alphaMinor,creatorMinor:placementMinor-alphaMinor}]}} : {}),
             marginMinor: servicesMinor - subtotalMinor, taxMinor: item.terms.taxMinor, totalMinor: item.terms.totalMinor,
             previewSha256: sha(JSON.stringify(b)), issuable: enabled, informationRequired: [], issuanceBlockers: enabled ? [] : ["CUSTOM_QUOTE_ISSUANCE_DISABLED"],
             offered: false, shownToCustomer: false, paymentInitiated: false};
