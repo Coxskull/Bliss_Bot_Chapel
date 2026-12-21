@@ -28,6 +28,7 @@ async function run(name, size, fn) {
     external.push(new URL(route.request().url()).origin); return route.abort();
   });
   const page = await context.newPage();
+  await page.clock.setFixedTime(new Date("2026-12-11T08:00:00Z"));
   page.setDefaultTimeout(10000); page.on("pageerror", error => errors.push(error.message));
   try {
     await fn(page);
@@ -44,6 +45,7 @@ async function preview(page, state) {
   await page.waitForFunction(() => document.getElementById("desk-workspace").hidden === false
     && !document.getElementById("desk-preview").disabled);
   await page.locator("#desk-quote-id").fill(tenant);
+  await page.locator("#desk-commission").fill("1000");
   await page.locator("#desk-tax-jurisdiction").fill("SYNTHETIC");
   await page.locator("#desk-tax-basis").fill("1000");
   await page.locator("#desk-tax-source").fill("SYNTHETIC-LOCAL-TEST");
@@ -84,7 +86,9 @@ async function preview(page, state) {
       await page.getByText("1 server observation(s) recorded.",{exact:false}).waitFor();
       const r = await receipt(page);
       assert.equal(Object.keys(r.issues.at(-1)).sort().join(","),
-        "idempotencyKey,marginBasisPoints,previewSha256,quoteId,taxBasisPoints,taxJurisdiction,taxSourceReference,taxVerified,termsReviewed,validDays");
+        "commissionBasisPoints,idempotencyKey,marginBasisPoints,previewSha256,quoteId,taxBasisPoints,taxJurisdiction,taxSourceReference,taxVerified,termsReviewed,validDays");
+      assert.equal(r.issues.at(-1).commissionBasisPoints,1000);
+      assert.equal(r.issues.at(-1).marginBasisPoints,0);
       assert.deepEqual(r.reconciliations.at(-1),{offerId:"00000000-0000-4000-8000-000000000891"});
       assert.match(await page.locator("#desk-observations").innerText(), /PENDING/);
       assert.equal(await page.evaluate(() => Object.keys(sessionStorage).some(k=>k.startsWith("alpha-staff-issuance:"))),false);

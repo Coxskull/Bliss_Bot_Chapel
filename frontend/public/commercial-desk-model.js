@@ -7,6 +7,7 @@
   const keys = "idempotencyKey,marginBasisPoints,previewSha256,quoteId,taxBasisPoints,taxJurisdiction,taxSourceReference,taxVerified,termsReviewed,validDays";
   const boundedText = (v, max) => typeof v === "string" && v.trim() === v && v.length > 0 && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
   function inputProblem(b) {
+    if (commercial.commissionInputProblem(b)) return commercial.commissionInputProblem(b);
     if (b && commercial.extraCostsProblem(b.extraCosts)) return commercial.extraCostsProblem(b.extraCosts);
     return !b || !uuid(b.quoteId) || !boundedText(b.taxJurisdiction, 40) || !boundedText(b.taxSourceReference, 200)
       || ![b.marginBasisPoints, b.taxBasisPoints].every(v => Number.isInteger(v) && v >= 0 && v <= 10000)
@@ -15,7 +16,7 @@
   }
   function requestProblem(b) {
     return inputProblem(b) || (!hex(b.previewSha256) || !uuid(b.idempotencyKey) || b.termsReviewed !== true
-      || Object.keys(b).filter(k => k !== "extraCosts").sort().join(",") !== keys ? "The saved issuance request cannot be verified. Contact ALPHA; do not start another issuance." : null);
+      || Object.keys(b).filter(k => k !== "extraCosts" && k !== "commissionBasisPoints").sort().join(",") !== keys ? "The saved issuance request cannot be verified. Contact ALPHA; do not start another issuance." : null);
   }
   async function sha256(text, cryptoImpl = root?.crypto) {
     if (!cryptoImpl?.subtle) throw Error("Exact-term integrity verification is unavailable.");
@@ -26,6 +27,7 @@
         || p.issuable !== true || !Array.isArray(p.informationRequired) || p.informationRequired.length
         || !Array.isArray(p.issuanceBlockers) || p.issuanceBlockers.length)
       throw Error("The server has not authorized issuance of this preview.");
+    if (commercial.commissionPreviewProblem(p, input)) throw Error(commercial.commissionPreviewProblem(p, input));
     // Hash the server's original document bytes, not a re-serialization that can change escaping or key order.
     if (!boundedText(p.termsJson, 50000) || !hex(p.termsSha256) || await sha256(p.termsJson, cryptoImpl) !== p.termsSha256)
       throw Error("Exact server terms and a matching terms SHA-256 are unavailable. Issuance remains disabled.");
@@ -81,6 +83,7 @@
             taxJurisdiction: input.taxJurisdiction, taxBasisPoints: input.taxBasisPoints, taxSourceReference: input.taxSourceReference,
             taxVerified: input.taxVerified, validDays: input.validDays, previewSha256: preview.previewSha256,
             idempotencyKey: newKey(), termsReviewed: true,
+            ...(Object.hasOwn(input, "commissionBasisPoints") ? {commissionBasisPoints: input.commissionBasisPoints} : {}),
             ...(input.extraCosts?.length ? {extraCosts: Object.freeze(input.extraCosts.map(x => Object.freeze({...x})))} : {})});
           if (requestProblem(body)) { body = null; throw Error("Invalid issuance request. No request was sent."); }
         }

@@ -1,5 +1,7 @@
 "use strict";
-const {test} = require("node:test");
+const {test, mock: testMock} = require("node:test");
+// The fixtures are fictional and fixed to December 11, 2026; do not make production expiry logic depend on test execution date.
+testMock.timers.enable({apis:["Date"],now:new Date("2026-12-11T08:00:00Z")});
 const assert = require("node:assert/strict");
 const c = require("../frontend/public/commercial-quotes.js");
 const {offer, tenant, other} = require("./commercial-dashboard-fixture.cjs");

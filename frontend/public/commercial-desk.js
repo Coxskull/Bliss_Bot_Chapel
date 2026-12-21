@@ -9,7 +9,7 @@
   const reconcileButton = el("desk-reconcile"), offerId = el("desk-offer-id"), observations = el("desk-observations");
   const ordersButton = el("desk-orders-refresh"), ordersPanel = el("desk-orders"), ordersStatus = el("desk-orders-status");
   let orders = new Map();
-  const fields = ["desk-quote-id", "desk-margin", "desk-valid-days", "desk-tax-jurisdiction", "desk-tax-basis", "desk-tax-source", "desk-tax-verified", "desk-extra-costs"].map(el);
+  const fields = ["desk-quote-id", "desk-commission", "desk-valid-days", "desk-tax-jurisdiction", "desk-tax-basis", "desk-tax-source", "desk-tax-verified", "desk-extra-costs"].map(el);
   let adapter = commercial.createAdapter();
   let generation = 0, authorized = false, busy = false, preview = null, exactTerms = null, issuance = null;
   const add = (parent, tag, text) => { const n = document.createElement(tag); n.textContent = text; parent.append(n); return n; };
@@ -17,13 +17,15 @@
   function input() {
     let extras;
     try { extras = JSON.parse(el("desk-extra-costs").value.trim() || "[]"); } catch { extras = null; }
-    return {quoteId: el("desk-quote-id").value.trim(), marginBasisPoints: Number(el("desk-margin").value),
+    const rate = el("desk-commission").value.trim();
+    return {quoteId: el("desk-quote-id").value.trim(), marginBasisPoints: 0,
+      commissionBasisPoints: rate === "" ? null : Number(rate),
       taxJurisdiction: el("desk-tax-jurisdiction").value.trim(), taxBasisPoints: Number(el("desk-tax-basis").value),
       taxSourceReference: el("desk-tax-source").value.trim(), taxVerified: el("desk-tax-verified").checked,
       validDays: Number(el("desk-valid-days").value), ...(Array.isArray(extras) && !extras.length ? {} : {extraCosts: extras})};
   }
   function restoreInputs(body) {
-    const values = [body.quoteId, body.marginBasisPoints, body.validDays, body.taxJurisdiction, body.taxBasisPoints, body.taxSourceReference, body.taxVerified,
+    const values = [body.quoteId, Object.hasOwn(body, "commissionBasisPoints") ? body.commissionBasisPoints : "", body.validDays, body.taxJurisdiction, body.taxBasisPoints, body.taxSourceReference, body.taxVerified,
       body.extraCosts ? JSON.stringify(body.extraCosts, null, 2) : ""];
     fields.forEach((f, i) => f.type === "checkbox" ? f.checked = values[i] : f.value = String(values[i]));
   }
@@ -42,6 +44,7 @@
     offerId.disabled = !authorized || busy;
     el("desk-recovery").hidden = !pending;
     if (pending) el("desk-recovery-reference").textContent = "Saved quote: " + issuance.body.quoteId
+      + (Object.hasOwn(issuance.body, "commissionBasisPoints") ? " · Saved commission: " + issuance.body.commissionBasisPoints + " basis points" : " · Legacy request with margin: " + issuance.body.marginBasisPoints + " basis points")
       + " · Preview: " + issuance.body.previewSha256 + " · Request key: " + issuance.body.idempotencyKey;
   }
   function clearPreview() {
@@ -132,7 +135,7 @@
     add(result, "h3", d.status === "READY" ? "Server preview ready" : "More evidence required");
     add(result, "p", "Scope: " + d.scope + ". Customer budget: " + d.customerBudget + ". Budget does not change the price.");
     rows(result, [["Currency", d.currency], ["Sourced cost subtotal", commercial.money(d.subtotalMinor, d.currency)],
-      ["Margin", commercial.money(d.marginMinor, d.currency)], ["Tax", commercial.money(d.taxMinor, d.currency)],
+      ["Legacy margin", commercial.money(d.marginMinor, d.currency)], ["Tax", commercial.money(d.taxMinor, d.currency)],
       ["Total", commercial.money(d.totalMinor, d.currency)], ["Offer version", d.offerVersion], ["Preview integrity reference", d.previewSha256]]);
     for (const cost of d.costs || []) rows(result, [["Cost kind", cost.kind], ["Description", cost.description],
       ["Sourced cost", commercial.money(cost.amountMinor, d.currency)], ["Evidence reference", cost.evidence]]);
@@ -140,6 +143,11 @@
     try {
       const terms = await model.reviewTerms(d, body);
       if (current !== generation) return;
+      if (d.commission && Object.hasOwn(body, "commissionBasisPoints")) {
+        rows(result, [["Commission", d.commission.requestedBasisPoints + " basis points"],
+          ["ALPHA allocation", commercial.money(d.commission.alphaMinor, d.currency)],
+          ["Creator allocation", commercial.money(d.commission.creatorMinor, d.currency)]]);
+      }
       exactTerms = terms;
       const parent = el("desk-exact-terms");
       add(parent, "h3", terms.orderReference);
@@ -149,7 +157,7 @@
         ["Tax basis", terms.taxBasisPoints + " basis points"], ["Validity", terms.validDays + " days"], ["Offer version", terms.offerVersion]]);
       const details = add(parent, "details", ""); add(details, "summary", "Exact server document and verified integrity reference");
       add(details, "pre", d.termsJson); add(details, "p", "Terms SHA-256: " + d.termsSha256);
-      notice(el("desk-terms-status"), "Exact server document integrity verified against its SHA-256; amounts, scope, tax and validity match this preview. Agreement only; no payment instructions.");
+      notice(el("desk-terms-status"), "Exact server document integrity verified against its SHA-256; amounts, scope, commission evidence, tax and validity match this preview. Agreement only; no payment instructions.");
     } catch (e) { if (current === generation) notice(el("desk-terms-status"), e.message, true); }
   }
   form.addEventListener("input", () => {

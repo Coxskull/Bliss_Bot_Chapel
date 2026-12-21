@@ -124,6 +124,10 @@ function serve(port = 18772) {
         if (p.endsWith("/preview")) {
           counts.previews++;
           const item = offer(), extras = b.extraCosts || [], subtotalMinor = 100000 + extras.reduce((sum, x) => sum + 20000 * x.quantity, 0);
+          const commissionMode = Object.hasOwn(b, "commissionBasisPoints");
+          if (commissionMode && (!Number.isInteger(b.commissionBasisPoints) || b.commissionBasisPoints < 0
+            || b.commissionBasisPoints > 10000 || b.marginBasisPoints !== 0)) return json(400, {});
+          const alphaMinor = commissionMode ? Math.round(100000 * b.commissionBasisPoints / 10000) : 0;
           const servicesMinor = subtotalMinor + Math.round(subtotalMinor * b.marginBasisPoints / 10000);
           item.terms = {...item.terms, servicesMinor, taxMinor: Math.round(servicesMinor * b.taxBasisPoints / 10000),
             scope: extras.length ? "PLACEMENT_AND_SERVICES" : "SINGLE_PLACEMENT_ONLY",
@@ -135,18 +139,23 @@ function serve(port = 18772) {
           const enabled = ready || scenario === "STAFF_MISSING_TERMS";
           const preview = {quoteId: b.quoteId, status: "READY", offerVersion: 1, currency: "PHP", subtotalMinor,
             scope: item.terms.scope, customerBudget: "NOT_EVALUATED",
-            costs: extras.map(x => ({kind: x.kind, description: x.description, amountMinor: 20000 * x.quantity, evidence: "benchmark:" + x.benchmarkObservationId})),
+            costs: [{kind:"CREATOR_PLACEMENT",description:item.terms.lines[0].description,amountMinor:100000,evidence:"synthetic:placement"},
+              ...extras.map(x => ({kind: x.kind, description: x.description, amountMinor: 20000 * x.quantity, evidence: "benchmark:" + x.benchmarkObservationId}))],
+            ...(commissionMode ? {commission:{requestedBasisPoints:b.commissionBasisPoints,alphaMinor,creatorMinor:100000-alphaMinor,
+              placements:[{placementMinor:100000,alphaMinor,creatorMinor:100000-alphaMinor}]}} : {}),
             marginMinor: servicesMinor - subtotalMinor, taxMinor: item.terms.taxMinor, totalMinor: item.terms.totalMinor,
             previewSha256: sha(JSON.stringify(b)), issuable: enabled, informationRequired: [], issuanceBlockers: enabled ? [] : ["CUSTOM_QUOTE_ISSUANCE_DISABLED"],
             offered: false, shownToCustomer: false, paymentInitiated: false};
           if (ready) Object.assign(preview, {termsJson, termsSha256});
           record.preview = preview;
+          record.previewInput = b;
           return json(200, preview);
         }
         if (p.endsWith("/issue")) {
           counts.issues.push(b);
           if (!record.preview || b.previewSha256 !== record.preview.previewSha256 || b.termsReviewed !== true
-            || record.preview.issuanceBlockers.length) return json(403, {});
+            || record.preview.issuanceBlockers.length || b.marginBasisPoints !== record.previewInput.marginBasisPoints
+            || b.commissionBasisPoints !== record.previewInput.commissionBasisPoints) return json(403, {});
           if (record.issueKey && record.issueKey !== b.idempotencyKey) return json(409, {error: "IDEMPOTENCY_CONFLICT"});
           const replay = Boolean(record.issueKey); record.issueKey = b.idempotencyKey;
           const value = {...offer(), quoteId: b.quoteId, amountMinor: record.preview.totalMinor, replay,

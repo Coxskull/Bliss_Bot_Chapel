@@ -11,6 +11,33 @@
   const label = value => typeof value === "string" && value.trim().length > 0 && value.length <= 128;
   const stages = new Set(["AWAITING_ACCEPTANCE", "AWAITING_PAYMENT_INSTRUCTIONS", "AWAITING_CHECKOUT", "AWAITING_PAYMENT",
     "PAYMENT_PENDING", "PAYMENT_VERIFICATION", "PAYMENT_REVIEW", "PAID_READY_FOR_PRODUCTION", "SUPERSEDED", "EXPIRED", "REVIEW_REQUIRED"]);
+  const fulfilledStages = new Set(["IN_PRODUCTION", "PRODUCTION_ON_HOLD", "DELIVERED", "COMPLETED"]);
+  fulfilledStages.forEach(stage => stages.add(stage));
+  function commissionInputProblem(body) {
+    if (!body || !Object.hasOwn(body, "commissionBasisPoints")) return null;
+    return !Number.isSafeInteger(body.commissionBasisPoints) || body.commissionBasisPoints < 0
+      || body.commissionBasisPoints > 10000 || body.marginBasisPoints !== 0
+      ? "Enter an explicit commission rate in basis points and zero legacy margin." : null;
+  }
+  function commissionPreviewProblem(d, body) {
+    if (!body || !Object.hasOwn(body, "commissionBasisPoints") || d?.status !== "READY") return null;
+    const c = d.commission, bad = "Server commission evidence is incomplete or inconsistent. Issuance is unavailable.";
+    if (commissionInputProblem(body) || !c || c.requestedBasisPoints !== body.commissionBasisPoints
+      || !minor(c.alphaMinor) || !minor(c.creatorMinor) || d.marginMinor !== 0 || !minor(d.subtotalMinor)
+      || !Array.isArray(d.costs) || !d.costs.length || d.costs.length > 100
+      || !d.costs.every(x => x && minor(x.amountMinor))
+      || !Array.isArray(c.placements) || !c.placements.length || c.placements.length > 100
+      || !c.placements.every(x => x && minor(x.placementMinor) && minor(x.alphaMinor) && minor(x.creatorMinor)
+        && BigInt(x.alphaMinor) + BigInt(x.creatorMinor) === BigInt(x.placementMinor))) return bad;
+    const costs = d.costs.filter(x => x.kind === "CREATOR_PLACEMENT");
+    const sum = (items, key) => items.reduce((n, x) => n + BigInt(x[key]), 0n);
+    if (costs.length !== c.placements.length || costs.some((x, i) => x.amountMinor !== c.placements[i].placementMinor)
+      || sum(d.costs, "amountMinor") !== BigInt(d.subtotalMinor)
+      || sum(c.placements, "alphaMinor") !== BigInt(c.alphaMinor)
+      || sum(c.placements, "creatorMinor") !== BigInt(c.creatorMinor)
+      || sum(costs, "amountMinor") !== BigInt(c.alphaMinor) + BigInt(c.creatorMinor)) return bad;
+    return null;
+  }
   const code = value => typeof value === "string" && /^[A-Z][A-Z0-9_]{0,95}$/.test(value);
   const extraKinds = ["PRODUCTION", "COORDINATION", "MEDIA", "THIRD_PARTY"];
   function extraCostsProblem(extras) {
@@ -34,6 +61,7 @@
     const names = staff ? ["reconcile", "startProduction", "resolvePaymentReview"] : ["acceptOffer", "startCheckout", "resumeCheckout"];
     if (!f || !stages.has(f.stage) || !label(f.nextStep) || !label(f.nextActor)
       || !capabilities || !names.every(name => typeof capabilities[name] === "boolean")
+      || (!staff && fulfilledStages.has(f.stage) && names.some(name => capabilities[name]))
       || (staff && (typeof f.productionAuthorized !== "boolean"
         || f.productionAuthorized !== (f.stage === "PAID_READY_FOR_PRODUCTION")
         || (capabilities.startProduction && !f.productionAuthorized)))) return "Fulfillment evidence is incomplete.";
@@ -208,6 +236,8 @@
             || Object.keys(body).sort().join(",") !== "acceptedExactTerms,idempotencyKey,offerDigest,offerId,termsSha256")
           throw Error("Invalid acceptance request.");
         const known = knownOffers.get(body.offerId);
+        if (known?.fulfillment && fulfilledStages.has(known.fulfillment.stage))
+          throw Error("Fulfillment has already begun. No acceptance request was sent.");
         if (!transactionsEnabled && (!known || known.offerDigest !== body.offerDigest || known.termsSha256 !== body.termsSha256))
           throw Error("Refresh and review your own quotation before accepting.");
         const s = await customer();
@@ -238,7 +268,7 @@
         return {...d, checkoutUrl: url};
       },
       async preview(body) {
-        if (extraCostsProblem(body?.extraCosts)) throw Error(extraCostsProblem(body.extraCosts));
+        if (commissionInputProblem(body) || extraCostsProblem(body?.extraCosts)) throw Error(commissionInputProblem(body) || extraCostsProblem(body.extraCosts));
         const s = await session(true);
         if (typeof s.csrfToken !== "string" || !s.csrfToken) throw new RequestError(403);
         const d = await request("/api/internal/custom-quote-desk/preview", {method: "POST", body, csrf: s.csrfToken});
@@ -258,11 +288,12 @@
               || d.totalMinor <= 0 || ![d.subtotalMinor, d.marginMinor, d.taxMinor].every(minor)
               || d.subtotalMinor + d.marginMinor + d.taxMinor !== d.totalMinor)))
           throw Error("Unable to verify the server preview.");
+        if (commissionPreviewProblem(d, body)) throw Error(commissionPreviewProblem(d, body));
         return d;
       },
       async issue(body) {
         const keys = "idempotencyKey,marginBasisPoints,previewSha256,quoteId,taxBasisPoints,taxJurisdiction,taxSourceReference,taxVerified,termsReviewed,validDays";
-        if (!body || Object.keys(body).filter(k => k !== "extraCosts").sort().join(",") !== keys || extraCostsProblem(body.extraCosts)
+        if (!body || Object.keys(body).filter(k => k !== "extraCosts" && k !== "commissionBasisPoints").sort().join(",") !== keys || extraCostsProblem(body.extraCosts) || commissionInputProblem(body)
           || !uuid(body.quoteId) || !uuid(body.idempotencyKey)
           || !HEX.test(body.previewSha256 || "") || body.termsReviewed !== true || body.taxVerified !== true
           || typeof body.taxJurisdiction !== "string" || !body.taxJurisdiction.trim() || body.taxJurisdiction.length > 40
@@ -416,7 +447,7 @@
     }
     return card;
   }
-  const exports = {TRANSACTIONS_ENABLED, states, uuid, money, extraCostsProblem, termsScopeProblem, checkoutReturnNotice, offerProblem, acceptanceProblem, acceptanceBody,
+  const exports = {TRANSACTIONS_ENABLED, states, uuid, money, extraCostsProblem, commissionInputProblem, commissionPreviewProblem, termsScopeProblem, checkoutReturnNotice, offerProblem, acceptanceProblem, acceptanceBody,
     checkoutProblem, checkoutUrl, RequestError, createAdapter, createAcceptanceSession, createCheckoutSession, renderOffer};
   if (typeof module !== "undefined") module.exports = exports;
   if (root) root.AlphaCommercial = exports;
