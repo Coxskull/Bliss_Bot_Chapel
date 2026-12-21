@@ -117,7 +117,7 @@
       recoveryRequest.reset();
       // Do not disclose whether any given address has an ALPHA account.
       recoveryResult.textContent =
-        "If an account exists for this email, a password-reset link will arrive. Open the link, set a new password, then sign in again.";
+        "If an account exists for this email, a password-reset link will arrive. Open it and set a new password. For a connected app, start sign-in again from that app.";
     } catch (error) {
       recoveryResult.textContent = error.message || "Password recovery is temporarily unavailable.";
     } finally {
@@ -154,7 +154,7 @@
       recoveryUpdate.hidden = true;
       recoveryRequest.hidden = false;
       recoveryResult.textContent =
-        "Password updated. Return to Advertiser login and sign in with your new password.";
+        "Password updated. If you were connecting an app, return to that app and start a new sign-in. Advertisers can use Advertiser login.";
     } catch (error) {
       recoveryResult.textContent = error.message || "Password update could not be completed.";
     } finally {

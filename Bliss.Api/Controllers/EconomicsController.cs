@@ -1,6 +1,7 @@
 using Bliss.Api.Contracts;
 using Bliss.Api.Runtime;
 using Bliss.Api.Security;
+using Bliss.Domain.Economics;
 using Bliss.Domain.Entities;
 using Bliss.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authorization;
@@ -43,6 +44,7 @@ public sealed class EconomicsController : ControllerBase
         _operatorIdentity = operatorIdentity;
     }
 
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("markets")]
     public async Task<ActionResult<IReadOnlyList<GeographicMarketDto>>> GetMarkets(
         CancellationToken cancellationToken) =>
@@ -124,6 +126,63 @@ public sealed class EconomicsController : ControllerBase
 
         return Ok(await ProjectObservations(query.OrderByDescending(x => x.RetrievedAt))
             .ToListAsync(cancellationToken));
+    }
+
+    // AGM-015 section 05: benchmark observations with their Supplier Research evidence profile (from the canonical document
+    // of the candidate that promoted them) and whether that profile is complete. Read-only; bounded; for downstream
+    // pricing, matchmaking and Mission Control. An observation without a canonical document reports evidenceComplete=false.
+    // Promoted benchmarks with their Supplier Research evidence, for pricing, matchmaking and Mission Control
+    // (stable keyset pages; see BenchmarkEvidenceReadback).
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
+    [HttpGet("benchmark-evidence")]
+    public async Task<ActionResult> GetBenchmarkEvidence(Guid? marketId, string? mediaChannel, Guid? after, CancellationToken cancellationToken,
+        Guid? anchor30Id = null, Guid? anchor60Id = null, int? durationSeconds = null, string? calibrationVersion = null)
+    {
+        // Optional explicit reference calculation on the existing staff-only readback.
+        // The ordinary paginated evidence contract is unchanged.
+        if (anchor30Id.HasValue || anchor60Id.HasValue || durationSeconds.HasValue || calibrationVersion is not null)
+        {
+            if (marketId is not Guid mid || mid == Guid.Empty || anchor30Id is not Guid a || anchor60Id is not Guid b ||
+                a == Guid.Empty || b == Guid.Empty || a == b || durationSeconds is not int seconds || seconds is < 1 or > 86400 ||
+                string.IsNullOrWhiteSpace(mediaChannel) || string.IsNullOrWhiteSpace(calibrationVersion) || after.HasValue)
+                return BadRequest(new { error = "LOCAL_CPM_SCOPE_REQUIRED", quoteAuthority = false });
+            var market = await _db.GeographicMarkets.AsNoTracking().SingleOrDefaultAsync(x => x.Id == mid && x.IsActive, cancellationToken);
+            if (market is null) return NotFound(new { error = "LOCAL_CPM_MARKET_NOT_FOUND", quoteAuthority = false });
+            var anchors = await BenchmarkEvidenceReadback.PageAsync(_db, mid, mediaChannel, null, scanLimit: 2,
+                cancellationToken: cancellationToken, observationIds: [a, b]);
+            var first = anchors.Items.SingleOrDefault(x => x.ObservationId == a);
+            var second = anchors.Items.SingleOrDefault(x => x.ObservationId == b);
+            if (first is null || second is null)
+                return UnprocessableEntity(new { error = "LOCAL_CPM_ANCHORS_NOT_FOUND", quoteAuthority = false });
+            try
+            {
+                var reference = LocalReferenceCpm.Calculate(mid, market.CountryCode,
+                    market.CityName ?? market.MetroName ?? market.CountryCode, market.CurrencyCode,
+                    mediaChannel, calibrationVersion, first, second, seconds);
+                return Ok(new { reference, quoteAuthority = false });
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException)
+            {
+                return UnprocessableEntity(new { error = "LOCAL_CPM_ANCHORS_NOT_QUALIFIED", quoteAuthority = false });
+            }
+        }
+
+        var page = await BenchmarkEvidenceReadback.PageAsync(_db, marketId, mediaChannel, after, cancellationToken: cancellationToken);
+        var items = page.Items.Select(x => new
+        {
+            observationId = x.ObservationId, marketId = x.GeographicMarketId, marketCode = x.MarketCode, metric = x.Metric,
+            value = x.Value, rangeLow = x.RangeLow, rangeHigh = x.RangeHigh, currency = x.Currency, currencyExponent = x.CurrencyExponent,
+            publicationDate = x.PublicationDate, retrievedAt = x.RetrievedAt, confidenceLevel = x.ConfidenceLevel,
+            verificationStatus = x.VerificationStatus,
+            source = new { name = x.SourceName, url = x.SourceUrl, approved = x.SourceApproved },
+            evidenceProfile = x.EvidenceProfile,
+            evidenceComplete = x.EvidenceComplete, evidenceMissing = x.EvidenceMissing,
+            // Bliss checks the excerpt digest and that each price is quoted in it; it cannot re-fetch or authenticate the
+            // capture itself. A staff reviewer's independent check is the trust anchor.
+            sourceAuthenticity = x.EvidenceProfile is null ? null : "EXCERPT_DIGEST_AND_PRICE_BINDING_CHECKED_CAPTURE_NOT_AUTHENTICATED",
+            quoteAuthority = false
+        }).ToList();
+        return Ok(new { items, schema = BenchmarkEvidenceProfile.Schema, scanned = page.Scanned, nextAfter = page.NextAfter });
     }
 
     [HttpGet("observations/{id:guid}")]
@@ -308,6 +367,16 @@ public sealed class EconomicsController : ControllerBase
         CancellationToken cancellationToken)
     {
         RateRecommendationResult result;
+        LocalCpmReference? localCpm = null;
+        var localFields = new object?[] { request.LocalCpmAnchor30ObservationId, request.LocalCpmAnchor60ObservationId,
+            request.LocalCpmMediaChannel, request.LocalCpmCalibrationVersion };
+        if (localFields.Any(x => x is not null))
+        {
+            if (request.LocalCpmAnchor30ObservationId is not Guid a30 || request.LocalCpmAnchor60ObservationId is not Guid a60
+                || string.IsNullOrWhiteSpace(request.LocalCpmMediaChannel) || string.IsNullOrWhiteSpace(request.LocalCpmCalibrationVersion))
+                return BadRequest(new { error = "LOCAL_CPM_SCOPE_REQUIRED" });
+            localCpm = new LocalCpmReference(a30, a60, request.LocalCpmMediaChannel, request.LocalCpmCalibrationVersion);
+        }
         try
         {
             result = await _recommendations.GenerateAsync(new GenerateRateRecommendationCommand(
@@ -321,7 +390,8 @@ public sealed class EconomicsController : ControllerBase
                 request.IndustryCategory,
                 request.CampaignObjective,
                 request.SourceSystem,
-                request.IdempotencyKey), cancellationToken);
+                request.IdempotencyKey,
+                localCpm), cancellationToken);
         }
         catch (InvalidOperationException ex)
         {
@@ -534,6 +604,7 @@ public sealed class EconomicsController : ControllerBase
         }
     }
 
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("research-runs")]
     public async Task<ActionResult<IReadOnlyList<EconomicsResearchRunDto>>>
         GetResearchRuns(string? status, CancellationToken cancellationToken)
@@ -548,6 +619,7 @@ public sealed class EconomicsController : ControllerBase
         return Ok(items.Select(x => ToDto(x, Guid.Empty, false)).ToList());
     }
 
+    [Authorize(Policy = BlissAuthorization.StaffReadPolicy)]
     [HttpGet("research-runs/{id:guid}")]
     public async Task<ActionResult<EconomicsResearchRunDto>> GetResearchRun(
         Guid id, CancellationToken cancellationToken)
@@ -580,6 +652,15 @@ public sealed class EconomicsController : ControllerBase
             return result.IsReplay
                 ? Ok(dto)
                 : CreatedAtAction(nameof(GetResearchRun), new { id = dto.Id }, dto);
+        }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
         }
         catch (InvalidOperationException ex)
         {
@@ -618,6 +699,15 @@ public sealed class EconomicsController : ControllerBase
                 cancellationToken);
             return Ok(ToDto(result.Run, result.ActionId, result.IsReplay));
         }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
+        }
         catch (InvalidOperationException ex)
         {
             return BadRequest(new { error = ex.Message });
@@ -644,6 +734,15 @@ public sealed class EconomicsController : ControllerBase
                     request.IdempotencyKey),
                 cancellationToken);
             return Ok(ToDto(result.Run, result.ActionId, result.IsReplay));
+        }
+        catch (EconomicsIdempotencyConflictException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+        catch (DbUpdateException)
+        {
+            // A concurrent request under the same idempotency key (unique index); retrying replays it or reports a conflict.
+            return Conflict(new { error = "IDEMPOTENCY_CONCURRENT_REQUEST: retry with the same key." });
         }
         catch (InvalidOperationException ex)
         {

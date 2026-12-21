@@ -30,6 +30,18 @@ public static class MigrationCommand
         args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
         && args.Contains(CustomQuoteRollbackArgument, StringComparer.Ordinal);
 
+    // AGM-015 T02: the append-only customer budget statements table in schema "commercial", without the EF migrator.
+    public const string CustomerBudgetStatementsArgument = "--customer-budget-statements";
+    public static bool CustomerBudgetStatementsRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(CustomerBudgetStatementsArgument, StringComparer.Ordinal);
+
+    // AGM-015 T01: one additive economics reference row (Tangub City, PH, PHP) without the EF migrator.
+    public const string EconomicsReferenceMarketArgument = "--economics-reference-market";
+    public static bool EconomicsReferenceMarketRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(EconomicsReferenceMarketArgument, StringComparer.Ordinal);
+
     public const string GeminiIncrementalArgument = "--gemini-engineering-incremental";
     public const string GeminiMigrationId = "20261203180000_GeminiEngineeringEvidence";
     public const string GeminiFailureCodeMigrationId = "20261204120000_GeminiFailureCode";

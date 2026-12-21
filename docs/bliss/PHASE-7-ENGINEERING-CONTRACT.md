@@ -44,10 +44,18 @@ label, status/outcome, timestamps, and normalized input snapshot.
 All foreign keys use `ON DELETE RESTRICT`. Only `(SourceSystem,
 IdempotencyKey)` is unique.
 
+Relational placement validation and writes share a `SERIALIZABLE` transaction.
+`BindAsync` opens one when no transaction exists; an existing transaction must
+also be serializable. `PrepareAsync` requires the caller to supply that
+transaction and commit the staged placement together with related lineage.
+
 ## API behavior
 
 - First accepted request: HTTP 201, `isReplay=false`.
 - Exact replay: HTTP 200, `isReplay=true`, same run and placement IDs.
+- Reusing a source/key with a different match, campaign, content, or slot:
+  HTTP 409 and no writes. Source/key normalization is unchanged; an operator
+  label change alone returns the original replay, including its original label.
 - Invalid graph/status: HTTP 400 and no writes.
 - Queue contains approved matches with no Phase 7 placement run.
 

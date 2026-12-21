@@ -6,27 +6,27 @@
 .agm-corporate .agx-panel > .journey > div > :first-child { margin-top: 0; }
 .agm-corporate .agx-panel .agm-actions { margin-top: 18px; }
 .agm-corporate .agx-panel .agm-actions > a:not(.agx-btn) { display: inline-flex; align-items: center; min-height: 44px; }
-.agm-corporate #resources .agx-checks a { color: #fff; text-decoration-color: rgb(233 189 82 / 55%); }
+.agm-corporate #resources .agx-checks a { color: #fff; text-decoration-color: rgb(212 175 55 / 55%); }
 .agm-corporate .notice { max-width: 90ch; margin-top: 28px; }
 
 /* Sections appended by the public portal build (fictional demo) adopt the same panel treatment. */
 .agm-corporate main > .journey {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px 48px;
   width: min(1240px, calc(100% - 2 * clamp(18px, 4vw, 40px))); margin: clamp(48px, 7vw, 80px) auto 0; padding: clamp(24px, 3vw, 40px);
-  border: 1px solid rgb(255 255 255 / 12%); border-radius: 22px; background: linear-gradient(160deg, rgb(255 255 255 / 6%), rgb(255 255 255 / 1.5%)), #0b1a33;
+  border: 1px solid rgb(255 255 255 / 12%); border-radius: 22px; background: linear-gradient(160deg, rgb(255 255 255 / 6%), rgb(255 255 255 / 1.5%)), #071b33;
 }
 .agm-corporate main > .journey h2 { font-size: clamp(1.5rem, 2.4vw, 2.1rem); line-height: 1.12; }
-.agm-corporate main > .journey .eyebrow { margin: 0 0 14px; color: #e9bd52; font-size: .74rem; font-weight: 750; letter-spacing: .22em; }
+.agm-corporate main > .journey .eyebrow { margin: 0 0 14px; color: #d4af37; font-size: .74rem; font-weight: 750; letter-spacing: .22em; }
 .agm-corporate main > .journey p { color: #b4c2d8; }
-.agm-corporate main > .journey a { color: #f6dc8f; font-weight: 700; text-underline-offset: 4px; }
+.agm-corporate main > .journey a { color: #e8d39a; font-weight: 700; text-underline-offset: 4px; }
 
 /* Public CTA contract: 48px targets, visible focus, stacked on phones. */
 .hero-actions a { min-height: 48px; }
-.hero-actions a:focus-visible { outline: 3px solid #f6dc8f; outline-offset: 4px; }
+.hero-actions a:focus-visible { outline: 3px solid #e8d39a; outline-offset: 4px; }
 @media (max-width: 600px) {
   .hero-actions a { width: 100%; }
 }
-.ask-alpha-action:focus-visible { outline: 2px solid #f6dc8f; outline-offset: 3px; }
+.ask-alpha-action:focus-visible { outline: 2px solid #e8d39a; outline-offset: 3px; }
 
 @media (max-width: 1080px) {
   .agm-corporate .agx-span-4 > .journey, .agm-corporate main > .journey { grid-template-columns: minmax(0, 1fr); }

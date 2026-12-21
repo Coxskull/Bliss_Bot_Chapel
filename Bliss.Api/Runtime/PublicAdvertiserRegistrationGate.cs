@@ -28,7 +28,9 @@ public static class PublicAdvertiserRegistrationGate
         // Static dashboard shell; exact read-only endpoints enforce issuer/subject authorization.
         "/advertiser-dashboard.html", "/advertiser-dashboard.js", "/creator-dashboard.css",
         "/api/advertisers/registration-status", "/api/advertisers/me",
-        "/api/advertisers/my-campaign-drafts", "/advertiser-campaign-drafts.js",
+        "/api/advertisers/my-campaign-drafts", "/advertiser-campaign-drafts.js", "/advertiser-campaign-budget.js",
+        // AGM-015 T02: the customer's own stated budget (same membership/consent rule as drafts).
+        "/api/advertisers/my-campaign-drafts/budget",
         // Controller additionally requires Runtime:CommercialPlacementOffers:Enabled, membership and consent.
         "/api/advertisers/my-placement-offers", "/advertiser-placement-offers.js",
         "/advertiser-operator-review.html", "/advertiser-operator-review.js",
@@ -53,6 +55,7 @@ public static class PublicAdvertiserRegistrationGate
         "/api/advertisers/my-campaign-drafts/creative-provider-consent",
         "/api/advertisers/my-campaign-drafts/creative-artwork",
         "/api/advertisers/my-campaign-drafts/starter-offer",
+        "/api/advertisers/my-campaign-drafts/budget",
         "/api/advertisers/my-placement-offers",
         "/api/advertisers/operator-review",
         "/api/advertisers/operator-review/starter-reconcile",
@@ -178,9 +181,38 @@ public static class PublicAdvertiserRegistrationGate
         return false;
     }
 
-    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false)
+    // AGM-015 section 05: the staff-only economics research and benchmark-evidence routes, exact shapes only, opened by their own
+    // default-off switch. Every route is still authorized by its controller (staff read, operator write, reviewer review)
+    // and unsafe methods by the global CSRF check.
+    public static bool EconomicsResearchStaffPath(string? method, string value)
+    {
+        static bool Id(string x) => Guid.TryParseExact(x, "D", out var id) && id != Guid.Empty;
+        var r = value.Split('/');
+        if (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+            // The market list is staff-only (StaffReadPolicy); staff need market ids to queue research runs.
+            return value is "/api/economics/benchmark-evidence" or "/api/economics/markets" or "/api/economics/research-runs"
+                || (r.Length == 5 && r[1] == "api" && r[2] == "economics" && r[3] == "research-runs" && Id(r[4]) && r[0] == "");
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) return false;
+        return value == "/api/economics/research-runs"
+            || (r.Length == 6 && r[0] == "" && r[1] == "api" && r[2] == "economics" && r[3] == "research-runs" && Id(r[4]) && r[5] == "candidates")
+            || (r.Length == 6 && r[0] == "" && r[1] == "api" && r[2] == "economics" && r[3] == "research-candidates" && Id(r[4]) && r[5] == "review");
+    }
+
+    // AGM-015 T02: commercial review/preview for staff (Runtime:CommercialReview:StaffAccessEnabled). Exact paths only; the
+    // controllers additionally require the staff identity and role (CommercialReviewAccess). Issuance is never listed.
+    public static bool CommercialReviewStaffPath(string? method, string value) =>
+        string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
+            ? string.Equals(value, "/api/internal/customer-budget-links", StringComparison.Ordinal)
+            : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(value, "/api/internal/customer-budget-links", StringComparison.Ordinal)
+                    || string.Equals(value, "/api/internal/customer-budget-links/unlink", StringComparison.Ordinal)
+                    || string.Equals(value, "/api/internal/custom-quote-desk/preview", StringComparison.Ordinal));
+
+    public static bool IsAllowed(string? method, PathString path, bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false, bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false)
     {
         var value = path.Value ?? "";
+        if (economicsResearchStaffEnabled && EconomicsResearchStaffPath(method, value)) return true;
+        if (commercialReviewStaffEnabled && CommercialReviewStaffPath(method, value)) return true;
         if (geminiMcpEnabled && (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) ? GeminiMcpGetPaths.Contains(value)
             : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase) && GeminiMcpPostPaths.Contains(value))) return true;
         // Streamable HTTP clients may probe GET (SSE stream) or DELETE (session end) on /mcp. The controller answers
@@ -215,6 +247,8 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-placement-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-placement-quote/rate", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-placement-quote/review", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/customer-budget-links/unlink", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/lead-generation", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/offer/hold", StringComparison.OrdinalIgnoreCase)
@@ -238,7 +272,8 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/offers", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-proposal/slot-ledger", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase))) return true;
+                || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
         if (staffCreativePreparationEnabled && staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
         {
@@ -310,7 +345,8 @@ public static class PublicAdvertiserRegistrationGate
 
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
-        bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null)
+        bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null,
+        bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -329,7 +365,7 @@ public static class PublicAdvertiserRegistrationGate
             return;
         }
 
-        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled))
+        if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled, economicsResearchStaffEnabled, commercialReviewStaffEnabled))
         {
             await next();
             return;

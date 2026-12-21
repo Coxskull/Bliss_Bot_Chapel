@@ -87,6 +87,12 @@ var customQuoteRollback = MigrationCommand.CustomQuoteRollbackRequested(args);
 if ((args.Contains(MigrationCommand.CustomQuoteIncrementalArgument, StringComparer.Ordinal) && !customQuoteIncremental)
     || (args.Contains(MigrationCommand.CustomQuoteRollbackArgument, StringComparer.Ordinal) && !customQuoteRollback))
     throw new InvalidOperationException("Invalid guarded custom-quote invocation.");
+var economicsReferenceMarket = MigrationCommand.EconomicsReferenceMarketRequested(args);
+if (args.Contains(MigrationCommand.EconomicsReferenceMarketArgument, StringComparer.Ordinal) && !economicsReferenceMarket)
+    throw new InvalidOperationException("Invalid guarded economics-reference invocation.");
+var customerBudgetStatements = MigrationCommand.CustomerBudgetStatementsRequested(args);
+if (args.Contains(MigrationCommand.CustomerBudgetStatementsArgument, StringComparer.Ordinal) && !customerBudgetStatements)
+    throw new InvalidOperationException("Invalid guarded customer-budget invocation.");
 var applyMigrations = MigrationCommand.Requested(args);
 builder.WebHost.ConfigureKestrel(options => options.AddServerHeader = false);
 var authentication = builder.Configuration
@@ -156,7 +162,7 @@ if (!runtime.RestrictedPreview || runtime.PublicAdvertiserRegistrationOnly)
 // empty-catalog initial install or a ONE-MIGRATION creator-only path with a
 // current off-host/isolated recovery receipt can execute as one-shot processes.
 if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall
-    && !customQuoteIncremental && !customQuoteRollback)
+    && !customQuoteIncremental && !customQuoteRollback && !economicsReferenceMarket && !customerBudgetStatements)
     throw new InvalidOperationException("Migrations are unavailable in restricted preview.");
 
 builder.Services.AddControllers()
@@ -567,6 +573,58 @@ if (applyMigrations)
         }
         return;
     }
+    if (customerBudgetStatements)
+    {
+        const string prefix = "CUSTOMER_BUDGET_STATEMENTS_SCHEMA";
+        try
+        {
+            var connectionString = app.Configuration.GetConnectionString("DefaultConnection");
+            var before = await HostedDatabaseDiagnostic.RunAsync(connectionString);
+            MigrationCommand.ValidateGeminiIncrementalHostedInstall(
+                app.Environment.IsProduction(), connectionString, before,
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
+                Environment.GetEnvironmentVariable("BLISS_CUSTOMER_BUDGET_RECOVERY_MANIFEST_SHA256"));
+            var outcome = await Bliss.Api.Operations.CustomerBudgetStatements.InstallOnceAsync(connectionString!);
+            Console.WriteLine(prefix + (outcome == Bliss.Api.Operations.CustomerBudgetStatements.InstallOutcome.Installed
+                ? "=PASS" : "=ALREADY_PRESENT_VERIFIED"));
+        }
+        catch
+        {
+            Console.WriteLine(prefix + "=REFUSED_OR_NOT_VERIFIED");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
+    if (economicsReferenceMarket)
+    {
+        const string prefix = "ECONOMICS_REFERENCE_MARKET";
+        try
+        {
+            var connectionString = app.Configuration.GetConnectionString("DefaultConnection");
+            var before = await HostedDatabaseDiagnostic.RunAsync(connectionString);
+            // The existing populated-production target, VerifyFull TLS and current recovery evidence; own receipt variable.
+            MigrationCommand.ValidateGeminiIncrementalHostedInstall(
+                app.Environment.IsProduction(), connectionString, before,
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
+                Environment.GetEnvironmentVariable("BLISS_ECONOMICS_REFERENCE_RECOVERY_MANIFEST_SHA256"));
+            var outcome = await EconomicsReferenceMarketInstaller.ApplyOnceAsync(connectionString!);
+            Console.WriteLine(prefix + outcome switch
+            {
+                EconomicsReferenceMarketInstaller.Outcome.Inserted => "=PASS",
+                EconomicsReferenceMarketInstaller.Outcome.AlreadyPresentVerified => "=ALREADY_PRESENT_VERIFIED",
+                _ => "=COMMITTED_READBACK_UNAVAILABLE",
+            });
+            if (outcome == EconomicsReferenceMarketInstaller.Outcome.CommittedReadbackUnavailable) Environment.ExitCode = 3;
+        }
+        catch
+        {
+            Console.WriteLine(prefix + "=REFUSED_OR_NOT_VERIFIED");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
     migrateDb.Database.Migrate();
     Console.WriteLine(initialInstall
         ? MigrationCommand.InitialInstallCompletionLine
@@ -674,7 +732,12 @@ if (runtime.RestrictedPreview)
             // Same predicate as GeminiMcpController; disabled unless explicitly configured.
             Bliss.Api.Controllers.GeminiMcpController.IsEnabled(app.Configuration, authentication),
             // T02: the single owner-configured internal Academy assessment workspace (unset: nothing opens).
-            Bliss.Api.Operations.FactoryArtworkCustody.InternalWorkspace(app.Configuration)));
+            Bliss.Api.Operations.FactoryArtworkCustody.InternalWorkspace(app.Configuration),
+            // AGM-015 section 05: staff economics research and benchmark evidence (default-off; staff identity provider required).
+            authentication.Enabled && authentication.SupabaseEnabled
+                && app.Configuration.GetValue<bool>("Runtime:EconomicsResearch:StaffAccessEnabled"),
+            // AGM-015 T02: staff commercial review/preview only (default-off; same predicate as the controllers).
+            Bliss.Api.Security.CommercialReviewAccess.Enabled(app.Configuration, authentication)));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }

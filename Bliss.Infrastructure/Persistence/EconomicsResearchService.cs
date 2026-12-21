@@ -54,10 +54,12 @@ public sealed record EconomicsResearchRunResult(
 public sealed class EconomicsResearchService
 {
     private readonly BlissDbContext _db;
+    private readonly EconomicsResearchOptions _options;
 
-    public EconomicsResearchService(BlissDbContext db)
+    public EconomicsResearchService(BlissDbContext db, EconomicsResearchOptions? options = null)
     {
         _db = db;
+        _options = options ?? EconomicsResearchOptions.Default;
     }
 
     public async Task<EconomicsResearchRunResult> QueueAsync(
@@ -73,6 +75,17 @@ public sealed class EconomicsResearchService
                 cancellationToken);
         if (replay is not null)
         {
+            // An idempotency key names one request: a different request under the same key is refused, never answered
+            // with the earlier result.
+            var conflicts = new List<string>();
+            if (replay.GeographicMarketId != command.GeographicMarketId) conflicts.Add("geographicMarketId");
+            if (replay.Metric != command.Metric?.Trim().ToUpperInvariant()) conflicts.Add("metric");
+            if (replay.IndustryCategory != Normalize(command.IndustryCategory)) conflicts.Add("industryCategory");
+            if (replay.Platform != Normalize(command.Platform)) conflicts.Add("platform");
+            if (replay.InventorySlotType != Normalize(command.InventorySlotType)) conflicts.Add("inventorySlotType");
+            if (replay.ResearchQuestion != command.ResearchQuestion?.Trim()) conflicts.Add("researchQuestion");
+            if (replay.RequestedBy != command.RequestedBy?.Trim()) conflicts.Add("requestedBy");
+            EconomicsIdempotencyConflictException.ThrowIfAny(conflicts);
             return new(await LoadRunAsync(replay.Id, cancellationToken), replay.Id, true);
         }
         if (!await _db.GeographicMarkets.AsNoTracking()
@@ -118,13 +131,31 @@ public sealed class EconomicsResearchService
                 cancellationToken);
         if (replay is not null)
         {
+            var conflicts = new List<string>();
+            if (replay.EconomicsResearchRunId != command.EconomicsResearchRunId) conflicts.Add("economicsResearchRunId");
+            if (replay.NumericValue != command.NumericValue) conflicts.Add("numericValue");
+            if (replay.RangeLow != command.RangeLow) conflicts.Add("rangeLow");
+            if (replay.RangeHigh != command.RangeHigh) conflicts.Add("rangeHigh");
+            if (replay.CurrencyCode != Normalize(command.CurrencyCode)?.ToUpperInvariant()) conflicts.Add("currencyCode");
+            if (replay.SourceName != command.SourceName?.Trim()) conflicts.Add("sourceName");
+            if (!Uri.TryCreate(command.SourceUrl?.Trim(), UriKind.Absolute, out var replayUri) || replayUri.AbsoluteUri != replay.SourceUrl)
+                conflicts.Add("sourceUrl");
+            if (replay.SourceType != command.SourceType?.Trim().ToUpperInvariant()) conflicts.Add("sourceType");
+            if (replay.PublicationDate != command.PublicationDate) conflicts.Add("publicationDate");
+            // PostgreSQL keeps microseconds; compare at that precision.
+            if (replay.RetrievedAt.Ticks / 10 != command.RetrievedAt.ToUniversalTime().Ticks / 10) conflicts.Add("retrievedAt");
+            if (replay.ConfidenceLevel != command.ConfidenceLevel?.Trim().ToUpperInvariant()) conflicts.Add("confidenceLevel");
+            if (replay.VerificationStatus != command.VerificationStatus?.Trim().ToUpperInvariant()) conflicts.Add("verificationStatus");
+            if (replay.ExtractionModel != command.ExtractionModel?.Trim()) conflicts.Add("extractionModel");
+            if (!JsonCanonical.SemanticallyEqual(replay.RawPayloadJson, command.RawPayloadJson)) conflicts.Add("rawPayloadJson");
+            EconomicsIdempotencyConflictException.ThrowIfAny(conflicts);
             return new(
                 await LoadRunAsync(replay.EconomicsResearchRunId, cancellationToken),
                 replay.Id,
                 true);
         }
 
-        var run = await _db.EconomicsResearchRuns
+        var run = await _db.EconomicsResearchRuns.Include(x => x.GeographicMarket)
             .SingleOrDefaultAsync(
                 x => x.Id == command.EconomicsResearchRunId,
                 cancellationToken)
@@ -160,6 +191,27 @@ public sealed class EconomicsResearchService
         }
         ValidateDates(command.PublicationDate, command.RetrievedAt);
         var rawPayload = ValidateJson(command.RawPayloadJson);
+        // AGM-015 section 05: a canonical Supplier Research document is validated strictly and must agree with this row.
+        if (BenchmarkEvidenceProfile.Declares(rawPayload))
+        {
+            var (_, facts, errors) = BenchmarkEvidenceProfile.Parse(rawPayload);
+            if (facts is null)
+                throw new InvalidOperationException("Supplier Research benchmark document refused: " + string.Join(", ", errors));
+            var mismatches = new List<string>();
+            if (!Uri.TryCreate(facts.SourceUrl, UriKind.Absolute, out var documentUri) || documentUri.AbsoluteUri != url) mismatches.Add("sourceUrl");
+            if (!string.Equals(facts.Publisher, command.SourceName?.Trim(), StringComparison.Ordinal)) mismatches.Add("publisher");
+            if (!string.Equals(facts.Currency, Optional(command.CurrencyCode, 8)?.ToUpperInvariant(), StringComparison.Ordinal)) mismatches.Add("currency");
+            if (facts.Value != command.NumericValue) mismatches.Add("value");
+            if (facts.RangeLow != command.RangeLow) mismatches.Add("rangeLow");
+            if (facts.RangeHigh != command.RangeHigh) mismatches.Add("rangeHigh");
+            var profile = BenchmarkEvidenceProfile.Parse(rawPayload).Profile!;
+            // Scope binding: the document answers this run's question in this run's market, and was captured by retrieval.
+            if (profile.Metric != run.Metric) mismatches.Add("metric");
+            if (profile.CountryCode is not null && profile.CountryCode != run.GeographicMarket?.CountryCode) mismatches.Add("countryCode");
+            if (profile.ObservedDate > DateOnly.FromDateTime(command.RetrievedAt.ToUniversalTime())) mismatches.Add("observedDate");
+            if (mismatches.Count > 0)
+                throw new InvalidOperationException("Supplier Research benchmark document disagrees with the candidate: " + string.Join(", ", mismatches));
+        }
 
         var now = DateTime.UtcNow;
         var candidate = new EconomicsResearchCandidate
@@ -199,10 +251,44 @@ public sealed class EconomicsResearchService
         return new(await LoadRunAsync(run.Id, cancellationToken), candidate.Id, false);
     }
 
+    private bool IsPostgres => _db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL";
+
+    // The research source is keyed by URL without a unique index (existing schema), so two first promotions of one URL
+    // could otherwise create duplicate sources and split their approval. On PostgreSQL each review runs in a transaction
+    // holding an advisory lock per source URL; reviews of different sources stay concurrent.
     public async Task<EconomicsResearchRunResult> ReviewCandidateAsync(
         ReviewEconomicsResearchCandidateCommand command,
         CancellationToken cancellationToken = default)
     {
+        if (!IsPostgres || _db.Database.CurrentTransaction is not null)
+            return await ReviewCoreAsync(command, cancellationToken);
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var result = await ReviewCoreAsync(command, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return result;
+    }
+
+    // The canonical source for a URL: the earliest, so pre-existing duplicates resolve deterministically.
+    private Task<ResearchSource?> CanonicalSourceAsync(string url, CancellationToken cancellationToken) =>
+        _db.ResearchSources.Where(x => x.SourceUrl == url).OrderBy(x => x.CreatedAt).ThenBy(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    private async Task<EconomicsResearchRunResult> ReviewCoreAsync(
+        ReviewEconomicsResearchCandidateCommand command,
+        CancellationToken cancellationToken)
+    {
+        // Reviews in one research run are serialized (ACCEPT and REJECT update the candidate and run rows in different
+        // orders, which deadlocked under concurrency). Lock order is always run, then source URL. Taken before the replay
+        // check so a concurrent same-key retry sees the committed decision and replays.
+        if (IsPostgres)
+        {
+            var runId = await _db.EconomicsResearchCandidates.AsNoTracking()
+                .Where(x => x.Id == command.EconomicsResearchCandidateId)
+                .Select(x => (Guid?)x.EconomicsResearchRunId).SingleOrDefaultAsync(cancellationToken);
+            if (runId is not null)
+                await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))",
+                    ["bliss:research-run:" + runId], cancellationToken);
+        }
         var source = Required(command.SourceSystem, nameof(command.SourceSystem), 64)
             .ToUpperInvariant();
         var key = Required(command.IdempotencyKey, nameof(command.IdempotencyKey), 128);
@@ -213,6 +299,12 @@ public sealed class EconomicsResearchService
                 cancellationToken);
         if (replay is not null)
         {
+            var conflicts = new List<string>();
+            if (replay.EconomicsResearchCandidateId != command.EconomicsResearchCandidateId) conflicts.Add("economicsResearchCandidateId");
+            if (replay.Decision != command.Decision?.Trim().ToUpperInvariant()) conflicts.Add("decision");
+            if (replay.ReviewerLabel != command.ReviewerLabel?.Trim()) conflicts.Add("reviewerLabel");
+            if (replay.Rationale != command.Rationale?.Trim()) conflicts.Add("rationale");
+            EconomicsIdempotencyConflictException.ThrowIfAny(conflicts);
             return new(
                 await LoadRunAsync(
                     replay.EconomicsResearchCandidate.EconomicsResearchRunId,
@@ -235,18 +327,50 @@ public sealed class EconomicsResearchService
         var decisionCode = Required(command.Decision, nameof(command.Decision), 32)
             .ToUpperInvariant();
         if (decisionCode is not EconomicsResearchReviewDecisions.Accept
+            and not EconomicsResearchReviewDecisions.AcceptVerified
+            and not EconomicsResearchReviewDecisions.VerifyAndApproveSource
             and not EconomicsResearchReviewDecisions.Reject)
         {
-            throw new InvalidOperationException("Decision must be ACCEPT or REJECT.");
+            throw new InvalidOperationException("Decision must be ACCEPT, ACCEPT_VERIFIED, VERIFY_AND_APPROVE_SOURCE or REJECT.");
+        }
+        // AGM-015 section 05: the only paths to a VERIFIED benchmark. Both need a canonical Supplier Research document whose
+        // evidence is complete for this run's market, and a reviewer independent of whoever requested the research.
+        // Source approval is never implied by complete metadata: ACCEPT_VERIFIED requires an already approved source, and
+        // VERIFY_AND_APPROVE_SOURCE is the reviewer's explicit, audited decision to approve it in the same review.
+        if (IsPostgres && decisionCode is not EconomicsResearchReviewDecisions.Reject)
+            await _db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(hashtextextended({0}, 0))",
+                ["bliss:research-source:" + candidate.SourceUrl], cancellationToken);
+        var approveSource = decisionCode == EconomicsResearchReviewDecisions.VerifyAndApproveSource;
+        var verify = approveSource || decisionCode == EconomicsResearchReviewDecisions.AcceptVerified;
+        // Trust boundary: Bliss checks the excerpt digest, price-in-evidence and scope, but cannot authenticate the capture
+        // itself (the capture reference is supplied by the caller). Until a capture attestation Bliss can verify exists,
+        // VERIFIED promotion stays off unless explicitly enabled; staging, ESTIMATED acceptance and readback are unaffected.
+        if (verify && !_options.VerifiedPromotionEnabled)
+            throw new InvalidOperationException("VERIFIED_PROMOTION_DISABLED: capture authenticity cannot yet be verified by Bliss; "
+                + "use ACCEPT (ESTIMATED) or REJECT.");
+        if (verify)
+        {
+            var reviewer = Required(command.ReviewerLabel, nameof(command.ReviewerLabel), 128);
+            if (string.Equals(reviewer.Trim(), candidate.EconomicsResearchRun.RequestedBy.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("REVIEWER_NOT_INDEPENDENT: the reviewer must differ from the research requester.");
+            if (!BenchmarkEvidenceProfile.Declares(candidate.RawPayloadJson))
+                throw new InvalidOperationException("EVIDENCE_PROFILE_INCOMPLETE: no canonical Supplier Research document.");
+            var (profile, _, errors) = BenchmarkEvidenceProfile.Parse(candidate.RawPayloadJson);
+            var marketCountry = await _db.GeographicMarkets.AsNoTracking()
+                .Where(x => x.Id == candidate.GeographicMarketId).Select(x => x.CountryCode).SingleOrDefaultAsync(cancellationToken);
+            var missing = profile is null ? errors
+                : profile.MissingForVerified(marketCountry, candidate.NumericValue, candidate.RangeLow, candidate.RangeHigh);
+            if (missing.Count > 0)
+                throw new InvalidOperationException("EVIDENCE_PROFILE_INCOMPLETE: " + string.Join(", ", missing));
+            if (!approveSource && (await CanonicalSourceAsync(candidate.SourceUrl, cancellationToken))?.IsApproved != true)
+                throw new InvalidOperationException("SOURCE_NOT_APPROVED: use VERIFY_AND_APPROVE_SOURCE to approve it explicitly.");
         }
 
         MarketBenchmarkObservation? observation = null;
-        if (decisionCode == EconomicsResearchReviewDecisions.Accept)
+        if (decisionCode is EconomicsResearchReviewDecisions.Accept or EconomicsResearchReviewDecisions.AcceptVerified
+            or EconomicsResearchReviewDecisions.VerifyAndApproveSource)
         {
-            var researchSource = await _db.ResearchSources
-                .SingleOrDefaultAsync(
-                    x => x.SourceUrl == candidate.SourceUrl,
-                    cancellationToken);
+            var researchSource = await CanonicalSourceAsync(candidate.SourceUrl, cancellationToken);
             if (researchSource is null)
             {
                 researchSource = new ResearchSource
@@ -276,14 +400,17 @@ public sealed class EconomicsResearchService
                 PublicationDate = candidate.PublicationDate,
                 RetrievedAt = candidate.RetrievedAt,
                 ConfidenceLevel = candidate.ConfidenceLevel,
-                VerificationStatus = candidate.VerificationStatus,
+                VerificationStatus = verify ? ObservationVerificationStatuses.Verified : candidate.VerificationStatus,
                 Notes = Truncate(
                     $"Promoted from research run {candidate.EconomicsResearchRunId}; "
                     + $"candidate {candidate.Id}; extraction model {candidate.ExtractionModel}; "
+                    + (verify ? "verified by an independent reviewer with a complete Supplier Research evidence profile; " : "")
+                    + (approveSource ? "the reviewer explicitly approved the research source; " : "")
                     + $"human rationale: {Required(command.Rationale, nameof(command.Rationale), 2000)}",
                     4000),
                 CreatedAt = DateTime.UtcNow
             };
+            if (approveSource) researchSource.IsApproved = true;   // explicit, audited by this review decision
             _db.MarketBenchmarkObservations.Add(observation);
             candidate.Status = EconomicsResearchCandidateStatuses.Promoted;
             candidate.PromotedObservationId = observation.Id;
@@ -413,6 +540,12 @@ public sealed class EconomicsResearchService
         return trimmed;
     }
 
+    private static string? Normalize(string? value)
+    {
+        var trimmed = value?.Trim();
+        return string.IsNullOrWhiteSpace(trimmed) ? null : trimmed;
+    }
+
     private static string? Optional(string? value, int maxLength)
     {
         var trimmed = value?.Trim();
@@ -427,4 +560,61 @@ public sealed class EconomicsResearchService
 
     private static string Truncate(string value, int maxLength) =>
         value.Length <= maxLength ? value : value[..maxLength];
+}
+
+/// <summary>A different request under an idempotency key already used (HTTP 409); the earlier result is not returned.</summary>
+public sealed class EconomicsIdempotencyConflictException(string message) : InvalidOperationException(message)
+{
+    public static void ThrowIfAny(IReadOnlyCollection<string> fields)
+    {
+        if (fields.Count > 0)
+            throw new EconomicsIdempotencyConflictException("IDEMPOTENCY_CONFLICT: the key was already used for a different request ("
+                + string.Join(", ", fields) + ").");
+    }
+}
+
+/// <summary>JSON equality independent of formatting and object key order (jsonb storage normalizes both).</summary>
+public static class JsonCanonical
+{
+    public static bool SemanticallyEqual(string? a, string? b)
+    {
+        if (a is null || b is null) return a is null && b is null;
+        try
+        {
+            using var x = System.Text.Json.JsonDocument.Parse(a);
+            using var y = System.Text.Json.JsonDocument.Parse(b);
+            return Equal(x.RootElement, y.RootElement);
+        }
+        catch (System.Text.Json.JsonException) { return string.Equals(a, b, StringComparison.Ordinal); }
+    }
+
+    private static bool Equal(System.Text.Json.JsonElement a, System.Text.Json.JsonElement b)
+    {
+        if (a.ValueKind != b.ValueKind) return false;
+        switch (a.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.Object:
+                var pa = a.EnumerateObject().ToList();
+                var pb = b.EnumerateObject().ToList();
+                if (pa.Count != pb.Count || pa.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != pa.Count) return false;
+                return pa.All(p => b.TryGetProperty(p.Name, out var other) && Equal(p.Value, other));
+            case System.Text.Json.JsonValueKind.Array:
+                var ea = a.EnumerateArray().ToList();
+                var eb = b.EnumerateArray().ToList();
+                return ea.Count == eb.Count && ea.Zip(eb).All(t => Equal(t.First, t.Second));
+            case System.Text.Json.JsonValueKind.Number:
+                return a.TryGetDecimal(out var da) && b.TryGetDecimal(out var db) ? da == db : a.GetRawText() == b.GetRawText();
+            case System.Text.Json.JsonValueKind.String:
+                return a.GetString() == b.GetString();
+            default:
+                return true;
+        }
+    }
+}
+
+/// <summary>Economics research switches. VERIFIED promotion is off by default (Runtime:EconomicsResearch:VerifiedPromotionEnabled
+/// = YES enables it) until Bliss can verify capture authenticity rather than trust a caller-supplied capture reference.</summary>
+public sealed record EconomicsResearchOptions(bool VerifiedPromotionEnabled)
+{
+    public static EconomicsResearchOptions Default { get; } = new(false);
 }

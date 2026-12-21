@@ -26,6 +26,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     BlissAuthenticationOptions authentication, IServiceProvider services) : ControllerBase
 {
     public const string EnabledKey = "Runtime:GeminiMcp:Enabled";
+    public const string DevinCliEnabledKey = "Runtime:GeminiMcp:DevinCliEnabled";
     private const int MaxBodyBytes = 64 * 1024;
 
     public static bool IsEnabled(IConfiguration configuration, BlissAuthenticationOptions authentication) =>
@@ -42,7 +43,8 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         if (!IsEnabled(configuration, authentication)) return null;
         var version = configuration["Runtime:GeminiMcp:TokenVersion"];
         return new GeminiMcpAuthority(protection, GeminiMcpAuthority.ValidOrigin(configuration["Runtime:GeminiMcp:PublicOrigin"])!,
-            string.IsNullOrWhiteSpace(version) ? "1" : version, configuration["Runtime:GeminiMcp:OwnerSubject"]!, ExecutionAvailable(configuration));
+            string.IsNullOrWhiteSpace(version) ? "1" : version, configuration["Runtime:GeminiMcp:OwnerSubject"]!, ExecutionAvailable(configuration),
+            configuration["Runtime:GeminiMcp:DevinRedirectUri"], configuration.GetValue<bool>(DevinCliEnabledKey));
     }
 
     // The execution scope is offered only when explicitly enabled AND the Factory relay transport is configured.
@@ -132,7 +134,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     {
         var a = Authority();
         if (a is null) return NotFound();
-        return Ok(new Dictionary<string, object>
+        var metadata = new Dictionary<string, object>
         {
             ["issuer"] = a.Origin,
             ["authorization_endpoint"] = a.Origin + "/oauth/authorize",
@@ -143,7 +145,14 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["grant_types_supported"] = new[] { "authorization_code", "refresh_token" },
             ["code_challenge_methods_supported"] = new[] { "S256" },
             ["token_endpoint_auth_methods_supported"] = new[] { "none" }
-        });
+        };
+        if (a.DevinEnabled)
+        {
+            // Devin requires both flags for discovery. Approve returns the same issuer as iss.
+            metadata["client_id_metadata_document_supported"] = true;
+            metadata["authorization_response_iss_parameter_supported"] = true;
+        }
+        return Ok(metadata);
     }
 
     [HttpPost("oauth/register")]
@@ -162,6 +171,14 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var redirects = uris.EnumerateArray().Select(u => u.GetString()!).ToList();
         var clientId = a.Register(redirects);
         if (clientId is null) return OAuthError("invalid_redirect_uri");
+        var native = a.IsDevinCliClient(clientId);
+        // RFC 7591: requested DCR metadata is advisory and may be replaced.
+        // Native CLI registration never grants access. Even when a client sends its
+        // own default metadata, register it with exactly the inspection scope.
+        // Authorization, consent, token issuance and refresh enforce the grant separately.
+        if (native && body.TryGetProperty("scope", out var requestedScope) &&
+            requestedScope.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            return OAuthError("invalid_scope");
         return StatusCode(201, new Dictionary<string, object>
         {
             ["client_id"] = clientId,
@@ -172,7 +189,7 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
             ["response_types"] = new[] { "code" },
             // Registration advertises available client scopes, not an access grant.
             // Authorize still defaults to inspection and requires explicit owner consent for execution.
-            ["scope"] = string.Join(" ", a.SupportedScopes)
+            ["scope"] = native ? GeminiMcpAuthority.Scope : string.Join(" ", a.SupportedScopes)
         });
     }
 
@@ -190,33 +207,44 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var request = a.Validate(responseType, clientId, redirectUri, codeChallenge, codeChallengeMethod, state, scope, resource);
         if (request is null) return BadRequest(new { error = "invalid_request" });
         if (User.Identity?.IsAuthenticated != true)
+        {
+            // The Supabase consent page requires /signin-oidc on its own origin.
+            // Start the challenge there so correlation cookies and the callback
+            // agree. Keep the MCP issuer, resource and validated client unchanged.
+            // Never use inbound host, forwarded headers or a caller-supplied return URL.
+            if ((request.ClientId == GeminiMcpAuthority.DevinClient || a.IsDevinCliClient(request.ClientId)) &&
+                a.Origin == "https://bliss-bot-production-5eb8.up.railway.app")
+                return Redirect("https://app.alphacreativecontent.com/api/auth/login?returnUrl=" +
+                    Uri.EscapeDataString("/oauth/authorize" + Request.QueryString.Value));
             return Redirect("/api/auth/login?returnUrl=" + Uri.EscapeDataString(Request.Path + Request.QueryString));
+        }
+        var app = ClientDisplayName(a, request.ClientId);
         if (!IsOwner()) return new ContentResult
         {
             StatusCode = StatusCodes.Status403Forbidden,
             ContentType = "text/html; charset=utf-8",
-            Content = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Gemini access not approved</title></head>"
-                + "<body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\"><h1>This session cannot approve Gemini access</h1>"
-                + "<p>Use the existing approved ALPHA owner account. If you are signed in to a different ALPHA account, sign out of that account first and return to Gemini to retry. No new account is needed.</p>"
-                + "<p>If this is already the approved owner account, report this page to ALPHA engineering. Nothing was shared with Gemini.</p></body></html>"
+            Content = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>" + app + " access not approved</title></head>"
+                + "<body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\"><h1>This session cannot approve " + app + " access</h1>"
+                + "<p>Use the existing approved ALPHA owner account. If you are signed in to a different ALPHA account, sign out of that account first and return to " + app + " to retry. No new account is needed.</p>"
+                + "<p>If this is already the approved owner account, report this page to ALPHA engineering. Nothing was shared with " + app + ".</p></body></html>"
         };
         var ticket = a.Ticket(request, User.FindFirstValue("sub")!);
         var host = new Uri(request.RedirectUri).Host;
         // Browsers apply CSP form-action to the redirect that follows the consent POST:
         // allow exactly this validated Gemini relay origin on this page only.
-        HttpContext.Items[FormActionItem] = "https://" + host;
+        if (app == "Gemini") HttpContext.Items[FormActionItem] = "https://" + host;
         var csrf = services.GetRequiredService<IAntiforgery>().GetAndStoreTokens(HttpContext);
         // The page states exactly the scope this ticket grants.
         var inspect = request.GrantedScope is GeminiMcpAuthority.Scope or GeminiMcpAuthority.CombinedScope;
         var execute = request.GrantedScope is GeminiMcpAuthority.ExecutionScope or GeminiMcpAuthority.CombinedScope;
         var kind = execute ? "engineering" : "read-only";
         var html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            + "<title>Approve Gemini " + kind + " access</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
-            + "<h1>Approve Gemini access</h1><p>Gemini (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting:</p><ul>"
+            + "<title>Approve " + app + " " + kind + " access</title></head><body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
+            + "<h1>Approve " + app + " access</h1><p>" + app + " (via <strong>" + HtmlEncoder.Default.Encode(host) + "</strong>) is requesting:</p><ul>"
             + (inspect ? "<li><strong>Read-only inspection</strong> of ALPHA engineering: GitHub pull requests, Supabase, Railway, Vercel, Stripe merchant connectivity, Factory receipts and Mission Control status.</li>" : "")
             + (execute ? "<li><strong>Bounded repository changes</strong> in the two ALPHA repositories: read files, create gemini/* branches, commit text files with exact version checks, and open pull requests for human review. It cannot merge, push to main or a target branch, change CI workflows or secret files, deploy, run SQL or shell commands.</li>" : "")
-            + "</ul><p>It cannot make payments, contact customers or read secrets. Access tokens last one hour. Gemini can refresh them automatically for up to 30 days without signing in again. Reconnect if the refresh grant expires or access is revoked. In a new Gemini conversation, select the Alpha Engineering connected app using @ if needed. Changing the owner or token version revokes access.</p>"
-            + "<p>Only approve if you started this from your own Gemini app just now.</p>"
+            + "</ul><p>It cannot make payments, contact customers or read secrets. Access tokens last one hour. " + app + " can refresh them automatically for up to 30 days without signing in again. Reconnect if the refresh grant expires or access is revoked." + (app == "Gemini" ? " In a new Gemini conversation, select the Alpha Engineering connected app using @ if needed." : "") + " Changing the owner or token version revokes access.</p>"
+            + "<p>Only approve if you started this from your own " + app + " app just now.</p>"
             + "<form method=\"post\" action=\"/oauth/authorize/approve\"><input type=\"hidden\" name=\"ticket\" value=\"" + HtmlEncoder.Default.Encode(ticket) + "\">"
             + "<input type=\"hidden\" name=\"" + HtmlEncoder.Default.Encode(csrf.FormFieldName) + "\" value=\"" + HtmlEncoder.Default.Encode(csrf.RequestToken!) + "\">"
             + "<button type=\"submit\">Approve " + kind + " access</button></form>"
@@ -246,8 +274,14 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var code = a.IssueCode(request, subject);
         var target = request.RedirectUri + (request.RedirectUri.Contains('?') ? "&" : "?") + "code=" + Uri.EscapeDataString(code)
             + (request.State is null ? "" : "&state=" + Uri.EscapeDataString(request.State)) + "&iss=" + Uri.EscapeDataString(a.Origin);
-        return Continue(target);
+        return Continue(target, ClientDisplayName(a, request.ClientId));
     }
+
+    // Dynamic registration is a public client, not cryptographic proof of the
+    // executable's identity. Label it as CLI-compatible, not a verified Devin app.
+    private static string ClientDisplayName(GeminiMcpAuthority authority, string clientId) =>
+        clientId == GeminiMcpAuthority.DevinClient ? "Devin"
+        : authority.IsDevinCliClient(clientId) ? "Devin CLI-compatible local client" : "Gemini";
 
     // Hand the code back to Gemini with a fresh top-level navigation (meta refresh plus a visible link)
     // rather than an HTTP redirect from the consent POST. Browsers enforce the consent page's CSP form-action
@@ -255,16 +289,16 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
     // origins, which form-action ('self' + relay) blocks, stranding the owner on the consent page (hosted
     // 15:05-15:06Z: repeated approve 302s, no token exchange). A meta refresh is not a form submission.
     // The page is no-store and no-referrer; the code is single-use, PKCE-bound and short-lived.
-    private ContentResult Continue(string target)
+    private ContentResult Continue(string target, string app)
     {
         Response.Headers["Referrer-Policy"] = "no-referrer";
         var href = HtmlEncoder.Default.Encode(target);
         var html = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"referrer\" content=\"no-referrer\">"
             + "<meta http-equiv=\"refresh\" content=\"0;url=" + href + "\">"
-            + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Returning to Gemini</title></head>"
+            + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Returning to " + app + "</title></head>"
             + "<body style=\"font-family:system-ui;max-width:32rem;margin:2rem auto;padding:0 1rem\">"
-            + "<h1>Access approved</h1><p>Returning to Gemini&hellip;</p>"
-            + "<p><a href=\"" + href + "\" rel=\"noreferrer\">Continue to Gemini</a> if nothing happens.</p></body></html>";
+            + "<h1>Access approved</h1><p>Returning to " + app + "&hellip;</p>"
+            + "<p><a href=\"" + href + "\" rel=\"noreferrer\">Continue to " + app + "</a> if nothing happens.</p></body></html>";
         return new ContentResult { StatusCode = StatusCodes.Status200OK, ContentType = "text/html; charset=utf-8", Content = html };
     }
 
@@ -282,6 +316,8 @@ public sealed class GeminiMcpController(IConfiguration configuration, IDataProte
         var a = Authority();
         if (a is null) return NotFound();
         if (resource is not null && resource != a.Resource) return OAuthError("invalid_target");
+        if (a.IsDevinCliClient(clientId) && scope is not null && scope != GeminiMcpAuthority.Scope)
+            return OAuthError("invalid_scope");
         GeminiMcpAuthority.Tokens? tokens;
         if (grantType == "refresh_token") tokens = a.Refresh(refreshToken, clientId, scope);
         else if (grantType == "authorization_code")

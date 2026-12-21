@@ -211,6 +211,380 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
     }
 
     [Fact]
+    public async Task Http_customer_budget_is_scoped_to_own_draft_exact_idempotent_and_never_another_advertisers()
+    {
+        // AGM-015 T02: the advertiser budget endpoint over the real HTTP pipeline on an isolated PostgreSQL database with
+        // the guarded budget table installed. Fictional identities only.
+        await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
+        await using var factory = new AdvertiserPrivacyHttpFactory(
+            postgresConnectionString: isolated?.ConnectionString, operatorReviewEnabled: true,
+            membershipProfileEnabled: true, campaignDraftsEnabled: true);
+        const string drafts = "/api/advertisers/my-campaign-drafts", budget = drafts + "/budget";
+        const string review = "/api/advertisers/operator-review";
+        using var a = IdentityClient(factory, "fixture-budget-a");
+        using var b = IdentityClient(factory, "fixture-budget-b");
+        var aId = await Register(a, "Fictional Budget A");
+        var bId = await Register(b, "Fictional Budget B");
+        Assert.Equal(HttpStatusCode.Forbidden, (await a.GetAsync(budget + "?campaignId=" + Guid.NewGuid())).StatusCode);
+        if (isolated is null) return; // PostgreSQL CI exercises the statement store.
+        using var staff = IdentityClient(factory, "fixture-operator", "operator");
+        using var queue = await staff.GetAsync(review);
+        using var json = JsonDocument.Parse(await queue.Content.ReadAsStringAsync());
+        staff.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(staff));
+        foreach (var pair in new[] { (aId, "fixture-budget-a"), (bId, "fixture-budget-b") })
+        {
+            var receiptId = json.RootElement.EnumerateArray()
+                .Single(x => x.GetProperty("advertiserId").GetGuid() == pair.Item1).GetProperty("receiptId").GetGuid();
+            using var approval = await staff.PostAsJsonAsync(review, new { receiptId, advertiserId = pair.Item1,
+                subject = pair.Item2, businessIdentityReviewed = true, consentReviewed = true });
+            Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+        }
+        var aDraft = Guid.NewGuid();
+        var bDraft = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Created, (await a.PostAsJsonAsync(drafts, new { requestKey = aDraft, name = "A campaign", brief = "Fictional." })).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await b.PostAsJsonAsync(drafts, new { requestKey = bDraft, name = "B campaign", brief = "Fictional." })).StatusCode);
+
+        // Before the guarded install the store is unavailable and nothing is written.
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await a.GetAsync(budget + "?campaignId=" + aDraft)).StatusCode);
+        await using (var c = new NpgsqlConnection(isolated.ConnectionString))
+        {
+            await c.OpenAsync();
+            await using var schema = new NpgsqlCommand("CREATE SCHEMA IF NOT EXISTS commercial", c);
+            await schema.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(Bliss.Api.Operations.CustomerBudgetStatements.InstallOutcome.Installed,
+            await Bliss.Api.Operations.CustomerBudgetStatements.InstallOnceAsync(isolated.ConnectionString));
+
+        using (var none = await a.GetAsync(budget + "?campaignId=" + aDraft))
+        {
+            Assert.Equal(HttpStatusCode.OK, none.StatusCode);
+            using var body = JsonDocument.Parse(await none.Content.ReadAsStringAsync());
+            Assert.False(body.RootElement.GetProperty("stated").GetBoolean());
+            Assert.False(body.RootElement.TryGetProperty("budget", out _));
+        }
+        var stated = new { campaignId = aDraft, amount = "6069.67", currency = "php", marketCountry = "ph", idempotencyKey = "fixture-budget-0001" };
+        using (var created = await a.PostAsJsonAsync(budget, stated))
+        {
+            Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+            using var body = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+            var row = body.RootElement.GetProperty("budget");
+            Assert.Equal((606967L, "PHP", 2, "PH", aDraft), (row.GetProperty("amountMinor").GetInt64(), row.GetProperty("currency").GetString(),
+                row.GetProperty("currencyExponent").GetInt32(), row.GetProperty("marketCountry").GetString(), row.GetProperty("campaignId").GetGuid()));
+            Assert.False(body.RootElement.GetProperty("replay").GetBoolean());
+        }
+        Assert.Equal(HttpStatusCode.OK, (await a.PostAsJsonAsync(budget, stated)).StatusCode);                       // replay
+        Assert.Equal(HttpStatusCode.Conflict, (await a.PostAsJsonAsync(budget, stated with { amount = "6069.68" })).StatusCode);
+        // Never another advertiser's draft, by campaign id; and no cross-advertiser readback.
+        Assert.Equal(HttpStatusCode.NotFound, (await b.PostAsJsonAsync(budget, stated with { idempotencyKey = "fixture-budget-0002" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await b.GetAsync(budget + "?campaignId=" + aDraft)).StatusCode);
+        using (var bOwn = await b.GetAsync(budget + "?campaignId=" + bDraft))
+        {
+            Assert.Equal(HttpStatusCode.OK, bOwn.StatusCode);
+            using var body = JsonDocument.Parse(await bOwn.Content.ReadAsStringAsync());
+            Assert.False(body.RootElement.GetProperty("stated").GetBoolean());
+            Assert.False(body.RootElement.TryGetProperty("budget", out _));
+        }
+        // Exact input only; scope and market are required.
+        foreach (var (bad, code) in new (object Body, string Code)[]
+        {
+            (stated with { amount = "6069.671", idempotencyKey = "fixture-budget-0003" }, "BUDGET_AMOUNT_NOT_EXACT_MINOR_UNITS"),
+            (stated with { amount = "1,000", idempotencyKey = "fixture-budget-0004" }, "BUDGET_AMOUNT_NOT_EXACT_DECIMAL"),
+            (stated with { currency = "XYZ", idempotencyKey = "fixture-budget-0005" }, "CURRENCY_UNSUPPORTED"),
+            (stated with { marketCountry = (string)null!, idempotencyKey = "fixture-budget-0006" }, "MARKET_COUNTRY_REQUIRED"),
+            (stated with { marketCountry = "PHL", idempotencyKey = "fixture-budget-0007" }, "MARKET_COUNTRY_INVALID"),
+            (new { amount = "10", currency = "PHP", marketCountry = "PH", idempotencyKey = "fixture-budget-0008" }, "OPPORTUNITY_SCOPE_REQUIRED"),
+        })
+        {
+            using var refused = await a.PostAsJsonAsync(budget, bad);
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.Contains(code, await refused.Content.ReadAsStringAsync());
+        }
+        using (var latest = await a.GetAsync(budget + "?campaignId=" + aDraft))
+        {
+            using var body = JsonDocument.Parse(await latest.Content.ReadAsStringAsync());
+            Assert.True(body.RootElement.GetProperty("stated").GetBoolean());
+            Assert.Equal(606967L, body.RootElement.GetProperty("budget").GetProperty("amountMinor").GetInt64());
+        }
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            var opportunity = (await db.Campaigns.SingleAsync(x => x.Id == aDraft)).AdvertiserOpportunityId!.Value;
+            // The draft's opportunity stays an UNVERIFIED draft: stating a budget creates no quote, order or verification.
+            var opp = await db.AdvertiserOpportunities.SingleAsync(x => x.Id == opportunity);
+            Assert.Equal(("DRAFT", "UNVERIFIED"), (opp.Status, opp.AuthorityStatus));
+            Assert.False(await db.Quotes.AnyAsync(q => q.AdvertiserOpportunityId == opportunity));
+            var read = await Bliss.Api.Operations.CustomQuoteDesk.CustomerBudgetAsync(db, aId, opportunity, default);
+            Assert.Equal((6069.67m, "PHP", "PH"), (read!.Amount, read.CurrencyCode, read.MarketCountryCode));
+            Assert.Null(await Bliss.Api.Operations.CustomQuoteDesk.CustomerBudgetAsync(db, bId, opportunity, default));
+        }
+        await using (var c = new NpgsqlConnection(isolated.ConnectionString))
+        {
+            await c.OpenAsync();
+            await using var count = new NpgsqlCommand("SELECT count(*) FROM commercial.customer_budget_statements", c);
+            Assert.Equal(1L, (long)(await count.ExecuteScalarAsync())!);
+        }
+    }
+
+    // AGM-015 T02 functional acceptance, end to end on a disposable PostgreSQL database in production's request mode
+    // (restricted preview, public-advertiser-registration gate) with the #929 commercial review lane and its own subject
+    // allowlist. Explicitly synthetic fixtures only; nothing here touches a hosted database.
+    //   customer (authenticated, consented) states PHP 1234.56 on its own draft over HTTP
+    //   -> a separate test-only VERIFIED ACTIVE PH opportunity gets a real APPROVED placement quote through the existing
+    //      placement desk (evidence-backed rate, author != independent reviewer)
+    //   -> allowlisted staff reviews, links the exact statement and previews: linked budget, WITHIN_BUDGET
+    //   -> a newer customer statement withholds the link (REVIEW_REQUIRED_NEWER_STATEMENT); re-linking it reads EXCEEDS_BUDGET
+    //   -> revoked customer consent withholds it (REVIEW_REQUIRED_CUSTOMER_CONSENT) without changing any record
+    //   -> issuance stays closed; no offer, order, payment or hold is written.
+    [Fact]
+    public async Task Http_e2e_customer_budget_staff_link_and_dynamic_quote_preview_with_issuance_closed()
+    {
+        await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
+        // The dedicated PG18 job sets TASK3B_REQUIRE_PG18=1, so TryCreate throws instead of returning null there: this
+        // scenario cannot be silently skipped in that job. Only local runs without PostgreSQL return here.
+        if (isolated is null) return;
+        const string staffSubject = "fixture-commercial-staff";
+        await using var factory = new AdvertiserPrivacyHttpFactory(
+            postgresConnectionString: isolated.ConnectionString, operatorReviewEnabled: true,
+            membershipProfileEnabled: true, campaignDraftsEnabled: true,
+            extraSettings: new Dictionary<string, string>
+            {
+                ["Runtime:RestrictedPreview"] = "true",
+                ["Runtime:PublicAdvertiserRegistrationOnly"] = "true",
+                [CommercialReviewAccess.FlagKey] = "true",
+                [CommercialReviewAccess.SubjectsKey + ":0"] = staffSubject,
+                ["Runtime:CustomQuoteDesk:CommissionPolicy:MinimumBasisPoints"] = "2000",   // isolated test configuration
+                ["Runtime:CustomQuoteDesk:CommissionPolicy:MaximumBasisPoints"] = "2500",
+            });
+        const string drafts = "/api/advertisers/my-campaign-drafts", budget = drafts + "/budget";
+        const string links = "/api/internal/customer-budget-links", preview = "/api/internal/custom-quote-desk/preview";
+        DbContextOptions<BlissDbContext> options = new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(isolated.ConnectionString).Options;
+        await using (var c = new NpgsqlConnection(isolated.ConnectionString))
+        {
+            await c.OpenAsync();
+            await using var schema = new NpgsqlCommand("CREATE SCHEMA IF NOT EXISTS commercial", c);
+            await schema.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(Bliss.Api.Operations.CustomerBudgetStatements.InstallOutcome.Installed,
+            await Bliss.Api.Operations.CustomerBudgetStatements.InstallOnceAsync(isolated.ConnectionString));
+
+        // 1. Customer: register, operator-approved membership with original consent, one draft, budget PHP 1234.56 (PH).
+        using var customer = IdentityClient(factory, "fixture-e2e-customer");
+        var advertiserId = await Register(customer, "Fictional E2E Advertiser");
+        using (var reviewer = IdentityClient(factory, "fixture-operator", "operator"))
+        {
+            using var queue = await reviewer.GetAsync("/api/advertisers/operator-review");
+            using var json = JsonDocument.Parse(await queue.Content.ReadAsStringAsync());
+            reviewer.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(reviewer));
+            var receiptId = json.RootElement.EnumerateArray().Single(x => x.GetProperty("advertiserId").GetGuid() == advertiserId)
+                .GetProperty("receiptId").GetGuid();
+            Assert.Equal(HttpStatusCode.OK, (await reviewer.PostAsJsonAsync("/api/advertisers/operator-review", new { receiptId, advertiserId,
+                subject = "fixture-e2e-customer", businessIdentityReviewed = true, consentReviewed = true })).StatusCode);
+        }
+        var draft = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Created, (await customer.PostAsJsonAsync(drafts, new { requestKey = draft, name = "E2E campaign", brief = "Synthetic." })).StatusCode);
+        Guid statementId;
+        using (var stated = await customer.PostAsJsonAsync(budget, new { campaignId = draft, amount = "1234.56", currency = "PHP", marketCountry = "PH",
+                   idempotencyKey = "e2e-budget-0001" }))
+        {
+            Assert.Equal(HttpStatusCode.Created, stated.StatusCode);
+            using var body = JsonDocument.Parse(await stated.Content.ReadAsStringAsync());
+            Assert.Equal(123456L, body.RootElement.GetProperty("budget").GetProperty("amountMinor").GetInt64());
+            statementId = body.RootElement.GetProperty("budget").GetProperty("id").GetGuid();
+        }
+
+        // 2. Test-only commercial fixture for the same advertiser: a separate VERIFIED ACTIVE PH opportunity, verified creator,
+        //    approved match, PHP market with a verified economic profile and an evidence benchmark.
+        var now = DateTime.UtcNow.AddHours(-1);
+        Guid opportunity = Guid.NewGuid(), program = Guid.NewGuid(), market = Guid.NewGuid(), creator = Guid.NewGuid(), content = Guid.NewGuid();
+        Guid slot = Guid.NewGuid(), match = Guid.NewGuid(), evaluation = Guid.NewGuid(), rule = Guid.NewGuid(), pricingModel = Guid.NewGuid();
+        var pricingCode = "E2E-" + pricingModel.ToString("N")[..12];
+        Guid workspace;
+        await using (var db = new BlissDbContext(options))
+        {
+            db.AdvertiserPrograms.Add(new AdvertiserProgram { Id = program, AdvertiserId = advertiserId, Name = "E2E program", Status = "ACTIVE" });
+            db.AdvertiserOpportunities.Add(new AdvertiserOpportunity { Id = opportunity, AdvertiserProgramId = program, Name = "E2E verified PH opportunity",
+                MarketCountryCode = "PH", Language = "en", Status = "ACTIVE", AuthorityStatus = "VERIFIED" });
+            db.Add(new RuleVersion { Id = rule, Version = "e2e-" + rule.ToString("N"), Name = "E2E rules", IsActive = true, CreatedAt = now });
+            db.Add(new PricingModel { Id = pricingModel, Code = pricingCode, Name = "E2E placement", IsActive = true });
+            db.Add(new PricingRuleVersion { Id = Guid.NewGuid(), Version = "e2e-" + Guid.NewGuid().ToString("N"), Name = "E2E pricing",
+                DocumentJson = "{}", IsActive = true, CreatedAt = DateTime.UtcNow.AddMinutes(-1) });
+            db.Add(new GeographicMarket { Id = market, CountryCode = "PH", CityName = "Synthetic City", MarketCode = "E2E-" + market.ToString("N"),
+                CurrencyCode = "PHP", IsActive = true, CreatedAt = now });
+            db.Add(new MarketEconomicProfile { Id = Guid.NewGuid(), GeographicMarketId = market, Version = 1, ConfidenceLevel = "MEDIUM",
+                VerificationStatus = "VERIFIED", EffectiveAt = now.AddDays(-1), CreatedAt = now });
+            db.Add(new InventoryRateBenchmark { Id = Guid.NewGuid(), GeographicMarketId = market, PricingModelId = pricingModel,
+                InventorySlotType = "MID_ROLL", RangeLow = 400m, RangeHigh = 800m, CurrencyCode = "PHP", EffectiveAt = now.AddDays(-1), CreatedAt = now });
+            db.Add(new Bliss.Domain.Entities.Creator { Id = creator, Name = "E2E creator", CountryCode = "PH", PrimaryLanguage = "en",
+                AuthorityStatus = "VERIFIED", CreatedAt = now, UpdatedAt = now });
+            db.Add(new ContentItem { Id = content, CreatorId = creator, ContentType = "VIDEO", Title = "E2E episode", CreatedAt = now });
+            db.Add(new AdInventorySlot { Id = slot, ContentItemId = content, SlotType = "MID_ROLL", DurationSeconds = 30, IsAvailable = true });
+            db.Add(new BlissMatch { Id = match, CreatorId = creator, AdvertiserOpportunityId = opportunity, RuleVersionId = rule,
+                Status = "APPROVED", OverallScore = 90, ConfidenceScore = 80, CreatedAt = now });
+            db.Add(new MatchEvaluationRun { Id = evaluation, BlissMatchId = match, CreatorId = creator, RuleVersionId = rule,
+                AlgorithmVersion = "e2e", StartedAt = now, CompletedAt = now.AddMinutes(1), Status = "COMPLETED", MatchStatus = "APPROVED" });
+            db.Add(new MatchReviewDecision { Id = Guid.NewGuid(), BlissMatchId = match, CreatorId = creator, MatchEvaluationRunId = evaluation,
+                SourceSystem = "E2E_TEST", IdempotencyKey = "e2e-match-review", ReviewerLabel = "staff", Decision = "APPROVE",
+                ResultingMatchStatus = "APPROVED", Rationale = "fixture", Status = "COMPLETED",
+                StartedAt = now.AddMinutes(2), CompletedAt = now.AddMinutes(3), InputSnapshot = "{}" });
+            var existing = await db.WeddingPlannerWorkspaces.Where(x => x.AdvertiserId == advertiserId && x.IsPrimary && x.Status == "ACTIVE")
+                .Select(x => x.Id).ToListAsync();
+            if (existing.Count == 1) workspace = existing[0];
+            else
+            {
+                Assert.Empty(existing);
+                workspace = Guid.NewGuid();
+                db.WeddingPlannerWorkspaces.Add(new WeddingPlannerWorkspace { Id = workspace, AdvertiserId = advertiserId, IsPrimary = true,
+                    Status = "ACTIVE", SourceSystem = "E2E_TEST", IdempotencyKey = "e2e-workspace", CreatedAt = now, UpdatedAt = now });
+            }
+            await db.SaveChangesAsync();
+        }
+
+        // 3. The existing placement desk prices from evidence and an independent reviewer approves (existing approved-staff lane,
+        //    used here only as fixture setup; the HTTP lane under test never reaches it).
+        var deskAuth = new BlissAuthenticationOptions { Enabled = true, SupabaseEnabled = true, Authority = "https://issuer.example",
+            StaffCreativeReadinessRequested = true, StaffCreativePreparationRequested = true,
+            ApprovedTestSubjects = ["author", "lead"], ApprovedRegistrationOperatorSubjects = ["author", "lead"] };
+        var deskOn = Microsoft.Extensions.Configuration.MemoryConfigurationBuilderExtensions.AddInMemoryCollection(
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder(),
+            new Dictionary<string, string?> { [StaffPlacementQuoteController.EnabledKey] = "true" }).Build();
+        T As<T>(T controller, string subject, string role) where T : Microsoft.AspNetCore.Mvc.ControllerBase
+        {
+            controller.ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext {
+                User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", subject),
+                    new Claim("roles", role, ClaimValueTypes.String, deskAuth.Authority, deskAuth.Authority) }, "test", "name", "roles")) } };
+            return controller;
+        }
+        StaffPlacementQuoteController Desk(BlissDbContext db) =>
+            new(db, deskAuth, deskOn, new RateRecommendationService(db), new QuoteService(db));
+        JsonElement Ok(Microsoft.AspNetCore.Mvc.IActionResult r) =>
+            JsonSerializer.SerializeToElement(Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(r).Value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        JsonElement rate, quote;
+        await using (var db = new BlissDbContext(options))
+            rate = Ok(await As(Desk(db), "author", "bliss.operator").Rate(new(match, slot, market, pricingCode), default));
+        Assert.Equal("PHP", rate.GetProperty("currency").GetString());
+        await using (var db = new BlissDbContext(options))
+            quote = Ok(await As(Desk(db), "author", "bliss.operator").Create(new(match, rate.GetProperty("recommendationId").GetGuid(), workspace,
+                rate.GetProperty("planSha256").GetString()!, true), default));
+        var quoteId = quote.GetProperty("quoteId").GetGuid();
+        await using (var db = new BlissDbContext(options))
+            Assert.Equal("APPROVED", Ok(await As(Desk(db), "lead", "bliss.admin").Review(new(quoteId, quote.GetProperty("quoteVersionId").GetGuid(),
+                workspace, "APPROVED", "Reviewed synthetic evidence.", true), default)).GetProperty("status").GetString());
+
+        // 4. Allowlisted staff over HTTP: review, link the exact statement, preview with the linked budget.
+        using var staff = IdentityClient(factory, staffSubject, "role-mapped-operator");
+        staff.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(staff));
+        using (var unlisted = IdentityClient(factory, "fixture-unlisted-staff", "role-mapped-operator"))
+            Assert.Equal(HttpStatusCode.Forbidden, (await unlisted.GetAsync(links + "?advertiserId=" + advertiserId)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await customer.GetAsync(links + "?advertiserId=" + advertiserId)).StatusCode);
+        using (var review = await staff.GetAsync(links + "?advertiserId=" + advertiserId))
+        {
+            Assert.Equal(HttpStatusCode.OK, review.StatusCode);
+            using var body = JsonDocument.Parse(await review.Content.ReadAsStringAsync());
+            var s = Assert.Single(body.RootElement.GetProperty("statements").EnumerateArray());
+            Assert.Equal((statementId, 123456L, "PH"), (s.GetProperty("statementId").GetGuid(), s.GetProperty("amountMinor").GetInt64(),
+                s.GetProperty("marketCountry").GetString()));
+            var o = Assert.Single(body.RootElement.GetProperty("opportunities").EnumerateArray());
+            Assert.Equal((opportunity, "NONE"), (o.GetProperty("opportunityId").GetGuid(), o.GetProperty("linkState").GetString()));
+            Assert.Equal(quoteId, Assert.Single(body.RootElement.GetProperty("quotes").EnumerateArray()).GetProperty("quoteId").GetGuid());
+        }
+        var previewBody = new { quoteId, marginBasisPoints = 0, taxJurisdiction = "PH", taxBasisPoints = 1200,
+            taxSourceReference = "Synthetic staff-verified tax basis", taxVerified = true, validDays = 14, commissionBasisPoints = 2250 };
+        async Task<JsonElement> Preview()
+        {
+            using var r = await staff.PostAsJsonAsync(preview, previewBody);
+            var text = await r.Content.ReadAsStringAsync();
+            Assert.True(r.StatusCode == HttpStatusCode.OK, $"{r.StatusCode}: {text[..Math.Min(text.Length, 3000)]}");
+            using var doc = JsonDocument.Parse(text);
+            return doc.RootElement.Clone();
+        }
+        var before = await Preview();
+        Assert.Equal(("NOT_EVALUATED", "NONE"), (before.GetProperty("customerBudget").GetString(), before.GetProperty("customerBudgetLink").GetString()));
+        // A ready, evidence-backed dynamic quotation (no universal price): every required input is present.
+        Assert.True(before.GetProperty("status").GetString() == "READY", before.GetProperty("informationRequired").GetRawText());
+        Assert.False(before.GetProperty("issuable").GetBoolean());                        // issuance blockers remain
+        var totalMinor = before.GetProperty("totalMinor").GetInt64();
+        Assert.True(totalMinor is > 0 and <= 123456, totalMinor.ToString());
+
+        object Link(Guid statement, long amount, string key) => new { statementId = statement, targetOpportunityId = opportunity,
+            expectedAmountMinor = amount, expectedCurrency = "PHP", expectedMarketCountry = "PH", budgetReviewed = true, idempotencyKey = key };
+        Assert.Equal(HttpStatusCode.Created, (await staff.PostAsJsonAsync(links, Link(statementId, 123456, "e2e-link-0001"))).StatusCode);
+        var linked = await Preview();
+        Assert.Equal(("WITHIN_BUDGET", "CURRENT", Bliss.Api.Operations.CustomerBudgetLinks.LinkedSource),
+            (linked.GetProperty("customerBudget").GetString(), linked.GetProperty("customerBudgetLink").GetString(),
+             linked.GetProperty("customerBudgetSource").GetString()));
+        Assert.Equal(totalMinor, linked.GetProperty("totalMinor").GetInt64());            // the budget never moves the price
+        Assert.NotEqual(before.GetProperty("previewSha256").GetString(), linked.GetProperty("previewSha256").GetString());
+
+        // 5. Updated budget detection: a newer, lower customer statement withholds the reviewed link until staff re-link it.
+        var lower = (totalMinor - 1) / 100m;
+        Guid lowerId;
+        using (var restated = await customer.PostAsJsonAsync(budget, new { campaignId = draft,
+                   amount = lower.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture), currency = "PHP", marketCountry = "PH",
+                   idempotencyKey = "e2e-budget-0002" }))
+        {
+            Assert.Equal(HttpStatusCode.Created, restated.StatusCode);
+            using var body = JsonDocument.Parse(await restated.Content.ReadAsStringAsync());
+            lowerId = body.RootElement.GetProperty("budget").GetProperty("id").GetGuid();
+        }
+        var stale = await Preview();
+        Assert.Equal(("NOT_EVALUATED", Bliss.Api.Operations.CustomerBudgetLinks.ReviewNewer),
+            (stale.GetProperty("customerBudget").GetString(), stale.GetProperty("customerBudgetLink").GetString()));
+        using (var superseded = await staff.PostAsJsonAsync(links, Link(statementId, 123456, "e2e-link-0002")))
+            Assert.Contains("STATEMENT_SUPERSEDED", await superseded.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Created, (await staff.PostAsJsonAsync(links, Link(lowerId, totalMinor - 1, "e2e-link-0003"))).StatusCode);
+        Assert.Equal(("EXCEEDS_BUDGET", "CURRENT"), (await Preview()) is var relinked
+            ? (relinked.GetProperty("customerBudget").GetString(), relinked.GetProperty("customerBudgetLink").GetString()) : default);
+
+        // 6. Customer consent protection: revoking the membership withholds the linked budget; no link or statement changes.
+        async Task<(int Links, long Statements)> Records()
+        {
+            await using var db = new BlissDbContext(options);
+            var events = await db.WeddingPlannerAuditEvents.CountAsync(x => x.Action == Bliss.Api.Operations.CustomerBudgetLinks.Action);
+            await using var c = new NpgsqlConnection(isolated.ConnectionString);
+            await c.OpenAsync();
+            await using var count = new NpgsqlCommand("SELECT count(*) FROM commercial.customer_budget_statements", c);
+            return (events, (long)(await count.ExecuteScalarAsync())!);
+        }
+        var recordsBefore = await Records();
+        Assert.Equal((2, 2L), recordsBefore);
+        await using (var db = new BlissDbContext(options))
+        {
+            (await db.AdvertiserAccountMemberships.SingleAsync(m => m.AdvertiserId == advertiserId)).Status = "REVOKED";
+            await db.SaveChangesAsync();
+        }
+        var revoked = await Preview();
+        Assert.Equal(("NOT_EVALUATED", Bliss.Api.Operations.CustomerBudgetLinks.ReviewConsent),
+            (revoked.GetProperty("customerBudget").GetString(), revoked.GetProperty("customerBudgetLink").GetString()));
+        Assert.Equal(recordsBefore, await Records());
+        Assert.Equal(HttpStatusCode.Forbidden, (await customer.GetAsync(budget + "?campaignId=" + draft)).StatusCode);
+
+        // 7. Issuance stays closed at the edge; no offer, order, payment, hold or customer-visible record exists.
+        using (var issue = await staff.PostAsJsonAsync("/api/internal/custom-quote-desk/issue", new { quoteId }))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, issue.StatusCode);
+        await using (var db = new BlissDbContext(options))
+        {
+            Assert.False(await db.WeddingPlannerAuditEvents.AnyAsync(x => x.Action != Bliss.Api.Operations.CustomerBudgetLinks.Action
+                && (x.Action.Contains("OFFER") || x.Action.Contains("HOLD") || x.Action.Contains("PAYMENT") || x.Action.Contains("ACCEPT"))));
+            Assert.Equal("APPROVED", (await db.Quotes.AsNoTracking().SingleAsync(q => q.Id == quoteId)).Status);
+            Assert.False(await db.QuoteOutcomes.AnyAsync());
+            var draftOpportunity = (await db.Campaigns.AsNoTracking().SingleAsync(x => x.Id == draft)).AdvertiserOpportunityId!.Value;
+            var draftOpp = await db.AdvertiserOpportunities.AsNoTracking().SingleAsync(o => o.Id == draftOpportunity);
+            Assert.Equal(("DRAFT", "UNVERIFIED"), (draftOpp.Status, draftOpp.AuthorityStatus));
+        }
+        await using (var c = new NpgsqlConnection(isolated.ConnectionString))
+        {
+            await c.OpenAsync();
+            // Check presence first: PostgreSQL resolves a missing relation at parse time, even behind OR.
+            await using var present = new NpgsqlCommand("SELECT to_regclass('commercial.custom_quote_offers') IS NOT NULL", c);
+            if ((bool)(await present.ExecuteScalarAsync())!)
+            {
+                await using var offers = new NpgsqlCommand("SELECT count(*) FROM commercial.custom_quote_offers", c);
+                Assert.Equal(0L, (long)(await offers.ExecuteScalarAsync())!);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Http_membership_approval_activates_only_own_profile_and_revocation_denies_existing_session()
     {
         await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
@@ -837,6 +1211,12 @@ internal sealed class AdvertiserPrivacyTestAuthHandler(
             case "operator":
                 claims.Add(new Claim("roles", "bliss.operator", ClaimValueTypes.String, Issuer, Issuer));
                 break;
+            // AGM-015 T02: a staff identity whose role claim type is the configured "roles" (as the production identity
+            // provider maps it), so IsInRole-based staff checks see it. Used only by the commercial review acceptance.
+            case "role-mapped-operator":
+                claims.Add(new Claim("roles", "bliss.operator", ClaimValueTypes.String, Issuer, Issuer));
+                return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(
+                    new ClaimsPrincipal(new ClaimsIdentity(claims, FixtureScheme, "sub", "roles")), FixtureScheme)));
             default:
                 return Task.FromResult(AuthenticateResult.Fail("Unknown fictional test identity."));
         }

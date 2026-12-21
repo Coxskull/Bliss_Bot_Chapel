@@ -7,6 +7,9 @@ on:
       - 'frontend/public/advertiser-dashboard.js'
       - 'frontend/public/advertiser-dashboard.html'
       - 'frontend/public/advertiser-campaign-drafts.js'
+      - 'frontend/public/advertiser-campaign-budget.js'
+      - 'scripts/advertiser-campaign-budget-runtime.test.mjs'
+      - 'Bliss.Api/Controllers/AdvertiserCampaignDraftsController.cs'
       - 'scripts/task3-advertiser-dashboard-unit.mjs'
       - 'scripts/advertiser-campaign-save-runtime.test.mjs'
       - 'scripts/advertiser-campaign-workspace-contract.test.mjs'
@@ -38,3 +41,7 @@ jobs:
         run: |
           node --check frontend/public/advertiser-campaign-drafts.js
           node --test scripts/advertiser-campaign-save-runtime.test.mjs scripts/advertiser-campaign-workspace-contract.test.mjs
+      - name: Verify advertiser campaign budget panel offline (AGM-015 T02)
+        run: |
+          node --check frontend/public/advertiser-campaign-budget.js
+          node --test scripts/advertiser-campaign-budget-runtime.test.mjs

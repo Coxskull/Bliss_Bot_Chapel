@@ -30,6 +30,13 @@ public static class AdvertiserRegistrationBoundary
             && path.Equals("/api/advertisers/my-campaign-drafts", StringComparison.OrdinalIgnoreCase)
             && BlissAuthorization.CanResolveAdvertiserMembershipProfile(context.User, options))
             return false;
+        // AGM-015 T02: the member's own stated campaign budget (same membership rule as drafts; the controller enforces
+        // own-draft or own-opportunity scope). No other API is opened.
+        if (options.AdvertiserCampaignDraftsRequested
+            && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsPost(context.Request.Method))
+            && path.Equals("/api/advertisers/my-campaign-drafts/budget", StringComparison.OrdinalIgnoreCase)
+            && BlissAuthorization.CanResolveAdvertiserMembershipProfile(context.User, options))
+            return false;
         if (options.AdvertiserCampaignDraftsRequested && options.AdvertiserCreativeHandoffPreviewRequested
             && HttpMethods.IsPost(context.Request.Method)
             && path.Equals("/api/advertisers/my-campaign-drafts/creative-handoff-preview", StringComparison.OrdinalIgnoreCase)

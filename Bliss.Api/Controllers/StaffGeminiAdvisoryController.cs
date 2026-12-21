@@ -93,7 +93,51 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                 || string.IsNullOrEmpty(receipt.EvidenceSha256)
                 || receipt.EvidenceSha256 != config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"]))
             return StatusCode(403);
-        return Ok(new { receipt, providerCall = false, executionAuthorized = false });
+        // Only engineering permits carry an evidence-bound identity. This is a present-time
+        // diagnostic, not proof of a prior dispatch result or authorization to execute.
+        var topic = config["GEMINI_SECOND_OPINION_AUTHORIZED_TOPIC"] ?? "";
+        var evidenceSha256 = config["GEMINI_SECOND_OPINION_AUTHORIZED_EVIDENCE_SHA256"];
+        if (!GeminiSecondOpinionProvider.RequiresEngineeringEvidence(topic)
+            || evidenceSha256 is null || !Regex.IsMatch(evidenceSha256, @"\A[0-9a-f]{64}\z"))
+            return Ok(new { receipt, providerCall = false, executionAuthorized = false });
+        // Do not attest ABSENT for a different or malformed durable receipt.
+        if (receipt is not null && (receipt.Topic != topic || receipt.EvidenceSha256 != evidenceSha256))
+            return StatusCode(403);
+        var reserve = GeminiSecondOpinionProvider.MinimumReservationUsd;
+        // Read-only baseline, deliberately excluding exceptions; never advertise readiness
+        // for an exception-bound permit without evaluating that exact exception.
+        var exceptionConfigured = new[] {
+            "GEMINI_SECOND_OPINION_FOLLOWUP_PERMIT_ID",
+            "GEMINI_SECOND_OPINION_ACCOUNT_TRANSITION_PERMIT_ID",
+            "GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"
+        }.Any(name => Guid.TryParse(config[name], out var bound) && bound == permit);
+        var unresolved = await db.Database.SqlQuery<int>($"""
+            SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+            WHERE ("ActualUsd" IS NULL AND ("Status" <> 'ANSWERED' OR "MeteredEstimateUsd" IS NULL))
+                OR "ActualUsd" > "ReservedUsd" OR "MeteredEstimateUsd" > "ReservedUsd"
+            """).SingleAsync(ct);
+        var overReservation = await db.ControlledAiRuns.AsNoTracking()
+            .AnyAsync(x => x.CostStatus == "OVER_RESERVATION", ct);
+        var options = runtime.ControlledAi;
+        var day = DateTime.UtcNow.Date;
+        var daily = await db.ControlledAiDailyUsage.AsNoTracking().SingleOrDefaultAsync(x => x.Day == day, ct);
+        var total = await db.ControlledAiBudgetLedgers.AsNoTracking().SingleOrDefaultAsync(x => x.Id == 1, ct);
+        var capacity = !options.Enabled ? "CONTROLLED_AI_DISABLED"
+            : (daily?.Calls ?? 0) >= options.MaxCallsPerDay
+                || (daily?.ReservedUsd ?? 0) + reserve > options.DailyBudgetUsd
+                || (total?.ReservedUsd ?? 0) + reserve > options.TotalBudgetUsd
+                ? "SHARED_CAPACITY_EXHAUSTED" : "AVAILABLE";
+        return Ok(new {
+            receipt, providerCall = false, executionAuthorized = false,
+            configured = new { permit, topic, evidenceSha256 },
+            durableReceipt = receipt is null ? "ABSENT" : "PRESENT",
+            admission = new {
+                scope = "CURRENT_BASELINE_ONLY", exceptionConfigured,
+                unresolvedCount = unresolved,
+                reconciliationRequired = unresolved != 0 || overReservation,
+                capacity
+            }
+        });
     }
 
     [HttpPost("advise")]
@@ -205,6 +249,43 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
                         return Conflict(new { error = "AI_COST_RECONCILIATION_REQUIRED", providerCall = false });
                 }
             }
+            // Account transition: the Google account that served earlier reservations is
+            // no longer accessible, so their billing can never be exported. One exact
+            // owner-authorized recommendation may proceed past exactly three named
+            // historical UNKNOWN reservations. They stay UNKNOWN at their original
+            // reservation: never settled, released or deleted, and the ledger keeps them.
+            // Not combinable with a follow-up binding or a capacity exception.
+            var accountTransition = false;
+            if (Guid.TryParse(config["GEMINI_SECOND_OPINION_ACCOUNT_TRANSITION_PERMIT_ID"], out var transitionPermit)
+                && transitionPermit == permit)
+            {
+                var transitionIds = (config["GEMINI_SECOND_OPINION_ACCOUNT_TRANSITION_UNKNOWN_IDS"] ?? "")
+                    .Split(',', StringSplitOptions.TrimEntries)
+                    .Select(value => Guid.TryParse(value, out var parsedTransitionId) ? parsedTransitionId : Guid.Empty).ToArray();
+                if (allowedUnknown != Guid.Empty
+                    || request.Topic != "ENGINEERING_RECOMMENDATION"
+                    || model != GeminiSecondOpinionProvider.Model
+                    || string.IsNullOrEmpty(evidenceSha256)
+                    || !string.Equals(config["GEMINI_SECOND_OPINION_ACCOUNT_TRANSITION_EVIDENCE_SHA256"], evidenceSha256, StringComparison.Ordinal)
+                    || transitionIds.Length != 3 || transitionIds.Distinct().Count() != 3
+                    || transitionIds.Any(named => named == Guid.Empty || named == permit)
+                    || (Guid.TryParse(config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"], out var transitionException)
+                        && transitionException == permit))
+                    return Conflict(new { error = "GEMINI_ACCOUNT_TRANSITION_PERMIT_REQUIRED", providerCall = false });
+                var retained = await db.Database.SqlQuery<int>($"""
+                    SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
+                    WHERE "Id" IN ({transitionIds[0]}, {transitionIds[1]}, {transitionIds[2]}) AND "Status" = 'UNKNOWN'
+                        AND "ReservedUsd" = {reserve} AND "ActualUsd" IS NULL AND "FinishedAt" IS NOT NULL
+                    """).SingleAsync(ct);
+                if (retained != 3)
+                    return Conflict(new { error = "AI_COST_RECONCILIATION_REQUIRED",
+                        reason = "ACCOUNT_TRANSITION_UNKNOWN_MISMATCH", providerCall = false });
+                allowedUnknown = transitionIds[0];
+                allowedSecondUnknown = transitionIds[1];
+                allowedThirdUnknown = transitionIds[2];
+                namedCount = 3;
+                accountTransition = true;
+            }
             var unresolved = await db.Database.SqlQuery<int>($"""
                 SELECT count(*)::integer AS "Value" FROM "InternalGeminiAdvisoryReceipts"
                 WHERE ("ActualUsd" IS NULL AND ("Status" <> 'ANSWERED' OR "MeteredEstimateUsd" IS NULL)
@@ -220,7 +301,7 @@ public class StaffGeminiAdvisoryController(BlissDbContext db, BlissAuthenticatio
             // Explicit owner approval of one additional $0.01 advisory reservation
             // may exceed the shared capacity ceiling for this exact follow-up only.
             // Do not change the paid image configuration or reduce existing ledger totals.
-            var ownerCapacityException = allowedUnknown != Guid.Empty
+            var ownerCapacityException = !accountTransition && allowedUnknown != Guid.Empty
                 && Guid.TryParse(config["GEMINI_SECOND_OPINION_CAPACITY_EXCEPTION_PERMIT_ID"], out var exceptionPermit)
                 && exceptionPermit == permit
                 && daily is not null && total is not null
