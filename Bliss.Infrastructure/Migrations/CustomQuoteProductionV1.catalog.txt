@@ -1,0 +1,49 @@
+COL|custom_quote_production_events|artifact_sha256|character(64)|false|
+COL|custom_quote_production_events|event|character varying(40)|true|
+COL|custom_quote_production_events|idempotency_key|character varying(120)|true|
+COL|custom_quote_production_events|id|uuid|true|
+COL|custom_quote_production_events|order_id|uuid|true|
+COL|custom_quote_production_events|recorded_at|timestamp with time zone|true|clock_timestamp()
+COL|custom_quote_production_events|recorded_by_subject|character varying(200)|true|
+COL|custom_quote_production_events|reference|character varying(200)|false|
+COL|custom_quote_production_events|sequence|integer|true|
+COL|custom_quote_production_orders|idempotency_key|character varying(120)|true|
+COL|custom_quote_production_orders|id|uuid|true|
+COL|custom_quote_production_orders|offer_id|uuid|true|
+COL|custom_quote_production_orders|opened_at|timestamp with time zone|true|clock_timestamp()
+COL|custom_quote_production_orders|opened_by_subject|character varying(200)|true|
+COL|custom_quote_production_orders|settlement_outcome_id|uuid|true|
+COL|custom_quote_production_orders|terms_sha256|character(64)|true|
+CON|custom_quote_production_events|c|CHECK ((((event)::text = ANY ((ARRAY['QA_PASSED'::character varying, 'DELIVERED'::character varying])::text[])) = (artifact_sha256 IS NOT NULL)))
+CON|custom_quote_production_events|c|CHECK (((artifact_sha256 IS NULL) OR (artifact_sha256 ~ '^[0-9a-f]{64}$'::text)))
+CON|custom_quote_production_events|c|CHECK (((event)::text = ANY ((ARRAY['BRIEF_RECORDED'::character varying, 'IN_PRODUCTION'::character varying, 'QA_PASSED'::character varying, 'DELIVERED'::character varying, 'CUSTOMER_ACCEPTED'::character varying, 'ON_HOLD'::character varying, 'RESUMED'::character varying])::text[])))
+CON|custom_quote_production_events|c|CHECK (((reference IS NULL) OR (length(btrim((reference)::text)) > 0)))
+CON|custom_quote_production_events|c|CHECK ((length(btrim((idempotency_key)::text)) > 0))
+CON|custom_quote_production_events|c|CHECK ((length(btrim((recorded_by_subject)::text)) > 0))
+CON|custom_quote_production_events|c|CHECK ((sequence >= 1))
+CON|custom_quote_production_events|f|FOREIGN KEY (order_id) REFERENCES commercial.custom_quote_production_orders(id)
+CON|custom_quote_production_events|p|PRIMARY KEY (id)
+CON|custom_quote_production_events|u|UNIQUE (order_id, sequence)
+CON|custom_quote_production_events|u|UNIQUE (recorded_by_subject, idempotency_key)
+CON|custom_quote_production_orders|c|CHECK ((length(btrim((idempotency_key)::text)) > 0))
+CON|custom_quote_production_orders|c|CHECK ((length(btrim((opened_by_subject)::text)) > 0))
+CON|custom_quote_production_orders|c|CHECK ((terms_sha256 ~ '^[0-9a-f]{64}$'::text))
+CON|custom_quote_production_orders|f|FOREIGN KEY (offer_id) REFERENCES commercial.custom_quote_acceptances(offer_id)
+CON|custom_quote_production_orders|f|FOREIGN KEY (settlement_outcome_id) REFERENCES commercial.custom_quote_receipt_outcomes(id)
+CON|custom_quote_production_orders|p|PRIMARY KEY (id)
+CON|custom_quote_production_orders|u|UNIQUE (offer_id)
+CON|custom_quote_production_orders|u|UNIQUE (opened_by_subject, idempotency_key)
+CON|custom_quote_production_orders|u|UNIQUE (settlement_outcome_id)
+IDX|CREATE UNIQUE INDEX custom_quote_production_event_recorded_by_subject_idempoten_key ON commercial.custom_quote_production_events USING btree (recorded_by_subject, idempotency_key)
+IDX|CREATE UNIQUE INDEX custom_quote_production_events_order_id_sequence_key ON commercial.custom_quote_production_events USING btree (order_id, sequence)
+IDX|CREATE UNIQUE INDEX custom_quote_production_events_pkey ON commercial.custom_quote_production_events USING btree (id)
+IDX|CREATE UNIQUE INDEX custom_quote_production_order_opened_by_subject_idempotency_key ON commercial.custom_quote_production_orders USING btree (opened_by_subject, idempotency_key)
+IDX|CREATE UNIQUE INDEX custom_quote_production_orders_offer_id_key ON commercial.custom_quote_production_orders USING btree (offer_id)
+IDX|CREATE UNIQUE INDEX custom_quote_production_orders_pkey ON commercial.custom_quote_production_orders USING btree (id)
+IDX|CREATE UNIQUE INDEX custom_quote_production_orders_settlement_outcome_id_key ON commercial.custom_quote_production_orders USING btree (settlement_outcome_id)
+TRG|custom_quote_production_events|custom_quote_production_events_check|check_production_event|7|O
+TRG|custom_quote_production_events|custom_quote_production_events_no_mutation|reject_mutation|27|O
+TRG|custom_quote_production_events|custom_quote_production_events_no_truncate|reject_mutation|34|O
+TRG|custom_quote_production_orders|custom_quote_production_orders_check|check_production_order|7|O
+TRG|custom_quote_production_orders|custom_quote_production_orders_no_mutation|reject_mutation|27|O
+TRG|custom_quote_production_orders|custom_quote_production_orders_no_truncate|reject_mutation|34|O

@@ -288,6 +288,18 @@ public static class StripeCurrencyRules
 
     public static IReadOnlyCollection<string> ConfiguredCurrencies => Rules.Keys.ToArray();
 
+    /// <summary>Inverse of TryProviderAmount: the exact ISO minor amount for a provider amount, or false if inexact.</summary>
+    public static bool TryIsoAmount(long providerAmount, string currencyCode, out long isoMinor)
+    {
+        isoMinor = 0;
+        if (providerAmount <= 0 || !Iso4217.TryExponent(currencyCode, out var isoExponent) || !Rules.TryGetValue(currencyCode, out var rule)
+            || rule.ProviderExponent < isoExponent) return false;
+        var factor = Iso4217.Pow10(rule.ProviderExponent - isoExponent);
+        if (providerAmount % factor != 0) return false;
+        isoMinor = providerAmount / factor;
+        return true;
+    }
+
     /// <summary>Convert an ISO minor amount to the provider's integer amount, or return why it cannot be charged.</summary>
     public static bool TryProviderAmount(long isoMinor, string currencyCode, out long providerAmount, out string? reason)
     {
