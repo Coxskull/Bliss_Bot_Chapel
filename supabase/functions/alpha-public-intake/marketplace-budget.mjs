@@ -33,6 +33,7 @@ const nowMs = value => new Date(value).getTime();
 
 export function validateAdvertiserBrief(brief) {
   const formats = brief?.preferredMediaFormats;
+  const minimumShare = brief?.minimumTargetMarketShareBasisPoints;
   if (!brief || brief.kind !== "advertiser" ||
       !Number.isSafeInteger(brief.budgetMinor) || brief.budgetMinor <= 0 ||
       !validText(brief.currency,3) || !validText(brief.marketCode,80) ||
@@ -43,6 +44,7 @@ export function validateAdvertiserBrief(brief) {
       !Array.isArray(brief.languages) || !brief.languages.length ||
       brief.languages.some(x => !validText(x,80)) ||
       !(brief.audienceRequirements == null || (typeof brief.audienceRequirements === "string" && brief.audienceRequirements.length <= 500)) ||
+      (minimumShare !== undefined && (!Number.isSafeInteger(minimumShare) || minimumShare < 0 || minimumShare > 10000)) ||
       brief.contactConsent !== true)
     throw new Error("INVALID_OR_UNCONSENTED_BUDGET_BRIEF");
   return Object.freeze({
@@ -215,7 +217,7 @@ export function evaluateVerifiedInventory(briefInput, offers, policy, options={}
         !evidenceIsCurrent(offer.availabilityEvidence,now) ||
         !validText(offer.scope,160) || !validText(offer.offerId,120) ||
         !Number.isSafeInteger(offer.targetMarketShareBasisPoints) ||
-        offer.targetMarketShareBasisPoints < (brief.minimumTargetMarketShareBasisPoints || 0) ||
+        offer.targetMarketShareBasisPoints < (brief.minimumTargetMarketShareBasisPoints ?? 0) ||
         offer.targetMarketShareBasisPoints > 10000 ||
         !evidenceIsCurrent(offer.geographyEvidence,now)) {
       rejected.push({offerId:offer?.offerId||null,reason:"INVENTORY_EVIDENCE_OR_FIT_FAILED"});

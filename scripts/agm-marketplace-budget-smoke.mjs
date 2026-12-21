@@ -209,3 +209,55 @@ for (const marketCode of ["MADRID","LISBON","BUCHAREST","VILNIUS","MEDELLIN","SA
   assert.equal(mixed.preferred.offerId,lower.offerId);
 }
 console.log("Eight pilot markets verified at and one minor unit below the quote, including malformed inventory.");
+
+// Geographic share is an optional integer basis-point requirement, not a
+// coercible value. Reject a malformed brief before any matching or CRM action;
+// an invalid offer must not hide a valid candidate.
+let geographicBriefRefusals=0, geographicOfferRefusals=0, geographicBoundaryMatches=0;
+for (const marketCode of ["MADRID","LISBON","BUCHAREST","VILNIUS","MEDELLIN","SANTO_DOMINGO","MANILA","KUALA_LUMPUR"]) {
+  const currency=MARKET_CURRENCIES[marketCode];
+  const request={...localBrief,marketCode,currency};
+  const candidate={...localCreator,marketCode,currency};
+  const invalidMinimums=[-1,10001,0.5,NaN,Infinity,"5000","not-a-number",null,false,[],{}];
+  for (const minimumTargetMarketShareBasisPoints of invalidMinimums) {
+    const invalidBrief={...request,minimumTargetMarketShareBasisPoints};
+    assert.throws(()=>evaluateVerifiedInventory(invalidBrief,[candidate],policy,{now}),/INVALID_OR_UNCONSENTED_BUDGET_BRIEF/);
+    assert.throws(()=>evaluateLocalReachInventory(invalidBrief,[candidate],policy,{now}),/INVALID_OR_UNCONSENTED_BUDGET_BRIEF/);
+    geographicBriefRefusals+=2;
+  }
+  let crmCalls=0;
+  await assert.rejects(runSyntheticBudgetWorkflow({
+    brief:{...request,minimumTargetMarketShareBasisPoints:"not-a-number"},offers:[candidate],policy,now,
+    crm:{upsertContact:async()=>{crmCalls++;return {id:"UNEXPECTED"};}},
+    marketplace:{createPendingOpportunity:async()=>{throw new Error("UNEXPECTED_OPPORTUNITY");}}
+  }),/INVALID_OR_UNCONSENTED_BUDGET_BRIEF/);
+  assert.equal(crmCalls,0,"Invalid geography must be refused before the CRM adapter");
+  geographicBriefRefusals++;
+  const invalidShares=[-1,10001,0.5,NaN,Infinity,"5000",null,undefined];
+  for (const targetMarketShareBasisPoints of invalidShares) {
+    const bad={...candidate,offerId:"SYNTHETIC-INVALID-SHARE",targetMarketShareBasisPoints};
+    for (const evaluate of [evaluateVerifiedInventory,evaluateLocalReachInventory]) {
+      const result=evaluate(request,[bad,candidate],policy,{now});
+      assert.equal(result.rejectedCount,1);
+      assert.equal(result.preferred.offerId,candidate.offerId);
+      geographicOfferRefusals++;
+    }
+  }
+  const {minimumTargetMarketShareBasisPoints:unused,...optional}=request;
+  for (const evaluate of [evaluateVerifiedInventory,evaluateLocalReachInventory]) {
+    for (const min of [undefined,0,5000,10000]) {
+      const validBrief=min===undefined?optional:{...request,minimumTargetMarketShareBasisPoints:min};
+      const exact={...candidate,targetMarketShareBasisPoints:min??0};
+      assert.equal(evaluate(validBrief,[exact],policy,{now}).preferred.offerId,candidate.offerId);
+      geographicBoundaryMatches++;
+      if (min>0) {
+        assert.equal(evaluate(validBrief,[{...exact,targetMarketShareBasisPoints:min-1}],policy,{now}).result,"NO_SUSTAINABLE_MATCH");
+        geographicOfferRefusals++;
+      }
+    }
+  }
+}
+assert.equal(geographicBriefRefusals,184);
+assert.equal(geographicOfferRefusals,160);
+assert.equal(geographicBoundaryMatches,64);
+console.log(`Geographic share guard: ${geographicBriefRefusals} invalid-brief refusals, ${geographicOfferRefusals} invalid/below-minimum offer refusals and ${geographicBoundaryMatches} accepted boundaries across eight pilot markets; zero CRM calls on malformed briefs.`);
