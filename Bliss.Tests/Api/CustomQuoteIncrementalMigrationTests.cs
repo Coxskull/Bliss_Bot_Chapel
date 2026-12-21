@@ -24,41 +24,50 @@ public sealed class CustomQuoteIncrementalMigrationTests
         Assert.False(MigrationCommand.CustomQuoteRollbackRequested([rollback]));
     }
 
+    private const string P = CustomQuoteIncrementalMigration.PaymentsMigrationId;
+
     [Fact]
-    public void Real_migration_ids_are_the_reviewed_pair()
+    public void Real_migration_ids_are_the_reviewed_steps()
     {
         Assert.Equal("20261211060000_CustomQuotePersistence", Q);
+        Assert.Equal("20261211120000_CustomQuotePayments", P);
+        Assert.Equal([Q, P], CustomQuoteIncrementalMigration.Steps);
         Assert.Equal("20261205010000_CreatorIndustryEvidence", U);
     }
 
     [Fact]
-    public void Only_this_migration_or_it_plus_the_tolerated_one_may_be_pending()
+    public void Steps_apply_in_order_and_only_with_the_tolerated_unrelated_migration_pending()
     {
-        string[] known = ["p1", "p2", U, Q];
-        Assert.Equal(H.Pending, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2"]));          // production today
-        Assert.Equal(H.Pending, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", U]));
-        Assert.Equal(H.Installed, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", Q]));     // after this runner
+        string[] known = ["p1", "p2", U, Q, P];
+        Assert.Equal(H.Pending, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2"]));             // production before stage 2
+        Assert.Equal(H.Pending, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", Q]));          // production today
+        Assert.Equal(H.Pending, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", U, Q]));
+        Assert.Equal(H.Installed, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", Q, P]));
         Assert.Equal(H.Installed, CustomQuoteIncrementalMigration.Classify(known, known));
-        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p1"]));                // another pending ID
-        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p2", U]));
-        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", "unknown"])); // unknown applied ID
-        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p1", "p2"]));    // duplicate
-        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify([..known, "future"], ["p1", "p2"]));
-        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(["p1", U], ["p1"]));            // not known to this build
-        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify([], []));
+        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", P]));          // P before Q
+        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p1", Q]));                // another pending ID
+        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p2", Q, "unknown"]));
+        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(known, ["p1", "p1", "p2"]));
+        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify([..known, "future"], ["p1", "p2", Q]));
+        Assert.Equal(H.Refused, CustomQuoteIncrementalMigration.Classify(["p1", U, Q], ["p1"]));             // build without P
+        Assert.Equal(Q, CustomQuoteIncrementalMigration.NextStep(["p1", "p2"]));
+        Assert.Equal(P, CustomQuoteIncrementalMigration.NextStep(["p1", "p2", Q]));
+        Assert.Null(CustomQuoteIncrementalMigration.NextStep(["p1", Q, P]));
+        Assert.Equal(P, CustomQuoteIncrementalMigration.LastAppliedStep(["p1", Q, P]));
+        Assert.Equal(Q, CustomQuoteIncrementalMigration.LastAppliedStep(["p1", Q]));
+        Assert.Null(CustomQuoteIncrementalMigration.LastAppliedStep(["p1"]));
     }
 
     [Fact]
-    public void Postcondition_requires_exactly_this_id_added_or_removed()
+    public void Postcondition_requires_exactly_the_step_added_or_removed()
     {
-        string[] known = ["p1", "p2", U, Q];
-        string[] before = ["p1", "p2"];
-        Assert.True(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", "p2", Q], applied: true));
-        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", "p2", U, Q], applied: true));   // unrelated one applied
-        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", "p2"], applied: true));
-        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, before, ["p1", Q], applied: true));
-        Assert.True(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q], ["p1", "p2"], applied: false));
-        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q], ["p1", "p2", Q], applied: false));
+        string[] known = ["p1", "p2", U, Q, P];
+        Assert.True(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q], ["p1", "p2", Q, P], P, applied: true));
+        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q], ["p1", "p2", U, Q, P], P, applied: true));
+        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q], ["p1", "p2", Q], P, applied: true));
+        Assert.True(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q, P], ["p1", "p2", Q], P, applied: false));
+        Assert.False(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2", Q, P], ["p1", "p2"], P, applied: false));
+        Assert.True(CustomQuoteIncrementalMigration.PostconditionHolds(known, ["p1", "p2"], ["p1", "p2", Q], Q, applied: true));
     }
 
     [Fact]
