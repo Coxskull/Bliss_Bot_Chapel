@@ -185,3 +185,19 @@ test("workspace uses shared adapter, explicit actions and real existing fulfillm
   for (const id of ["desk-terms-status", "desk-issue-status", "desk-reconcile-status"]) assert.match(html, new RegExp('id="' + id + '"[^>]*role="status"'));
   assert.match(html, /provider return URL never proves payment/);
 });
+
+// The existing operator-console CI job runs this file explicitly. Keep the standalone
+// commission regression harness in that job without creating a second workflow.
+test("commission-aware staff desk and post-fulfillment readback regressions", async () => {
+  const run = require("./commercial-commission-fulfillment.test.cjs");
+  const commercial = require("../frontend/public/commercial-quotes.js");
+  const publicDir = path.join(__dirname, "../frontend/public");
+  const source = fs.readFileSync(path.join(publicDir, "commercial-desk.js"), "utf8");
+  const passed = await run(commercial, desk, {
+    cryptoImpl: webcrypto,
+    html: fs.readFileSync(path.join(publicDir, "commercial-desk.html"), "utf8"),
+    yieldTick: () => new Promise(resolve => setTimeout(resolve, 5)),
+    executeDesk: (window, document, fetch) => new Function("window", "document", "fetch", source)(window, document, fetch)
+  });
+  assert.equal(passed, 248);
+});
