@@ -167,6 +167,11 @@ export function calculateSustainableQuote(offer, policy, now = new Date()) {
       policy.minimumContributionBasisPoints < 0 || policy.minimumContributionBasisPoints > 10000)
     return {eligible:false,reason:"MARGIN_POLICY_MISSING"};
   if (offer?.kind === "PLANNING_ONLY") return calculatePlanningServiceQuote(offer,policy,now);
+  const market=typeof offer.marketCode==="string" ? offer.marketCode.toUpperCase() : "";
+  const currency=typeof offer.currency==="string" ? offer.currency.toUpperCase() : "";
+  if (!Object.hasOwn(MARKET_CURRENCIES,market) || MARKET_CURRENCIES[market]!==currency ||
+      !Object.hasOwn(currencyExponent,currency))
+    return {eligible:false,reason:"UNSUPPORTED_MARKET_OR_CURRENCY"};
   if (!offer.creatorAgreement || offer.creatorAgreement.status !== "ACCEPTED" ||
       !validText(offer.creatorAgreement.agreementRef,120) ||
       !evidenceIsCurrent(offer.priceEvidence,now) ||
@@ -189,7 +194,7 @@ export function calculateSustainableQuote(offer, policy, now = new Date()) {
   return {
     eligible:meetsMargin,
     reason:meetsMargin?"SUSTAINABLE":"MINIMUM_MARGIN_NOT_MET",
-    currency:offer.currency,
+    currency,
     costs:{...c,totalAdvertiserCostMinor,contributionMinor,contributionBasisPoints},
     policyId:policy.policyId
   };

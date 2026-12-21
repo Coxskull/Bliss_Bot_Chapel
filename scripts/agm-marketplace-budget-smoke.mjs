@@ -194,6 +194,15 @@ for (const marketCode of ["MADRID","LISBON","BUCHAREST","VILNIUS","MEDELLIN","SA
     assert.equal(item.quote.currency,currency);
     assert.equal(item.quote.costs.totalAdvertiserCostMinor,exact);
   }
+  const direct=calculateSustainableQuote(lower,policy,new Date(now));
+  assert.equal(direct.eligible,true);
+  assert.equal(direct.currency,currency);
+  for (const invalid of [{currency:currency==="EUR"?"PHP":"EUR"},{currency:"ZZZ"},
+    {currency:undefined},{currency:123},{marketCode:"INVALID"},{marketCode:{}},{marketCode:undefined}]) {
+    const result=calculateSustainableQuote({...lower,...invalid},policy,new Date(now));
+    assert.equal(result.eligible,false);
+    assert.equal(result.reason,"UNSUPPORTED_MARKET_OR_CURRENCY");
+  }
   const mixed=evaluateVerifiedInventory(request,[{...lower,currency:123},
     {...lower,marketCode:{}},lower],policy,{now});
   assert.equal(mixed.rejectedCount,2);
