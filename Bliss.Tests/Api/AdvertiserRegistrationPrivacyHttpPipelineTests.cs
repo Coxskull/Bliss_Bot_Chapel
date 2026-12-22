@@ -1108,7 +1108,8 @@ internal sealed class AdvertiserPrivacyHttpFactory(bool privacyEnabled = true,
     bool registrationEnabled = true, bool operatorReviewEnabled = false,
     bool membershipProfileEnabled = false, bool campaignDraftsEnabled = false,
     bool creativeHandoffPreviewEnabled = false,
-    IReadOnlyDictionary<string, string>? extraSettings = null) : WebApplicationFactory<Program>
+    IReadOnlyDictionary<string, string>? extraSettings = null,
+    Action<IServiceCollection>? testServices = null) : WebApplicationFactory<Program>
 {
     private const string Issuer = "https://identity.example.test";
     private readonly string dbName = "task3b_http_" + Guid.NewGuid().ToString("N");
@@ -1162,6 +1163,8 @@ internal sealed class AdvertiserPrivacyHttpFactory(bool privacyEnabled = true,
                 options.DefaultForbidScheme = AdvertiserPrivacyTestAuthHandler.FixtureScheme;
             }).AddScheme<AuthenticationSchemeOptions, AdvertiserPrivacyTestAuthHandler>(
                 AdvertiserPrivacyTestAuthHandler.FixtureScheme, _ => { });
+            // Test-only replacements (for example a fake payment provider); applied last.
+            testServices?.Invoke(services);
         });
     }
 

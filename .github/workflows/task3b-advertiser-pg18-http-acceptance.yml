@@ -7,6 +7,12 @@ on:
       - codex/task3-secure-advertiser-registration-20261107
     paths:
       - 'Bliss.Api/Program.cs'
+      - '**/*CustomQuote*.cs'
+      - '**/*CustomQuote*.sql'
+      - 'frontend/public/commercial-*.js'
+      - 'frontend/public/advertiser-custom-quotes.js'
+      - 'scripts/commercial-real-http-adapter.cjs'
+      - 'scripts/custom-quote-guarded-incremental.ps1'
       - 'Bliss.Api/Controllers/AdvertiserRegistrationController.cs'
       - 'Bliss.Api/Controllers/AdvertiserPrivacyRequestsController.cs'
       - 'Bliss.Api/Security/AdvertiserRegistrationBoundary.cs'
@@ -181,7 +187,7 @@ jobs:
         run: |
           set -euo pipefail
           dotnet restore Bliss.Tests/Bliss.Tests.csproj
-          dotnet test Bliss.Tests/Bliss.Tests.csproj --configuration Release --no-restore             --filter 'FullyQualifiedName~AdvertiserRegistrationPrivacyHttpPipelineTests|FullyQualifiedName~AdvertiserPrivacyRequestSecurityTests|FullyQualifiedName~OpportunityAuthorityVerificationPostgresTests'             --logger 'trx;LogFileName=task3b-relational-pg18.trx'             --results-directory Task3bPg18Results
+          dotnet test Bliss.Tests/Bliss.Tests.csproj --configuration Release --no-restore             --filter 'FullyQualifiedName~AdvertiserRegistrationPrivacyHttpPipelineTests|FullyQualifiedName~AdvertiserPrivacyRequestSecurityTests|FullyQualifiedName~OpportunityAuthorityVerificationPostgresTests|FullyQualifiedName~CustomQuoteCheckoutHttpTests'             --logger 'trx;LogFileName=task3b-relational-pg18.trx'             --results-directory Task3bPg18Results
           echo "TASK3B_PG18_RELATIONAL_HTTP_SOURCE_ACCEPTANCE_PASS"
       - name: Preserve exact-head test evidence
         if: always()

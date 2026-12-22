@@ -9,6 +9,7 @@
 (function (root) {
   "use strict";
   const CONSOLES = [
+    ["/commercial-desk.html", "Commercial Desk"],
     ["/staff-creative-preparation.html", "Campaign preparation & Commercial Desk"],
     ["/advertiser-operator-review.html", "Advertiser review"],
     ["/creator-operator-review.html", "Creator review"],

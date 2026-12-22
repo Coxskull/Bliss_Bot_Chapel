@@ -1,6 +1,6 @@
 # ALPHA GLOBAL MEDIA — existing Bliss Railway PostgreSQL 18 only.
-# Execute ONLY the custom-quote schema migration (20261211060000_CustomQuotePersistence,
-# issue #891) after the corresponding application commit is deployed. The unrelated
+# Execute only the next guarded custom-quote schema migration after the corresponding
+# application commit is deployed (Persistence, Payments, then Production). The unrelated
 # pending CreatorIndustryEvidence migration is never applied by this path. Existing backup custody and
 # isolated restore validation are reused; no new infrastructure or secret.
 # No provider request, signup change or Factory STOP change.

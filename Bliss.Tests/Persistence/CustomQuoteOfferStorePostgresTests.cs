@@ -62,7 +62,7 @@ public sealed class CustomQuoteOfferStorePostgresTests
             // the controller's source-row lock and re-read of the approved source at write time.
             async Task<CustomQuoteOfferStore.IssueResult> Issue(string key, string preview,
                 Func<int, CustomQuoteDesk.DeskSnapshot>? source = null, Guid? quote = null, string issuer = "issuer-subject",
-                CustomQuoteDesk.DeskInput? typed = null)
+                CustomQuoteDesk.DeskInput? typed = null, CommissionPolicy? policy = null)
             {
                 var used = typed ?? input;
                 await using var c = new NpgsqlConnection(target);
@@ -72,7 +72,7 @@ public sealed class CustomQuoteOfferStorePostgresTests
                 {
                     var s = (source ?? (_ => snapshot))(v);
                     return Task.FromResult<CustomQuoteOfferStore.IssueSource?>(new CustomQuoteOfferStore.IssueSource(
-                        CustomQuoteDesk.Compose(s, used, v, Now), s.ApprovalDecisionId ?? Guid.Empty, s.VersionAuthor));
+                        CustomQuoteDesk.Compose(s, used, v, Now, policy), s.ApprovalDecisionId ?? Guid.Empty, s.VersionAuthor));
                 }, Key, issuer, key, preview, CustomQuoteDesk.InputSha256(quote ?? snapshot.QuoteId, used), default);
             }
 
@@ -111,6 +111,55 @@ public sealed class CustomQuoteOfferStorePostgresTests
             Assert.Equal("IDEMPOTENCY_KEY_REUSED", (await Issue("k1", Compose(1).PreviewSha256, typed: CustomQuoteDeskTests.Input(days: 7))).RefusalCode);
             Assert.Equal("1", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
 
+            // Policy transition: the exact previously stored legacy request is recoverable in a separate
+            // connection under today's commission policy. It must not compose a new legacy offer or
+            // reinterpret its old margin as a commission. A fresh key with missing commission is refused.
+            var ownerPolicy = new CommissionPolicy(2000, 2500);
+            var frozenLegacy = await Issue("k1", Compose(1).PreviewSha256, policy: ownerPolicy);
+            Assert.True(frozenLegacy.Replay);
+            Assert.Equal(o, frozenLegacy.Offer);
+            Assert.Equal("INFORMATION_REQUIRED", (await Issue("legacy-new", Compose(2).PreviewSha256,
+                policy: ownerPolicy)).RefusalCode);
+            Assert.Equal("1", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
+
+            // Commission mode: one offer under the actual 20–25% fixture policy. Each call opens a new
+            // connection/transaction, modeling a new HTTP request or lost-response retry at the store boundary.
+            var commissionSnapshot = CustomQuoteDeskTests.Snapshot(quoteId: Guid.NewGuid());
+            var commissionInput = CustomQuoteDeskTests.Input(margin: 0) with { CommissionBasisPoints = 2250 };
+            var commissionPreview = CustomQuoteDesk.Compose(commissionSnapshot, commissionInput, 1, Now, ownerPolicy);
+            Assert.Empty(commissionPreview.Missing);
+            Assert.NotNull(commissionPreview.Request);
+            var commissionSplit = Assert.Single(commissionPreview.CommissionSplits!);
+            Assert.True(commissionSplit.CreatorMinor >= 1_000_000L);
+            Assert.Equal(commissionSplit.PlacementMinor, commissionSplit.CreatorMinor + commissionSplit.AlphaMinor);
+            Task<CustomQuoteOfferStore.IssueResult> CommissionIssue(string key, string preview,
+                CustomQuoteDesk.DeskInput typed, string issuer = "issuer-subject") =>
+                Issue(key, preview, _ => commissionSnapshot, commissionSnapshot.QuoteId, issuer, typed, ownerPolicy);
+            var firstCommission = await CommissionIssue("commission-k1", commissionPreview.PreviewSha256, commissionInput);
+            Assert.False(firstCommission.Replay);
+            Assert.NotNull(firstCommission.Offer);
+            var commissionOffer = firstCommission.Offer!;
+            Assert.Equal(commissionPreview.Computation!.TotalMinor, commissionOffer.AmountMinor);
+            Assert.Equal(QuoteBinding.Digest(QuoteBinding.Issue(commissionPreview.Request!, commissionPreview.TermsSha256), Key),
+                commissionOffer.BindingDigest);
+            var recovered = await CommissionIssue("commission-k1", commissionPreview.PreviewSha256, commissionInput);
+            Assert.True(recovered.Replay);
+            Assert.Equal(commissionOffer, recovered.Offer);
+            foreach (var changed in new[] {
+                commissionInput with { CommissionBasisPoints = 2500 },
+                commissionInput with { CommissionBasisPoints = null },
+                commissionInput with { MarginBasisPoints = 1 },
+                commissionInput with { ValidDays = 7 }
+            })
+                Assert.Equal("IDEMPOTENCY_KEY_REUSED",
+                    (await CommissionIssue("commission-k1", commissionPreview.PreviewSha256, changed)).RefusalCode);
+            // A distinct key or different authenticated issuer cannot replay this frozen request.
+            // Its version-1 preview is stale after the committed offer, so no replacement is issued.
+            Assert.Equal("PREVIEW_CHANGED", (await CommissionIssue("commission-k2", commissionPreview.PreviewSha256, commissionInput)).RefusalCode);
+            Assert.Equal("PREVIEW_CHANGED", (await CommissionIssue("commission-k1", commissionPreview.PreviewSha256,
+                commissionInput, issuer: "another-issuer")).RefusalCode);
+            Assert.Equal("1", await Scalar($"SELECT count(*) FROM commercial.custom_quote_offers WHERE quote_id='{commissionSnapshot.QuoteId}'"));
+
             // Missing information never issues.
             Assert.Equal("INFORMATION_REQUIRED", (await Issue("k2", Compose(2).PreviewSha256,
                 _ => CustomQuoteDeskTests.Snapshot(quoteId: snapshot.QuoteId, profileVerification: "ESTIMATED"))).RefusalCode);
@@ -125,7 +174,7 @@ public sealed class CustomQuoteOfferStorePostgresTests
                 VALUES('{second.Offer.Id}','{snapshot.AdvertiserId}','advertiser-test','{second.Offer.BindingDigest}','a1')
                 """);
             Assert.Equal("QUOTE_ALREADY_ACCEPTED", (await Issue("k4", Compose(3).PreviewSha256)).RefusalCode);
-            Assert.Equal("2", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
+            Assert.Equal("2", await Scalar($"SELECT count(*) FROM commercial.custom_quote_offers WHERE quote_id='{snapshot.QuoteId}'"));
 
             // The source-row lock: while an issuance holds FOR SHARE on the placement quote row, a QuoteService-style
             // change to that row (every revision, approval decision and outcome updates it) waits for the issuance.

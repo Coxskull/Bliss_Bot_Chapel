@@ -1,0 +1,124 @@
+{
+  "backendHead": "b482ce57b10c7872318d7cf8420ddc08bfae30d3",
+  "source": "Bliss.Api/Operations/CustomQuoteDesk.Compose; compiled synthetic receipts, not enabled HTTP pipeline",
+  "cases": [
+    {
+      "input": {
+        "quoteId": "22222222-2222-4222-8222-222222222222",
+        "marginBasisPoints": 2000,
+        "taxJurisdiction": "PH",
+        "taxBasisPoints": 1200,
+        "taxSourceReference": "BIR VAT 12% (staff-verified reference)",
+        "taxVerified": true,
+        "validDays": 14
+      },
+      "preview": {
+        "quoteId": "22222222-2222-4222-8222-222222222222",
+        "status": "READY",
+        "issuable": true,
+        "offerVersion": 1,
+        "currency": "PHP",
+        "previewSha256": "243b8158891523701103e693c09723586749af8b3559c2fdd746a60794c8b73f",
+        "termsJson": "{\"schema\":\"alpha.custom-quote-terms/v1\",\"scope\":\"SINGLE_PLACEMENT_ONLY\",\"orderReference\":\"AQ-222222222222-V1\",\"offerVersion\":1,\"currency\":\"PHP\",\"lines\":[{\"kind\":\"CREATOR_PLACEMENT\",\"description\":\"Creator placement: caf\\u00E9 \\u003Creview\\u003E \\u0026 \\u0022terms\\u0022\"}],\"servicesMinor\":1200000,\"taxJurisdiction\":\"PH\",\"taxBasisPoints\":1200,\"taxMinor\":144000,\"totalMinor\":1344000,\"validDays\":14,\"agreementOnly\":true,\"paymentInstructionsIncluded\":false}",
+        "termsSha256": "8bcbc430727093e34e0ca59d1cdd715f9493ce8a9801d4b9c38ea620473ab93d",
+        "terms": {
+          "schema": "alpha.custom-quote-terms/v1",
+          "scope": "SINGLE_PLACEMENT_ONLY",
+          "orderReference": "AQ-222222222222-V1",
+          "offerVersion": 1,
+          "currency": "PHP",
+          "lines": [
+            {
+              "kind": "CREATOR_PLACEMENT",
+              "description": "Creator placement: café <review> & \"terms\""
+            }
+          ],
+          "servicesMinor": 1200000,
+          "taxJurisdiction": "PH",
+          "taxBasisPoints": 1200,
+          "taxMinor": 144000,
+          "totalMinor": 1344000,
+          "validDays": 14,
+          "agreementOnly": true,
+          "paymentInstructionsIncluded": false
+        },
+        "informationRequired": [],
+        "issuanceBlockers": [],
+        "subtotalMinor": 1000000,
+        "marginMinor": 200000,
+        "taxMinor": 144000,
+        "totalMinor": 1344000,
+        "scope": "SINGLE_PLACEMENT_ONLY",
+        "customerBudget": "NOT_EVALUATED",
+        "offered": false,
+        "shownToCustomer": false,
+        "paymentInitiated": false
+      }
+    },
+    {
+      "input": {
+        "quoteId": "22222222-2222-4222-8222-222222222222",
+        "marginBasisPoints": 2000,
+        "taxJurisdiction": "PH",
+        "taxBasisPoints": 1200,
+        "taxSourceReference": "BIR VAT 12% (staff-verified reference)",
+        "taxVerified": true,
+        "validDays": 14,
+        "extraCosts": [
+          {
+            "kind": "PRODUCTION",
+            "description": "Production: café <review> & \"terms\"",
+            "benchmarkObservationId": "99999999-9999-4999-8999-999999999999",
+            "quantity": 2
+          }
+        ]
+      },
+      "preview": {
+        "quoteId": "22222222-2222-4222-8222-222222222222",
+        "status": "READY",
+        "issuable": true,
+        "offerVersion": 1,
+        "currency": "PHP",
+        "previewSha256": "47d0da0c03a93e4a9e1fc0a3a46d3faf0944b620e5279a67e5abe447d284a86f",
+        "termsJson": "{\"schema\":\"alpha.custom-quote-terms/v1\",\"scope\":\"PLACEMENT_AND_SERVICES\",\"orderReference\":\"AQ-222222222222-V1\",\"offerVersion\":1,\"currency\":\"PHP\",\"lines\":[{\"kind\":\"CREATOR_PLACEMENT\",\"description\":\"Creator placement: caf\\u00E9 \\u003Creview\\u003E \\u0026 \\u0022terms\\u0022\"},{\"kind\":\"PRODUCTION\",\"description\":\"Production: caf\\u00E9 \\u003Creview\\u003E \\u0026 \\u0022terms\\u0022\"}],\"servicesMinor\":2400000,\"taxJurisdiction\":\"PH\",\"taxBasisPoints\":1200,\"taxMinor\":288000,\"totalMinor\":2688000,\"validDays\":14,\"agreementOnly\":true,\"paymentInstructionsIncluded\":false}",
+        "termsSha256": "a55fdb1cde8d2fbef6e8b40d212dcb5d780009e1054b46395365c6e8b6acbedb",
+        "terms": {
+          "schema": "alpha.custom-quote-terms/v1",
+          "scope": "PLACEMENT_AND_SERVICES",
+          "orderReference": "AQ-222222222222-V1",
+          "offerVersion": 1,
+          "currency": "PHP",
+          "lines": [
+            {
+              "kind": "CREATOR_PLACEMENT",
+              "description": "Creator placement: café <review> & \"terms\""
+            },
+            {
+              "kind": "PRODUCTION",
+              "description": "Production: café <review> & \"terms\""
+            }
+          ],
+          "servicesMinor": 2400000,
+          "taxJurisdiction": "PH",
+          "taxBasisPoints": 1200,
+          "taxMinor": 288000,
+          "totalMinor": 2688000,
+          "validDays": 14,
+          "agreementOnly": true,
+          "paymentInstructionsIncluded": false
+        },
+        "informationRequired": [],
+        "issuanceBlockers": [],
+        "subtotalMinor": 2000000,
+        "marginMinor": 400000,
+        "taxMinor": 288000,
+        "totalMinor": 2688000,
+        "scope": "PLACEMENT_AND_SERVICES",
+        "customerBudget": "NOT_EVALUATED",
+        "offered": false,
+        "shownToCustomer": false,
+        "paymentInitiated": false
+      }
+    }
+  ]
+}

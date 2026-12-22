@@ -42,6 +42,13 @@ public static class AdvertiserRegistrationBoundary
             && path.Equals("/api/advertisers/my-campaign-drafts/creative-handoff-preview", StringComparison.OrdinalIgnoreCase)
             && BlissAuthorization.CanResolveAdvertiserMembershipProfile(context.User, options))
             return false;
+        // Issue #891 stages 4-7: the member's own custom-quote offers, acceptance of the exact stored terms, checkout of an
+        // accepted offer and acceptance of the delivered advertisement, under the same membership rule as drafts. Exact paths only. The controller still requires the
+        // default-off acceptance and payment switches, the server binding key, a live ACTIVE membership with the original
+        // consent, and the advertiser's own offer. The restricted-preview edge gate is unchanged and keeps them closed.
+        if (options.AdvertiserCampaignDraftsRequested && CustomQuoteCustomerPath(context.Request.Method, path)
+            && BlissAuthorization.CanResolveAdvertiserMembershipProfile(context.User, options))
+            return false;
         // Applicant privacy request intake and own receipts are explicitly scoped.
         // This does not grant access to other advertiser APIs or any workspace.
         if (options.AdvertiserPrivacyRequestsRequested && HttpMethods.IsGet(context.Request.Method)
@@ -55,4 +62,13 @@ public static class AdvertiserRegistrationBoundary
             return false;
         return true;
     }
+
+    // The customer custom-quote routes, by exact method and path: list own offers, accept, check out, and (stage 7) accept
+    // the delivered advertisement. Each controller action keeps its own default-off switch and ownership checks.
+    public static bool CustomQuoteCustomerPath(string? method, string path) =>
+        (HttpMethods.IsGet(method ?? string.Empty) && path.Equals("/api/advertisers/my-custom-quotes", StringComparison.OrdinalIgnoreCase))
+        || (HttpMethods.IsPost(method ?? string.Empty)
+            && (path.Equals("/api/advertisers/my-custom-quotes/accept", StringComparison.OrdinalIgnoreCase)
+                || path.Equals("/api/advertisers/my-custom-quotes/checkout", StringComparison.OrdinalIgnoreCase)
+                || path.Equals("/api/advertisers/my-custom-quotes/accept-delivery", StringComparison.OrdinalIgnoreCase)));
 }

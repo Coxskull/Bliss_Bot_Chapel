@@ -3,6 +3,12 @@
   "framework": null,
   "buildCommand": "node scripts/build-vercel-portal.mjs",
   "outputDirectory": ".vercel-portal",
+  "git": {
+    "deploymentEnabled": {
+      "factory/agm-commercial-dashboard-integration": false,
+      "main": false
+    }
+  },
   "headers": [
     {
       "source": "/support-operator.css",

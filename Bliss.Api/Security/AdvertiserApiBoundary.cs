@@ -64,6 +64,11 @@ public static class AdvertiserApiBoundary
             return false;
         if(auth.AdvertiserCampaignDraftsRequested && auth.StarterServiceOfferRequested && HttpMethods.IsPost(context.Request.Method)
             && path.Equals("/api/advertisers/my-campaign-drafts/starter-offer",StringComparison.OrdinalIgnoreCase))return false;
+        // Issue #891 stages 4-5: the advertiser's own custom-quote offers, acceptance and checkout (exact paths; the
+        // controller enforces the default-off switches, binding key, live membership and ownership).
+        if (auth.AdvertiserCampaignDraftsRequested
+            && AdvertiserRegistrationBoundary.CustomQuoteCustomerPath(context.Request.Method, path))
+            return false;
         // One verified advertiser may access only its own privacy-case receipts
         // when the separately approved privacy feature is on. The controller
         // additionally enforces the issuer/subject/active membership binding.

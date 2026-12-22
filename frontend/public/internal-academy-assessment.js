@@ -8,6 +8,13 @@ let composed = null;
 let session = null, history = null, reviewer = false, busy = false, imageReady = false, imageUrl = null, loadSeq = 0;
 const keys = new Map();
 function tell(text, error = false) { $("#status").textContent = text; $("#status").dataset.error = String(error); $("#status").style.color = error ? "#b00020" : ""; }
+function syncCommercialNavigation(access) {
+  const allowed = access?.isAuthenticated === true && access?.canWrite === true;
+  $("#academy-commercial-navigation").hidden = !allowed;
+  $("#commercial-access-note").textContent = allowed
+    ? "Operator navigation only. Commercial Desk and Mission Control independently enforce staff permissions and release controls. Nothing is accepted, paid, released or dispatched by following these links."
+    : "Commercial navigation requires an authenticated operator session. Assigned reviewer access does not grant commercial authority. Each destination separately enforces its role and release controls.";
+}
 function ws() { return $("#workspace").value.trim(); }
 function base() { return `/api/wedding-planner/workspaces/${ws()}`; }
 function key(operation, payload) {
@@ -194,6 +201,7 @@ act(async () => {
   const requested = new URLSearchParams(location.search).get("workspace");
   if (requested && UUID.test(requested)) $("#workspace").value = requested;
   session = await api("/api/auth/session");
+  syncCommercialNavigation(session);
   if (session.authenticationEnabled && !session.isAuthenticated) { tell("Sign in with your authorized operator or assigned reviewer account."); return; }
   reviewer = session.canReview && !session.canWrite;
   $("#who").textContent = `${session.displayName || "Signed in"} · ${reviewer ? "reviewer" : "operator"}`;
