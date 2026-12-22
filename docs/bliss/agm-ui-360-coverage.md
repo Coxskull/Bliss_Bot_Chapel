@@ -11,8 +11,8 @@ node scripts/agm-ui360-inventory.mjs
 - 61 tracked HTML documents across runtime roots and local/offline source artifacts.
 - 59 production/runtime HTML pages; 2 offline/prototype documents are explicitly marked as not routed.
 - 56 distinct Mission Control tab/view controls, including 28 primary hash-routed views and the remaining in-view tabs; 56 total source-discovered tab/view rows.
-- 83 forms, 377 buttons, 730 links, 588 fields, 2 dialog elements, and 35 disclosure controls in HTML/JSX or UI templates.
-- 90 CSS/JavaScript/JSX source modules.
+- 84 forms, 378 buttons, 730 links, 592 fields, 2 dialog elements, and 35 disclosure controls in HTML/JSX or UI templates.
+- 91 CSS/JavaScript/JSX source modules.
 - 384 registered MVC method/route actions, sourced from [the exact route export](launch-controller-routes.csv).
 - 5 source-discovered Minimal API/static-fallback mappings and 9 Supabase Edge Function entry points are tracked separately from MVC rows.
 - 21 generated Vercel HTML pages are tracked in each advertiser-registration build state (42 deployment-variant rows).
