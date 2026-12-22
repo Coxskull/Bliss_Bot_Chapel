@@ -504,6 +504,34 @@ public sealed class CustomQuoteCheckoutHttpTests
             Assert.Equal(HttpStatusCode.Forbidden, refusedOpen.StatusCode);
         }
 
+        // Production switch ON but the stage 7 schema ABSENT (removed from THIS throwaway database only; nothing references
+        // the two stage 7 tables, and the payment schema is untouched). Financial readiness is still reported, no production
+        // control is advertised, and every production action refuses with the schema-absent outcome on the same host.
+        Assert.StartsWith("task3b_http_", new Npgsql.NpgsqlConnectionStringBuilder(target).Database);
+        await using (var ddl = new Npgsql.NpgsqlConnection(target))
+        {
+            await ddl.OpenAsync();
+            await using var drop = new Npgsql.NpgsqlCommand(
+                "DROP TABLE commercial.custom_quote_production_events; DROP TABLE commercial.custom_quote_production_orders;", ddl);
+            await drop.ExecuteNonQueryAsync();
+        }
+        Assert.Equal(0, await Count("""
+            SELECT (to_regclass('commercial.custom_quote_production_orders') IS NOT NULL)::int
+                 + (to_regclass('commercial.custom_quote_production_events') IS NOT NULL)::int
+            """));
+        var readyAbsent = await Order(readyOffer);
+        Assert.Equal("PAID_READY_FOR_PRODUCTION", readyAbsent.GetProperty("fulfillment").GetProperty("stage").GetString());
+        Assert.True(readyAbsent.GetProperty("fulfillment").GetProperty("productionAuthorized").GetBoolean());
+        Assert.False(readyAbsent.GetProperty("capabilities").GetProperty("startProduction").GetBoolean());
+        Assert.False(readyAbsent.GetProperty("capabilities").GetProperty("recordProduction").GetBoolean());
+        var absentOpen = await Post(staff, ProductionRoute, new { offerId = readyOffer, idempotencyKey = Guid.NewGuid() });
+        Assert.Equal((HttpStatusCode.Conflict, "PRODUCTION_SCHEMA_ABSENT"), (absentOpen.Status, absentOpen.Body.GetProperty("error").GetString()));
+        var absentEvent = await Event(runningOrder, "IN_PRODUCTION");
+        Assert.Equal((HttpStatusCode.Conflict, "PRODUCTION_SCHEMA_ABSENT"), (absentEvent.Status, absentEvent.Body.GetProperty("error").GetString()));
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(a, AcceptDeliveryRoute,
+            new { offerId = deliveredOffer, artifactSha256 = art, idempotencyKey = Guid.NewGuid(), acceptedDelivery = true })).Status);
+        Assert.False((await Item(a, readyOffer)).GetProperty("capabilities").GetProperty("acceptDelivery").GetBoolean());
+
         Assert.Equal(Markets.Length + 4, await Count("SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE outcome='MATCHED'"));
         Assert.Equal(0, merchant.Refused);   // nothing tried to leave the process
     }
