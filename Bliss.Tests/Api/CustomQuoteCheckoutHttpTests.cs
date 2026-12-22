@@ -5,6 +5,7 @@ using System.Text.Json;
 using Bliss.Api.Operations;
 using Bliss.Domain.Commercial;
 using Bliss.Tests.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using static Bliss.Tests.Persistence.CommercialBridgeCheckoutFixture;
@@ -84,14 +85,21 @@ public sealed class CustomQuoteCheckoutHttpTests
     };
 
     private static AdvertiserPrivacyHttpFactory Factory(CommercialBridgeFakeCheckoutProvider provider, MerchantState merchant, string? postgres,
-        bool payments = true, bool? production = null, bool bindingKey = true) => new(postgresConnectionString: postgres, writePermitLimit: 100_000,
+        bool payments = true, bool? production = null, bool bindingKey = true, IReadOnlyDictionary<string, string>? extra = null) => new(
+        postgresConnectionString: postgres, writePermitLimit: 100_000,
         operatorReviewEnabled: true, membershipProfileEnabled: true, campaignDraftsEnabled: true,
-        extraSettings: Settings(payments, production, bindingKey), testServices: services =>
+        extraSettings: Merge(Settings(payments, production, bindingKey), extra), testServices: services =>
         {
             services.RemoveAll<ICustomQuoteCheckoutProvider>();
             services.AddSingleton<ICustomQuoteCheckoutProvider>(provider);
             services.AddHttpClient<StarterLivePaymentReadback>().ConfigurePrimaryHttpMessageHandler(() => new MerchantHandler(merchant));
         });
+
+    private static Dictionary<string, string> Merge(Dictionary<string, string> settings, IReadOnlyDictionary<string, string>? extra)
+    {
+        foreach (var (k, v) in extra ?? new Dictionary<string, string>()) settings[k] = v;
+        return settings;
+    }
 
     private static HttpClient Client(AdvertiserPrivacyHttpFactory factory, string subject, string mode)
     {
@@ -533,6 +541,276 @@ public sealed class CustomQuoteCheckoutHttpTests
         Assert.False((await Item(a, readyOffer)).GetProperty("capabilities").GetProperty("acceptDelivery").GetBoolean());
 
         Assert.Equal(Markets.Length + 4, await Count("SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE outcome='MATCHED'"));
+        Assert.Equal(0, merchant.Refused);   // nothing tried to leave the process
+    }
+
+    private const string PreviewRoute = "/api/internal/custom-quote-desk/preview";
+    private const string IssueRoute = "/api/internal/custom-quote-desk/issue";
+
+    private static DateTime Micro(DateTime t) => new(t.Ticks - t.Ticks % 10, DateTimeKind.Utc);
+
+    // Seeds, in the throwaway database only, the approved single-placement source exactly as the placement desk leaves it:
+    // a current approved match, a fresh evidence-backed rate recommendation, a one-line quote version at the recommended
+    // target whose revision reason is the canonical plan digest, and an APPROVED placement-review decision by a reviewer
+    // independent of the plan author. Returns the quote id. Every name, amount and identity is fictional.
+    private static async Task<Guid> SeedApprovedPlacementQuoteAsync(string target, Guid advertiserId, decimal creatorFloor)
+    {
+        var now = Micro(DateTime.UtcNow.AddHours(-1));
+        Guid program = Guid.NewGuid(), opportunity = Guid.NewGuid(), rule = Guid.NewGuid(), model = Guid.NewGuid(), pricing = Guid.NewGuid(),
+            market = Guid.NewGuid(), creator = Guid.NewGuid(), content = Guid.NewGuid(), slot = Guid.NewGuid(), match = Guid.NewGuid(),
+            evaluation = Guid.NewGuid(), quote = Guid.NewGuid(), version = Guid.NewGuid();
+        var tag = Guid.NewGuid().ToString("N");
+        var rate = new Bliss.Domain.Entities.RateRecommendation
+        {
+            Id = Guid.NewGuid(), CreatorId = creator, ContentItemId = content, AdInventorySlotId = slot, AdvertiserOpportunityId = opportunity,
+            BlissMatchId = match, GeographicMarketId = market, PricingModelId = model, PricingRuleVersionId = pricing, CurrencyCode = "USD",
+            RangeLow = creatorFloor - 50m, RangeTarget = creatorFloor, RangeHigh = creatorFloor + 50m, ConfidenceLevel = "MEDIUM",
+            BenchmarkAsOf = Micro(now.AddDays(-1)), InputSnapshotJson = "{}", SourceSystem = Bliss.Api.Controllers.StaffPlacementQuoteController.Source,
+            IdempotencyKey = "desk-http-rate-" + tag, CreatedAt = now
+        };
+        var plan = Bliss.Api.Controllers.StaffPlacementQuoteController.PlanSha256(match, rate);
+        var options = new Microsoft.EntityFrameworkCore.DbContextOptionsBuilder<Bliss.Infrastructure.Persistence.BlissDbContext>()
+            .UseNpgsql(target).Options;
+        await using var db = new Bliss.Infrastructure.Persistence.BlissDbContext(options);
+        db.AddRange(
+            new Bliss.Domain.Entities.AdvertiserProgram { Id = program, AdvertiserId = advertiserId, Name = "Fictional desk program", Status = "ACTIVE" },
+            new Bliss.Domain.Entities.AdvertiserOpportunity { Id = opportunity, AdvertiserProgramId = program, Name = "Fictional desk opportunity",
+                MarketCountryCode = "PH", Language = "en", Status = "ACTIVE", AuthorityStatus = "VERIFIED" },
+            new Bliss.Domain.Entities.RuleVersion { Id = rule, Version = "desk-http-" + tag, Name = "Fictional rules", IsActive = true, CreatedAt = now },
+            new Bliss.Domain.Entities.PricingModel { Id = model, Code = "DESK-" + tag[..12], Name = "Fixed placement", IsActive = true },
+            new Bliss.Domain.Entities.PricingRuleVersion { Id = pricing, Version = "desk-http-" + tag, Name = "Fictional pricing", DocumentJson = "{}",
+                IsActive = true, CreatedAt = now },
+            new Bliss.Domain.Entities.GeographicMarket { Id = market, CountryCode = "PH", CityName = "Manila", MarketCode = "DESK-" + tag,
+                CurrencyCode = "USD", IsActive = true, CreatedAt = now },
+            new Bliss.Domain.Entities.MarketEconomicProfile { Id = Guid.NewGuid(), GeographicMarketId = market, Version = 1, ConfidenceLevel = "MEDIUM",
+                VerificationStatus = "VERIFIED", EffectiveAt = now.AddDays(-2), CreatedAt = now.AddDays(-2) },
+            new Bliss.Domain.Entities.Creator { Id = creator, Name = "Fictional Creator", CountryCode = "PH", PrimaryLanguage = "en",
+                AuthorityStatus = "VERIFIED", CreatedAt = now, UpdatedAt = now },
+            new Bliss.Domain.Entities.ContentItem { Id = content, CreatorId = creator, ContentType = "VIDEO", Title = "Fictional episode", CreatedAt = now },
+            new Bliss.Domain.Entities.AdInventorySlot { Id = slot, ContentItemId = content, SlotType = "MID_ROLL", DurationSeconds = 30, IsAvailable = true },
+            new Bliss.Domain.Entities.BlissMatch { Id = match, CreatorId = creator, AdvertiserOpportunityId = opportunity, RuleVersionId = rule,
+                Status = "APPROVED", OverallScore = 90, ConfidenceScore = 80, CreatedAt = now },
+            new Bliss.Domain.Entities.MatchEvaluationRun { Id = evaluation, BlissMatchId = match, CreatorId = creator, RuleVersionId = rule,
+                AlgorithmVersion = "desk-http", StartedAt = now, CompletedAt = now.AddMinutes(1), Status = "COMPLETED", MatchStatus = "APPROVED" },
+            new Bliss.Domain.Entities.MatchReviewDecision { Id = Guid.NewGuid(), BlissMatchId = match, CreatorId = creator, MatchEvaluationRunId = evaluation,
+                SourceSystem = "DESK_HTTP_TEST", IdempotencyKey = "desk-http-review-" + tag, ReviewerLabel = "fixture-reviewer", Decision = "APPROVE",
+                ResultingMatchStatus = "APPROVED", Rationale = "fixture", Status = "COMPLETED", StartedAt = now.AddMinutes(2),
+                CompletedAt = now.AddMinutes(3), InputSnapshot = "{}" },
+            rate,
+            new Bliss.Domain.Entities.Quote { Id = quote, AdvertiserOpportunityId = opportunity, CurrencyCode = "USD", Status = "APPROVED",
+                CurrentVersionNumber = 1, RequestedBy = "fixture-planner", SourceSystem = Bliss.Api.Controllers.StaffPlacementQuoteController.Source,
+                IdempotencyKey = "desk-http-quote-" + tag, CreatedAt = now, UpdatedAt = now },
+            new Bliss.Domain.Entities.QuoteVersion { Id = version, QuoteId = quote, VersionNumber = 1, CurrencyCode = "USD",
+                SubtotalAmount = creatorFloor, TotalAmount = creatorFloor, RevisionReason = Bliss.Api.Controllers.StaffPlacementQuoteController.PlanNote(plan),
+                CreatedBy = "fixture-planner", SourceSystem = Bliss.Api.Controllers.StaffPlacementQuoteController.Source,
+                IdempotencyKey = "desk-http-version-" + tag, CreatedAt = now.AddMinutes(10) },
+            new Bliss.Domain.Entities.QuoteLineItem { Id = Guid.NewGuid(), QuoteVersionId = version, RateRecommendationId = rate.Id, SortOrder = 0,
+                Description = "Fictional mid-roll placement", Quantity = 1, UnitAmount = creatorFloor, LineAmount = creatorFloor, CurrencyCode = "USD",
+                RecommendationLow = rate.RangeLow, RecommendationTarget = rate.RangeTarget, RecommendationHigh = rate.RangeHigh },
+            new Bliss.Domain.Entities.QuoteApprovalDecision { Id = Guid.NewGuid(), QuoteId = quote, QuoteVersionId = version, Decision = "APPROVED",
+                ReviewerLabel = "fixture-reviewer", Rationale = "Reviewed rate evidence and slot.",
+                SourceSystem = Bliss.Api.Controllers.StaffPlacementQuoteController.ReviewSource, IdempotencyKey = "desk-http-approval-" + tag,
+                CreatedAt = now.AddMinutes(30) });
+        await db.SaveChangesAsync();
+        return quote;
+    }
+
+    // AGM-COMMERCIAL-BRIDGE-20261218-01 (owner chat authorization 2026-12-22 14:34 Asia/Taipei): the staff Commercial Desk
+    // preview and issue routes through the REAL ASP.NET pipeline (fictional authentication, CSRF, rate limiting, the actual
+    // compiled controllers and offer store) on a THROWAWAY PostgreSQL database, with the owner commission policy 2000-2500 bps
+    // configured as a fixture. Covers commission correctness, idempotent lost-response retry from a second independent client,
+    // changed-input refusal under an old key, stale-preview rejection for a fresh key and for another issuer, the plan author
+    // refusal, role authorization, exactly one persisted offer with the exact reviewed terms, and the customer path after it
+    // (accept, checkout with the FAKE provider, staff reconciliation to exactly one MATCHED), plus no second offer after
+    // acceptance. No network, provider, live database or workflow is involved.
+    [CampaignAuthorityPostgresFact]
+    public async Task Staff_preview_and_issue_over_http_bind_commission_terms_once_and_refuse_every_wrong_retry()
+    {
+        await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
+        Assert.NotNull(isolated);
+        var target = isolated!.ConnectionString;
+        RequireDisposableFixture(new Npgsql.NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!));
+        Assert.StartsWith("task3b_http_", new Npgsql.NpgsqlConnectionStringBuilder(target).Database);
+        var provider = new CommercialBridgeFakeCheckoutProvider();
+        var merchant = new MerchantState();
+        var policy = new CommissionPolicy(2000, 2500);
+        await using var factory = Factory(provider, merchant, target, extra: new Dictionary<string, string>
+        {
+            [CustomQuoteDesk.IssuanceEnabledKey] = "true",
+            [CustomQuoteDesk.CommissionMinimumKey] = "2000",
+            [CustomQuoteDesk.CommissionMaximumKey] = "2500",
+            // Two more fictional staff identities (an independent issuer and the plan author) on the same allow-lists.
+            ["Authentication:ApprovedTestSubjects:1"] = "fixture-issuer",
+            ["Authentication:ApprovedRegistrationOperatorSubjects:1"] = "fixture-issuer",
+            ["Authentication:ApprovedTestSubjects:2"] = "fixture-planner",
+            ["Authentication:ApprovedRegistrationOperatorSubjects:2"] = "fixture-planner",
+        });
+        async Task<long> Count(string sql) => await CountAsync(target, sql);
+        async Task<(HttpStatusCode Status, JsonElement Body)> Post(HttpClient client, string route, object body)
+        {
+            using var response = await client.PostAsJsonAsync(route, body);
+            var text = await response.Content.ReadAsStringAsync();
+            using var json = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+            return (response.StatusCode, json.RootElement.Clone());
+        }
+        static string? Error((HttpStatusCode Status, JsonElement Body) r) =>
+            r.Body.ValueKind == JsonValueKind.Object && r.Body.TryGetProperty("error", out var e) ? e.GetString() : null;
+
+        // One fictional advertiser registered and approved through the real registration and operator review routes.
+        using var staff = Client(factory, "fixture-operator", "operator");
+        using var a = Client(factory, "fixture-b", "pending");
+        await AddCsrf(a);
+        var aId = await Register(a, "Fictional Desk Advertiser");
+        await AddCsrf(staff);
+        using (var queue = await staff.GetAsync(Review))
+        {
+            Assert.Equal(HttpStatusCode.OK, queue.StatusCode);
+            var receiptId = (await Json(queue)).EnumerateArray().Single(x => x.GetProperty("advertiserId").GetGuid() == aId).GetProperty("receiptId").GetGuid();
+            using var approval = await staff.PostAsJsonAsync(Review, new { receiptId, advertiserId = aId, subject = "fixture-b", businessIdentityReviewed = true, consentReviewed = true });
+            Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+        }
+
+        const decimal floor = 150.00m;   // the approved creator rate (USD 150.00 = 15000 minor units)
+        var quoteId = await SeedApprovedPlacementQuoteAsync(target, aId, floor);
+        const int rate = 2250;
+        object Input(int? commission = rate, int margin = 0, int validDays = 14) => new
+        {
+            quoteId, marginBasisPoints = margin, taxJurisdiction = "PH", taxBasisPoints = 1200,
+            taxSourceReference = "FICTIONAL PH VAT reference (test only)", taxVerified = true, validDays, commissionBasisPoints = commission
+        };
+        object IssueBody(string preview, Guid key, int? commission = rate, int margin = 0, int validDays = 14) => new
+        {
+            quoteId, marginBasisPoints = margin, taxJurisdiction = "PH", taxBasisPoints = 1200,
+            taxSourceReference = "FICTIONAL PH VAT reference (test only)", taxVerified = true, validDays, commissionBasisPoints = commission,
+            previewSha256 = preview, idempotencyKey = key, termsReviewed = true
+        };
+        string OffersFor() => $"SELECT count(*) FROM commercial.custom_quote_offers WHERE quote_id='{quoteId}'";
+
+        // Role authorization: a customer and an authenticated operator who is not on the staff allow-lists are refused both
+        // routes; nothing is written.
+        foreach (var route in new[] { PreviewRoute, IssueRoute })
+            Assert.Equal(HttpStatusCode.Forbidden, (await Post(a, route, IssueBody(new string('a', 64), Guid.NewGuid()))).Status);
+        using (var rogue = Client(factory, "fixture-rogue", "operator"))
+        {
+            await AddCsrf(rogue);
+            foreach (var route in new[] { PreviewRoute, IssueRoute })
+                Assert.Equal(HttpStatusCode.Forbidden, (await Post(rogue, route, IssueBody(new string('a', 64), Guid.NewGuid()))).Status);
+        }
+        Assert.Equal(0, await Count(OffersFor()));
+
+        // Preview: issuable, and the commission split is exactly the domain settlement of the creator floor at 22.50%.
+        var preview = await Post(staff, PreviewRoute, Input());
+        Assert.Equal(HttpStatusCode.OK, preview.Status);
+        var p = preview.Body;
+        Assert.True(p.GetProperty("issuable").GetBoolean(), p.ToString());
+        Assert.Empty(p.GetProperty("informationRequired").EnumerateArray());
+        Assert.Empty(p.GetProperty("issuanceBlockers").EnumerateArray());
+        Assert.Equal(1, p.GetProperty("offerVersion").GetInt32());
+        Assert.Equal("USD", p.GetProperty("currency").GetString());
+        var expected = PlacementSettlement.MinimumPlacement(15_000, rate, policy);
+        Assert.True(expected.Feasible);
+        var commission = p.GetProperty("commission");
+        Assert.Equal(rate, commission.GetProperty("requestedBasisPoints").GetInt32());
+        var placement = commission.GetProperty("placements").EnumerateArray().Single();
+        var (placementMinor, alphaMinor, creatorMinor) = (placement.GetProperty("placementMinor").GetInt64(),
+            placement.GetProperty("alphaMinor").GetInt64(), placement.GetProperty("creatorMinor").GetInt64());
+        Assert.Equal((expected.PlacementMinor, expected.AlphaMinor, expected.CreatorMinor), (placementMinor, alphaMinor, creatorMinor));
+        Assert.Equal(placementMinor, alphaMinor + creatorMinor);
+        Assert.True(creatorMinor >= 15_000);
+        Assert.InRange(10_000 * alphaMinor, 2000 * placementMinor, 2500 * placementMinor);
+        Assert.False(PlacementSettlement.Settle(placementMinor - 1, rate, 15_000, policy).Feasible);   // smallest feasible placement
+        Assert.Equal(placementMinor, p.GetProperty("subtotalMinor").GetInt64());
+        Assert.Equal(0, p.GetProperty("marginMinor").GetInt64());
+        var totalMinor = p.GetProperty("totalMinor").GetInt64();
+        Assert.Equal(placementMinor + p.GetProperty("taxMinor").GetInt64(), totalMinor);
+        var previewSha = p.GetProperty("previewSha256").GetString()!;
+        var termsSha = p.GetProperty("termsSha256").GetString()!;
+        Assert.Equal(termsSha, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(p.GetProperty("termsJson").GetString()!))).ToLowerInvariant());
+        // Outside the policy (and a legacy margin) never composes and never issues.
+        foreach (var bad in new[] { Input(commission: 1999), Input(commission: 2501), Input(commission: null), Input(margin: 100) })
+            Assert.False((await Post(staff, PreviewRoute, bad)).Body.GetProperty("issuable").GetBoolean());
+        Assert.Equal("INFORMATION_REQUIRED", Error(await Post(staff, IssueRoute, IssueBody(previewSha, Guid.NewGuid(), commission: 1999))));
+
+        // The plan author may not issue the plan it authored, even with the exact reviewed preview.
+        using (var planner = Client(factory, "fixture-planner", "operator"))
+        {
+            await AddCsrf(planner);
+            Assert.Equal("ISSUER_MUST_DIFFER_FROM_PLAN_AUTHOR", Error(await Post(planner, IssueRoute, IssueBody(previewSha, Guid.NewGuid()))));
+        }
+        Assert.Equal(0, await Count(OffersFor()));
+
+        // Issue once with the exact reviewed preview.
+        var key = Guid.NewGuid();
+        var issued = await Post(staff, IssueRoute, IssueBody(previewSha, key));
+        Assert.Equal(HttpStatusCode.OK, issued.Status);
+        Assert.False(issued.Body.GetProperty("replay").GetBoolean());
+        var offerId = issued.Body.GetProperty("offerId").GetGuid();
+        Assert.Equal((totalMinor, "USD", 1), (issued.Body.GetProperty("amountMinor").GetInt64(), issued.Body.GetProperty("currency").GetString(),
+            issued.Body.GetProperty("offerVersion").GetInt32()));
+        Assert.False(issued.Body.GetProperty("paymentInitiated").GetBoolean());
+
+        // Lost response: the same staff subject retries the exact body from a second, independent client (new cookies, new
+        // CSRF token, new server request) and receives the same stored offer as a replay.
+        using (var retry = Client(factory, "fixture-operator", "operator"))
+        {
+            await AddCsrf(retry);
+            var replay = await Post(retry, IssueRoute, IssueBody(previewSha, key));
+            Assert.Equal(HttpStatusCode.OK, replay.Status);
+            Assert.True(replay.Body.GetProperty("replay").GetBoolean());
+            Assert.Equal(offerId, replay.Body.GetProperty("offerId").GetGuid());
+            // Changed input under the old key is refused, whatever changed.
+            foreach (var changed in new[] { IssueBody(previewSha, key, commission: 2500), IssueBody(previewSha, key, validDays: 7),
+                         IssueBody(previewSha, key, commission: null) })
+                Assert.Equal("IDEMPOTENCY_KEY_REUSED", Error(await Post(retry, IssueRoute, changed)));
+        }
+        // Stale preview: a fresh key from the same issuer, and another independent staff issuer (fresh key or the old key),
+        // cannot use the version 1 preview after the committed offer; no replacement is issued.
+        Assert.Equal("PREVIEW_CHANGED", Error(await Post(staff, IssueRoute, IssueBody(previewSha, Guid.NewGuid()))));
+        using (var other = Client(factory, "fixture-issuer", "operator"))
+        {
+            await AddCsrf(other);
+            Assert.Equal("PREVIEW_CHANGED", Error(await Post(other, IssueRoute, IssueBody(previewSha, Guid.NewGuid()))));
+            Assert.Equal("PREVIEW_CHANGED", Error(await Post(other, IssueRoute, IssueBody(previewSha, key))));
+        }
+        Assert.Equal(1, await Count(OffersFor()));
+
+        // The one persisted offer carries exactly the reviewed terms, commission split and issuer.
+        var row = (await RowsAsync(target, $"""
+            SELECT o.id, o.amount_minor, o.subtotal_minor, o.margin_basis_points, o.margin_minor, o.currency_code, o.issued_by_subject,
+                   o.idempotency_key, o.binding_digest,
+                   (SELECT t->>'termsSha256' FROM jsonb_array_elements(o.cost_evidence) t WHERE t->>'kind'='CUSTOMER_TERMS'),
+                   (SELECT concat_ws(',', c->>'creatorFloorMinor', c->>'placementMinor', c->>'alphaMinor', c->>'creatorMinor',
+                           c->>'requestedBasisPoints', c->>'policyMinimumBasisPoints', c->>'policyMaximumBasisPoints')
+                      FROM jsonb_array_elements(o.cost_evidence) c WHERE c->>'kind'='CREATOR_PLACEMENT')
+              FROM commercial.custom_quote_offers o WHERE o.quote_id='{quoteId}'
+            """)).Single();
+        Assert.Equal(offerId, (Guid)row[0]!);
+        Assert.Equal((totalMinor, placementMinor, 0, 0L, "USD", "fixture-operator", key.ToString("D")),
+            ((long)row[1]!, (long)row[2]!, (int)row[3]!, (long)row[4]!, ((string)row[5]!).Trim(), (string)row[6]!, (string)row[7]!));
+        Assert.Equal(termsSha, (string)row[9]!);
+        Assert.Equal($"15000,{placementMinor},{alphaMinor},{creatorMinor},{rate},2000,2500", (string)row[10]!);
+        var bindingDigest = ((string)row[8]!).Trim();
+
+        // The customer sees exactly that offer and terms, accepts the exact terms, checks out (FAKE provider), and staff
+        // reconciliation records exactly one MATCHED settlement in the offer's own currency and amount.
+        var item = await Item(a, offerId);
+        Assert.Equal(("AWAITING_ACCEPTANCE", totalMinor, "USD", bindingDigest, termsSha),
+            (item.GetProperty("state").GetString(), item.GetProperty("amountMinor").GetInt64(), item.GetProperty("currency").GetString(),
+             item.GetProperty("offerDigest").GetString(), item.GetProperty("termsSha256").GetString()));
+        await AcceptExact(a, offerId);
+        using (var ready = await Checkout(a, offerId)) Assert.Equal(HttpStatusCode.OK, ready.StatusCode);
+        provider.Pay(provider.SessionFor(offerId), "pi_test_http_desk_issue");
+        Assert.Equal(new[] { "MATCHED" }, await Reconcile(staff, offerId));
+        Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{offerId}' AND outcome='MATCHED'"));
+
+        // After acceptance no second offer is issued for the quote, even from a fresh, exact version 2 preview and a new key.
+        var second = await Post(staff, PreviewRoute, Input());
+        Assert.Equal(HttpStatusCode.OK, second.Status);
+        var secondSha = second.Body.GetProperty("previewSha256").GetString()!;
+        Assert.Equal("QUOTE_ALREADY_ACCEPTED", Error(await Post(staff, IssueRoute, IssueBody(secondSha, Guid.NewGuid()))));
+        Assert.Equal(1, await Count(OffersFor()));
+        Assert.Equal(1, await Count("SELECT count(*) FROM commercial.custom_quote_offers"));
         Assert.Equal(0, merchant.Refused);   // nothing tried to leave the process
     }
 }
