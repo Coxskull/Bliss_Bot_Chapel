@@ -44,7 +44,7 @@ async function main() {
   assert.equal(offer.termsSha256, preview.termsSha256);
   assert.equal(offer.amountMinor, preview.totalMinor);
   assert.equal(offer.state, 'AWAITING_ACCEPTANCE');
-  await assert.rejects(customer.checkout(offer));
+  await assert.rejects(customer.checkout(offer), { message: 'Accept the exact quotation before requesting payment instructions.' });
   const accepted = await customer.accept(q.acceptanceBody(offer, randomUUID()));
   assert.equal(accepted.offer.state, 'ACCEPTED');
   const refreshed = (await customer.list()).find(o => o.offerId === issued.offerId);
@@ -61,7 +61,7 @@ async function main() {
   assert.ok(settled);
   assert.equal(settled.capabilities.startCheckout, false);
   assert.equal(settled.capabilities.resumeCheckout, false);
-  await assert.rejects(customer.checkout(settled));
+  await assert.rejects(customer.checkout(settled), { message: 'The service has not authorized checkout. Follow the recorded next step or ask ALPHA for payment review.' });
   process.stdout.write(JSON.stringify({ kind: 'done', offerId: issued.offerId }) + '\n');
 }
 main().catch(error => {
