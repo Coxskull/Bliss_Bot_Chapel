@@ -170,15 +170,15 @@ function serve(port = 18772) {
           counts.previews++;
           const item = offer(), extras = b.extraCosts || [];
           const commissionMode = Object.hasOwn(b, "commissionBasisPoints");
-          if (commissionMode && (!Number.isInteger(b.commissionBasisPoints) || b.commissionBasisPoints < 0
-            || b.commissionBasisPoints > 10000 || b.marginBasisPoints !== 0)) return json(400, {});
-          // Exact backend MinimumPlacement vector at 1,000 bps and a 100,000-minor creator floor.
+          if (commissionMode && (!Number.isInteger(b.commissionBasisPoints) || b.commissionBasisPoints < 2000
+            || b.commissionBasisPoints > 2500 || b.marginBasisPoints !== 0)) return json(400, {});
+          // Exact backend MinimumPlacement vector at 2,000 bps and a 100,000-minor creator floor.
           // Other fictional scenarios preserve their original fixed placement fixtures.
           const grossUp = scenario === "STAFF_CREATOR_FLOOR_GROSS_UP";
-          if (grossUp && b.commissionBasisPoints !== 1000) return json(400, {});
-          const placementMinor = grossUp ? 111111 : 100000;
+          if (grossUp && b.commissionBasisPoints !== 2000) return json(400, {});
+          const placementMinor = grossUp ? 125000 : 100000;
           const subtotalMinor = placementMinor + extras.reduce((sum, x) => sum + 20000 * x.quantity, 0);
-          const alphaMinor = grossUp ? 11111 : commissionMode ? Math.round(placementMinor * b.commissionBasisPoints / 10000) : 0;
+          const alphaMinor = grossUp ? 25000 : commissionMode ? Math.floor(placementMinor * b.commissionBasisPoints / 10000) : 0;
           const servicesMinor = subtotalMinor + Math.round(subtotalMinor * b.marginBasisPoints / 10000);
           item.terms = {...item.terms, servicesMinor, taxMinor: Math.round(servicesMinor * b.taxBasisPoints / 10000),
             scope: extras.length ? "PLACEMENT_AND_SERVICES" : "SINGLE_PLACEMENT_ONLY",
@@ -186,7 +186,7 @@ function serve(port = 18772) {
             taxBasisPoints: b.taxBasisPoints, taxJurisdiction: b.taxJurisdiction, validDays: b.validDays};
           item.terms.totalMinor = item.terms.servicesMinor + item.terms.taxMinor;
           const termsJson = JSON.stringify(item.terms), termsSha256 = sha(termsJson);
-          const ready = ["STAFF_READY", "ISSUE_UNKNOWN", "STAFF_BAD_COMMISSION_SPLIT", "STAFF_MISSING_COMMISSION_SPLIT", "STAFF_CREATOR_FLOOR_GROSS_UP"].includes(scenario);
+          const ready = ["STAFF_READY", "ISSUE_UNKNOWN", "STAFF_BAD_COMMISSION_SPLIT", "STAFF_WRONG_COMMISSION_RATE", "STAFF_MISSING_COMMISSION_SPLIT", "STAFF_CREATOR_FLOOR_GROSS_UP"].includes(scenario);
           const enabled = ready || scenario === "STAFF_MISSING_TERMS";
           const preview = {quoteId: b.quoteId, status: "READY", offerVersion: 1, currency: "PHP", subtotalMinor,
             scope: item.terms.scope, customerBudget: "NOT_EVALUATED",
@@ -200,6 +200,10 @@ function serve(port = 18772) {
           if (ready) Object.assign(preview, {termsJson, termsSha256});
           // Leave the original terms valid and issuable=true: only split evidence is contradictory/absent.
           if (scenario === "STAFF_BAD_COMMISSION_SPLIT" && preview.commission) preview.commission.alphaMinor++;
+          if (scenario === "STAFF_WRONG_COMMISSION_RATE" && preview.commission) {
+            const split = preview.commission, row = split.placements[0];
+            split.alphaMinor++; split.creatorMinor--; row.alphaMinor++; row.creatorMinor--;
+          }
           if (scenario === "STAFF_MISSING_COMMISSION_SPLIT") delete preview.commission;
           record.preview = preview;
           record.previewInput = b;

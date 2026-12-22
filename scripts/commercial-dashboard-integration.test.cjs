@@ -238,14 +238,17 @@ test("loopback fixture preserves exact creator floor and role-specific readbacks
     };
     const before=await receipt();
     const {a:staff,calls}=await adapter("staff","STAFF_CREATOR_FLOOR_GROSS_UP");
-    const input={quoteId:tenant,marginBasisPoints:0,commissionBasisPoints:1000,taxJurisdiction:"SYNTHETIC",taxBasisPoints:1000,
+    const input={quoteId:tenant,marginBasisPoints:0,commissionBasisPoints:2000,taxJurisdiction:"SYNTHETIC",taxBasisPoints:1000,
       taxSourceReference:"SYNTHETIC-LOCAL-TEST",taxVerified:true,validDays:2};
     const preview=await staff.preview(input);
-    assert.deepEqual(preview.commission,{requestedBasisPoints:1000,alphaMinor:11111,creatorMinor:100000,
-      placements:[{placementMinor:111111,alphaMinor:11111,creatorMinor:100000}]});
-    assert.equal(preview.commission.placements[0].placementMinor-1-Math.floor((111111-1)*1000/10000),99999);
-    assert.equal((await desk.reviewTerms(preview,input,webcrypto)).totalMinor,122222);
+    assert.deepEqual(preview.commission,{requestedBasisPoints:2000,alphaMinor:25000,creatorMinor:100000,
+      placements:[{placementMinor:125000,alphaMinor:25000,creatorMinor:100000}]});
+    assert.equal(preview.commission.placements[0].placementMinor-1-Math.ceil((125000-1)*2000/10000),99999);
+    assert.equal((await desk.reviewTerms(preview,input,webcrypto)).totalMinor,137500);
     assert.deepEqual(calls.filter(x=>x.method==="POST").map(x=>x.route),["/api/internal/custom-quote-desk/preview"]);
+    const wrong=await adapter("staff","STAFF_WRONG_COMMISSION_RATE");
+    await assert.rejects(wrong.a.preview(input),/commission evidence is incomplete or inconsistent/i);
+    assert.deepEqual(wrong.calls.filter(x=>x.method==="POST").map(x=>x.route),["/api/internal/custom-quote-desk/preview"]);
     for(const stage of ["DELIVERED","COMPLETED","IN_PRODUCTION","PRODUCTION_ON_HOLD"]){
       const {a:customer,calls:customerCalls}=await adapter("advertiser","CUSTOMER_"+stage);
       const [o]=await customer.list();
@@ -263,7 +266,7 @@ test("loopback fixture preserves exact creator floor and role-specific readbacks
     const after=await receipt();
     assert.equal(after.syntheticWrites,before.syntheticWrites);
     assert.equal(after.issues.length,before.issues.length);
-    assert.equal(after.previews,before.previews+1);
+    assert.equal(after.previews,before.previews+2);
     assert.equal(after.provider,"NONE");
     assert.equal(after.database,"NONE");
   } finally {server.close();server.closeAllConnections();}

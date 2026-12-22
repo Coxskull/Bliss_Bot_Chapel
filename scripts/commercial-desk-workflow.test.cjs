@@ -199,5 +199,50 @@ test("commission-aware staff desk and post-fulfillment readback regressions", as
     yieldTick: () => new Promise(resolve => setTimeout(resolve, 5)),
     executeDesk: (window, document, fetch) => new Function("window", "document", "fetch", source)(window, document, fetch)
   });
-  assert.equal(passed, 248);
+  assert.equal(passed, 254);
+});
+
+test("owner commission policy rejects out-of-band and internally balanced wrong splits", () => {
+  const c = require("../frontend/public/commercial-quotes.js");
+  const make = (amount, alpha, rate) => ({
+    status:"READY", marginMinor:0, subtotalMinor:amount,
+    costs:[{kind:"CREATOR_PLACEMENT",amountMinor:amount}],
+    commission:{requestedBasisPoints:rate,alphaMinor:alpha,creatorMinor:amount-alpha,
+      placements:[{placementMinor:amount,alphaMinor:alpha,creatorMinor:amount-alpha}]}
+  });
+  for (const rate of [0,1000,1999,2501,10000]) {
+    assert.ok(c.commissionInputProblem({commissionBasisPoints:rate,marginBasisPoints:0}), "out of bounds "+rate);
+  }
+  // Independent integer oracle: enumerate actual feasible allocations, then choose the requested floor
+  // or the closest admissible allocation, for every small placement and representative rate.
+  let compared=0;
+  for (const rate of [2000,2001,2100,2250,2499,2500]) {
+    const body={commissionBasisPoints:rate,marginBasisPoints:0};
+    assert.equal(c.commissionInputProblem(body),null);
+    for (let amount=0;amount<=40;amount++) {
+      const allowed=[];
+      for(let alpha=0;alpha<=amount;alpha++) if(amount>0 && 10000*alpha>=2000*amount && 10000*alpha<=2500*amount) allowed.push(alpha);
+      const expected=allowed.length ? Math.max(allowed[0],Math.min(allowed.at(-1),Math.floor(rate*amount/10000))) : -1;
+      for(let alpha=0;alpha<=amount;alpha++) {
+        assert.equal(c.commissionPreviewProblem(make(amount,alpha,rate),body)===null,alpha===expected,
+          "rate="+rate+" amount="+amount+" alpha="+alpha);
+        compared++;
+      }
+    }
+  }
+  assert.equal(compared,5166);
+  const large=Number.MAX_SAFE_INTEGER;
+  const expected=Number((2250n*BigInt(large))/10000n);
+  const body={commissionBasisPoints:2250,marginBasisPoints:0};
+  assert.equal(c.commissionPreviewProblem(make(large,expected,2250),body),null);
+  assert.ok(c.commissionPreviewProblem(make(large,expected+1,2250),body));
+  const multi={status:"READY",marginMinor:0,subtotalMinor:21000,
+    costs:[{kind:"CREATOR_PLACEMENT",amountMinor:10000},{kind:"CREATOR_PLACEMENT",amountMinor:10000},{kind:"PRODUCTION",amountMinor:1000}],
+    commission:{requestedBasisPoints:2250,alphaMinor:4500,creatorMinor:15500,placements:[
+      {placementMinor:10000,alphaMinor:2250,creatorMinor:7750},{placementMinor:10000,alphaMinor:2250,creatorMinor:7750}]}};
+  assert.equal(c.commissionPreviewProblem(multi,body),null);
+  // Offsetting wrong per-placement splits preserve aggregate totals but must still fail.
+  multi.commission.placements[0].alphaMinor++; multi.commission.placements[0].creatorMinor--;
+  multi.commission.placements[1].alphaMinor--; multi.commission.placements[1].creatorMinor++;
+  assert.ok(c.commissionPreviewProblem(multi,body));
 });

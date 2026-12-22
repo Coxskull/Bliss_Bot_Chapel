@@ -53,7 +53,7 @@ async function preview(page, state, expectRefusal = false) {
   await page.waitForFunction(() => document.getElementById("desk-workspace").hidden === false
     && !document.getElementById("desk-preview").disabled);
   await page.locator("#desk-quote-id").fill(tenant);
-  await page.locator("#desk-commission").fill("1000");
+  await page.locator("#desk-commission").fill("2000");
   await page.locator("#desk-tax-jurisdiction").fill("SYNTHETIC");
   await page.locator("#desk-tax-basis").fill("1000");
   await page.locator("#desk-tax-source").fill("SYNTHETIC-LOCAL-TEST");
@@ -96,7 +96,7 @@ async function preview(page, state, expectRefusal = false) {
       const r = await receipt(page);
       assert.equal(Object.keys(r.issues.at(-1)).sort().join(","),
         "commissionBasisPoints,idempotencyKey,marginBasisPoints,previewSha256,quoteId,taxBasisPoints,taxJurisdiction,taxSourceReference,taxVerified,termsReviewed,validDays");
-      assert.equal(r.issues.at(-1).commissionBasisPoints,1000);
+      assert.equal(r.issues.at(-1).commissionBasisPoints,2000);
       assert.equal(r.issues.at(-1).marginBasisPoints,0);
       assert.deepEqual(r.reconciliations.at(-1),{offerId:"00000000-0000-4000-8000-000000000891"});
       assert.match(await page.locator("#desk-observations").innerText(), /PENDING/);
@@ -248,7 +248,7 @@ async function preview(page, state, expectRefusal = false) {
     assert.equal((await receipt(page)).issues.length,before.issues.length+1);
     assert.equal(await page.locator("#desk-quote-id").isDisabled(),true);
     assert.equal(await page.locator("#desk-commission").isDisabled(),true);
-    assert.equal(await page.locator("#desk-commission").inputValue(),"1000");
+    assert.equal(await page.locator("#desk-commission").inputValue(),"2000");
     await page.locator("#desk-retry-confirmed").check();
     await page.getByRole("button",{name:"Retry saved issuance",exact:true}).click();
     await page.getByText("Offer issuance confirmed.",{exact:false}).waitFor();
@@ -297,7 +297,7 @@ async function preview(page, state, expectRefusal = false) {
         assert.equal((await receipt()).syntheticWrites, before.syntheticWrites);
       });
     }
-    for (const state of ["STAFF_BAD_COMMISSION_SPLIT", "STAFF_MISSING_COMMISSION_SPLIT"]) {
+    for (const state of ["STAFF_BAD_COMMISSION_SPLIT", "STAFF_WRONG_COMMISSION_RATE", "STAFF_MISSING_COMMISSION_SPLIT"]) {
       await run("refuse-" + state, size, async page => {
         const posts = apiPosts(page), before = await receipt();
         await preview(page, state, true);
@@ -317,7 +317,7 @@ async function preview(page, state, expectRefusal = false) {
       await preview(page, "STAFF_READY");
       await page.locator("#desk-terms-reviewed").check();
       assert.equal(await page.locator("#desk-issue").isEnabled(), true);
-      await page.locator("#desk-commission").fill("1001");
+      await page.locator("#desk-commission").fill("2001");
       assert.equal(await page.locator("#desk-issue").isDisabled(), true);
       assert.equal(await page.locator("#desk-terms-reviewed").isChecked(), false);
       assert.match(await page.locator("#desk-preview-status").innerText(), /Inputs changed/);
@@ -370,10 +370,10 @@ async function preview(page, state, expectRefusal = false) {
     const posts=apiPosts(page),before=await receipt();
     await preview(page,"STAFF_CREATOR_FLOOR_GROSS_UP");
     const p=await page.locator("#desk-preview-result").innerText();
-    assert.match(p,/Sourced cost subtotal\s+1111.11 PHP/);
-    assert.match(p,/ALPHA allocation\s+111.11 PHP/);
+    assert.match(p,/Sourced cost subtotal\s+1250.00 PHP/);
+    assert.match(p,/ALPHA allocation\s+250.00 PHP/);
     assert.match(p,/Creator allocation\s+1000.00 PHP/);
-    assert.match(await page.locator("#desk-exact-terms").innerText(),/Total\s+1222.22 PHP/);
+    assert.match(await page.locator("#desk-exact-terms").innerText(),/Total\s+1375.00 PHP/);
     assert.equal(await page.locator("#desk-issue").isDisabled(),true);
     await page.locator("#desk-terms-reviewed").check();
     assert.equal(await page.locator("#desk-issue").isEnabled(),true);

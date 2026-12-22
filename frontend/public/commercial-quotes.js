@@ -13,11 +13,13 @@
     "PAYMENT_PENDING", "PAYMENT_VERIFICATION", "PAYMENT_REVIEW", "PAID_READY_FOR_PRODUCTION", "SUPERSEDED", "EXPIRED", "REVIEW_REQUIRED"]);
   const fulfilledStages = new Set(["IN_PRODUCTION", "PRODUCTION_ON_HOLD", "DELIVERED", "COMPLETED"]);
   fulfilledStages.forEach(stage => stages.add(stage));
+  // Owner-approved commercial commission bounds; the server remains authoritative.
+  const COMMISSION_MIN_BPS = 2000, COMMISSION_MAX_BPS = 2500;
   function commissionInputProblem(body) {
     if (!body || !Object.hasOwn(body, "commissionBasisPoints")) return null;
-    return !Number.isSafeInteger(body.commissionBasisPoints) || body.commissionBasisPoints < 0
-      || body.commissionBasisPoints > 10000 || body.marginBasisPoints !== 0
-      ? "Enter an explicit commission rate in basis points and zero legacy margin." : null;
+    return !Number.isSafeInteger(body.commissionBasisPoints) || body.commissionBasisPoints < COMMISSION_MIN_BPS
+      || body.commissionBasisPoints > COMMISSION_MAX_BPS || body.marginBasisPoints !== 0
+      ? "Enter an explicit commission from 2000 to 2500 basis points (20–25%) and zero legacy margin." : null;
   }
   function commissionPreviewProblem(d, body) {
     if (!body || !Object.hasOwn(body, "commissionBasisPoints") || d?.status !== "READY") return null;
@@ -29,6 +31,18 @@
       || !Array.isArray(c.placements) || !c.placements.length || c.placements.length > 100
       || !c.placements.every(x => x && minor(x.placementMinor) && minor(x.alphaMinor) && minor(x.creatorMinor)
         && BigInt(x.alphaMinor) + BigInt(x.creatorMinor) === BigInt(x.placementMinor))) return bad;
+    // Match PlacementSettlement.Settle for the owner policy, using integer minor units only.
+    // Reject balanced-but-wrong allocations and tiny placements with no feasible split.
+    if (!c.placements.every(x => {
+      if (x.placementMinor === 0) return false;
+      const p = BigInt(x.placementMinor), denominator = 10000n;
+      const lo = (BigInt(COMMISSION_MIN_BPS) * p + denominator - 1n) / denominator;
+      const hi = BigInt(COMMISSION_MAX_BPS) * p / denominator;
+      const requested = BigInt(body.commissionBasisPoints) * p / denominator;
+      if (lo > hi) return false;
+      const expected = requested < lo ? lo : requested > hi ? hi : requested;
+      return BigInt(x.alphaMinor) === expected;
+    })) return bad;
     const costs = d.costs.filter(x => x.kind === "CREATOR_PLACEMENT");
     const sum = (items, key) => items.reduce((n, x) => n + BigInt(x[key]), 0n);
     if (costs.length !== c.placements.length || costs.some((x, i) => x.amountMinor !== c.placements[i].placementMinor)
