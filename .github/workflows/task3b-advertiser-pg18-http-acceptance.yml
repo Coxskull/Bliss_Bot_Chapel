@@ -7,6 +7,12 @@ on:
       - codex/task3-secure-advertiser-registration-20261107
     paths:
       - 'Bliss.Api/Program.cs'
+      - '**/*CustomQuote*.cs'
+      - '**/*CustomQuote*.sql'
+      - 'frontend/public/commercial-*.js'
+      - 'frontend/public/advertiser-custom-quotes.js'
+      - 'scripts/commercial-real-http-adapter.cjs'
+      - 'scripts/custom-quote-guarded-incremental.ps1'
       - 'Bliss.Api/Controllers/AdvertiserRegistrationController.cs'
       - 'Bliss.Api/Controllers/AdvertiserPrivacyRequestsController.cs'
       - 'Bliss.Api/Security/AdvertiserRegistrationBoundary.cs'
