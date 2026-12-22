@@ -31,6 +31,15 @@
       b.source === "ADVERTISER_BUDGET_STATEMENT" && (campaignId === undefined || uuid.test(campaignId));
   }
 
+  // A success receipt must bind the exact decimal request to the stored minor units, without rounding.
+  function matchesAmount(b, value) {
+    const [whole, fraction = ""] = value.split(".");
+    const exponent = b.currencyExponent;
+    if (/[1-9]/.test(fraction.slice(exponent))) return false;
+    const digits = whole + fraction.slice(0, exponent).padEnd(exponent, "0");
+    return BigInt(digits) === BigInt(b.amountMinor);
+  }
+
   function showBudget(b) {
     current.textContent = b
       ? "Current budget for this campaign: " + formatMinor(b.amountMinor, b.currencyExponent, b.currency) +
@@ -138,8 +147,9 @@
       }
       const body = await response.json();
       if (gen !== generation) return;
-      if (!validBudget(body.budget) || body.budget.campaignId !== sent.campaignId || body.budget.currency !== sent.currency
-          || body.budget.marketCountry !== sent.marketCountry)
+      if (!validBudget(body?.budget) || typeof body.replay !== "boolean"
+          || body.budget.campaignId !== sent.campaignId || body.budget.currency !== sent.currency
+          || body.budget.marketCountry !== sent.marketCountry || !matchesAmount(body.budget, sent.amount))
         throw Error("receipt");
       retry = null;
       status.textContent = body.replay ? "Budget already saved." : "Budget saved. No quote, order or charge was created.";

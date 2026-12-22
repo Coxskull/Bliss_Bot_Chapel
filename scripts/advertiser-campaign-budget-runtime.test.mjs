@@ -74,7 +74,7 @@ test("saves an exact decimal in the stated currency with CSRF and shows the exac
 
 test("an interrupted save retries with the same key; a changed amount gets a new key", async () => {
   let fail = true;
-  const h = fixture({post: body => fail ? Promise.reject(Error("interrupted")) : reply(200, {budget: budget({campaignId: body.campaignId}), replay: true})});
+  const h = fixture({post: body => fail ? Promise.reject(Error("interrupted")) : reply(200, {budget: budget({campaignId: body.campaignId, amountMinor: 10100}), replay: true})});
   await settle();
   h.nodes["budget-amount"].value = "100"; h.nodes["budget-currency"].value = "PHP"; h.nodes["budget-market"].value = "PH";
   await h.submit(); await settle();
@@ -141,4 +141,45 @@ test("signing out clears the panel; the page carries no price, default currency 
   assert.doesNotMatch(source, /\b(PHP|USD|IDR|EUR|JPY)\b|exchange|convert\(|innerHTML/);
   assert.match(html, /<script defer src="\/advertiser-campaign-budget\.js"><\/script>/);
   assert.match(html, /It never sets a price, applies no currency conversion, and creates no quote, order or charge\./);
+});
+
+test("a mismatched amount in a positive receipt remains unconfirmed and retries the exact key", async () => {
+  let correct = false;
+  const h = fixture({post: body => reply(200, {budget: budget({
+    campaignId: body.campaignId, amountMinor: correct ? 12345 : 12346}), replay: true})});
+  await settle();
+  h.nodes["budget-amount"].value = "123.45"; h.nodes["budget-currency"].value = "PHP"; h.nodes["budget-market"].value = "PH";
+  await h.submit(); await settle();
+  assert.equal(h.nodes["budget-status"].textContent, "Unable to confirm the save. Submit the unchanged budget again.");
+  assert.equal(h.nodes["budget-amount"].value, "123.45");
+  assert.equal(h.nodes["budget-current"].textContent, "No budget stated for this campaign yet.");
+  correct = true;
+  await h.submit(); await settle();
+  assert.equal(h.posts[0].idempotencyKey, h.posts[1].idempotencyKey);
+  assert.equal(h.nodes["budget-status"].textContent, "Budget already saved.");
+  assert.match(h.nodes["budget-current"].textContent, /123\.45 PHP/);
+});
+
+test("a positive receipt without an explicit boolean replay flag is not confirmed", async () => {
+  const h = fixture({post: () => reply(201, {budget: budget({amountMinor: 10000})})});
+  await settle();
+  h.nodes["budget-amount"].value = "100"; h.nodes["budget-currency"].value = "PHP"; h.nodes["budget-market"].value = "PH";
+  await h.submit(); await settle();
+  assert.equal(h.nodes["budget-status"].textContent, "Unable to confirm the save. Submit the unchanged budget again.");
+  assert.equal(h.nodes["budget-amount"].value, "100");
+});
+
+test("positive receipts verify exact exponent scaling including trailing zeroes and nonrepresentable fractions", async () => {
+  for (const [value, code, country, exponent, amountMinor, ok] of [
+    ["1500.00", "JPY", "JP", 0, 1500, true],
+    ["0.0010", "KWD", "KW", 3, 1, true],
+    ["10.001", "PHP", "PH", 2, 1000, false],
+    ["90000000000000", "PHP", "PH", 2, 9000000000000000, true]
+  ]) {
+    const h = fixture({post: () => reply(201, {budget: budget({currency: code, currencyExponent: exponent, marketCountry: country, amountMinor}), replay: false})});
+    await settle();
+    h.nodes["budget-amount"].value = value; h.nodes["budget-currency"].value = code; h.nodes["budget-market"].value = country;
+    await h.submit(); await settle();
+    assert.equal(h.nodes["budget-status"].textContent, ok ? "Budget saved. No quote, order or charge was created." : "Unable to confirm the save. Submit the unchanged budget again.");
+  }
 });
