@@ -187,8 +187,9 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
     {
         Response.Headers.CacheControl = "private, no-store";
         var subject = User.FindFirst("sub")?.Value;
-        if (!CustomQuoteAcceptance.Enabled(config) || !CustomQuoteProductionStore.Enabled(config) || string.IsNullOrWhiteSpace(subject)
-            || subject.Length > 128) return StatusCode(403);
+        // Same fail-closed policy as list and accept: without the server binding key no custom-quote customer action runs.
+        if (!CustomQuoteAcceptance.Enabled(config) || !CustomQuoteProductionStore.Enabled(config) || CustomQuoteDesk.BindingKey(config) is null
+            || string.IsNullOrWhiteSpace(subject) || subject.Length > 128) return StatusCode(403);
         if (request.OfferId == Guid.Empty || request.IdempotencyKey == Guid.Empty || !request.AcceptedDelivery || !Hex64(request.ArtifactSha256))
             return BadRequest();
         try

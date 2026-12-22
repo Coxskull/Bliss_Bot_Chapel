@@ -63,11 +63,18 @@ public sealed class CustomQuoteCheckoutHttpTests
         }
     }
 
-    private static Dictionary<string, string> Settings(bool payments) => new()
+    private static Dictionary<string, string> Settings(bool payments, bool? production = null, bool bindingKey = true)
+    {
+        var settings = BaseSettings(payments, production ?? payments);
+        if (!bindingKey) settings.Remove(CustomQuoteDesk.BindingKeySetting);
+        return settings;
+    }
+
+    private static Dictionary<string, string> BaseSettings(bool payments, bool production) => new()
     {
         ["Runtime:CustomQuoteAcceptance:Enabled"] = "true",
         ["Runtime:CustomQuotePayments:Enabled"] = payments ? "true" : "false",
-        [CustomQuoteProductionStore.EnabledKey] = payments ? "true" : "false",
+        [CustomQuoteProductionStore.EnabledKey] = production ? "true" : "false",
         ["Runtime:CustomQuoteDesk:Enabled"] = "true",
         ["Authentication:StaffCreativeReadinessRequested"] = "true",
         ["Authentication:StaffCreativePreparationRequested"] = "true",
@@ -77,8 +84,9 @@ public sealed class CustomQuoteCheckoutHttpTests
     };
 
     private static AdvertiserPrivacyHttpFactory Factory(CommercialBridgeFakeCheckoutProvider provider, MerchantState merchant, string? postgres,
-        bool payments = true) => new(postgresConnectionString: postgres, writePermitLimit: 100_000, operatorReviewEnabled: true,
-        membershipProfileEnabled: true, campaignDraftsEnabled: true, extraSettings: Settings(payments), testServices: services =>
+        bool payments = true, bool? production = null, bool bindingKey = true) => new(postgresConnectionString: postgres, writePermitLimit: 100_000,
+        operatorReviewEnabled: true, membershipProfileEnabled: true, campaignDraftsEnabled: true,
+        extraSettings: Settings(payments, production, bindingKey), testServices: services =>
         {
             services.RemoveAll<ICustomQuoteCheckoutProvider>();
             services.AddSingleton<ICustomQuoteCheckoutProvider>(provider);
@@ -170,6 +178,19 @@ public sealed class CustomQuoteCheckoutHttpTests
             using var ev = await staff.PostAsJsonAsync(ProductionRoute + "/" + Guid.NewGuid() + "/events",
                 new { @event = "BRIEF_RECORDED", idempotencyKey = Guid.NewGuid() });
             Assert.Equal(HttpStatusCode.Forbidden, ev.StatusCode);
+            using var delivery = await customer.PostAsJsonAsync(AcceptDeliveryRoute,
+                new { offerId = Guid.NewGuid(), artifactSha256 = new string('a', 64), idempotencyKey = Guid.NewGuid(), acceptedDelivery = true });
+            Assert.Equal(HttpStatusCode.Forbidden, delivery.StatusCode);
+        }
+        // Every switch on but no server binding key: the customer routes, accept-delivery included, fail closed.
+        await using (var keyless = Factory(provider, merchant, postgres: null, payments: true, production: true, bindingKey: false))
+        {
+            using var customer = Client(keyless, "fixture-b", "pending");
+            await AddCsrf(customer);
+            using var list = await customer.GetAsync(Mine);
+            Assert.Equal(HttpStatusCode.Forbidden, list.StatusCode);
+            using var checkout = await Checkout(customer, Guid.NewGuid());
+            Assert.Equal(HttpStatusCode.Forbidden, checkout.StatusCode);
             using var delivery = await customer.PostAsJsonAsync(AcceptDeliveryRoute,
                 new { offerId = Guid.NewGuid(), artifactSha256 = new string('a', 64), idempotencyKey = Guid.NewGuid(), acceptedDelivery = true });
             Assert.Equal(HttpStatusCode.Forbidden, delivery.StatusCode);
@@ -452,7 +473,38 @@ public sealed class CustomQuoteCheckoutHttpTests
         Assert.Equal("PAYMENT_REVIEW", (await Item(a, heldOffer)).GetProperty("fulfillment").GetProperty("stage").GetString());
         Assert.Equal(5, await Count($"SELECT count(*) FROM commercial.custom_quote_production_events WHERE order_id='{heldOrder}'"));
 
-        Assert.Equal(Markets.Length + 2, await Count("SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE outcome='MATCHED'"));
+        // Advertised staff controls are executable controls. With the production switch on and the schema installed, a settled
+        // offer offers startProduction and an order in production offers recordProduction. The same database read by a
+        // host with the production switch OFF reports the same financial readiness but advertises neither control.
+        var (readyOffer, readySession, _) = await Opened();
+        provider.Pay(readySession, "pi_test_http_ready");
+        Assert.Contains("MATCHED", await Reconcile(staff, readyOffer));
+        var (runningOffer, runningOrder, _) = await Produce("pi_test_http_running");
+        Assert.Equal(HttpStatusCode.OK, (await Event(runningOrder, "BRIEF_RECORDED")).Status);
+        var readyOn = await Order(readyOffer);
+        Assert.True(readyOn.GetProperty("capabilities").GetProperty("startProduction").GetBoolean());
+        Assert.True((await Order(runningOffer)).GetProperty("capabilities").GetProperty("recordProduction").GetBoolean());
+        await using (var off = Factory(provider, merchant, target, production: false))
+        {
+            using var offStaff = Client(off, "fixture-operator", "operator");
+            async Task<JsonElement> OffOrder(Guid offer)
+            {
+                using var response = await offStaff.GetAsync(OrdersRoute);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                return (await Json(response)).GetProperty("items").EnumerateArray().Single(x => x.GetProperty("offerId").GetGuid() == offer);
+            }
+            var readyOff = await OffOrder(readyOffer);
+            Assert.True(readyOff.GetProperty("fulfillment").GetProperty("productionAuthorized").GetBoolean());
+            Assert.False(readyOff.GetProperty("capabilities").GetProperty("startProduction").GetBoolean());
+            var runningOff = await OffOrder(runningOffer);
+            Assert.Equal("IN_PRODUCTION", runningOff.GetProperty("fulfillment").GetProperty("stage").GetString());
+            Assert.False(runningOff.GetProperty("capabilities").GetProperty("recordProduction").GetBoolean());
+            await AddCsrf(offStaff);
+            using var refusedOpen = await offStaff.PostAsJsonAsync(ProductionRoute, new { offerId = readyOffer, idempotencyKey = Guid.NewGuid() });
+            Assert.Equal(HttpStatusCode.Forbidden, refusedOpen.StatusCode);
+        }
+
+        Assert.Equal(Markets.Length + 4, await Count("SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE outcome='MATCHED'"));
         Assert.Equal(0, merchant.Refused);   // nothing tried to leave the process
     }
 }

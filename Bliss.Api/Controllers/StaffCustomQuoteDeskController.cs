@@ -253,6 +253,15 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    // Staff capabilities as advertised: production controls only when they could actually be executed now.
+    public static object StaffCapabilityView(CustomQuoteFulfillment.StaffCapabilities can, bool productionExecutable) => new
+    {
+        reconcile = can.Reconcile,
+        startProduction = can.StartProduction && productionExecutable,
+        resolvePaymentReview = can.ResolvePaymentReview,
+        recordProduction = can.RecordProduction && productionExecutable
+    };
+
     private async Task<bool> ProductionSchemaPresentAsync(CancellationToken ct)
     {
         await using var connection = new NpgsqlConnection(ConnectionString());
@@ -276,6 +285,10 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
             var orders = await CustomQuoteFulfillmentReader.StaffOrdersAsync(connection, DateTimeOffset.UtcNow, CustomQuoteFulfillmentReader.MaximumOffers, ct);
             var evidence = await CustomQuoteFulfillmentReader.LoadAsync(connection, null, orders.Select(o => o.Offer.Id).ToList(), ct);
             var reconciliation = CustomQuoteCheckout.Enabled(config) && provider.Configured && CustomQuoteDesk.BindingKey(config) is not null;
+            // Advertised production controls are executable controls: the same switch and installed schema the write
+            // actions require. Financial readiness (fulfillment.productionAuthorized) is reported separately.
+            var productionExecutable = CustomQuoteProductionStore.Enabled(config)
+                && await CustomQuoteFulfillmentReader.ProductionSchemaPresentAsync(connection, null, ct);
             return Ok(new
             {
                 items = orders.Select(o =>
@@ -291,8 +304,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                         amountFormatted = Iso4217.Format(o.Offer.AmountMinor, o.Offer.CurrencyCode), issuedAt = o.Offer.IssuedAt,
                         expiresAt = o.Offer.ExpiresAt, acceptedAt = o.AcceptedAt, offerState = o.State,
                         fulfillment = new { stage = stage.Code, nextStep = stage.NextStep, nextActor = stage.NextActor, productionAuthorized = stage.ProductionAuthorized },
-                        capabilities = new { reconcile = can.Reconcile, startProduction = can.StartProduction, resolvePaymentReview = can.ResolvePaymentReview,
-                            recordProduction = can.RecordProduction },
+                        capabilities = StaffCapabilityView(can, productionExecutable),
                         production = e.ProductionOrderId is { } productionOrderId ? new
                         {
                             orderId = productionOrderId,
