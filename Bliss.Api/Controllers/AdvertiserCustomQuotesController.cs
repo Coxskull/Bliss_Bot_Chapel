@@ -24,6 +24,7 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
 {
     public sealed record AcceptRequest(Guid OfferId, string? OfferDigest, string? TermsSha256, Guid IdempotencyKey, bool AcceptedExactTerms);
     public sealed record CheckoutRequest(Guid OfferId);
+    public sealed record AcceptDeliveryRequest(Guid OfferId, string? ArtifactSha256, Guid IdempotencyKey, bool AcceptedDelivery);
 
     private static bool Hex64(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
@@ -44,8 +45,20 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
         terms = System.Text.Json.JsonDocument.Parse(termsJson).RootElement.Clone(), termsSha256
     };
 
+    // The existing item shape (offer fields at item level) plus the additive fulfillment and capabilities objects.
+    private static Dictionary<string, object?> MergeItem(object offer, object fulfillment, object capabilities)
+    {
+        var item = System.Text.Json.JsonSerializer.SerializeToElement(offer, JsonWeb).EnumerateObject()
+            .ToDictionary(p => p.Name, p => (object?)p.Value.Clone(), StringComparer.Ordinal);
+        item["fulfillment"] = fulfillment;
+        item["capabilities"] = capabilities;
+        return item;
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions JsonWeb = new(System.Text.Json.JsonSerializerDefaults.Web);
+
     [HttpGet]
-    public async Task<IActionResult> Mine(CancellationToken ct)
+    public async Task<IActionResult> Mine([FromServices] ICustomQuoteCheckoutProvider provider, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
         var subject = User.FindFirst("sub")?.Value;
@@ -58,10 +71,39 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
             await connection.OpenAsync(ct);
             if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct)) return Ok(new { items = Array.Empty<object>(), paymentInitiated = false });
             var items = await CustomQuoteAcceptance.ListAsync(connection, advertiserId, key, DateTimeOffset.UtcNow, ct);
+            // Stage 6: each offer carries its derived fulfillment stage and the actions this advertiser may take now.
+            // Customer-safe: no provider identifiers, attempt numbers, observation codes or staff reasons.
+            var evidence = await CustomQuoteFulfillmentReader.LoadAsync(connection, null, items.Select(i => i.Offer.Id).ToList(), ct);
+            var checkoutEnabled = CustomQuoteCheckout.Enabled(config) && provider.Configured;
+            var views = items.Select(i =>
+            {
+                var e = evidence[i.Offer.Id];
+                var stage = CustomQuoteFulfillment.Derive(new(i.State, e.PaymentsAvailable, e.Attempts, e.Observations, e.Production));
+                var can = CustomQuoteFulfillment.ForAdvertiser(stage, acceptanceEnabled: true, checkoutEnabled && e.PaymentsAvailable);
+                return new
+                {
+                    offer = View(i.Offer, i.State, i.CurrentVersion, i.AcceptedAt, i.TermsJson, i.TermsSha256),
+                    fulfillment = new
+                    {
+                        stage = stage.Code, nextStep = stage.NextStep, nextActor = stage.NextActor,
+                        // Digest of the delivered advertisement, so the customer accepts exactly what was delivered.
+                        deliveredArtifactSha256 = stage.Code == "DELIVERED"
+                            ? e.Production?.LastOrDefault(x => x.Event == CustomQuoteProductionLifecycle.Delivered)?.ArtifactSha256 : null
+                    },
+                    capabilities = new
+                    {
+                        acceptOffer = can.AcceptOffer, startCheckout = can.StartCheckout, resumeCheckout = can.ResumeCheckout,
+                        acceptDelivery = stage.Code == "DELIVERED" && CustomQuoteProductionStore.Enabled(config)
+                    },
+                    paymentStarted = e.Attempts.Count > 0
+                };
+            }).ToList();
             return Ok(new
             {
-                items = items.Select(i => View(i.Offer, i.State, i.CurrentVersion, i.AcceptedAt, i.TermsJson, i.TermsSha256)),
-                paymentInitiated = false, paymentInstructions = "NOT_AVAILABLE"
+                // offer fields stay at item level for existing clients; fulfillment and capabilities are additive.
+                items = views.Select(v => MergeItem(v.offer, v.fulfillment, v.capabilities)),
+                paymentInitiated = views.Any(v => v.paymentStarted),
+                paymentInstructions = checkoutEnabled && evidence.Values.Any(x => x.PaymentsAvailable) ? "AVAILABLE" : "NOT_AVAILABLE"
             });
         }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
@@ -132,6 +174,35 @@ public sealed class AdvertiserCustomQuotesController(BlissDbContext db, BlissAut
                 "PROVIDER_OUTCOME_UNKNOWN" or "MERCHANT_NOT_VERIFIED" or "PROVIDER_NOT_CONFIGURED" or "RETURN_ORIGIN_NOT_AUTHORIZED" => StatusCode(503, new { error = result.Outcome, paymentInitiated = false }),
                 _ => Conflict(new { error = result.Outcome, paymentInitiated = false })
             };
+        }
+        catch (System.Data.Common.DbException) { return StatusCode(503); }
+    }
+
+    // Issue #891 stage 7: the customer accepts the delivered advertisement (the exact delivered artifact digest). Default-off
+    // with the production switch. Records acceptance evidence only; no payment, charge or refund happens here.
+    [HttpPost("accept-delivery")]
+    [EnableRateLimiting(BlissRateLimitPolicies.Writes)]
+    [RequestSizeLimit(512)]
+    public async Task<IActionResult> AcceptDelivery([FromBody] AcceptDeliveryRequest request, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var subject = User.FindFirst("sub")?.Value;
+        if (!CustomQuoteAcceptance.Enabled(config) || !CustomQuoteProductionStore.Enabled(config) || string.IsNullOrWhiteSpace(subject)
+            || subject.Length > 128) return StatusCode(403);
+        if (request.OfferId == Guid.Empty || request.IdempotencyKey == Guid.Empty || !request.AcceptedDelivery || !Hex64(request.ArtifactSha256))
+            return BadRequest();
+        try
+        {
+            if (await Customer(subject, ct) is not Guid advertiserId) return StatusCode(403);
+            await using (var connection = new NpgsqlConnection(db.Database.GetConnectionString()))
+            {
+                await connection.OpenAsync(ct);
+                if (!await CustomQuoteFulfillmentReader.ProductionSchemaPresentAsync(connection, null, ct)) return NotFound();
+            }
+            var result = await CustomQuoteProductionStore.CustomerAcceptDeliveryAsync(db.Database.GetConnectionString()!, request.OfferId, advertiserId,
+                subject, request.ArtifactSha256!, request.IdempotencyKey.ToString("D"), ct);
+            return result.Ok ? Ok(new { accepted = true, replay = result.Replay })
+                : result.Outcome == "PRODUCTION_ORDER_NOT_FOUND" ? NotFound() : Conflict(new { error = result.Outcome, accepted = false });
         }
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }

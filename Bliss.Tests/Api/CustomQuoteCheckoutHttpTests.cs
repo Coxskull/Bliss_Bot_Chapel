@@ -30,6 +30,9 @@ public sealed class CustomQuoteCheckoutHttpTests
     private const string CheckoutRoute = Mine + "/checkout";
     private const string ReconcileRoute = "/api/internal/custom-quote-desk/reconcile";
     private const string Review = "/api/advertisers/operator-review";
+    private const string AcceptDeliveryRoute = Mine + "/accept-delivery";
+    private const string OrdersRoute = "/api/internal/custom-quote-desk/orders";
+    private const string ProductionRoute = "/api/internal/custom-quote-desk/production-orders";
 
     private sealed record Refusal(string Name, Action<string, long> Pay, string[] Expected);
 
@@ -64,6 +67,7 @@ public sealed class CustomQuoteCheckoutHttpTests
     {
         ["Runtime:CustomQuoteAcceptance:Enabled"] = "true",
         ["Runtime:CustomQuotePayments:Enabled"] = payments ? "true" : "false",
+        [CustomQuoteProductionStore.EnabledKey] = payments ? "true" : "false",
         ["Runtime:CustomQuoteDesk:Enabled"] = "true",
         ["Authentication:StaffCreativeReadinessRequested"] = "true",
         ["Authentication:StaffCreativePreparationRequested"] = "true",
@@ -122,7 +126,6 @@ public sealed class CustomQuoteCheckoutHttpTests
         using var response = await customer.GetAsync(Mine);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await Json(response);
-        Assert.False(body.GetProperty("paymentInitiated").GetBoolean());
         return body.GetProperty("items").EnumerateArray().Single(x => x.GetProperty("offerId").GetGuid() == offerId);
     }
 
@@ -161,6 +164,15 @@ public sealed class CustomQuoteCheckoutHttpTests
             await AddCsrf(staff);
             using var reconcile = await staff.PostAsJsonAsync(ReconcileRoute, new { offerId = Guid.NewGuid() });
             Assert.Equal(HttpStatusCode.Forbidden, reconcile.StatusCode);
+            // The production lifecycle switch is off too: no order, event or delivery acceptance.
+            using var open = await staff.PostAsJsonAsync(ProductionRoute, new { offerId = Guid.NewGuid(), idempotencyKey = Guid.NewGuid() });
+            Assert.Equal(HttpStatusCode.Forbidden, open.StatusCode);
+            using var ev = await staff.PostAsJsonAsync(ProductionRoute + "/" + Guid.NewGuid() + "/events",
+                new { @event = "BRIEF_RECORDED", idempotencyKey = Guid.NewGuid() });
+            Assert.Equal(HttpStatusCode.Forbidden, ev.StatusCode);
+            using var delivery = await customer.PostAsJsonAsync(AcceptDeliveryRoute,
+                new { offerId = Guid.NewGuid(), artifactSha256 = new string('a', 64), idempotencyKey = Guid.NewGuid(), acceptedDelivery = true });
+            Assert.Equal(HttpStatusCode.Forbidden, delivery.StatusCode);
         }
         // Switch on but no provider configuration: 503 with paymentInitiated=false, and nothing is sent.
         provider.Configured = false;
@@ -367,6 +379,80 @@ public sealed class CustomQuoteCheckoutHttpTests
             }
         }
         Assert.Equal(Markets.Length, await Count("SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE outcome='MATCHED'"));
+
+        // Stage 7 over HTTP: staff orders readback, production order, lifecycle, and the customer's own delivery acceptance.
+        async Task<JsonElement> Order(Guid offer)
+        {
+            using var response = await staff.GetAsync(OrdersRoute);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return (await Json(response)).GetProperty("items").EnumerateArray().Single(x => x.GetProperty("offerId").GetGuid() == offer);
+        }
+        async Task<(HttpStatusCode Status, JsonElement Body)> Post(HttpClient client, string route, object body)
+        {
+            using var response = await client.PostAsJsonAsync(route, body);
+            var text = await response.Content.ReadAsStringAsync();
+            using var json = JsonDocument.Parse(string.IsNullOrWhiteSpace(text) ? "{}" : text);
+            return (response.StatusCode, json.RootElement.Clone());
+        }
+        Task<(HttpStatusCode Status, JsonElement Body)> Event(Guid order, string ev, string? artifact = null) =>
+            Post(staff, ProductionRoute + "/" + order + "/events", new { @event = ev, artifactSha256 = artifact, idempotencyKey = Guid.NewGuid() });
+        async Task<(Guid Offer, Guid Order, string Session)> Produce(string intent)
+        {
+            var (offer, session, _) = await Opened();
+            provider.Pay(session, intent);
+            Assert.Contains("MATCHED", await Reconcile(staff, offer));
+            var row = await Order(offer);
+            Assert.Equal("PAID_READY_FOR_PRODUCTION", row.GetProperty("fulfillment").GetProperty("stage").GetString());
+            Assert.True(row.GetProperty("capabilities").GetProperty("startProduction").GetBoolean());
+            var key = Guid.NewGuid();
+            var opened = await Post(staff, ProductionRoute, new { offerId = offer, idempotencyKey = key });
+            Assert.Equal(HttpStatusCode.OK, opened.Status);
+            var replay = await Post(staff, ProductionRoute, new { offerId = offer, idempotencyKey = key });
+            Assert.True(replay.Body.GetProperty("replay").GetBoolean());
+            Assert.Equal(opened.Body.GetProperty("orderId").GetGuid(), replay.Body.GetProperty("orderId").GetGuid());
+            return (offer, opened.Body.GetProperty("orderId").GetGuid(), session);
+        }
+
+        var art = new string('c', 64);
+        var (deliveredOffer, deliveredOrder, _) = await Produce("pi_test_http_production");
+        Assert.Equal(HttpStatusCode.Forbidden, (await Post(a, ProductionRoute, new { offerId = deliveredOffer, idempotencyKey = Guid.NewGuid() })).Status);
+        foreach (var (ev, artifact) in new (string Event, string? Artifact)[] { ("BRIEF_RECORDED", null), ("IN_PRODUCTION", null), ("QA_PASSED", art), ("DELIVERED", art) })
+            Assert.Equal(HttpStatusCode.OK, (await Event(deliveredOrder, ev, artifact)).Status);
+        var staffAccept = await Event(deliveredOrder, "CUSTOMER_ACCEPTED");
+        Assert.Equal((HttpStatusCode.Forbidden, "CUSTOMER_ACTION_ONLY"), (staffAccept.Status, staffAccept.Body.GetProperty("error").GetString()));
+        var delivered = await Item(a, deliveredOffer);
+        Assert.Equal("DELIVERED", delivered.GetProperty("fulfillment").GetProperty("stage").GetString());
+        Assert.Equal(art, delivered.GetProperty("fulfillment").GetProperty("deliveredArtifactSha256").GetString());
+        Assert.True(delivered.GetProperty("capabilities").GetProperty("acceptDelivery").GetBoolean());
+        object Delivery(string artifact, Guid key) => new { offerId = deliveredOffer, artifactSha256 = artifact, idempotencyKey = key, acceptedDelivery = true };
+        Assert.Equal(HttpStatusCode.NotFound, (await Post(b, AcceptDeliveryRoute, Delivery(art, Guid.NewGuid()))).Status);   // another advertiser
+        var mismatch = await Post(a, AcceptDeliveryRoute, Delivery(new string('d', 64), Guid.NewGuid()));
+        Assert.Equal((HttpStatusCode.Conflict, "DELIVERY_ARTIFACT_MISMATCH"), (mismatch.Status, mismatch.Body.GetProperty("error").GetString()));
+        var deliveryKey = Guid.NewGuid();
+        var acceptedDelivery = await Post(a, AcceptDeliveryRoute, Delivery(art, deliveryKey));
+        Assert.Equal((HttpStatusCode.OK, false), (acceptedDelivery.Status, acceptedDelivery.Body.GetProperty("replay").GetBoolean()));
+        Assert.True((await Post(a, AcceptDeliveryRoute, Delivery(art, deliveryKey))).Body.GetProperty("replay").GetBoolean());
+        Assert.Equal("COMPLETED", (await Order(deliveredOffer)).GetProperty("fulfillment").GetProperty("stage").GetString());
+        Assert.Equal("fixture-b", (await RowsAsync(target,
+            $"SELECT recorded_by_subject FROM commercial.custom_quote_production_events WHERE order_id='{deliveredOrder}' AND event='CUSTOMER_ACCEPTED'")).Single()[0]);
+
+        // Ordinary production hold and resume (no payment problem) is the positive control; a late refund after exactly one
+        // MATCHED then blocks every forward step and RESUMED, while ON_HOLD stays allowed and the hold is never cleared.
+        var (heldOffer, heldOrder, heldSession) = await Produce("pi_test_http_late_hold");
+        foreach (var ev in new[] { "BRIEF_RECORDED", "ON_HOLD", "RESUMED", "IN_PRODUCTION" })
+            Assert.Equal(HttpStatusCode.OK, (await Event(heldOrder, ev)).Status);
+        provider.Pay(heldSession, "pi_test_http_late_hold", reversal: "REFUNDED");
+        Assert.Equal(new[] { "HELD_FOR_RECONCILIATION" }, await Reconcile(staff, heldOffer));
+        var forward = await Event(heldOrder, "QA_PASSED", art);
+        Assert.Equal((HttpStatusCode.Conflict, "PRODUCTION_PAYMENT_HELD"), (forward.Status, forward.Body.GetProperty("error").GetString()));
+        Assert.Equal(HttpStatusCode.OK, (await Event(heldOrder, "ON_HOLD")).Status);
+        var resumed = await Event(heldOrder, "RESUMED");
+        Assert.Equal((HttpStatusCode.Conflict, "PRODUCTION_PAYMENT_HELD"), (resumed.Status, resumed.Body.GetProperty("error").GetString()));
+        Assert.Equal("PAYMENT_REVIEW", (await Order(heldOffer)).GetProperty("fulfillment").GetProperty("stage").GetString());
+        Assert.Equal("PAYMENT_REVIEW", (await Item(a, heldOffer)).GetProperty("fulfillment").GetProperty("stage").GetString());
+        Assert.Equal(5, await Count($"SELECT count(*) FROM commercial.custom_quote_production_events WHERE order_id='{heldOrder}'"));
+
+        Assert.Equal(Markets.Length + 2, await Count("SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE outcome='MATCHED'"));
         Assert.Equal(0, merchant.Refused);   // nothing tried to leave the process
     }
 }

@@ -166,13 +166,15 @@ CREATE TRIGGER custom_quote_payment_events_no_truncate BEFORE TRUNCATE ON commer
 -- Scoped settlement revision: in addition to the stage 2 exact amount/currency/window checks, a MATCHED observation
 -- must name a Checkout Session recorded in advance for an instruction of THIS offer (receipt_id), and the PaymentIntent
 -- verified and linked to that same instruction (provider_payment_reference). Webhook metadata or a return URL alone
--- can never settle. Non-MATCHED observations are unchanged.
+-- can never settle. Non-MATCHED observations need no further check, but EVERY observation is first serialized on the
+-- same per-quote lock as payment events and the production lifecycle, so a late contradictory observation can never
+-- interleave with a production order being opened, resumed or advanced.
 CREATE OR REPLACE FUNCTION commercial.check_settlement() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE o commercial.custom_quote_offers%ROWTYPE; a commercial.custom_quote_acceptances%ROWTYPE;
 BEGIN
- IF NEW.outcome<>'MATCHED' THEN RETURN NEW; END IF;
  SELECT * INTO o FROM commercial.custom_quote_offers WHERE id=NEW.offer_id;
- PERFORM commercial.lock_quote(o.quote_id);
+ IF o.id IS NOT NULL THEN PERFORM commercial.lock_quote(o.quote_id); END IF;
+ IF NEW.outcome<>'MATCHED' THEN RETURN NEW; END IF;
  SELECT * INTO a FROM commercial.custom_quote_acceptances WHERE offer_id=NEW.offer_id;
  IF NEW.amount_minor<>o.amount_minor OR NEW.currency_code<>o.currency_code
     OR NEW.provider_paid_at<a.accepted_at OR NEW.provider_paid_at>=o.expires_at

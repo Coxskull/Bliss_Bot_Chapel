@@ -38,8 +38,8 @@ internal static class CommercialBridgeCheckoutFixture
             throw new InvalidOperationException("Commercial bridge checkout tests require a loopback campaign_test or bliss_ci fixture.");
     }
 
-    // A throwaway database on the loopback fixture with only the stage 2 and stage 5 schema applied.
-    public static async Task<string> CreateDatabaseAsync(string prefix)
+    // A throwaway database on the loopback fixture with only the stage 2 and stage 5 schema (and optionally stage 7) applied.
+    public static async Task<string> CreateDatabaseAsync(string prefix, bool production = false)
     {
         var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
         var builder = new NpgsqlConnectionStringBuilder(connection);
@@ -55,7 +55,9 @@ internal static class CommercialBridgeCheckoutFixture
         await using (var c = new NpgsqlConnection(builder.ConnectionString))
         {
             await c.OpenAsync();
-            foreach (var sql in new[] { CustomQuotePersistence.UpSql, CustomQuotePayments.UpSql })
+            foreach (var sql in production
+                ? new[] { CustomQuotePersistence.UpSql, CustomQuotePayments.UpSql, CustomQuoteProduction.UpSql }
+                : new[] { CustomQuotePersistence.UpSql, CustomQuotePayments.UpSql })
             {
                 await using var up = new NpgsqlCommand(sql, c);
                 await up.ExecuteNonQueryAsync();

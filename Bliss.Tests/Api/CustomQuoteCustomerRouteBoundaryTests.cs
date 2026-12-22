@@ -8,7 +8,7 @@ namespace Bliss.Tests.Api;
 // AGM-COMMERCIAL-BRIDGE-20261218-01 (found by the HTTP checkout end-to-end test): both advertiser identities that the
 // custom-quote controller accepts (the registered member's pending-marker identity and the issuer-stamped self-service
 // identity) were refused by the advertiser API boundaries before the controller, so no customer could ever list, accept
-// or pay a custom quote. Exactly three routes are now opened, only with the same drafts switch the membership lookup
+// or pay a custom quote. Exactly the customer routes (list, accept, checkout, accept-delivery) are now opened, only with the same drafts switch the membership lookup
 // already needs; every other path stays refused, and the restricted-preview edge gate still does not expose them.
 public sealed class CustomQuoteCustomerRouteBoundaryTests
 {
@@ -47,6 +47,7 @@ public sealed class CustomQuoteCustomerRouteBoundaryTests
         ("GET", "/api/advertisers/my-custom-quotes"),
         ("POST", "/api/advertisers/my-custom-quotes/accept"),
         ("POST", "/api/advertisers/my-custom-quotes/checkout"),
+        ("POST", "/api/advertisers/my-custom-quotes/accept-delivery"),
     ];
 
     private static readonly (string Method, string Path)[] StillClosed =
@@ -61,11 +62,15 @@ public sealed class CustomQuoteCustomerRouteBoundaryTests
         ("POST", "/api/advertisers/my-custom-quotes/accept/"),
         ("POST", "/api/internal/custom-quote-desk/reconcile"),
         ("POST", "/api/internal/custom-quote-desk/issue"),
+        ("GET", "/api/advertisers/my-custom-quotes/accept-delivery"),
+        ("POST", "/api/advertisers/my-custom-quotes/accept-delivery/extra"),
+        ("GET", "/api/internal/custom-quote-desk/orders"),
+        ("POST", "/api/internal/custom-quote-desk/production-orders"),
         ("GET", "/api/campaigns"),
     ];
 
     [Fact]
-    public void Exactly_the_three_customer_routes_pass_the_member_boundary_and_only_with_the_drafts_switch()
+    public void Exactly_the_customer_routes_pass_the_member_boundary_and_only_with_the_drafts_switch()
     {
         foreach (var (method, path) in Opened)
         {
@@ -78,7 +83,7 @@ public sealed class CustomQuoteCustomerRouteBoundaryTests
     }
 
     [Fact]
-    public void Exactly_the_three_customer_routes_pass_the_self_service_boundary_and_only_with_the_drafts_switch()
+    public void Exactly_the_customer_routes_pass_the_self_service_boundary_and_only_with_the_drafts_switch()
     {
         foreach (var (method, path) in Opened)
         {

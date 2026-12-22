@@ -50,14 +50,17 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
             var options = new DbContextOptionsBuilder<BlissDbContext>().UseNpgsql(target).Options;
             await using var db = new BlissDbContext(options);
             var known = db.Database.GetMigrations().ToList();
-            var industry = known.IndexOf(CustomQuoteIncrementalMigration.ToleratedPendingId);
+            const string U = CustomQuoteIncrementalMigration.ToleratedPendingId, Q = CustomQuoteIncrementalMigration.MigrationId,
+                P = CustomQuoteIncrementalMigration.PaymentsMigrationId, O = CustomQuoteIncrementalMigration.ProductionMigrationId;
+            var industry = known.IndexOf(U);
             Assert.True(industry > 0);
-            Assert.Equal(CustomQuoteIncrementalMigration.MigrationId, known[industry + 1]);
-            Assert.Equal(CustomQuoteIncrementalMigration.PaymentsMigrationId, known[^1]);
-            Assert.Equal(industry + 3, known.Count);   // nothing else between them: the shape production has
+            Assert.Equal(Q, known[industry + 1]);
+            Assert.Equal(P, known[industry + 2]);
+            Assert.Equal(O, known[^1]);
+            Assert.Equal(industry + 4, known.Count);   // nothing else between them: the shape production has
             await db.GetService<IMigrator>().MigrateAsync(known[industry - 1]);
             string[] Pending() => db.Database.GetPendingMigrations().ToArray();
-            Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId, CustomQuoteIncrementalMigration.MigrationId, CustomQuoteIncrementalMigration.PaymentsMigrationId], Pending());
+            Assert.Equal([U, Q, P, O], Pending());
 
             async Task<string?> Scalar(string sql)
             {
@@ -70,29 +73,40 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
 
             // One step per invocation, in order: stage 2 first...
             Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
-            Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId, CustomQuoteIncrementalMigration.PaymentsMigrationId], Pending());
+            Assert.Equal([U, P, O], Pending());
             Assert.Equal("True", await Scalar(industryTable));   // the unrelated migration was not applied
             Assert.True(await CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: true));
             Assert.True(await CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, false, requireEmpty: false));
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyProductionAsync(target, false, requireEmpty: false));
             Assert.Equal(CustomQuoteIncrementalMigration.EfProductVersion(), await Scalar(
-                $"SELECT \"ProductVersion\" FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='{CustomQuoteIncrementalMigration.MigrationId}'"));
-            // ...then stage 5 (production's next step).
+                $"SELECT \"ProductVersion\" FROM \"__EFMigrationsHistory\" WHERE \"MigrationId\"='{Q}'"));
+            // ...then stage 5 (production's next step)...
             Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
-            Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId], Pending());
+            Assert.Equal([U, O], Pending());
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: true));
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyProductionAsync(target, false, requireEmpty: false));
+            // ...then stage 7.
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
+            Assert.Equal([U], Pending());
             Assert.Equal("True", await Scalar(industryTable));
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyProductionAsync(target, true, requireEmpty: true));
             Assert.True(await CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: true));
             Assert.True(await CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: true));
 
             // Idempotent: a further run verifies and changes nothing.
             Assert.Equal(CustomQuoteIncrementalMigration.Outcome.AlreadyPresentVerified, await CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
 
-            // Rollback removes exactly the LAST step: stage 5 first (stage 2 settlement check restored), then stage 2.
+            // Rollback removes exactly the LAST step: stage 7, then stage 5 (stage 2 settlement check restored), then stage 2.
             Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
-            Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId, CustomQuoteIncrementalMigration.PaymentsMigrationId], Pending());
+            Assert.Equal([U, O], Pending());
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyProductionAsync(target, false, requireEmpty: false));
+            Assert.True(await CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, true, requireEmpty: true));
+            Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
+            Assert.Equal([U, P, O], Pending());
             Assert.True(await CustomQuoteIncrementalMigration.VerifyPaymentsAsync(target, false, requireEmpty: false));
             Assert.True(await CustomQuoteIncrementalMigration.VerifyAsync(target, true, requireEmpty: true));
             Assert.Equal(CustomQuoteIncrementalMigration.Outcome.Applied, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
-            Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId, CustomQuoteIncrementalMigration.MigrationId, CustomQuoteIncrementalMigration.PaymentsMigrationId], Pending());
+            Assert.Equal([U, Q, P, O], Pending());
             Assert.Equal("0", await Scalar("SELECT count(*) FROM pg_namespace WHERE nspname='commercial'"));
             Assert.Equal(CustomQuoteIncrementalMigration.Outcome.AlreadyPresentVerified, await CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
 
@@ -100,7 +114,7 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
             await Scalar("CREATE SCHEMA commercial");
             await Assert.ThrowsAsync<InvalidOperationException>(() => CustomQuoteIncrementalMigration.ApplyOnceAsync(db, target));
             Assert.Equal("0", await Scalar("SELECT count(*) FROM pg_class WHERE relnamespace='commercial'::regnamespace"));
-            Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId, CustomQuoteIncrementalMigration.MigrationId, CustomQuoteIncrementalMigration.PaymentsMigrationId], Pending());
+            Assert.Equal([U, Q, P, O], Pending());
             await Scalar("DROP SCHEMA commercial");
 
             // Re-applied (stage 2 only), then an evidence row exists: rollback refuses and keeps both the row and the history entry.
@@ -109,7 +123,7 @@ public sealed class CustomQuoteIncrementalMigrationPostgresTests
 
             await Assert.ThrowsAsync<PostgresException>(() => CustomQuoteIncrementalMigration.RollbackIfEmptyAsync(db, target));
             Assert.Equal("1", await Scalar("SELECT count(*) FROM commercial.custom_quote_offers"));
-            Assert.Equal([CustomQuoteIncrementalMigration.ToleratedPendingId, CustomQuoteIncrementalMigration.PaymentsMigrationId], Pending());
+            Assert.Equal([U, P, O], Pending());
         }
         finally
         {
