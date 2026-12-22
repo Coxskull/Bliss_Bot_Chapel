@@ -7,17 +7,19 @@ const path = require("node:path");
 const desk = require("../frontend/public/commercial-desk-model.js");
 const compiledTerms = require("./fixtures/commercial-desk-b482-terms.json");
 const quoteId = "12345678-1234-1234-1234-123456789abc", key = "abcdefab-1234-1234-1234-abcdefabcdef";
-const input = {quoteId, marginBasisPoints: 500, taxJurisdiction: "ES", taxBasisPoints: 2100,
+const input = {quoteId, marginBasisPoints: 0, commissionBasisPoints: 2000, taxJurisdiction: "ES", taxBasisPoints: 2100,
   taxSourceReference: "review:tax-1", taxVerified: true, validDays: 2};
 const terms = {schema: "alpha.custom-quote-terms/v1", scope: "SINGLE_PLACEMENT_ONLY", orderReference: "TEST-QUOTE",
-  offerVersion: 1, currency: "EUR", servicesMinor: 10500, taxMinor: 2205, totalMinor: 12705,
+  offerVersion: 1, currency: "EUR", servicesMinor: 10000, taxMinor: 2100, totalMinor: 12100,
   taxJurisdiction: "ES", taxBasisPoints: 2100, validDays: 2, agreementOnly: true, paymentInstructionsIncluded: false,
   lines: [{kind: "CREATOR_PLACEMENT", description: "Test placement"}]};
 async function preview(change = {}) {
   const termsJson = JSON.stringify(terms);
   return {quoteId, status: "READY", issuable: true, previewSha256: "a".repeat(64), termsJson,
     termsSha256: await desk.sha256(termsJson, webcrypto), informationRequired: [], issuanceBlockers: [],
-    offerVersion: 1, currency: "EUR", subtotalMinor: 10000, marginMinor: 500, taxMinor: 2205, totalMinor: 12705, ...change};
+    offerVersion: 1, currency: "EUR", subtotalMinor: 10000, marginMinor: 0, taxMinor: 2100, totalMinor: 12100,
+    costs: [{kind:"CREATOR_PLACEMENT",amountMinor:10000}],
+    commission: {requestedBasisPoints:2000,alphaMinor:2000,creatorMinor:8000,placements:[{placementMinor:10000,alphaMinor:2000,creatorMinor:8000}]}, ...change};
 }
 function storage() {
   const entries = new Map();
@@ -46,8 +48,10 @@ for (const {input: compiledInput, preview: compiledPreview} of compiledTerms.cas
 }
 test("extended services bind exact kinds and descriptions with immutable evidence-only issuance input", async () => {
   const extraCosts = [{kind: "PRODUCTION", description: "Approved production", benchmarkObservationId: quoteId, quantity: 2}];
-  const termsJson = JSON.stringify({...terms, scope: "PLACEMENT_AND_SERVICES", lines: [...terms.lines, {kind: "PRODUCTION", description: "Approved production"}]});
-  const p = await preview({termsJson, termsSha256: await desk.sha256(termsJson, webcrypto)});
+  const termsJson = JSON.stringify({...terms, scope: "PLACEMENT_AND_SERVICES", servicesMinor:10500, taxMinor:2205, totalMinor:12705, lines: [...terms.lines, {kind: "PRODUCTION", description: "Approved production"}]});
+  const p = await preview({termsJson, termsSha256: await desk.sha256(termsJson, webcrypto),
+    subtotalMinor:10500, taxMinor:2205, totalMinor:12705,
+    costs:[{kind:"CREATOR_PLACEMENT",amountMinor:10000},{kind:"PRODUCTION",amountMinor:500}]});
   const bodyInput = {...input, extraCosts};
   await desk.reviewTerms(p, bodyInput, webcrypto);
   await assert.rejects(desk.reviewTerms(p, {...input, extraCosts: [{...extraCosts[0], description: "Different"}]}, webcrypto));
@@ -245,4 +249,44 @@ test("owner commission policy rejects out-of-band and internally balanced wrong 
   multi.commission.placements[0].alphaMinor++; multi.commission.placements[0].creatorMinor--;
   multi.commission.placements[1].alphaMinor--; multi.commission.placements[1].creatorMinor++;
   assert.ok(c.commissionPreviewProblem(multi,body));
+});
+
+test("new issuance requires an explicit owner-policy commission, without generating or saving a key", async () => {
+  const store = storage(); let calls = 0, keys = 0;
+  const s = desk.createIssuanceSession({adapter: {issue: async () => { calls++; }}, storage: store, storageKey: "test-staff",
+    newKey: () => { keys++; return key; }});
+  const legacy = {quoteId, marginBasisPoints: 500, taxJurisdiction: "ES", taxBasisPoints: 2100,
+    taxSourceReference: "review:tax-1", taxVerified: true, validDays: 2};
+  const oldTerms = {...terms, servicesMinor: 10500, taxMinor: 2205, totalMinor: 12705};
+  const termsJson = JSON.stringify(oldTerms);
+  const p = await preview({termsJson, termsSha256: await desk.sha256(termsJson, webcrypto),
+    subtotalMinor: 10000, marginMinor: 500, taxMinor: 2205, totalMinor: 12705});
+  await assert.rejects(s.submit({input: legacy, preview:p, reviewed:true, cryptoImpl:webcrypto}), /explicit commission/);
+  assert.equal(calls, 0); assert.equal(keys, 0); assert.equal(store.getItem("test-staff"), null); assert.equal(s.pending,false);
+});
+
+test("UI360 commercial desk markup inventory matches current controls, including commission", async () => {
+  const {parseCsv,scanMarkup} = await import("./agm-ui360-inventory.mjs");
+  const sourcePath = "frontend/public/commercial-desk.html";
+  const html = fs.readFileSync(path.join(__dirname,"..",sourcePath),"utf8");
+  const [columns,...values] = parseCsv(fs.readFileSync(path.join(__dirname,"../docs/bliss/agm-ui-360-coverage.csv"),"utf8"));
+  const entries = values.map(row=>Object.fromEntries(columns.map((column,i)=>[column,row[i]])));
+  const current = entries.filter(x=>x.source_path===sourcePath && x.interface_type!=="Page" && x.interface_type!=="Retired source — reconcile evidence");
+  const scanned = [];
+  scanMarkup(scanned,sourcePath,html,"/commercial-desk.html","Claude Max (functional controls); Factory AI Max (presentation)");
+  assert.deepEqual(current.map(x=>x.interface_id).sort(),scanned.map(x=>x.interface_id).sort());
+  assert.ok(current.some(x=>x.interface_id===`Field:${sourcePath}:desk-commission`));
+  assert.ok(!current.some(x=>x.interface_id===`Field:${sourcePath}:desk-margin`));
+});
+
+test("fresh tab does not replay an unknown request or silently reuse its key", async () => {
+  const store=storage(); let sends=0, keys=0;
+  const previous=desk.createIssuanceSession({adapter:{issue:async()=>{sends++;throw Error("lost");}},storage:store,storageKey:"test-staff",newKey:()=>{keys++;return key;}});
+  await assert.rejects(submit(previous), /not confirmed/);
+  const frozen=store.getItem("test-staff");
+  const fresh=desk.createIssuanceSession({adapter:{issue:async()=>{sends++;}},storage:storage(),storageKey:"test-staff",newKey:()=>{keys++;return quoteId;}});
+  assert.equal(fresh.pending,false);
+  await assert.rejects(fresh.submit({retryConfirmed:true}), /confirm the exact server terms/);
+  assert.equal(sends,1); assert.equal(keys,1);
+  assert.equal(store.getItem("test-staff"),frozen);
 });

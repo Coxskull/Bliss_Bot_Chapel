@@ -80,7 +80,7 @@
         if (issuance.pending) {
           restoreInputs(issuance.body);
           notice(el("desk-issue-status"), "An issuance is unconfirmed. The saved request is frozen; refresh reads safely or explicitly retry that same request.", true);
-        } else notice(el("desk-issue-status"), "No issuance requested.");
+        } else notice(el("desk-issue-status"), "No saved issuance in this tab. If a previous request is unconfirmed, verify protected order readback or contact ALPHA before preparing another.");
       } catch (e) {
         if (current !== generation) return;
         notice(el("desk-issue-status"), e.message + " Preview and explicit reconciliation remain separate.", true);

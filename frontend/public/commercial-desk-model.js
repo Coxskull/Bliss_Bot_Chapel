@@ -77,13 +77,16 @@
           if (!retryConfirmed) throw Error("Confirm an explicit retry of the saved request. No request was sent.");
         } else {
           if (!reviewed) throw Error("Review and confirm the exact server terms first.");
+          // Legacy shape is recoverable only from a frozen saved request, never a new issuance.
+          if (!input || !Object.hasOwn(input, "commissionBasisPoints") || commercial.commissionInputProblem(input))
+            throw Error("Enter an explicit commission from 2000 to 2500 basis points (20–25%) and zero legacy margin. No issuance was sent.");
           await reviewTerms(preview, input, cryptoImpl);
           if (busy || body) throw Error("Another issuance has started. No new request was sent.");
           body = Object.freeze({quoteId: input.quoteId, marginBasisPoints: input.marginBasisPoints,
             taxJurisdiction: input.taxJurisdiction, taxBasisPoints: input.taxBasisPoints, taxSourceReference: input.taxSourceReference,
             taxVerified: input.taxVerified, validDays: input.validDays, previewSha256: preview.previewSha256,
             idempotencyKey: newKey(), termsReviewed: true,
-            ...(Object.hasOwn(input, "commissionBasisPoints") ? {commissionBasisPoints: input.commissionBasisPoints} : {}),
+            commissionBasisPoints: input.commissionBasisPoints,
             ...(input.extraCosts?.length ? {extraCosts: Object.freeze(input.extraCosts.map(x => Object.freeze({...x})))} : {})});
           if (requestProblem(body)) { body = null; throw Error("Invalid issuance request. No request was sent."); }
         }
