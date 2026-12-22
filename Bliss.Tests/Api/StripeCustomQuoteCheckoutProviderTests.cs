@@ -111,6 +111,58 @@ public sealed class StripeCustomQuoteCheckoutProviderTests
         Assert.Equal("SESSION_AMOUNT_MISSING", (state with { AmountTotal = 0 }).MoneyHold());
     }
 
+    // Line-item readback: the expanded line_items list is projected only when complete (has_more false); its single line must
+    // carry the persisted request's quantity, unit amount and currency, and line and session totals must equal quantity x unit.
+    // The quantity is checked first: a different quantity is held even when the aggregate total agrees.
+    [Fact]
+    public void Session_read_projects_line_items_and_a_wrong_quantity_is_held_even_when_the_total_agrees()
+    {
+        var snapshot = Snapshot();
+        using var request = System.Text.Json.JsonDocument.Parse(snapshot);
+        var unit = request.RootElement.GetProperty("unit_amount").GetInt64();
+        Assert.Equal(1, request.RootElement.GetProperty("quantity").GetInt64());
+        string Body(string lines) => "{\"object\":\"checkout.session\",\"status\":\"complete\",\"payment_status\":\"paid\",\"amount_total\":"
+            + unit + ",\"amount_subtotal\":" + unit + ",\"currency\":\"php\",\"line_items\":" + lines + "}";
+        string Line(long quantity, long unitAmount, long total, string currency = "php") =>
+            "{\"object\":\"item\",\"quantity\":" + quantity + ",\"amount_subtotal\":" + total + ",\"amount_total\":" + total
+            + ",\"currency\":\"" + currency + "\",\"price\":{\"unit_amount\":" + unitAmount + ",\"currency\":\"" + currency + "\"}}";
+        string LineList(params string[] items) => "{\"object\":\"list\",\"has_more\":false,\"data\":[" + string.Join(",", items) + "]}";
+
+        var exact = StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList(Line(1, unit, unit))));
+        Assert.Equal(new[] { new CheckoutLineItem(1, unit, unit, unit, "php") }, exact.LineItems!);
+        Assert.Null(exact.LineItemHold(snapshot));
+
+        // Same aggregate, different quantity: refused on the quantity.
+        Assert.Equal("LINE_ITEM_QUANTITY_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList(Line(2, unit / 2, unit)))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_QUANTITY_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList(Line(unit, 1, unit)))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_QUANTITY_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList(Line(0, unit, unit)))).LineItemHold(snapshot));
+        // Same aggregate split over two lines.
+        Assert.Equal("LINE_ITEM_COUNT_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(
+            Body(LineList(Line(1, unit - 100, unit - 100), Line(1, 100, 100)))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_COUNT_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList())).LineItemHold(snapshot));
+        // Quantity right, unit amount wrong (a discount bringing the total back): refused on the unit amount.
+        Assert.Equal("LINE_ITEM_UNIT_AMOUNT_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList(Line(1, unit + 100, unit)))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_CURRENCY_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList(Line(1, unit, unit, "usd")))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_AMOUNT_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(Body(LineList(Line(1, unit, unit - 1)))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_SESSION_TOTAL_MISMATCH", (exact with { AmountTotal = unit - 1 }).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_SESSION_TOTAL_MISMATCH", (exact with { Currency = "usd" }).LineItemHold(snapshot));
+
+        // Absent, incomplete or malformed lists are missing evidence, never assumed to match.
+        Assert.Null(StripeCustomQuoteCheckoutProvider.ParseSession(Body("null")).LineItems);
+        Assert.Equal("LINE_ITEMS_MISSING", StripeCustomQuoteCheckoutProvider.ParseSession(Body("null")).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEMS_MISSING", StripeCustomQuoteCheckoutProvider.ParseSession(
+            Body(LineList(Line(1, unit, unit)).Replace("\"has_more\":false", "\"has_more\":true"))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEMS_MISSING", StripeCustomQuoteCheckoutProvider.ParseSession(
+            Body(LineList(Line(1, unit, unit)).Replace("\"has_more\":false,", ""))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEMS_MISSING", StripeCustomQuoteCheckoutProvider.ParseSession(Body("[1]")).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_QUANTITY_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(
+            Body(LineList(Line(1, unit, unit).Replace("\"quantity\":1", "\"quantity\":\"1\"")))).LineItemHold(snapshot));
+        Assert.Equal("LINE_ITEM_UNIT_AMOUNT_MISMATCH", StripeCustomQuoteCheckoutProvider.ParseSession(
+            Body(LineList(Line(1, unit, unit).Replace("\"price\":{\"unit_amount\":" + unit + ",", "\"price\":{")))).LineItemHold(snapshot));
+        Assert.Equal("REQUEST_SNAPSHOT_UNREADABLE", exact.LineItemHold("{}"));
+        Assert.Equal("REQUEST_SNAPSHOT_UNREADABLE", exact.LineItemHold("not json"));
+    }
+
     // Factory P1 (reversal evidence discarded): the Stripe Charge documents disputed, refunded and amount_refunded; a
     // partial refund leaves refunded=false. Any reversal, or absent/malformed evidence, is a hold.
     [Theory]

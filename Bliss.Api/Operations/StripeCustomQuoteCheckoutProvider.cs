@@ -85,7 +85,7 @@ public sealed class StripeCustomQuoteCheckoutProvider(HttpClient client, IConfig
         var none = new CheckoutSessionState(false, null, null, null, 0, null, false, null, new Dictionary<string, string>(), new Dictionary<string, string>(), null, null, null);
         if (!Configured || !sessionId.StartsWith("cs_", StringComparison.Ordinal)) return none;
         using var request = new HttpRequestMessage(HttpMethod.Get,
-            "https://api.stripe.com/v1/checkout/sessions/" + Uri.EscapeDataString(sessionId) + "?expand[]=payment_intent.latest_charge");
+            "https://api.stripe.com/v1/checkout/sessions/" + Uri.EscapeDataString(sessionId) + "?expand[]=payment_intent.latest_charge&expand[]=line_items");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", config[KeySetting]);
         try
         {
@@ -105,6 +105,21 @@ public sealed class StripeCustomQuoteCheckoutProvider(HttpClient client, IConfig
         static IReadOnlyDictionary<string, string> M(JsonElement e) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("metadata", out var m) && m.ValueKind == JsonValueKind.Object
             ? m.EnumerateObject().Where(x => x.Value.ValueKind == JsonValueKind.String).ToDictionary(x => x.Name, x => x.Value.GetString()!)
             : new Dictionary<string, string>();
+        // Expanded line_items list: null unless it is a complete list (has_more false) of line objects.
+        static IReadOnlyList<CheckoutLineItem>? Lines(JsonElement root)
+        {
+            if (!root.TryGetProperty("line_items", out var list) || list.ValueKind != JsonValueKind.Object
+                || !list.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array
+                || !list.TryGetProperty("has_more", out var more) || more.ValueKind != JsonValueKind.False) return null;
+            var lines = new List<CheckoutLineItem>();
+            foreach (var x in data.EnumerateArray())
+            {
+                if (x.ValueKind != JsonValueKind.Object) return null;
+                var price = x.TryGetProperty("price", out var p) ? p : default;
+                lines.Add(new(N(x, "quantity"), N(price, "unit_amount"), N(x, "amount_subtotal"), N(x, "amount_total"), S(x, "currency")));
+            }
+            return lines;
+        }
         var intent = root.TryGetProperty("payment_intent", out var pi) ? pi : default;
         string? intentId = intent.ValueKind == JsonValueKind.String ? intent.GetString() : S(intent, "id");
         var charge = intent.ValueKind == JsonValueKind.Object && intent.TryGetProperty("latest_charge", out var lc) ? lc : default;
@@ -114,7 +129,7 @@ public sealed class StripeCustomQuoteCheckoutProvider(HttpClient client, IConfig
             root.TryGetProperty("amount_total", out var amount) && amount.ValueKind == JsonValueKind.Number && amount.TryGetInt64(out var total) ? total : 0, S(root, "currency"),
             root.TryGetProperty("livemode", out var live) && live.ValueKind == JsonValueKind.True, S(root, "client_reference_id"), M(root), M(intent),
             S(intent, "status"), paidAt, S(root, "url"), Reversal(charge), N(root, "amount_subtotal"), N(intent, "amount_received"),
-            S(intent, "currency"));
+            S(intent, "currency"), Lines(root));
     }
 
     // Charge reversal evidence (Stripe Charge object): disputed, refunded and amount_refunded must all be present with the

@@ -62,7 +62,8 @@ public sealed class CommercialBridgeEightMarketCheckoutPostgresTests
                     new Dictionary<string, string>(), null, null, null));
 
         // The fake provider's record of a completed payment, exactly as requested unless overridden. By default the session
-        // subtotal and the PaymentIntent's independently received amount and currency agree with the session total.
+        // subtotal, the PaymentIntent's independently received amount and currency, and the single line item (quantity 1 at
+        // the charged amount) all agree with the session total.
         public void Pay(string session, string intent, long? amount = null, string? currency = null,
             Func<CheckoutSessionState, CheckoutSessionState>? readback = null)
         {
@@ -72,7 +73,7 @@ public sealed class CommercialBridgeEightMarketCheckoutPostgresTests
             var paid = amount ?? root.GetProperty("unit_amount").GetInt64();
             var cur = currency ?? root.GetProperty("currency").GetString();
             CheckoutSessionState state = new(true, "complete", "paid", intent, paid, cur, true, root.GetProperty("client_reference_id").GetString(),
-                metadata, metadata, "succeeded", DateTimeOffset.UtcNow, null, null, paid, paid, cur);
+                metadata, metadata, "succeeded", DateTimeOffset.UtcNow, null, null, paid, paid, cur, new CheckoutLineItem[] { new(1, paid, paid, paid, cur) });
             Sessions[session] = readback is null ? state : readback(state);
         }
     }

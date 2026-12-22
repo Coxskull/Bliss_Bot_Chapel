@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Bliss.Domain.Commercial;
 using Npgsql;
 
@@ -22,11 +23,52 @@ public sealed record CheckoutCreation(CheckoutCreationStatus Status, string? Ses
 // AmountSubtotal, PaymentIntentAmountReceived and PaymentIntentCurrency are the provider's independent money readback
 // (session subtotal; money actually received on the PaymentIntent and its currency). A paid session is matched only when
 // all three are present and equal the session total and currency; anything missing or contradictory is held.
+// LineItems is the provider's own record of what was sold (Checkout Session line_items, expanded on read): null when the
+// list is absent or incomplete. A paid session is matched only when it holds exactly the one line the persisted request
+// asked for: same quantity, same unit amount, same currency, and line and session totals equal to quantity x unit amount.
+// A different quantity is held even when the aggregate amount happens to agree.
+public sealed record CheckoutLineItem(long? Quantity, long? UnitAmount, long? AmountSubtotal, long? AmountTotal, string? Currency);
+
 public sealed record CheckoutSessionState(bool Found, string? Status, string? PaymentStatus, string? PaymentIntentId,
     long AmountTotal, string? Currency, bool LiveMode, string? ClientReferenceId, IReadOnlyDictionary<string, string> Metadata,
     IReadOnlyDictionary<string, string> PaymentIntentMetadata, string? PaymentIntentStatus, DateTimeOffset? PaidAt, string? Url,
-    string? ReversalHold = null, long? AmountSubtotal = null, long? PaymentIntentAmountReceived = null, string? PaymentIntentCurrency = null)
+    string? ReversalHold = null, long? AmountSubtotal = null, long? PaymentIntentAmountReceived = null, string? PaymentIntentCurrency = null,
+    IReadOnlyList<CheckoutLineItem>? LineItems = null)
 {
+    // Null when the provider's line items are exactly the persisted request's single line; otherwise why they are not.
+    // The quantity is compared before any amount, so a wrong quantity is refused even if the totals agree.
+    public string? LineItemHold(string requestSnapshot)
+    {
+        long quantity, unitAmount;
+        string? currency;
+        try
+        {
+            using var json = JsonDocument.Parse(requestSnapshot);
+            var root = json.RootElement;
+            quantity = root.GetProperty("quantity").GetInt64();
+            unitAmount = root.GetProperty("unit_amount").GetInt64();
+            currency = root.GetProperty("currency").GetString();
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            return "REQUEST_SNAPSHOT_UNREADABLE";
+        }
+        if (quantity <= 0 || unitAmount <= 0 || string.IsNullOrEmpty(currency)) return "REQUEST_SNAPSHOT_UNREADABLE";
+        long expected;
+        try { expected = checked(quantity * unitAmount); }
+        catch (OverflowException) { return "REQUEST_SNAPSHOT_UNREADABLE"; }
+        if (LineItems is null) return "LINE_ITEMS_MISSING";
+        if (LineItems.Count != 1) return "LINE_ITEM_COUNT_MISMATCH";
+        var line = LineItems[0];
+        if (line.Quantity != quantity) return "LINE_ITEM_QUANTITY_MISMATCH";
+        if (line.UnitAmount != unitAmount) return "LINE_ITEM_UNIT_AMOUNT_MISMATCH";
+        if (string.IsNullOrEmpty(line.Currency) || !string.Equals(line.Currency, currency, StringComparison.OrdinalIgnoreCase))
+            return "LINE_ITEM_CURRENCY_MISMATCH";
+        if (line.AmountSubtotal != expected || line.AmountTotal != expected) return "LINE_ITEM_AMOUNT_MISMATCH";
+        if (AmountTotal != expected || !string.Equals(Currency, currency, StringComparison.OrdinalIgnoreCase)) return "LINE_ITEM_SESSION_TOTAL_MISMATCH";
+        return null;
+    }
+
     // Null when the independent readback agrees with the session total; otherwise why the money cannot be confirmed.
     public string? MoneyHold()
     {
@@ -456,6 +498,15 @@ public sealed class CustomQuoteCheckoutService(ICustomQuoteCheckoutProvider prov
                     if (s.MoneyHold() is { } money)
                     {
                         await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:held:" + session + ":money:" + money,
+                            AttemptEvent.HeldForReconciliation, null, DateTimeOffset.UtcNow, ct);
+                        recorded.Add("HELD_FOR_RECONCILIATION");
+                        continue;
+                    }
+                    // Line-item readback against the persisted request: exactly one line with the requested quantity, unit amount
+                    // and currency. A different quantity (or split, discount or extra line) is held even when the total agrees.
+                    if (s.LineItemHold(a.Snapshot) is { } line)
+                    {
+                        await CustomQuoteCheckout.InsertEventAsync(c, tx, a.Id, provider.Provider, "alpha:held:" + session + ":line:" + line,
                             AttemptEvent.HeldForReconciliation, null, DateTimeOffset.UtcNow, ct);
                         recorded.Add("HELD_FOR_RECONCILIATION");
                         continue;

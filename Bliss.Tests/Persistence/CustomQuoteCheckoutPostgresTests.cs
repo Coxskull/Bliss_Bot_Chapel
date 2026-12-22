@@ -68,10 +68,11 @@ public sealed class CustomQuoteCheckoutPostgresTests
             if (!nameOffer) metadata["alpha_offer_id"] = Guid.NewGuid().ToString("D");
             var paid = amountOverride ?? root.GetProperty("unit_amount").GetInt64();
             var currency = root.GetProperty("currency").GetString();
-            // The provider's subtotal and the PaymentIntent's received money agree with the session total.
+            // The provider's subtotal, the PaymentIntent's received money and the one line item (quantity 1 at the charged
+            // amount) agree with the session total.
             Sessions[session] = new(true, "complete", "paid", intent, paid,
                 currency, true, root.GetProperty("client_reference_id").GetString(), metadata, metadata, "succeeded",
-                DateTimeOffset.UtcNow, null, reversal, paid, paid, currency);
+                DateTimeOffset.UtcNow, null, reversal, paid, paid, currency, new CheckoutLineItem[] { new(1, paid, paid, paid, currency) });
         }
 
         public void Expire(string session) => Sessions[session] = Sessions[session] with { Status = "expired", Url = null };
@@ -185,10 +186,12 @@ public sealed class CustomQuoteCheckoutPostgresTests
             var retried = await Start(b);
             Assert.Equal(("CHECKOUT_READY", 1), (retried.Outcome, retried.Attempt));
             Assert.Equal(provider.Requests[^2], provider.Requests[^1]);
-            // 6. A provider amount that differs from the offer never settles.
+            // 6. A provider amount that differs from the offer never settles. The provider's line item (charged at the other
+            //    amount) no longer equals the persisted request, so it is held before any link, never matched.
             var sessionB = provider.SnapshotBySession.Single(x => x.Value == provider.Requests[^1]).Key;
             provider.Pay(sessionB, "pi_test_b", amountOverride: 1_000_000);
-            Assert.Contains("AMOUNT_MISMATCH", (await service.ReconcileAsync(target, b.Id, Key, true, default)).Recorded);
+            Assert.Equal(["HELD_FOR_RECONCILIATION"], (await service.ReconcileAsync(target, b.Id, Key, true, default)).Recorded);
+            Assert.Equal(1, await Count($"SELECT count(*) FROM commercial.custom_quote_payment_events e JOIN commercial.custom_quote_payment_instructions i ON i.id=e.instruction_id WHERE i.offer_id='{b.Id}' AND e.provider_event_id LIKE '%:line:LINE_ITEM_UNIT_AMOUNT_MISMATCH'"));
             Assert.Equal(0, await Count($"SELECT count(*) FROM commercial.custom_quote_receipt_outcomes WHERE offer_id='{b.Id}' AND outcome='MATCHED'"));
 
             // 7. Provider rejection is confirmed non-creation: the next attempt is allowed.
