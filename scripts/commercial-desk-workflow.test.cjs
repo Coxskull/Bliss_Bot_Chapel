@@ -290,3 +290,52 @@ test("fresh tab does not replay an unknown request or silently reuse its key", a
   assert.equal(sends,1); assert.equal(keys,1);
   assert.equal(store.getItem("test-staff"),frozen);
 });
+
+// Cross-implementation contract: digest of canonical rate,placement,alpha rows from the independent
+// enumerative oracle, also asserted over actual compiled PlacementSettlement.Settle in PlacementSettlementTests.
+test("actual browser commission validator matches the full owner-policy oracle grid", () => {
+  const commercial = require("../frontend/public/commercial-quotes.js");
+  const {createHash} = require("node:crypto");
+  const hash = createHash("sha256");
+  const allowed = Array.from({length:401}, (_,p) =>
+    Array.from({length:p+1}, (_,a)=>a).filter(a=>p>0 && 10000*a>=2000*p && 10000*a<=2500*p));
+  let count=0, infeasible=0, comparisons=0;
+  for (let rate=2000;rate<=2500;rate++) {
+    const input={commissionBasisPoints:rate,marginBasisPoints:0};
+    assert.equal(commercial.commissionInputProblem(input),null);
+    for(let p=0;p<=400;p++) {
+      const candidates=allowed[p];
+      const expected=candidates.length ? (candidates.filter(a=>10000*a<=rate*p).at(-1)??candidates[0]):-1;
+      const testAlpha=a=>{
+        const d={status:"READY",marginMinor:0,subtotalMinor:p,costs:[{kind:"CREATOR_PLACEMENT",amountMinor:p}],
+          commission:{requestedBasisPoints:rate,alphaMinor:a,creatorMinor:p-a,
+            placements:[{placementMinor:p,alphaMinor:a,creatorMinor:p-a}]}};
+        comparisons++;
+        return commercial.commissionPreviewProblem(d,input)===null;
+      };
+      let observed=-1;
+      if(expected===-1) {
+        for(let a=0;a<=p;a++) assert.equal(testAlpha(a),false,`${rate}/${p}/${a}`);
+        infeasible++;
+      } else {
+        assert.equal(testAlpha(expected),true,`${rate}/${p}/${expected}`);
+        observed=expected;
+        for(const a of [expected-2,expected-1,expected+1,expected+2])
+          if(a>=0 && a<=p) assert.equal(testAlpha(a),false,`${rate}/${p}/${a}`);
+      }
+      hash.update(`${rate},${p},${observed}\n`);
+      count++;
+    }
+  }
+  assert.equal(count,200901);
+  assert.equal(infeasible,3507);
+  assert.equal(hash.digest("hex"),"5c86f02ac4f1cec473633e94d8810ce599e6e01e1ee8878b8760216494f5f1fb");
+  for(const rate of [2000,2333,2500]){
+    const p=Number.MAX_SAFE_INTEGER, a=Number((BigInt(rate)*BigInt(p)+(rate===2000?9999n:0n))/10000n);
+    const data={status:"READY",marginMinor:0,subtotalMinor:p,costs:[{kind:"CREATOR_PLACEMENT",amountMinor:p}],
+      commission:{requestedBasisPoints:rate,alphaMinor:a,creatorMinor:p-a,
+        placements:[{placementMinor:p,alphaMinor:a,creatorMinor:p-a}]}};
+    assert.equal(commercial.commissionPreviewProblem(data,{commissionBasisPoints:rate,marginBasisPoints:0}),null);
+  }
+  console.log("OWNER_COMMISSION_ORACLE_GRID",count,"infeasible",infeasible,"validator comparisons",comparisons);
+});

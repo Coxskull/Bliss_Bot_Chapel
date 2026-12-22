@@ -358,4 +358,39 @@ public sealed class CustomQuoteDeskTests
         var otherPolicy = CustomQuoteDesk.Compose(Snapshot(), Commissioned(2200), 1, Now, new CommissionPolicy(1800, 2600));
         Assert.NotEqual(a.PreviewSha256, otherPolicy.PreviewSha256);                       // the policy itself is bound
     }
+
+    [Fact]
+    public void Owner_policy_configuration_and_actual_composer_preserve_the_creator_floor_and_pass_through_costs()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [CustomQuoteDesk.CommissionMinimumKey] = "2000",
+            [CustomQuoteDesk.CommissionMaximumKey] = "2500"
+        }).Build();
+        var policy = CustomQuoteDesk.Commission(config);
+        Assert.Equal(new CommissionPolicy(2000, 2500), policy);
+        var snapshot = Snapshot() with { Benchmarks = [Evidence()] };
+        foreach (var rate in new[] { 2000, 2250, 2500 })
+        {
+            var composed = CustomQuoteDesk.Compose(snapshot,
+                WithExtras() with { MarginBasisPoints = 0, CommissionBasisPoints = rate }, 1, Now, policy);
+            Assert.Empty(composed.Missing);
+            Assert.NotNull(composed.Request);
+            var split = Assert.Single(composed.CommissionSplits!);
+            const long floor = 1_000_000;
+            Assert.True(split.CreatorMinor >= floor);
+            Assert.Equal(split.PlacementMinor, split.AlphaMinor + split.CreatorMinor);
+            Assert.InRange(10_000 * split.AlphaMinor, 2000 * split.PlacementMinor, 2500 * split.PlacementMinor);
+            Assert.False(PlacementSettlement.Settle(split.PlacementMinor - 1, rate, floor, policy!).Feasible);
+            Assert.Equal(split.PlacementMinor + 2 * 500_000, composed.Computation!.SubtotalMinor);
+            Assert.Equal(0, composed.Computation.MarginMinor);
+        }
+        foreach (var rate in new int?[] { null, 1999, 2501 })
+        {
+            var refused = CustomQuoteDesk.Compose(Snapshot(), Commissioned(rate), 1, Now, policy);
+            Assert.Contains("COMMISSION_RATE_REQUIRED", refused.Missing);
+            Assert.Null(refused.Request);
+        }
+        Assert.Null(CustomQuoteDesk.Commission(new ConfigurationBuilder().Build()));
+    }
 }

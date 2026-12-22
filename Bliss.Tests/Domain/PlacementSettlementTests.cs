@@ -140,4 +140,47 @@ public sealed class PlacementSettlementTests
         Assert.Equal(PlacementSettlement.NoPlacementWithinLimit, PlacementSettlement.MinimumPlacement(long.MaxValue, 2200, policy).Refusal);
         Assert.Equal(PlacementSettlement.InvalidAmount, PlacementSettlement.MinimumPlacement(100, 2200, policy, maximumPlacementMinor: long.MaxValue).Refusal);
     }
+
+    // Same independent, enumerated oracle digest as the actual browser module regression.
+    // Canonical row: rate,placement,alpha (alpha=-1 when infeasible), LF; rate 2000..2500, placement 0..400.
+    [Fact]
+    public void Owner_policy_grid_matches_the_browser_commission_oracle()
+    {
+        var policy = new CommissionPolicy(2000, 2500);
+        var rows = new System.Text.StringBuilder();
+        int total = 0, infeasible = 0;
+        for (var rate = 2000; rate <= 2500; rate++)
+        for (long placement = 0; placement <= 400; placement++)
+        {
+            var split = PlacementSettlement.Settle(placement, rate, 0, policy);
+            var alpha = split.Feasible ? split.AlphaMinor : -1L;
+            if (split.Feasible)
+            {
+                Assert.Equal(placement, split.AlphaMinor + split.CreatorMinor);
+                Assert.Equal(rate, split.RequestedBasisPoints);
+                Assert.InRange(10_000 * split.AlphaMinor, 2000 * placement, 2500 * placement);
+            }
+            else
+            {
+                Assert.Equal(placement == 0 ? PlacementSettlement.InvalidAmount : PlacementSettlement.CommissionInfeasible, split.Refusal);
+                infeasible++;
+            }
+            rows.Append(FormattableString.Invariant($"{rate},{placement},{alpha}")).Append('\n');
+            total++;
+        }
+        Assert.Equal(200901, total);
+        Assert.Equal(3507, infeasible);
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(rows.ToString()))).ToLowerInvariant();
+        Assert.Equal("5c86f02ac4f1cec473633e94d8810ce599e6e01e1ee8878b8760216494f5f1fb", digest);
+        foreach (var rate in new[] { 2000, 2333, 2500 })
+        {
+            const long placement = 9_007_199_254_740_991;
+            var split = PlacementSettlement.Settle(placement, rate, 0, policy);
+            Assert.True(split.Feasible);
+            var expected = (long)(((Int128)rate * placement + (rate == 2000 ? 9_999 : 0)) / 10_000);
+            Assert.Equal(expected, split.AlphaMinor);
+            Assert.Equal(placement, split.AlphaMinor + split.CreatorMinor);
+        }
+    }
 }
