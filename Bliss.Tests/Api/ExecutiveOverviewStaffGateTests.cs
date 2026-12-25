@@ -61,6 +61,7 @@ public sealed class ExecutiveOverviewStaffGateTests
     public static TheoryData<string> ExecutivePaths => new()
     {
         "/operations", "/operations/", "/operations/index.html", "/operations/app.js", "/operations/app.css",
+        "/operations/alpha-global-media-logo.webp",
         "/operations/executive.js",
         "/api/runtime/status", "/api/operations/metrics", "/api/match-reviews/queue",
         "/api/operations/routes", "/api/wedding-planner/workspaces"

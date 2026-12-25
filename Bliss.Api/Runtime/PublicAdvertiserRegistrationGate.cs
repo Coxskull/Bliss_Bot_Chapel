@@ -343,7 +343,10 @@ public static class PublicAdvertiserRegistrationGate
     // every write stay closed; controllers keep their own policies.
     public static readonly IReadOnlySet<string> ExecutiveOverviewStaticPaths = new HashSet<string>(StringComparer.Ordinal)
     {
-        "/operations", "/operations/", "/operations/index.html"
+        "/operations", "/operations/", "/operations/index.html",
+        // The console sidebar logo as a plain raster. The shared SVG wraps a nested data: image, which Chrome could leave
+        // unpainted on a static view (blank Executive logo at 1312x1176 while Overview's animation repainted it).
+        "/operations/alpha-global-media-logo.webp"
     };
     public static readonly IReadOnlySet<string> ExecutiveOverviewReadPaths = new HashSet<string>(StringComparer.Ordinal)
     {
