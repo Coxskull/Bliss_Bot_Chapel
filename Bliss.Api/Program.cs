@@ -748,7 +748,9 @@ if (runtime.RestrictedPreview)
             authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested
                 && app.Configuration.GetValue<bool>("Runtime:ExecutiveOverview:StaffAccessEnabled"),
             // All console departments read-only for the same staff identity (default-off; needs the Executive switch).
-            app.Configuration.GetValue<bool>("Runtime:StaffConsole:ReadAccessEnabled")));
+            app.Configuration.GetValue<bool>("Runtime:StaffConsole:ReadAccessEnabled"),
+            // Staff console internal workflows, exact POST routes only (default-off; needs the read and Executive switches).
+            app.Configuration.GetValue<bool>("Runtime:StaffConsole:WriteAccessEnabled")));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }
