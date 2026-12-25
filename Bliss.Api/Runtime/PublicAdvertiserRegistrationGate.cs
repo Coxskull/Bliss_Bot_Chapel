@@ -434,6 +434,35 @@ public static class PublicAdvertiserRegistrationGate
         return StaffConsoleReadPrefixes.Any(prefix => rest.Length >= prefix.Length && prefix.SequenceEqual(rest[..prefix.Length]));
     }
 
+    // Staff console internal workflows (POST only), exact route shapes taken from the console's own calls. Own default-off
+    // switch Runtime:StaffConsole:WriteAccessEnabled, effective only with the read and Executive switches; same IsStaff
+    // admission; the global CSRF check and each controller's Write/Review policy still apply. Never listed: contact-route
+    // transmission (outreach), Academy generation and Blueprint ask/adapt (model calls), economics research, payment,
+    // /api/internal/*, auth and every PUT/PATCH/DELETE.
+    public static readonly IReadOnlySet<string> StaffConsoleWriteTemplates = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "/api/bliss/matches", "/api/bliss/matches/{id}/evaluate-rules",
+        "/api/creator-ingestions", "/api/campaign-placements", "/api/match-review-decisions",
+        "/api/economics/quotes", "/api/economics/quotes/{id}/approvals", "/api/economics/quotes/{id}/outcomes",
+        "/api/economics/campaign-performance", "/api/economics/compensation-illustrations",
+        "/api/economics/historical-placements", "/api/economics/recommendations",
+        "/api/wedding-planner/workspaces", "/api/wedding-planner/workspaces/{id}/sessions",
+        "/api/wedding-planner/sessions/{id}/messages", "/api/wedding-planner/sessions/{id}/economics/recommendations",
+        "/api/operations/tempo", "/api/operations/week", "/api/operations/rotation", "/api/operations/models",
+        "/api/operations/metrics", "/api/operations/measure", "/api/operations/learning", "/api/operations/handoff",
+        "/api/operations/hosted", "/api/operations/creative", "/api/operations/acceptance", "/api/operations/ledger/review",
+        "/api/operations/academy/acceptance-voyages", "/api/operations/academy/parity", "/api/operations/academy/production-brief",
+        "/api/audit/verify"
+    };
+    public static bool StaffConsoleWritePath(string? method, string value)
+    {
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)) return false;
+        var s = value.Split('/');
+        for (var i = 0; i < s.Length; i++)
+            if (Guid.TryParseExact(s[i], "D", out var id) && id != Guid.Empty && s[i] == s[i].ToLowerInvariant()) s[i] = "{id}";
+        return StaffConsoleWriteTemplates.Contains(string.Join('/', s));
+    }
+
     public const string CorporateOrigin = "https://alphacreativecontent.com";
     public static readonly IReadOnlySet<string> CorporateOnlyPages = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -445,7 +474,7 @@ public static class PublicAdvertiserRegistrationGate
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
         bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null,
         bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false, bool executiveOverviewStaffEnabled = false,
-        bool staffConsoleReadEnabled = false)
+        bool staffConsoleReadEnabled = false, bool staffConsoleWriteEnabled = false)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -471,7 +500,8 @@ public static class PublicAdvertiserRegistrationGate
         }
         // UI-first Executive overview: exact read-only paths, own switch, authenticated issuer-bound staff only.
         if (executiveOverviewStaffEnabled && (ExecutiveOverviewPath(context.Request.Method, context.Request.Path.Value ?? "")
-            || (staffConsoleReadEnabled && StaffConsoleReadPath(context.Request.Method, context.Request.Path.Value ?? ""))))
+            || (staffConsoleReadEnabled && StaffConsoleReadPath(context.Request.Method, context.Request.Path.Value ?? ""))
+            || (staffConsoleReadEnabled && staffConsoleWriteEnabled && StaffConsoleWritePath(context.Request.Method, context.Request.Path.Value ?? ""))))
         {
             var staffAuth = context.RequestServices.GetService(typeof(Bliss.Api.Security.BlissAuthenticationOptions)) as Bliss.Api.Security.BlissAuthenticationOptions;
             var staffResult = await Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(context);

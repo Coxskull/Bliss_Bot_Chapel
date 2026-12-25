@@ -42,7 +42,7 @@ public sealed class ExecutiveOverviewStaffGateTests
     }
 
     private static async Task<(int Status, string? Location, bool Continued)> InvokeWithLocation(string method, string path, ClaimsPrincipal? user, bool enabled = true,
-        bool consoleReads = false)
+        bool consoleReads = false, bool consoleWrites = false)
     {
         var services = new ServiceCollection()
             .AddSingleton(Options())
@@ -54,7 +54,7 @@ public sealed class ExecutiveOverviewStaffGateTests
         context.Response.Body = new MemoryStream();
         var continued = false;
         await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => { continued = true; return Task.CompletedTask; },
-            executiveOverviewStaffEnabled: enabled, staffConsoleReadEnabled: consoleReads);
+            executiveOverviewStaffEnabled: enabled, staffConsoleReadEnabled: consoleReads, staffConsoleWriteEnabled: consoleWrites);
         return (context.Response.StatusCode, context.Response.Headers.Location.ToString(), continued);
     }
 
@@ -246,6 +246,52 @@ public sealed class ExecutiveOverviewStaffGateTests
     {
         Assert.False(PublicAdvertiserRegistrationGate.StaffConsoleReadPath(method, path));
         var (status, _, continued) = await InvokeWithLocation(method, path, Principal(), consoleReads: true);
+        Assert.False(continued);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
+    }
+
+    [Theory]
+    [InlineData("/api/creator-ingestions")]
+    [InlineData("/api/bliss/matches")]
+    [InlineData("/api/bliss/matches/f63c329c-d45d-421b-a3f5-a02b0f842ccb/evaluate-rules")]
+    [InlineData("/api/match-review-decisions")]
+    [InlineData("/api/economics/quotes/f63c329c-d45d-421b-a3f5-a02b0f842ccb/approvals")]
+    [InlineData("/api/wedding-planner/workspaces")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/sessions")]
+    [InlineData("/api/wedding-planner/sessions/f63c329c-d45d-421b-a3f5-a02b0f842ccb/messages")]
+    [InlineData("/api/operations/tempo")]
+    [InlineData("/api/operations/academy/production-brief")]
+    public async Task Console_workflows_open_for_staff_only_with_all_three_switches(string path)
+    {
+        Assert.True(PublicAdvertiserRegistrationGate.StaffConsoleWritePath("POST", path));
+        Assert.True((await InvokeWithLocation("POST", path, Principal(), consoleReads: true, consoleWrites: true)).Continued);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation("POST", path, null, consoleReads: true, consoleWrites: true)).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await InvokeWithLocation("POST", path, Principal(subject: "customer"), consoleReads: true, consoleWrites: true)).Status);
+        // Any one switch off keeps the registration-only 503.
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation("POST", path, Principal(), consoleReads: true)).Status);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation("POST", path, Principal(), consoleWrites: true)).Status);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation("POST", path, Principal(), enabled: false, consoleReads: true, consoleWrites: true)).Status);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/operations/routes/transmission")]
+    [InlineData("POST", "/api/operations/academy/generate")]
+    [InlineData("POST", "/api/operations/blueprint/ask")]
+    [InlineData("POST", "/api/operations/blueprint/adapt")]
+    [InlineData("POST", "/api/economics/research-runs")]
+    [InlineData("POST", "/api/runtime/throttle-check")]
+    [InlineData("POST", "/api/internal/creative-preparation")]
+    [InlineData("POST", "/api/creators")]
+    [InlineData("PUT", "/api/creator-ingestions")]
+    [InlineData("DELETE", "/api/bliss/matches/f63c329c-d45d-421b-a3f5-a02b0f842ccb")]
+    [InlineData("POST", "/api/bliss/matches/F63C329C-D45D-421B-A3F5-A02B0F842CCB/evaluate-rules")]
+    [InlineData("POST", "/api/bliss/matches/00000000-0000-0000-0000-000000000000/evaluate-rules")]
+    [InlineData("POST", "/api/bliss/matches/not-a-guid/evaluate-rules")]
+    [InlineData("POST", "/api/operations/tempo/extra")]
+    public async Task Outreach_model_research_and_other_writes_stay_closed(string method, string path)
+    {
+        Assert.False(PublicAdvertiserRegistrationGate.StaffConsoleWritePath(method, path));
+        var (status, _, continued) = await InvokeWithLocation(method, path, Principal(), consoleReads: true, consoleWrites: true);
         Assert.False(continued);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
     }
