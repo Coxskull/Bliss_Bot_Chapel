@@ -8,7 +8,10 @@ It is **not** run automatically. Executing it is an owner/ChatGPT decision taken
 The runner applies the reviewed commercial steps **one per invocation, in order**, and rolls back only the **last** applied step:
 
 1. `20261211060000_CustomQuotePersistence` (stage 2). **Applied in production on 2026-12-11** (owner receipt `CUSTOM_QUOTE_SCHEMA_MIGRATION=PASS`, ~06:46Z).
-2. `20261211120000_CustomQuotePayments` (stage 5): append-only payment instructions, provider bindings and attempt lifecycle, plus the scoped `check_settlement`. **Not applied; not authorized.** Running the same command again would apply exactly this step, after review, a fresh recovery receipt and explicit authorization.
+2. `20261211120000_CustomQuotePayments` (stage 5): append-only payment instructions, provider bindings and attempt lifecycle, plus the scoped `check_settlement`. **Applied in production on 2026-12-22** (guarded run 1, `CUSTOM_QUOTE_SCHEMA_MIGRATION=PASS`, ~08:36Z; AGM #575 comments `7943716472` preflight and `7943634406`).
+3. `20261212030000_CustomQuoteProduction` (stage 7): production lifecycle tables and triggers. **Applied in production on 2026-12-22** (guarded run 2, `PASS`, ~08:37Z; AGM #575 `7943664994`). A third guarded run (~08:47Z, `7943985231`) reported `ALREADY_PRESENT_VERIFIED`, matching the pinned `CustomQuotePaymentsV1.catalog.txt` and `CustomQuoteProductionV1.catalog.txt` catalogs.
+
+**No custom-quote step remains pending.** Running the command again reports `CUSTOM_QUOTE_SCHEMA=ALREADY_PRESENT_VERIFIED` and changes nothing. `20261205010000_CreatorIndustryEvidence` stays pending and is not part of this path. Rollback applies only to the last step (stage 7) and refuses once any evidence exists.
 
 Each step is verified by its own objects, by name and by definition. A step can only be applied after the previous one is verified installed. Applying a step never changes another, and the unrelated `CreatorIndustryEvidence` always stays pending.
 
