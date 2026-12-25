@@ -312,7 +312,10 @@ public sealed class ExecutiveOverviewStaffGateTests
         Assert.True((await InvokeWithLocation(method, path, Principal(), consoleReads: true, consoleWrites: true)).Continued);
         Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation(method, path, null, consoleReads: true, consoleWrites: true)).Status);
         Assert.Equal(StatusCodes.Status403Forbidden, (await InvokeWithLocation(method, path, Principal(subject: "customer"), consoleReads: true, consoleWrites: true)).Status);
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation(method, path, Principal(), consoleReads: true)).Status);
+        // Writes and the AI page itself need the write switch; the shared stylesheet and the run image are also
+        // console/department reads, so read-only staff may load them.
+        if (method == "POST" || path.StartsWith("/ai-workspace", StringComparison.Ordinal))
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation(method, path, Principal(), consoleReads: true)).Status);
     }
 
     [Theory]

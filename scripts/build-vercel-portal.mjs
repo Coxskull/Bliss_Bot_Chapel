@@ -175,11 +175,14 @@ const departmentLabels = {
   '/creator': ['Creator portal', 'Creator dashboard (sign-in)'],
   '/sign-in': ['Sign in', 'Existing secure sign-in']
 };
+// vercel.json is static, so the redirects name the production application domain. Test builds may use another
+// BLISS_APPLICATION_ORIGIN; the redirects must still target only the production application origin, over HTTPS.
+const productionApplicationOrigin = 'https://app.alphacreativecontent.com';
 const departmentRedirects = vercelConfig.redirects || [];
 for (const r of departmentRedirects) {
   const target = new URL(r.destination);
-  if (target.origin !== origin.origin || r.permanent !== false || !departmentLabels[r.source])
-    throw new Error('Department redirect must be a labelled temporary redirect to BLISS_APPLICATION_ORIGIN: ' + r.source);
+  if (target.origin !== productionApplicationOrigin || target.username || target.password || r.permanent !== false || !departmentLabels[r.source])
+    throw new Error('Department redirect must be a labelled temporary redirect to the production application origin: ' + r.source);
 }
 if (departmentRedirects.length !== Object.keys(departmentLabels).length) throw new Error('Department index and redirects differ');
 const escapeText = value => value.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
