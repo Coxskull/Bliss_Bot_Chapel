@@ -350,6 +350,9 @@ public static class PublicAdvertiserRegistrationGate
         "/api/runtime/status", "/api/operations/metrics", "/api/match-reviews/queue",
         "/api/operations/routes", "/api/wedding-planner/workspaces"
     };
+    public static readonly IReadOnlySet<string> ExecutiveOverviewEntryPages = new HashSet<string>(StringComparer.Ordinal)
+        { "/operations", "/operations/", "/operations/index.html" };
+    public const string ExecutiveOverviewSignIn = "/api/auth/login?returnUrl=%2Foperations";
     private static readonly System.Text.RegularExpressions.Regex ExecutiveOverviewAsset =
         new(@"\A/operations/[a-z0-9-]+\.(js|css)\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     public static bool ExecutiveOverviewPath(string? method, string value) =>
@@ -400,6 +403,14 @@ public static class PublicAdvertiserRegistrationGate
             {
                 context.User = staffUser;
                 await next();
+                return;
+            }
+            // A signed-out browser opening the console page goes to the existing sign-in challenge (fixed local return path);
+            // every other anonymous request keeps the 401, and an authenticated non-staff identity keeps the 403.
+            if (staffUser.Identity?.IsAuthenticated != true && ExecutiveOverviewEntryPages.Contains(context.Request.Path.Value ?? ""))
+            {
+                context.Response.StatusCode = StatusCodes.Status302Found;
+                context.Response.Headers.Location = ExecutiveOverviewSignIn;
                 return;
             }
             context.Response.StatusCode = staffUser.Identity?.IsAuthenticated == true ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized;
