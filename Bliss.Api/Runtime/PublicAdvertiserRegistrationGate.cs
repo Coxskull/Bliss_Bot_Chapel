@@ -470,6 +470,26 @@ public static class PublicAdvertiserRegistrationGate
         return StaffConsoleWriteTemplates.Contains(string.Join('/', s));
     }
 
+    // ControlledAi workspace for staff (same switches and IsStaff admission as the console workflows). Spend stays governed
+    // by ControlledAi's own default-off controls: Runtime:ControlledAi:Enabled (false), per-kind configuration, zero default
+    // daily/total USD budgets and call quota, the USD reservation ledger, explicit data-sharing consent, billing-anomaly halt
+    // and idempotency. This entry only lets an approved staff identity reach that page and those exact routes.
+    public static readonly IReadOnlySet<string> StaffControlledAiStatic = new HashSet<string>(StringComparer.Ordinal)
+        { "/ai-workspace.html", "/ai-workspace.js", "/brand-intake.css", "/production.css" };
+    public static bool StaffControlledAiPath(string? method, string value)
+    {
+        var get = string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase);
+        var post = string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase);
+        if (get && StaffControlledAiStatic.Contains(value)) return true;
+        var s = value.Split('/');
+        for (var i = 0; i < s.Length; i++)
+            if (Guid.TryParseExact(s[i], "D", out var id) && id != Guid.Empty && s[i] == s[i].ToLowerInvariant()) s[i] = "{id}";
+        var shape = string.Join('/', s);
+        return get ? shape == "/api/wedding-planner/workspaces/{id}/ai/runs/{id}/image"
+            : post && shape is "/api/wedding-planner/workspaces/{id}/ai/runs" or "/api/wedding-planner/workspaces/{id}/ai/runs/{id}/cancel"
+                or "/api/wedding-planner/workspaces/{id}/ai/runs/{id}/attach-candidate";
+    }
+
     public const string CorporateOrigin = "https://alphacreativecontent.com";
     public static readonly IReadOnlySet<string> CorporateOnlyPages = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -508,7 +528,8 @@ public static class PublicAdvertiserRegistrationGate
         // UI-first Executive overview: exact read-only paths, own switch, authenticated issuer-bound staff only.
         if (executiveOverviewStaffEnabled && (ExecutiveOverviewPath(context.Request.Method, context.Request.Path.Value ?? "")
             || (staffConsoleReadEnabled && StaffConsoleReadPath(context.Request.Method, context.Request.Path.Value ?? ""))
-            || (staffConsoleReadEnabled && staffConsoleWriteEnabled && StaffConsoleWritePath(context.Request.Method, context.Request.Path.Value ?? ""))))
+            || (staffConsoleReadEnabled && staffConsoleWriteEnabled && StaffConsoleWritePath(context.Request.Method, context.Request.Path.Value ?? ""))
+            || (staffConsoleReadEnabled && staffConsoleWriteEnabled && StaffControlledAiPath(context.Request.Method, context.Request.Path.Value ?? ""))))
         {
             var staffAuth = context.RequestServices.GetService(typeof(Bliss.Api.Security.BlissAuthenticationOptions)) as Bliss.Api.Security.BlissAuthenticationOptions;
             var staffResult = await Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(context);

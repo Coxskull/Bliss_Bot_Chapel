@@ -297,4 +297,30 @@ public sealed class ExecutiveOverviewStaffGateTests
         Assert.False(continued);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
     }
+
+    [Theory]
+    [InlineData("GET", "/ai-workspace.html")]
+    [InlineData("GET", "/ai-workspace.js")]
+    [InlineData("GET", "/production.css")]
+    [InlineData("GET", "/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/ai/runs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/image")]
+    [InlineData("POST", "/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/ai/runs")]
+    [InlineData("POST", "/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/ai/runs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/cancel")]
+    [InlineData("POST", "/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/ai/runs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/attach-candidate")]
+    public async Task Controlled_ai_workspace_opens_for_staff_only_with_read_and_write_switches(string method, string path)
+    {
+        Assert.True(PublicAdvertiserRegistrationGate.StaffControlledAiPath(method, path));
+        Assert.True((await InvokeWithLocation(method, path, Principal(), consoleReads: true, consoleWrites: true)).Continued);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation(method, path, null, consoleReads: true, consoleWrites: true)).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await InvokeWithLocation(method, path, Principal(subject: "customer"), consoleReads: true, consoleWrites: true)).Status);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation(method, path, Principal(), consoleReads: true)).Status);
+    }
+
+    [Theory]
+    [InlineData("PUT", "/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/ai/runs")]
+    [InlineData("POST", "/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/ai/runs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/image")]
+    [InlineData("POST", "/api/wedding-planner/workspaces/F63C329C-D45D-421B-A3F5-A02B0F842CCB/ai/runs")]
+    [InlineData("POST", "/api/internal/creative-image-reservation")]
+    [InlineData("POST", "/ai-workspace.html")]
+    public void Controlled_ai_other_shapes_stay_closed(string method, string path) =>
+        Assert.False(PublicAdvertiserRegistrationGate.StaffControlledAiPath(method, path));
 }
