@@ -323,4 +323,35 @@ public sealed class ExecutiveOverviewStaffGateTests
     [InlineData("POST", "/ai-workspace.html")]
     public void Controlled_ai_other_shapes_stay_closed(string method, string path) =>
         Assert.False(PublicAdvertiserRegistrationGate.StaffControlledAiPath(method, path));
+
+    [Theory]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/brand-dna")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/brand-dna/confirm")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/production/briefs")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/production/briefs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/candidates")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/production/briefs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/candidates/b63c329c-d45d-421b-a3f5-a02b0f842ccb/reviews")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/handoff/candidates/b63c329c-d45d-421b-a3f5-a02b0f842ccb/approvals")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/handoff/campaigns")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/handoff/plans")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/measurement/observations")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/measurement/proposals")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/measurement/proposals/a63c329c-d45d-421b-a3f5-a02b0f842ccb/reviews")]
+    [InlineData("/api/financials/mock-review/notes")]
+    public async Task Planner_and_financial_workflows_open_for_staff_with_read_and_write_switches(string path)
+    {
+        Assert.True(PublicAdvertiserRegistrationGate.StaffConsoleWritePath("POST", path));
+        Assert.True((await InvokeWithLocation("POST", path, Principal(), consoleReads: true, consoleWrites: true)).Continued);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation("POST", path, null, consoleReads: true, consoleWrites: true)).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await InvokeWithLocation("POST", path, Principal(subject: "customer"), consoleReads: true, consoleWrites: true)).Status);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation("POST", path, Principal(), consoleReads: true)).Status);
+        Assert.False(PublicAdvertiserRegistrationGate.StaffConsoleWritePath("PUT", path));
+    }
+
+    [Theory]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/production/briefs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/geography-evidence")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/handoff/plans/a63c329c-d45d-421b-a3f5-a02b0f842ccb/funding-preflight")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/ai/runs/extra")]
+    [InlineData("/api/financials/mock-review/cases")]
+    public void Unlisted_planner_and_financial_writes_stay_closed(string path) =>
+        Assert.False(PublicAdvertiserRegistrationGate.StaffConsoleWritePath("POST", path));
 }
