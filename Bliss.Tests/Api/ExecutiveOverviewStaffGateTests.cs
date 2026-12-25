@@ -41,7 +41,8 @@ public sealed class ExecutiveOverviewStaffGateTests
         return (status, continued);
     }
 
-    private static async Task<(int Status, string? Location, bool Continued)> InvokeWithLocation(string method, string path, ClaimsPrincipal? user, bool enabled = true)
+    private static async Task<(int Status, string? Location, bool Continued)> InvokeWithLocation(string method, string path, ClaimsPrincipal? user, bool enabled = true,
+        bool consoleReads = false)
     {
         var services = new ServiceCollection()
             .AddSingleton(Options())
@@ -53,7 +54,7 @@ public sealed class ExecutiveOverviewStaffGateTests
         context.Response.Body = new MemoryStream();
         var continued = false;
         await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => { continued = true; return Task.CompletedTask; },
-            executiveOverviewStaffEnabled: enabled);
+            executiveOverviewStaffEnabled: enabled, staffConsoleReadEnabled: consoleReads);
         return (context.Response.StatusCode, context.Response.Headers.Location.ToString(), continued);
     }
 
@@ -203,5 +204,49 @@ public sealed class ExecutiveOverviewStaffGateTests
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/advertisers/register")));
         // The console's hero artwork is already public (PublicArtwork), with or without the switch.
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/assets/agx/globe-560.webp")));
+    }
+
+    [Theory]
+    [InlineData("/api/creators")]
+    [InlineData("/api/creators/f63c329c-d45d-421b-a3f5-a02b0f842ccb")]
+    [InlineData("/api/bliss/matches/f63c329c-d45d-421b-a3f5-a02b0f842ccb/evaluation-runs")]
+    [InlineData("/api/economics/quotes")]
+    [InlineData("/api/operations/tempo/fleets")]
+    [InlineData("/api/operations/mission-control/evidence")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/sessions")]
+    [InlineData("/api/audit/verify")]
+    public async Task Console_reads_open_for_staff_only_with_both_switches(string path)
+    {
+        Assert.True(PublicAdvertiserRegistrationGate.StaffConsoleReadPath("GET", path));
+        Assert.True((await InvokeWithLocation("GET", path, Principal(), consoleReads: true)).Continued);
+        Assert.True((await InvokeWithLocation("HEAD", path, Principal(role: "bliss.admin"), consoleReads: true)).Continued);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation("GET", path, null, consoleReads: true)).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await InvokeWithLocation("GET", path, Principal(subject: "customer"), consoleReads: true)).Status);
+        // Read switch off, or Executive switch off: unchanged registration-only 503.
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation("GET", path, Principal())).Status);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation("GET", path, Principal(), enabled: false, consoleReads: true)).Status);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/creators")]
+    [InlineData("PUT", "/api/campaigns/f63c329c-d45d-421b-a3f5-a02b0f842ccb")]
+    [InlineData("DELETE", "/api/rule-versions/f63c329c-d45d-421b-a3f5-a02b0f842ccb")]
+    [InlineData("POST", "/api/operations/routes/transmission")]
+    [InlineData("POST", "/api/operations/tempo")]
+    [InlineData("GET", "/api/audit/export/creators/f63c329c-d45d-421b-a3f5-a02b0f842ccb")]
+    [InlineData("GET", "/api/audit")]
+    [InlineData("GET", "/api/internal/creative-preparation/queue")]
+    [InlineData("GET", "/api/auth/session-admin")]
+    [InlineData("GET", "/api/creators/../internal")]
+    [InlineData("GET", "/api/Creators")]
+    [InlineData("GET", "/api/creators/F63C329C-D45D-421B-A3F5-A02B0F842CCB/runs")]
+    [InlineData("GET", "/api/creators/a/b/c/d/e/f")]
+    [InlineData("GET", "/api/creatorsx")]
+    public async Task Console_writes_exports_and_other_prefixes_stay_closed(string method, string path)
+    {
+        Assert.False(PublicAdvertiserRegistrationGate.StaffConsoleReadPath(method, path));
+        var (status, _, continued) = await InvokeWithLocation(method, path, Principal(), consoleReads: true);
+        Assert.False(continued);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
     }
 }

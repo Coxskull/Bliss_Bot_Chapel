@@ -406,6 +406,34 @@ public static class PublicAdvertiserRegistrationGate
             + "</main></body></html>";
     }
 
+    // All operations-console departments, read-only, for authenticated issuer-bound staff (same IsStaff admission as the
+    // Executive overview). Own default-off switch Runtime:StaffConsole:ReadAccessEnabled, effective only together with the
+    // Executive switch. GET/HEAD only; the path must sit under one of the console's fixed API prefixes and every further
+    // segment must be a lowercase word, which includes a lowercase GUID (max depth 6). Writes, audit exports, auth and every other prefix stay
+    // closed, and each controller still applies its own policy (StaffRead, Review, etc.).
+    public static readonly IReadOnlyList<string[]> StaffConsoleReadPrefixes = new[]
+    {
+        "advertiser-opportunities", "advertiser-programs", "advertisers", "affiliate-networks", "audit/verify",
+        "bliss/matches", "campaign-bindings", "campaign-placement-runs", "campaign-placements", "campaigns", "content-items",
+        "creator-ingestions", "creators", "data-provenances", "economics", "match-evaluation-runs", "match-formation-runs",
+        "match-review-decisions", "match-reviews", "network-accesses", "operations", "program-accesses", "rule-versions",
+        "runtime", "wedding-planner"
+    }.Select(p => p.Split('/')).ToArray();
+    private static readonly System.Text.RegularExpressions.Regex StaffConsoleSegment =
+        new(@"\A[a-z0-9]+(-[a-z0-9]+)*\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    public static bool StaffConsoleReadPath(string? method, string value)
+    {
+        if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) && !string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var s = value.Split('/');
+        if (s.Length < 3 || s.Length > 8 || s[0] != "" || s[1] != "api") return false;
+        var rest = s[2..];
+        // Lowercase words only; a lowercase GUID is such a word, an uppercase one is not.
+        if (rest.Any(x => !StaffConsoleSegment.IsMatch(x))) return false;
+        if (rest.Contains("export")) return false;
+        return StaffConsoleReadPrefixes.Any(prefix => rest.Length >= prefix.Length && prefix.SequenceEqual(rest[..prefix.Length]));
+    }
+
     public const string CorporateOrigin = "https://alphacreativecontent.com";
     public static readonly IReadOnlySet<string> CorporateOnlyPages = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -416,7 +444,8 @@ public static class PublicAdvertiserRegistrationGate
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
         bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null,
-        bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false, bool executiveOverviewStaffEnabled = false)
+        bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false, bool executiveOverviewStaffEnabled = false,
+        bool staffConsoleReadEnabled = false)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -441,7 +470,8 @@ public static class PublicAdvertiserRegistrationGate
             return;
         }
         // UI-first Executive overview: exact read-only paths, own switch, authenticated issuer-bound staff only.
-        if (executiveOverviewStaffEnabled && ExecutiveOverviewPath(context.Request.Method, context.Request.Path.Value ?? ""))
+        if (executiveOverviewStaffEnabled && (ExecutiveOverviewPath(context.Request.Method, context.Request.Path.Value ?? "")
+            || (staffConsoleReadEnabled && StaffConsoleReadPath(context.Request.Method, context.Request.Path.Value ?? ""))))
         {
             var staffAuth = context.RequestServices.GetService(typeof(Bliss.Api.Security.BlissAuthenticationOptions)) as Bliss.Api.Security.BlissAuthenticationOptions;
             var staffResult = await Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(context);
