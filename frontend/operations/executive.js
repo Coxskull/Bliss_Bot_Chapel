@@ -8,6 +8,7 @@ const EXECUTIVE_SOURCES = [
       ["Environment", s.environment],
       ["Process", s.processStatus],
       ["Database", s.databaseStatus],
+      ["Pending migrations", Array.isArray(s.pendingMigrations) && s.pendingMigrations.length ? s.pendingMigrations.join(", ") : "None reported"],
       ["Sign-in required", s.authenticationEnabled ? "Yes" : "No"]
     ]
   },

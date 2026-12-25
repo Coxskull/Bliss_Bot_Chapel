@@ -73,6 +73,9 @@ public sealed class InitialMigrationRehearsalTests
         var before = await readiness.CheckHealthAsync(new HealthCheckContext());
         Assert.Equal(HealthStatus.Unhealthy, before.Status);
         Assert.Equal("Application database migrations are pending.", before.Description);
+        // The exact pending IDs are carried for the staff runtime status (all known migrations on an empty catalog).
+        Assert.Equal(db.Database.GetMigrations().ToArray(),
+            DatabaseReadinessHealthCheck.PendingMigrations(new HealthReportEntry(before.Status, before.Description, TimeSpan.Zero, null, before.Data)));
 
         var output = Path.Combine(Directory.GetCurrentDirectory(), "MigrationEvidence");
         Directory.CreateDirectory(output);
@@ -84,7 +87,9 @@ public sealed class InitialMigrationRehearsalTests
         await db.Database.MigrateAsync();
         Assert.Equal(expected, (await db.Database.GetAppliedMigrationsAsync()).ToArray());
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
-        Assert.Equal(HealthStatus.Healthy, (await readiness.CheckHealthAsync(new HealthCheckContext())).Status);
+        var after = await readiness.CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(HealthStatus.Healthy, after.Status);
+        Assert.Empty(DatabaseReadinessHealthCheck.PendingMigrations(new HealthReportEntry(after.Status, after.Description, TimeSpan.Zero, null, after.Data)));
 
         // A successful migration history is insufficient if the model has drifted.
         foreach (var table in db.Model.GetRelationalModel().Tables)
