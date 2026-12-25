@@ -409,7 +409,7 @@ public static class PublicAdvertiserRegistrationGate
     // All operations-console departments, read-only, for authenticated issuer-bound staff (same IsStaff admission as the
     // Executive overview). Own default-off switch Runtime:StaffConsole:ReadAccessEnabled, effective only together with the
     // Executive switch. GET/HEAD only; the path must sit under one of the console's fixed API prefixes and every further
-    // segment must be a lowercase word or a GUID (max depth 6). Writes, audit exports, auth and every other prefix stay
+    // segment must be a lowercase word, which includes a lowercase GUID (max depth 6). Writes, audit exports, auth and every other prefix stay
     // closed, and each controller still applies its own policy (StaffRead, Review, etc.).
     public static readonly IReadOnlyList<string[]> StaffConsoleReadPrefixes = new[]
     {
@@ -428,7 +428,8 @@ public static class PublicAdvertiserRegistrationGate
         var s = value.Split('/');
         if (s.Length < 3 || s.Length > 8 || s[0] != "" || s[1] != "api") return false;
         var rest = s[2..];
-        if (rest.Any(x => !(StaffConsoleSegment.IsMatch(x) || (Guid.TryParseExact(x, "D", out var id) && id != Guid.Empty)))) return false;
+        // Lowercase words only; a lowercase GUID is such a word, an uppercase one is not.
+        if (rest.Any(x => !StaffConsoleSegment.IsMatch(x))) return false;
         if (rest.Contains("export")) return false;
         return StaffConsoleReadPrefixes.Any(prefix => rest.Length >= prefix.Length && prefix.SequenceEqual(rest[..prefix.Length]));
     }
