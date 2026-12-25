@@ -1,26 +1,27 @@
-:root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:#071b33;color:#f4f7fb}
+@import url("/alpha-brand-system.css");
+:root{color-scheme:dark;font-family:Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--agm-navy);color:#f4f7fb}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:radial-gradient(circle at 12% 1%,#12365a 0%,#071b33 52%);line-height:1.55}
-a{color:#e8d39a}
+body{margin:0;min-height:100vh;background:radial-gradient(circle at 12% 1%,var(--agm-navy-mid) 0%,var(--agm-navy) 52%);line-height:1.55}
+a{color:var(--agm-champagne)}
 header{padding:20px clamp(20px,4vw,64px);border-bottom:1px solid #24425e;display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap}
-.brand{font-weight:750;letter-spacing:.08em;text-decoration:none;color:#fff}
-.tag{font-size:.8rem;padding:6px 12px;background:#12365a;border:1px solid #3a5a78;border-radius:40px}
+.brand{font-weight:750;letter-spacing:.08em;text-decoration:none;color:var(--agm-white)}
+.tag{font-size:.8rem;padding:6px 12px;background:var(--agm-navy-mid);border:1px solid #3a5a78;border-radius:40px}
 main{max-width:1000px;margin:0 auto;padding:clamp(20px,5vw,45px)}
 .intro h1{font-size:clamp(1.7rem,4vw,2.7rem);line-height:1.15;margin:8px 0 16px}
-.eyebrow{color:#d4af37;font-weight:700;font-size:.85rem;letter-spacing:.13em}
+.eyebrow{color:var(--agm-gold);font-weight:700;font-size:.85rem;letter-spacing:.13em}
 .intro{max-width:760px}
-.notice,.status{padding:15px 18px;background:#12365a;border:1px solid #2b4b68;border-radius:12px}
+.notice,.status{padding:15px 18px;background:var(--agm-navy-mid);border:1px solid #2b4b68;border-radius:12px}
 .notice{color:#e5ecf5}
 .status{margin:22px 0}
 .panel{padding:clamp(18px,4vw,30px);background:#0a2236;border:1px solid #2b4b68;border-radius:18px;margin:22px 0}
 .panel h2{margin:0 0 9px;font-size:1.35rem}
 .panel[hidden],div[hidden]{display:none!important}
 label{font-size:.9rem;font-weight:620;display:block;margin:18px 0 7px}
-input{font:inherit;width:100%;background:#061a2b;color:#fff;border:1px solid #5f82a3;border-radius:10px;padding:12px}
-input:focus,button:focus-visible,a:focus-visible{outline:3px solid #e8d39a;outline-offset:3px}
-button{font:inherit;border:none;padding:11px 17px;border-radius:9px;color:#071b33;background:#d4af37;font-weight:700;cursor:pointer;margin-top:15px}
+input{font:inherit;width:100%;background:#061a2b;color:var(--agm-white);border:1px solid #5f82a3;border-radius:10px;padding:12px}
+input:focus,button:focus-visible,a:focus-visible{outline:3px solid var(--agm-champagne);outline-offset:3px}
+button{font:inherit;border:none;padding:11px 17px;border-radius:9px;color:var(--agm-navy);background:var(--agm-gold);font-weight:700;cursor:pointer;margin-top:15px}
 button:disabled{opacity:.45;cursor:not-allowed}
-button.secondary{background:#12324d;color:#fff;border:1px solid #5f82a3}
+button.secondary{background:#12324d;color:var(--agm-white);border:1px solid #5f82a3}
 .actions,.toolbar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}
 .secret,.id{display:block;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all;padding:12px;background:#061a2b;border-radius:9px;border:1px solid #3a5a78}
 .small{font-size:.87rem;color:#c3d0df}
@@ -30,6 +31,6 @@ th{color:#c9d6e6;font-size:.82rem}
 td{font-size:.89rem}
 td button{margin:0;white-space:nowrap}
 footer{text-align:center;padding:32px;color:#a9bcd0}
-.skip{position:absolute;top:-80px;left:20px;padding:10px;background:#fff;color:#111;z-index:3}
+.skip{position:absolute;top:-80px;left:20px;padding:10px;background:var(--agm-white);color:#111;z-index:3}
 .skip:focus{top:10px}
 @media(max-width:600px){header{padding:18px}main{padding:16px}.panel{padding:16px}td,th{padding:9px 6px}}
