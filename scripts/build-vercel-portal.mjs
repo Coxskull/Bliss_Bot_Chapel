@@ -157,6 +157,50 @@ await mkdir(resolve(output, 'assets/agx'), { recursive: true });
 for (const name of ['globe-560', 'globe-1120', 'chapel-480', 'chapel-800', 'askalpha-480', 'askalpha-800', 'academy-480', 'academy-800',
   'matchmaking-480', 'matchmaking-800', 'fleet-480', 'fleet-800', 'realestate-480', 'realestate-800'])
   for (const ext of ['webp', 'avif']) await copyFile(resolve(source, `assets/agx/${name}.${ext}`), resolve(output, `assets/agx/${name}.${ext}`));
+// P0 milestone 1: one corporate departments index. Every department opens on the application origin through the
+// temporary (307) redirects in vercel.json, so sessions, CSRF and OIDC never split across origins; no proxy.
+const vercelConfig = JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8'));
+const departmentLabels = {
+  '/operations': ['Mission Control console', 'All operations departments (staff sign-in)'],
+  '/mission-control': ['Mission Control evidence', 'Authorized commands and reconciliation'],
+  '/executive': ['Executive overview', 'Stored readings across departments'],
+  '/fleet': ['Fleet', 'Lane tempo, spend ceilings and fleets'],
+  '/factory': ['Factory', 'Staff creative preparation and artwork'],
+  '/academy': ['Creative Academy', 'Internal assessment and QA'],
+  '/commercial-desk': ['Commercial Desk', 'Quotes, orders and fulfillment (staff)'],
+  '/financial-review': ['Financial review', 'Ledger review (payments stay disabled)'],
+  '/planner': ['Planner workspace', 'Brand intake, production, handoff, measurement'],
+  '/ai-workspace': ['AI workspace', 'Controlled AI drafts (consent and budget enforced)'],
+  '/advertiser': ['Advertiser portal', 'Advertiser dashboard (sign-in)'],
+  '/creator': ['Creator portal', 'Creator dashboard (sign-in)'],
+  '/sign-in': ['Sign in', 'Existing secure sign-in']
+};
+// vercel.json is static, so the redirects name the production application domain. Test builds may use another
+// BLISS_APPLICATION_ORIGIN; the redirects must still target only the production application origin, over HTTPS.
+const productionApplicationOrigin = 'https://app.alphacreativecontent.com';
+const departmentRedirects = vercelConfig.redirects || [];
+for (const r of departmentRedirects) {
+  const target = new URL(r.destination);
+  if (target.origin !== productionApplicationOrigin || target.username || target.password || r.permanent !== false || !departmentLabels[r.source])
+    throw new Error('Department redirect must be a labelled temporary redirect to the production application origin: ' + r.source);
+}
+if (departmentRedirects.length !== Object.keys(departmentLabels).length) throw new Error('Department index and redirects differ');
+const escapeText = value => value.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const departmentItems = departmentRedirects.map(r => `<li class="agm-kpi"><a href="${r.source}">${escapeText(departmentLabels[r.source][0])}</a> <span>${escapeText(departmentLabels[r.source][1])}</span></li>`).join('\n');
+await writeFile(resolve(output, 'departments.html'), `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Departments | ALPHA GLOBAL MEDIA</title><meta name="robots" content="noindex,nofollow">
+<link rel="stylesheet" href="/alpha-brand-system.css"><link rel="icon" href="/favicon.ico" sizes="any"></head>
+<body class="agm-app-main" style="font-family:var(--agm-font);color:var(--agm-text);background:var(--agm-paper)"><main style="max-width:880px;margin:40px auto">
+<p class="agm-kicker">ALPHA GLOBAL MEDIA</p><h1 class="agm-page-heading">Departments</h1>
+<p class="agm-muted">Each department opens on the secure application website with your existing sign-in. Access is limited to approved accounts; nothing here changes permissions.</p>
+<ul class="agm-kpi-grid">
+${departmentItems}
+</ul>
+<p><a href="/">Return to the home page</a></p>
+</main></body></html>
+`);
+
 // Fail Vercel builds if the public inquiry hero loses safe routes or disclosures.
 await import('./task19-public-cta-smoke.mjs');
 await import('./alpha-corporate-ui-smoke.mjs');

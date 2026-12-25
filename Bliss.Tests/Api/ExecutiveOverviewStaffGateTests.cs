@@ -241,7 +241,7 @@ public sealed class ExecutiveOverviewStaffGateTests
     [InlineData("GET", "/api/creators/../internal")]
     [InlineData("GET", "/api/Creators")]
     [InlineData("GET", "/api/creators/F63C329C-D45D-421B-A3F5-A02B0F842CCB/runs")]
-    [InlineData("GET", "/api/creators/a/b/c/d/e/f")]
+    [InlineData("GET", "/api/creators/a/b/c/d/e/f/g/h/i")]
     [InlineData("GET", "/api/creatorsx")]
     public async Task Console_writes_exports_and_other_prefixes_stay_closed(string method, string path)
     {
@@ -312,7 +312,10 @@ public sealed class ExecutiveOverviewStaffGateTests
         Assert.True((await InvokeWithLocation(method, path, Principal(), consoleReads: true, consoleWrites: true)).Continued);
         Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation(method, path, null, consoleReads: true, consoleWrites: true)).Status);
         Assert.Equal(StatusCodes.Status403Forbidden, (await InvokeWithLocation(method, path, Principal(subject: "customer"), consoleReads: true, consoleWrites: true)).Status);
-        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation(method, path, Principal(), consoleReads: true)).Status);
+        // Writes and the AI page itself need the write switch; the shared stylesheet and the run image are also
+        // console/department reads, so read-only staff may load them.
+        if (method == "POST" || path.StartsWith("/ai-workspace", StringComparison.Ordinal))
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation(method, path, Principal(), consoleReads: true)).Status);
     }
 
     [Theory]
@@ -354,4 +357,47 @@ public sealed class ExecutiveOverviewStaffGateTests
     [InlineData("/api/financials/mock-review/cases")]
     public void Unlisted_planner_and_financial_writes_stay_closed(string path) =>
         Assert.False(PublicAdvertiserRegistrationGate.StaffConsoleWritePath("POST", path));
+
+    [Theory]
+    [InlineData("/commercial-desk.html")]
+    [InlineData("/commercial-quotes.js")]
+    [InlineData("/production.html")]
+    [InlineData("/brand-intake.html")]
+    [InlineData("/campaign-handoff.html")]
+    [InlineData("/campaign-measurement.js")]
+    [InlineData("/operations/financial-review/")]
+    [InlineData("/operations/financial-review/assets/index-Ab12_cD-3.js")]
+    [InlineData("/api/financials/mock-review/queue")]
+    [InlineData("/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb/production/briefs/a63c329c-d45d-421b-a3f5-a02b0f842ccb/candidates/b63c329c-d45d-421b-a3f5-a02b0f842ccb/image")]
+    public async Task Department_pages_open_for_staff_with_the_read_switch(string path)
+    {
+        Assert.True((await InvokeWithLocation("GET", path, Principal(), consoleReads: true)).Continued);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation("GET", path, null, consoleReads: true)).Status);
+        Assert.Equal(StatusCodes.Status403Forbidden, (await InvokeWithLocation("GET", path, Principal(subject: "customer"), consoleReads: true)).Status);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, (await InvokeWithLocation("GET", path, Principal())).Status);
+    }
+
+    [Theory]
+    [InlineData("POST", "/commercial-desk.html")]
+    [InlineData("GET", "/operations/financial-review/assets/../../appsettings.json")]
+    [InlineData("GET", "/operations/financial-review/assets/x.map")]
+    [InlineData("GET", "/commercial-desk-private.html")]
+    public void Department_page_other_shapes_stay_closed(string method, string path) =>
+        Assert.False(PublicAdvertiserRegistrationGate.StaffDepartmentPagePath(method, path));
+
+    [Fact]
+    public void Apex_department_redirects_point_only_at_the_application_origin()
+    {
+        var root = Directory.GetCurrentDirectory();
+        while (!File.Exists(Path.Combine(root, "vercel.json"))) root = Path.GetDirectoryName(root)!;
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "vercel.json")));
+        var redirects = doc.RootElement.GetProperty("redirects").EnumerateArray().ToArray();
+        Assert.True(redirects.Length >= 10);
+        foreach (var r in redirects)
+        {
+            Assert.StartsWith("https://app.alphacreativecontent.com/", r.GetProperty("destination").GetString());
+            Assert.False(r.GetProperty("permanent").GetBoolean());
+            Assert.Matches("^/[a-z-]+$", r.GetProperty("source").GetString()!);
+        }
+    }
 }
