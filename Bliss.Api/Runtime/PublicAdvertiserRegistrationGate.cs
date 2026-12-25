@@ -440,7 +440,7 @@ public static class PublicAdvertiserRegistrationGate
     // Staff console internal workflows (POST only), exact route shapes taken from the console's own calls. Own default-off
     // switch Runtime:StaffConsole:WriteAccessEnabled, effective only with the read and Executive switches; same IsStaff
     // admission; the global CSRF check and each controller's Write/Review policy still apply. Never listed: contact-route
-    // transmission (outreach), Academy generation and Blueprint ask/adapt (model calls), economics research, payment,
+    // transmission (outreach), Academy image generation (unmetered legacy provider path), economics research, payment,
     // /api/internal/*, auth and every PUT/PATCH/DELETE.
     public static readonly IReadOnlySet<string> StaffConsoleWriteTemplates = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -455,6 +455,10 @@ public static class PublicAdvertiserRegistrationGate
         "/api/operations/metrics", "/api/operations/measure", "/api/operations/learning", "/api/operations/handoff",
         "/api/operations/hosted", "/api/operations/creative", "/api/operations/acceptance", "/api/operations/ledger/review",
         "/api/operations/academy/acceptance-voyages", "/api/operations/academy/parity", "/api/operations/academy/production-brief",
+        // Ask Alpha catalog turns and Blueprint adaptation: deterministic (RealEstateCatalog.Reply / CreativeAcademy adaptation),
+        // modelCalls is always 0 and delivery NOT_SENT. Academy image generation stays closed: its legacy generator owns no
+        // USD ledger (CreativeGenerationOptions.Configured refuses OpenAI), so it is not an authorized metered path.
+        "/api/operations/blueprint/ask", "/api/operations/blueprint/adapt",
         "/api/audit/verify"
     };
     public static bool StaffConsoleWritePath(string? method, string value)

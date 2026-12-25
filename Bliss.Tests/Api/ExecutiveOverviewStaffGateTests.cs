@@ -262,6 +262,8 @@ public sealed class ExecutiveOverviewStaffGateTests
     [InlineData("/api/wedding-planner/sessions/f63c329c-d45d-421b-a3f5-a02b0f842ccb/messages")]
     [InlineData("/api/operations/tempo")]
     [InlineData("/api/operations/academy/production-brief")]
+    [InlineData("/api/operations/blueprint/ask")]
+    [InlineData("/api/operations/blueprint/adapt")]
     public async Task Console_workflows_open_for_staff_only_with_all_three_switches(string path)
     {
         Assert.True(PublicAdvertiserRegistrationGate.StaffConsoleWritePath("POST", path));
@@ -277,8 +279,7 @@ public sealed class ExecutiveOverviewStaffGateTests
     [Theory]
     [InlineData("POST", "/api/operations/routes/transmission")]
     [InlineData("POST", "/api/operations/academy/generate")]
-    [InlineData("POST", "/api/operations/blueprint/ask")]
-    [InlineData("POST", "/api/operations/blueprint/adapt")]
+    [InlineData("POST", "/api/operations/blueprint/ask/extra")]
     [InlineData("POST", "/api/economics/research-runs")]
     [InlineData("POST", "/api/runtime/throttle-check")]
     [InlineData("POST", "/api/internal/creative-preparation")]
