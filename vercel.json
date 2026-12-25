@@ -8,6 +8,73 @@
       "factory/agm-commercial-dashboard-integration": false
     }
   },
+  "redirects": [
+    {
+      "source": "/operations",
+      "destination": "https://app.alphacreativecontent.com/operations",
+      "permanent": false
+    },
+    {
+      "source": "/mission-control",
+      "destination": "https://app.alphacreativecontent.com/operations#/status",
+      "permanent": false
+    },
+    {
+      "source": "/executive",
+      "destination": "https://app.alphacreativecontent.com/operations#/executive",
+      "permanent": false
+    },
+    {
+      "source": "/fleet",
+      "destination": "https://app.alphacreativecontent.com/operations#/tempo",
+      "permanent": false
+    },
+    {
+      "source": "/factory",
+      "destination": "https://app.alphacreativecontent.com/staff-creative-preparation.html",
+      "permanent": false
+    },
+    {
+      "source": "/academy",
+      "destination": "https://app.alphacreativecontent.com/internal-academy-assessment.html",
+      "permanent": false
+    },
+    {
+      "source": "/commercial-desk",
+      "destination": "https://app.alphacreativecontent.com/commercial-desk.html",
+      "permanent": false
+    },
+    {
+      "source": "/financial-review",
+      "destination": "https://app.alphacreativecontent.com/operations/financial-review/",
+      "permanent": false
+    },
+    {
+      "source": "/planner",
+      "destination": "https://app.alphacreativecontent.com/production.html",
+      "permanent": false
+    },
+    {
+      "source": "/ai-workspace",
+      "destination": "https://app.alphacreativecontent.com/ai-workspace.html",
+      "permanent": false
+    },
+    {
+      "source": "/advertiser",
+      "destination": "https://app.alphacreativecontent.com/advertiser-dashboard.html",
+      "permanent": false
+    },
+    {
+      "source": "/creator",
+      "destination": "https://app.alphacreativecontent.com/creator-dashboard.html",
+      "permanent": false
+    },
+    {
+      "source": "/sign-in",
+      "destination": "https://app.alphacreativecontent.com/login.html",
+      "permanent": false
+    }
+  ],
   "headers": [
     {
       "source": "/support-operator.css",

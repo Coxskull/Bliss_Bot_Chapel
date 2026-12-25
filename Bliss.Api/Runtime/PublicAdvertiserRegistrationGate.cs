@@ -412,7 +412,7 @@ public static class PublicAdvertiserRegistrationGate
     // All operations-console departments, read-only, for authenticated issuer-bound staff (same IsStaff admission as the
     // Executive overview). Own default-off switch Runtime:StaffConsole:ReadAccessEnabled, effective only together with the
     // Executive switch. GET/HEAD only; the path must sit under one of the console's fixed API prefixes and every further
-    // segment must be a lowercase word, which includes a lowercase GUID (max depth 6). Writes, audit exports, auth and every other prefix stay
+    // segment must be a lowercase word, which includes a lowercase GUID (max depth 9). Writes, audit exports, auth and every other prefix stay
     // closed, and each controller still applies its own policy (StaffRead, Review, etc.).
     public static readonly IReadOnlyList<string[]> StaffConsoleReadPrefixes = new[]
     {
@@ -420,7 +420,7 @@ public static class PublicAdvertiserRegistrationGate
         "bliss/matches", "campaign-bindings", "campaign-placement-runs", "campaign-placements", "campaigns", "content-items",
         "creator-ingestions", "creators", "data-provenances", "economics", "match-evaluation-runs", "match-formation-runs",
         "match-review-decisions", "match-reviews", "network-accesses", "operations", "program-accesses", "rule-versions",
-        "runtime", "wedding-planner"
+        "runtime", "wedding-planner", "financials/mock-review"
     }.Select(p => p.Split('/')).ToArray();
     private static readonly System.Text.RegularExpressions.Regex StaffConsoleSegment =
         new(@"\A[a-z0-9]+(-[a-z0-9]+)*\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
@@ -429,7 +429,8 @@ public static class PublicAdvertiserRegistrationGate
         if (!string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) && !string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
             return false;
         var s = value.Split('/');
-        if (s.Length < 3 || s.Length > 8 || s[0] != "" || s[1] != "api") return false;
+        // Max depth 9 below /api (planner production reads such as …/briefs/{id}/candidates/{id}/image).
+        if (s.Length < 3 || s.Length > 11 || s[0] != "" || s[1] != "api") return false;
         var rest = s[2..];
         // Lowercase words only; a lowercase GUID is such a word, an uppercase one is not.
         if (rest.Any(x => !StaffConsoleSegment.IsMatch(x))) return false;
@@ -490,6 +491,26 @@ public static class PublicAdvertiserRegistrationGate
                 or "/api/wedding-planner/workspaces/{id}/ai/runs/{id}/attach-candidate";
     }
 
+    // Unified departments (P0 milestone 1): the existing staff department pages that the registration-only gate closed,
+    // static files only (GET/HEAD), for the same authenticated issuer-bound staff and read switch as the console reads.
+    // Their APIs keep their own gate entries and controller policies; pages carry no data.
+    public static readonly IReadOnlySet<string> StaffDepartmentPages = new HashSet<string>(StringComparer.Ordinal)
+    {
+        // Commercial Desk
+        "/commercial-desk.html", "/commercial-desk.js", "/commercial-desk.css", "/commercial-desk-model.js",
+        "/commercial-quotes.js", "/commercial-quotes.css",
+        // Planner workspace (Brand Intake -> Production -> Handoff -> Measurement)
+        "/production.html", "/production.js", "/production.css", "/brand-intake.html", "/brand-intake.js", "/brand-intake.css",
+        "/campaign-handoff.html", "/campaign-handoff.js", "/campaign-measurement.html", "/campaign-measurement.js",
+        // Financial review (built SPA under /operations/financial-review/)
+        "/operations/financial-review", "/operations/financial-review/", "/operations/financial-review/index.html"
+    };
+    private static readonly System.Text.RegularExpressions.Regex FinancialReviewAsset =
+        new(@"\A/operations/financial-review/assets/[A-Za-z0-9_-]+\.(js|css)\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    public static bool StaffDepartmentPagePath(string? method, string value) =>
+        (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
+        && (StaffDepartmentPages.Contains(value) || FinancialReviewAsset.IsMatch(value));
+
     public const string CorporateOrigin = "https://alphacreativecontent.com";
     public static readonly IReadOnlySet<string> CorporateOnlyPages = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -528,6 +549,7 @@ public static class PublicAdvertiserRegistrationGate
         // UI-first Executive overview: exact read-only paths, own switch, authenticated issuer-bound staff only.
         if (executiveOverviewStaffEnabled && (ExecutiveOverviewPath(context.Request.Method, context.Request.Path.Value ?? "")
             || (staffConsoleReadEnabled && StaffConsoleReadPath(context.Request.Method, context.Request.Path.Value ?? ""))
+            || (staffConsoleReadEnabled && StaffDepartmentPagePath(context.Request.Method, context.Request.Path.Value ?? ""))
             || (staffConsoleReadEnabled && staffConsoleWriteEnabled && StaffConsoleWritePath(context.Request.Method, context.Request.Path.Value ?? ""))
             || (staffConsoleReadEnabled && staffConsoleWriteEnabled && StaffControlledAiPath(context.Request.Method, context.Request.Path.Value ?? ""))))
         {
