@@ -27,6 +27,7 @@
   <script src="/operations/week.js?v=week-1" defer></script>
   <script src="/operations/metrics.js?v=metrics-1" defer></script>
   <script src="/operations/models.js?v=models-1" defer></script>
+  <script src="/operations/executive.js?v=executive-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -42,6 +43,7 @@
       <nav class="nav-list">
         <p class="nav-heading">Workspace</p>
         <a class="nav-item active" href="#/overview" data-view="overview"><span class="nav-icon" aria-hidden="true">⌂</span><span>Overview</span></a>
+        <a class="nav-item" href="#/executive" data-view="executive"><span class="nav-icon" aria-hidden="true">▣</span><span>Executive</span></a>
         <a class="nav-item" href="#/creators" data-view="creators"><span class="nav-icon" aria-hidden="true">◉</span><span>Creators</span></a>
         <a class="nav-item" href="#/matches" data-view="matches"><span class="nav-icon" aria-hidden="true">◇</span><span>Matches</span><span class="nav-count" id="nav-match-count">—</span></a>
         <p class="nav-heading">Work queues</p>
@@ -1029,6 +1031,32 @@
           <section class="panel table-panel">
             <div class="panel-header"><div><p class="eyebrow">READING</p><h3>Stored reading</h3></div></div>
             <div class="table-wrap" id="metrics-history"></div>
+          </section>
+        </section>
+
+        <section class="view" id="view-executive" aria-labelledby="executive-title">
+          <div class="section-intro">
+            <div>
+              <p class="eyebrow">ONE CONSOLE</p>
+              <h2 id="executive-title">Executive overview</h2>
+              <p id="executive-notice">Read-only. Each reading comes from an existing staff API and is shown as stored. An unavailable reading says so; nothing is estimated or invented. Green does not send. Delivery remains NOT_SENT.</p>
+              <p id="executive-updated" aria-live="polite">Not loaded yet.</p>
+            </div>
+            <div class="form-actions"><button class="secondary-button" type="button" id="executive-refresh">Refresh readings</button></div>
+          </div>
+          <section class="panel" aria-labelledby="executive-readings-title">
+            <div class="panel-header"><div><p class="eyebrow">READINGS</p><h3 id="executive-readings-title">Current stored readings</h3></div></div>
+            <div class="table-wrap" id="executive-readings" aria-busy="false"></div>
+          </section>
+          <section class="panel" aria-labelledby="executive-links-title">
+            <div class="panel-header"><div><p class="eyebrow">WORKSPACES</p><h3 id="executive-links-title">Staff workspaces</h3></div></div>
+            <ul class="executive-links">
+              <li><a href="/commercial-desk.html">Commercial Desk</a> (staff role required; commercial switches stay owner-controlled)</li>
+              <li><a href="/operations/financial-review/index.html">Financial review</a> (staff session with CSRF; payments stay disabled)</li>
+              <li><a href="/internal-academy-assessment.html">Creative Academy assessment</a></li>
+              <li><a href="/staff-creative-preparation.html">Staff creative preparation</a></li>
+              <li><a href="#/status">Mission Control evidence</a></li>
+            </ul>
           </section>
         </section>
 
