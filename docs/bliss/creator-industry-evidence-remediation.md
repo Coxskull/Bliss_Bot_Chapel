@@ -1,6 +1,6 @@
 # CreatorIndustryEvidence: pending-migration inventory and reviewed remediation plan
 
-Status: **plan for review. Nothing here is applied.** The owner approves and runs every database step; Claude does not.
+Status: **runner implemented (`CreatorIndustryReviewedMigration`), not run. Nothing here is applied.** The owner approves and runs every database step; Claude does not.
 
 ## Why readiness reports Unhealthy
 
@@ -41,7 +41,19 @@ table, and readiness is the only visible effect.
 - Plain `--migrate`, or EF `MigrateAsync(target)`, is not acceptable. It works on whatever happens to be pending and
   bypasses the reviewed catalog checks.
 
-## Step 4: proposed reviewed runner (follow-up PR, after owner review of this plan)
+## Step 4: reviewed runner
+
+Implemented as `Bliss.Api/Runtime/CreatorIndustryReviewedMigration.cs`. Commands:
+- apply: `dotnet Bliss.Api.dll --migrate --creator-industry-reviewed`;
+- rollback while empty: `dotnet Bliss.Api.dll --migrate --creator-industry-reviewed-rollback`.
+
+Output is a single fixed line, `CREATOR_INDUSTRY_REVIEWED_SCHEMA[_ROLLBACK]=` followed by one of:
+- `PASS`;
+- `ALREADY_PRESENT_VERIFIED` (or `ALREADY_ABSENT_VERIFIED` for rollback);
+- `COMMITTED_READBACK_UNAVAILABLE` (exit code 3);
+- `REFUSED_OR_NOT_VERIFIED` (exit code 2).
+
+The structure follows `CustomQuoteIncrementalMigration`:
 
 Same structure as `CustomQuoteIncrementalMigration`:
 
