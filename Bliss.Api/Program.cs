@@ -743,7 +743,10 @@ if (runtime.RestrictedPreview)
             authentication.Enabled && authentication.SupabaseEnabled
                 && app.Configuration.GetValue<bool>("Runtime:EconomicsResearch:StaffAccessEnabled"),
             // AGM-015 T02: staff commercial review/preview only (default-off; same predicate as the controllers).
-            Bliss.Api.Security.CommercialReviewAccess.Enabled(app.Configuration, authentication)));
+            Bliss.Api.Security.CommercialReviewAccess.Enabled(app.Configuration, authentication),
+            // UI-first Executive overview for authenticated issuer-bound staff only (default-off).
+            authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested
+                && app.Configuration.GetValue<bool>("Runtime:ExecutiveOverview:StaffAccessEnabled")));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }

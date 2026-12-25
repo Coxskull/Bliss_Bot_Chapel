@@ -336,6 +336,27 @@ public static class PublicAdvertiserRegistrationGate
                 && PublicPostPaths.Contains(value);
     }
 
+    // UI-first Executive overview (Mission Control, /operations#/executive) in restricted production. Opened only by its own
+    // default-off switch (Runtime:ExecutiveOverview:StaffAccessEnabled) AND an authenticated issuer-bound staff principal,
+    // decided in this gate (it runs before authentication). Exact GET/HEAD paths only: the console's static files (no data),
+    // its decorative hero artwork, and the five read-only readings the Executive view uses. Every other console API and
+    // every write stay closed; controllers keep their own policies.
+    public static readonly IReadOnlySet<string> ExecutiveOverviewStaticPaths = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "/operations", "/operations/", "/operations/index.html",
+        "/assets/agx/globe-560.avif", "/assets/agx/globe-1120.avif", "/assets/agx/globe-560.webp", "/assets/agx/globe-1120.webp"
+    };
+    public static readonly IReadOnlySet<string> ExecutiveOverviewReadPaths = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "/api/runtime/status", "/api/operations/metrics", "/api/match-reviews/queue",
+        "/api/operations/routes", "/api/wedding-planner/workspaces"
+    };
+    private static readonly System.Text.RegularExpressions.Regex ExecutiveOverviewAsset =
+        new(@"\A/operations/[a-z0-9-]+\.(js|css)\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    public static bool ExecutiveOverviewPath(string? method, string value) =>
+        (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
+        && (ExecutiveOverviewStaticPaths.Contains(value) || ExecutiveOverviewReadPaths.Contains(value) || ExecutiveOverviewAsset.IsMatch(value));
+
     public const string CorporateOrigin = "https://alphacreativecontent.com";
     public static readonly IReadOnlySet<string> CorporateOnlyPages = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -346,7 +367,7 @@ public static class PublicAdvertiserRegistrationGate
     public static async Task InvokeAsync(HttpContext context, Func<Task> next,
         bool creatorRegistrationEnabled = false, bool staffCreativeReadinessEnabled = false, bool staffCreativePreparationEnabled = false,
         bool starterStripeWebhookEnabled = false, bool geminiMcpEnabled = false, Guid? internalAssessmentWorkspace = null,
-        bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false)
+        bool economicsResearchStaffEnabled = false, bool commercialReviewStaffEnabled = false, bool executiveOverviewStaffEnabled = false)
     {
         var releaseMode = creatorRegistrationEnabled
             ? "advertiser-and-creator-registration" : "advertiser-registration-only";
@@ -368,6 +389,22 @@ public static class PublicAdvertiserRegistrationGate
         if (IsAllowed(context.Request.Method, context.Request.Path, creatorRegistrationEnabled, staffCreativeReadinessEnabled, staffCreativePreparationEnabled, starterStripeWebhookEnabled, geminiMcpEnabled, economicsResearchStaffEnabled, commercialReviewStaffEnabled))
         {
             await next();
+            return;
+        }
+        // UI-first Executive overview: exact read-only paths, own switch, authenticated issuer-bound staff only.
+        if (executiveOverviewStaffEnabled && ExecutiveOverviewPath(context.Request.Method, context.Request.Path.Value ?? ""))
+        {
+            var staffAuth = context.RequestServices.GetService(typeof(Bliss.Api.Security.BlissAuthenticationOptions)) as Bliss.Api.Security.BlissAuthenticationOptions;
+            var staffResult = await Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions.AuthenticateAsync(context);
+            var staffUser = staffResult.Succeeded ? staffResult.Principal! : new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity());
+            if (staffAuth is not null && Bliss.Api.Controllers.StaffCreativeReadinessController.IsStaff(staffUser, staffAuth))
+            {
+                context.User = staffUser;
+                await next();
+                return;
+            }
+            context.Response.StatusCode = staffUser.Identity?.IsAuthenticated == true ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsJsonAsync(new { error = "The Executive overview requires an authorized staff identity." });
             return;
         }
         // T02 internal Academy assessment console: static files with no data, served only while the internal workspace is configured

@@ -1,0 +1,132 @@
+using System.Security.Claims;
+using Bliss.Api.Runtime;
+using Bliss.Api.Security;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Bliss.Tests.Api;
+
+// UI-first Executive overview in restricted production: exact read-only paths, own default-off switch,
+// authenticated issuer-bound staff only. Anonymous, customer and wrong-issuer requests stay denied; writes stay closed.
+public sealed class ExecutiveOverviewStaffGateTests
+{
+    private const string Authority = "https://issuer.example";
+
+    private static BlissAuthenticationOptions Options() => new()
+    {
+        Enabled = true, SupabaseEnabled = true, Authority = Authority,
+        StaffCreativeReadinessRequested = true,
+        ApprovedTestSubjects = ["staff"], ApprovedRegistrationOperatorSubjects = ["staff"]
+    };
+
+    private static ClaimsPrincipal Principal(string subject = "staff", string role = "bliss.operator", string issuer = Authority) =>
+        new(new ClaimsIdentity(new[] { new Claim("sub", subject),
+            new Claim("roles", role, ClaimValueTypes.String, issuer, issuer) }, "test", "name", "roles"));
+
+    private sealed class FixedAuthentication(ClaimsPrincipal? user) : IAuthenticationService
+    {
+        public Task<AuthenticateResult> AuthenticateAsync(HttpContext context, string? scheme) =>
+            Task.FromResult(user is null ? AuthenticateResult.NoResult()
+                : AuthenticateResult.Success(new AuthenticationTicket(user, "test")));
+        public Task ChallengeAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => Task.CompletedTask;
+        public Task ForbidAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => Task.CompletedTask;
+        public Task SignInAsync(HttpContext context, string? scheme, ClaimsPrincipal principal, AuthenticationProperties? properties) => Task.CompletedTask;
+        public Task SignOutAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => Task.CompletedTask;
+    }
+
+    private static async Task<(int Status, bool Continued)> Invoke(string method, string path, ClaimsPrincipal? user, bool enabled = true)
+    {
+        var services = new ServiceCollection()
+            .AddSingleton(Options())
+            .AddSingleton<IAuthenticationService>(new FixedAuthentication(user))
+            .BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Request.Method = method;
+        context.Request.Path = path;
+        context.Response.Body = new MemoryStream();
+        var continued = false;
+        await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => { continued = true; return Task.CompletedTask; },
+            executiveOverviewStaffEnabled: enabled);
+        return (context.Response.StatusCode, continued);
+    }
+
+    public static TheoryData<string> ExecutivePaths => new()
+    {
+        "/operations", "/operations/", "/operations/index.html", "/operations/app.js", "/operations/app.css",
+        "/operations/executive.js", "/assets/agx/globe-560.webp",
+        "/api/runtime/status", "/api/operations/metrics", "/api/match-reviews/queue",
+        "/api/operations/routes", "/api/wedding-planner/workspaces"
+    };
+
+    [Theory]
+    [MemberData(nameof(ExecutivePaths))]
+    public async Task Staff_can_read_the_executive_overview(string path)
+    {
+        var (status, continued) = await Invoke("GET", path, Principal());
+        Assert.True(continued);
+        Assert.Equal(StatusCodes.Status200OK, status);
+        Assert.True((await Invoke("HEAD", path, Principal(role: "bliss.admin"))).Continued);
+    }
+
+    [Theory]
+    [MemberData(nameof(ExecutivePaths))]
+    public async Task Anonymous_requests_are_denied(string path)
+    {
+        var (status, continued) = await Invoke("GET", path, null);
+        Assert.False(continued);
+        Assert.Equal(StatusCodes.Status401Unauthorized, status);
+    }
+
+    [Theory]
+    [MemberData(nameof(ExecutivePaths))]
+    public async Task Non_staff_identities_are_forbidden(string path)
+    {
+        foreach (var user in new[] { Principal(subject: "customer"), Principal(role: "bliss.advertiser"),
+            Principal(issuer: "https://other.example") })
+        {
+            var (status, continued) = await Invoke("GET", path, user);
+            Assert.False(continued);
+            Assert.Equal(StatusCodes.Status403Forbidden, status);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(ExecutivePaths))]
+    public async Task Default_off_switch_keeps_the_registration_only_503(string path)
+    {
+        var (status, continued) = await Invoke("GET", path, Principal(), enabled: false);
+        Assert.False(continued);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/runtime/status")]
+    [InlineData("POST", "/api/operations/routes")]
+    [InlineData("POST", "/api/wedding-planner/workspaces")]
+    [InlineData("PUT", "/api/operations/metrics")]
+    [InlineData("DELETE", "/operations/index.html")]
+    [InlineData("GET", "/api/runtime/verification")]
+    [InlineData("GET", "/api/campaigns")]
+    [InlineData("GET", "/api/operations/metrics/other")]
+    [InlineData("GET", "/api/wedding-planner/workspaces/f63c329c-d45d-421b-a3f5-a02b0f842ccb")]
+    [InlineData("GET", "/operations/generated/x.mp4")]
+    [InlineData("GET", "/operations/financial-review/index.html")]
+    [InlineData("GET", "/operations/../appsettings.json")]
+    [InlineData("GET", "/operations/APP.JS")]
+    public async Task Writes_and_other_routes_stay_closed_even_for_staff(string method, string path)
+    {
+        Assert.False(PublicAdvertiserRegistrationGate.ExecutiveOverviewPath(method, path));
+        var (status, continued) = await Invoke(method, path, Principal());
+        Assert.False(continued);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, status);
+    }
+
+    [Fact]
+    public void Public_allowlist_is_unchanged_by_the_executive_switch()
+    {
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/operations")));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/runtime/status")));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/advertisers/register")));
+    }
+}
