@@ -53,16 +53,36 @@ function executiveRows(results) {
   }).join("");
 }
 
+// One card per source with its headline reading, using the shared brand-system components. Same data as the table.
+function executiveCards(results) {
+  return results.map(({ source, status, value, error }) => {
+    if (status !== "fulfilled") {
+      const code = error && error.status ? `HTTP ${error.status}` : "Unavailable";
+      return `<li class="agm-kpi agm-kpi--unavailable"><p class="agm-kpi__label">${escapeHtml(source.label)}</p><p class="agm-kpi__value">—</p><span class="agm-badge agm-badge--danger">${escapeHtml(code)}</span><p class="agm-kpi__meta">Unavailable. No value is shown instead.</p></li>`;
+    }
+    const facts = value == null ? [] : source.read(value);
+    if (!facts.length) return `<li class="agm-kpi"><p class="agm-kpi__label">${escapeHtml(source.label)}</p><p class="agm-kpi__value">—</p><span class="agm-badge agm-badge--neutral">No reading</span><p class="agm-kpi__meta">No stored reading.</p></li>`;
+    const [name, fact] = facts[0];
+    return `<li class="agm-kpi"><p class="agm-kpi__label">${escapeHtml(source.label)}</p><p class="agm-kpi__value">${escapeHtml(String(fact ?? "Not recorded"))}</p><span class="agm-badge agm-badge--success">Available</span><p class="agm-kpi__meta">${escapeHtml(name)}</p></li>`;
+  }).join("");
+}
+
+const EXECUTIVE_LOADING = `<div class="agm-state agm-state--loading" role="status"><p class="agm-state__title">Loading stored readings…</p><div class="agm-skeleton"></div><div class="agm-skeleton"></div></div>`;
+
 async function loadExecutive() {
   const target = $("#executive-readings");
+  const cards = $("#executive-cards");
   target.setAttribute("aria-busy", "true");
-  target.innerHTML = emptyState("Loading stored readings…");
+  target.innerHTML = EXECUTIVE_LOADING;
+  cards.innerHTML = "";
   const settled = await Promise.allSettled(EXECUTIVE_SOURCES.map(source => api(source.path)));
   const results = settled.map((outcome, index) => ({
     source: EXECUTIVE_SOURCES[index], status: outcome.status, value: outcome.value, error: outcome.reason
   }));
   const available = results.filter(result => result.status === "fulfilled").length;
-  target.innerHTML = `<table><thead><tr><th>Area</th><th>Reading</th><th>Stored value</th></tr></thead><tbody>${executiveRows(results)}</tbody></table>`;
+  cards.innerHTML = executiveCards(results);
+  target.innerHTML = (available ? "" : `<div class="agm-state agm-state--error" role="alert"><p class="agm-state__title">No reading is available right now</p><p>Each source below shows its own HTTP status. Nothing was estimated.</p></div>`)
+    + `<div class="agm-table-wrap"><table class="agm-table agm-table--compact"><thead><tr><th>Area</th><th>Reading</th><th>Stored value</th></tr></thead><tbody>${executiveRows(results)}</tbody></table></div>`;
   target.setAttribute("aria-busy", "false");
   $("#executive-updated").textContent = available
     ? `${available} of ${results.length} readings available. Read at ${new Date().toISOString()}.`

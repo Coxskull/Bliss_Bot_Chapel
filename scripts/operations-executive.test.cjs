@@ -47,6 +47,11 @@ test("all readings render from existing GET APIs only, read-only", async () => {
   for (const text of ["Production", "Measured advertisers", ">3<", "Matches waiting for review", ">2<", "Stored prospects", ">7<", "Planning workspaces"])
     assert.ok(html.includes(text), text);
   assert.match(nodes.get("#executive-updated").textContent, /^5 of 5 readings available/);
+  const cards = nodes.get("#executive-cards").innerHTML;
+  assert.equal((cards.match(/class="agm-kpi"/g) || []).length, 5, "one shared KPI card per source");
+  assert.equal((cards.match(/agm-badge--success/g) || []).length, 5);
+  assert.ok(cards.includes(">Production<") && cards.includes(">3<") && cards.includes(">2<"), "cards show the stored headline values");
+  assert.ok(html.includes('class="agm-table agm-table--compact"'));
   assert.equal(nodes.get("#executive-readings").attrs["aria-busy"], "false");
 });
 
@@ -65,6 +70,10 @@ test("one unavailable API shows its own message and never blanks or invents the 
   assert.ok(html.includes("Measured advertisers"));
   assert.ok(!html.includes("Stored prospects"), "no value for an unavailable source");
   assert.match(nodes.get("#executive-updated").textContent, /^3 of 5 readings available/);
+  const cards = nodes.get("#executive-cards").innerHTML;
+  assert.equal((cards.match(/agm-kpi--unavailable/g) || []).length, 2);
+  assert.ok(cards.includes(">HTTP 503<") && cards.includes(">HTTP 403<"), "unavailable cards carry their own status");
+  assert.ok(!cards.includes(">7<"), "no value for an unavailable source");
 });
 
 test("nothing available says so plainly; stored text is escaped", async () => {
@@ -72,6 +81,7 @@ test("nothing available says so plainly; stored text is escaped", async () => {
     "/api/operations/routes", "/api/wedding-planner/workspaces"].map(p => [p, httpError(503)])));
   await down.ctx.loadExecutive();
   assert.equal(down.nodes.get("#executive-updated").textContent, "No reading is available right now. Nothing was estimated.");
+  assert.ok(down.nodes.get("#executive-readings").innerHTML.includes('agm-state agm-state--error'), "shared error state");
   const hostile = load({
     "/api/runtime/status": { environment: "<img src=x onerror=alert(1)>", processStatus: "Healthy", databaseStatus: "Healthy" },
     "/api/operations/metrics": null, "/api/match-reviews/queue": [], "/api/operations/routes": {}, "/api/wedding-planner/workspaces": []
@@ -81,6 +91,9 @@ test("nothing available says so plainly; stored text is escaped", async () => {
   assert.ok(!html.includes("<img"), "stored text is escaped");
   assert.ok(html.includes("&lt;img"));
   assert.ok(html.includes("No stored reading."), "a null reading is an empty state, not zeros");
+  const cards = hostile.nodes.get("#executive-cards").innerHTML;
+  assert.ok(!cards.includes("<img") && cards.includes("&lt;img"), "card text is escaped");
+  assert.ok(cards.includes("agm-badge--neutral"), "empty reading uses the neutral badge");
 });
 
 test("console wiring: nav entry, view section, route and script are all present", () => {
@@ -89,6 +102,7 @@ test("console wiring: nav entry, view section, route and script are all present"
   assert.ok(html.includes('data-view="executive"'));
   assert.ok(html.includes('id="view-executive"'));
   assert.ok(html.includes('/operations/executive.js'));
+  assert.ok(html.includes('id="executive-cards"'));
   assert.ok(html.includes('href="/operations/financial-review/index.html"'));
   assert.match(app, /"status","executive"\]/);
   assert.match(app, /view==="executive"&&typeof loadExecutive==="function"/);
