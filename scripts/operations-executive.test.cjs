@@ -34,7 +34,8 @@ const httpError = status => Object.assign(new Error(`HTTP ${status}`), { status 
 
 test("all readings render from existing GET APIs only, read-only", async () => {
   const { ctx, nodes, calls } = load({
-    "/api/runtime/status": { environment: "Production", processStatus: "Healthy", databaseStatus: "Healthy", authenticationEnabled: true },
+    "/api/runtime/status": { environment: "Production", processStatus: "Healthy", databaseStatus: "Healthy", authenticationEnabled: true,
+      pendingMigrations: ["20261205010000_CreatorIndustryEvidence"] },
     "/api/operations/metrics": { advertiserCount: 3, creatorCount: 5, slotCount: 2, delivery: "NOT_SENT" },
     "/api/match-reviews/queue": [{}, {}],
     "/api/operations/routes": { stored: 7, suppressed: 1, withheld: 0, delivery: "NOT_SENT" },
@@ -44,7 +45,7 @@ test("all readings render from existing GET APIs only, read-only", async () => {
   assert.equal(results.length, 5);
   assert.ok(calls.every(call => call.options === undefined), "GET only: no method, body or headers");
   const html = nodes.get("#executive-readings").innerHTML;
-  for (const text of ["Production", "Measured advertisers", ">3<", "Matches waiting for review", ">2<", "Stored prospects", ">7<", "Planning workspaces"])
+  for (const text of ["Production", "20261205010000_CreatorIndustryEvidence", "Measured advertisers", ">3<", "Matches waiting for review", ">2<", "Stored prospects", ">7<", "Planning workspaces"])
     assert.ok(html.includes(text), text);
   assert.match(nodes.get("#executive-updated").textContent, /^5 of 5 readings available/);
   const cards = nodes.get("#executive-cards").innerHTML;
