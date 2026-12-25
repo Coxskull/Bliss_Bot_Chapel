@@ -286,7 +286,7 @@ dialog::backdrop { background:rgba(7,16,13,.56);backdrop-filter:blur(3px); }
 .request-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; word-break: break-all; }
 .toast { position:fixed;right:23px;bottom:23px;max-width:390px;padding:13px 17px;border-radius:8px;color:#fff;background:var(--forest);box-shadow:var(--shadow);font-size:11px;opacity:0;transform:translateY(14px);pointer-events:none;z-index:90;transition:.22s ease; }
 .toast.show { opacity:1;transform:translateY(0); }.toast.error { background:#853f3a; }
-.empty-state { padding:42px 20px;border:1px dashed #c5cdc7;border-radius:9px;color:var(--muted);text-align:center;font-size:11px;line-height:1.5; }
+.empty-state { padding:32px 20px;border:1px dashed var(--agm-line);border-radius:var(--agm-radius-md);color:var(--agm-muted);background:var(--agm-paper);text-align:center;font-size:14px;line-height:1.5; }
 .loading-line,.activity-skeleton { border-radius:6px;background:linear-gradient(90deg,#e2e7e3,#f5f7f5,#e2e7e3);background-size:200% 100%;animation:shimmer 1.4s infinite; }
 .loading-line { height:12px;margin:14px 0; }.loading-line.short { width:70%; }.activity-skeleton { height:47px;margin:8px 0; }
 
