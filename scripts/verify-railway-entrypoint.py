@@ -75,9 +75,14 @@ def main():
                 raise ValueError("Non-root private media directory not ready")
             if "BLISS_STARTER_PACKAGE_CUSTODY_DIRECTORY_READY" not in logs:
                 raise ValueError("Non-root private Starter package directory not ready")
+            # Demonstration media must be writable by the non-root app on the volume (not /app/App_Data).
+            if "BLISS_DEMONSTRATIONS_DIRECTORY_READY" not in logs:
+                raise ValueError("Non-root demonstrations directory not ready")
+            if "Access to the path '/app/App_Data' is denied" in logs:
+                raise ValueError("Application still writes under the root-owned /app")
             report = {'source_revision': args.revision, 'image_id': image,
                       'application_uid': uid, 'production_auth_refusal': True,
-                      'entrypoint_exercised': True, 'network': 'none', 'readonly_root': True,
+                      'entrypoint_exercised': True, 'demonstrations_directory_nonroot_writable': True, 'network': 'none', 'readonly_root': True,
                       'certificate': 'disposable-self-signed-fixture', 'application_credentials_forwarded': False,
                       'database_contacted': False, 'hosted_acceptance': False, 'production_access': False}
             (args.output / 'railway-entrypoint.json').write_text(json.dumps(report, indent=2) + '\n')
