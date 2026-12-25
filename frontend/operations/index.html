@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/operations/app.css?v=premium-2">
   <script src="/operations/mission-control.js?v=evidence-6" defer></script>
   <script src="/operations/app.js?v=evidence-1" defer></script>
-  <script src="/operations/tempo.js?v=fleet-1" defer></script>
+  <script src="/operations/tempo.js?v=fleet-2" defer></script>
   <script src="/operations/ledger.js?v=ledger-1" defer></script>
   <script src="/operations/fuel.js?v=fuel-1" defer></script>
   <script src="/operations/discovery.js?v=discovery-1" defer></script>
@@ -483,7 +483,7 @@
             <p id="fleet-ocean"></p>
             <p id="fleet-bliss">Bliss Chapel stays the matching middle.</p>
             <div class="table-wrap">
-              <table>
+              <table class="agm-table agm-table--compact">
                 <thead><tr><th>Fleet</th><th>Lane</th><th>Place</th></tr></thead>
                 <tbody id="fleet-rows"></tbody>
               </table>
@@ -494,7 +494,7 @@
               <p class="eyebrow">ONE CONSOLE</p>
               <h2 id="tempo-title">Spend and pause</h2>
               <p id="tempo-notice">One operations console. A paused lane does not stop the others. Green does not send. Delivery remains NOT_SENT.</p>
-              <ul id="tempo-summary"></ul>
+              <ul id="tempo-summary" class="agm-kpi-grid" aria-label="Lane tempo summary"></ul>
               <p id="tempo-result" class="tempo-result"></p>
             </div>
           </div>
