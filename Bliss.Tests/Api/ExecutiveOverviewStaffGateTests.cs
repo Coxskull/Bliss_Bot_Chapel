@@ -239,7 +239,7 @@ public sealed class ExecutiveOverviewStaffGateTests
     [InlineData("GET", "/api/auth/session-admin")]
     [InlineData("GET", "/api/creators/../internal")]
     [InlineData("GET", "/api/Creators")]
-    [InlineData("GET", "/api/creators/00000000-0000-0000-0000-000000000000")]
+    [InlineData("GET", "/api/creators/F63C329C-D45D-421B-A3F5-A02B0F842CCB/runs")]
     [InlineData("GET", "/api/creators/a/b/c/d/e/f")]
     [InlineData("GET", "/api/creatorsx")]
     public async Task Console_writes_exports_and_other_prefixes_stay_closed(string method, string path)
