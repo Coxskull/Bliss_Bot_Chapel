@@ -339,12 +339,11 @@ public static class PublicAdvertiserRegistrationGate
     // UI-first Executive overview (Mission Control, /operations#/executive) in restricted production. Opened only by its own
     // default-off switch (Runtime:ExecutiveOverview:StaffAccessEnabled) AND an authenticated issuer-bound staff principal,
     // decided in this gate (it runs before authentication). Exact GET/HEAD paths only: the console's static files (no data),
-    // its decorative hero artwork, and the five read-only readings the Executive view uses. Every other console API and
+    // and the five read-only readings the Executive view uses. Every other console API and
     // every write stay closed; controllers keep their own policies.
     public static readonly IReadOnlySet<string> ExecutiveOverviewStaticPaths = new HashSet<string>(StringComparer.Ordinal)
     {
-        "/operations", "/operations/", "/operations/index.html",
-        "/assets/agx/globe-560.avif", "/assets/agx/globe-1120.avif", "/assets/agx/globe-560.webp", "/assets/agx/globe-1120.webp"
+        "/operations", "/operations/", "/operations/index.html"
     };
     public static readonly IReadOnlySet<string> ExecutiveOverviewReadPaths = new HashSet<string>(StringComparer.Ordinal)
     {

@@ -54,7 +54,7 @@ public sealed class ExecutiveOverviewStaffGateTests
     public static TheoryData<string> ExecutivePaths => new()
     {
         "/operations", "/operations/", "/operations/index.html", "/operations/app.js", "/operations/app.css",
-        "/operations/executive.js", "/assets/agx/globe-560.webp",
+        "/operations/executive.js",
         "/api/runtime/status", "/api/operations/metrics", "/api/match-reviews/queue",
         "/api/operations/routes", "/api/wedding-planner/workspaces"
     };
@@ -128,5 +128,7 @@ public sealed class ExecutiveOverviewStaffGateTests
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/operations")));
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/runtime/status")));
         Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/advertisers/register")));
+        // The console's hero artwork is already public (PublicArtwork), with or without the switch.
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/assets/agx/globe-560.webp")));
     }
 }
