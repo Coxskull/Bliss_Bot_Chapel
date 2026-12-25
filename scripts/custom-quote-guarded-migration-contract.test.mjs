@@ -56,3 +56,5 @@ assert.ok(app.includes('"=COMMITTED_READBACK_UNAVAILABLE"'));
 assert.ok(runner.includes('LOCK TABLE public.\\"__EFMigrationsHistory\\" IN SHARE ROW EXCLUSIVE MODE'));
 assert.ok(!runner.includes('IMigrator'), 'the runner never uses the EF migrator');
 console.log('custom-quote guarded migration contract: PASS');
+// The CreatorIndustryEvidence guarded path is pinned by its own contract; run it from the step CI already executes.
+await import('./creator-industry-guarded-migration-contract.test.mjs');

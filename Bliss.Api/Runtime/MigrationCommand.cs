@@ -21,6 +21,15 @@ public static class MigrationCommand
 
     // Issue #891: exactly one migration (20261211060000_CustomQuotePersistence), applied or rolled back while empty,
     // without the EF migrator, so an unrelated pending migration is never applied by it.
+    // Reviewed one-step CreatorIndustryEvidence remediation (docs/bliss/creator-industry-evidence-remediation.md).
+    public const string CreatorIndustryReviewedArgument = "--creator-industry-reviewed";
+    public const string CreatorIndustryReviewedRollbackArgument = "--creator-industry-reviewed-rollback";
+    public static bool CreatorIndustryReviewedRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(CreatorIndustryReviewedArgument, StringComparer.Ordinal);
+    public static bool CreatorIndustryReviewedRollbackRequested(string[] args) =>
+        args.Length == 2 && args.Contains(Argument, StringComparer.Ordinal)
+        && args.Contains(CreatorIndustryReviewedRollbackArgument, StringComparer.Ordinal);
     public const string CustomQuoteIncrementalArgument = "--custom-quote-incremental";
     public const string CustomQuoteRollbackArgument = "--custom-quote-incremental-rollback";
     public static bool CustomQuoteIncrementalRequested(string[] args) =>
