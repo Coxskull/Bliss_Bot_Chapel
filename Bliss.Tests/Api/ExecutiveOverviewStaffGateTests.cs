@@ -37,6 +37,12 @@ public sealed class ExecutiveOverviewStaffGateTests
 
     private static async Task<(int Status, bool Continued)> Invoke(string method, string path, ClaimsPrincipal? user, bool enabled = true)
     {
+        var (status, _, continued) = await InvokeWithLocation(method, path, user, enabled);
+        return (status, continued);
+    }
+
+    private static async Task<(int Status, string? Location, bool Continued)> InvokeWithLocation(string method, string path, ClaimsPrincipal? user, bool enabled = true)
+    {
         var services = new ServiceCollection()
             .AddSingleton(Options())
             .AddSingleton<IAuthenticationService>(new FixedAuthentication(user))
@@ -48,7 +54,7 @@ public sealed class ExecutiveOverviewStaffGateTests
         var continued = false;
         await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => { continued = true; return Task.CompletedTask; },
             executiveOverviewStaffEnabled: enabled);
-        return (context.Response.StatusCode, continued);
+        return (context.Response.StatusCode, context.Response.Headers.Location.ToString(), continued);
     }
 
     public static TheoryData<string> ExecutivePaths => new()
@@ -75,7 +81,26 @@ public sealed class ExecutiveOverviewStaffGateTests
     {
         var (status, continued) = await Invoke("GET", path, null);
         Assert.False(continued);
-        Assert.Equal(StatusCodes.Status401Unauthorized, status);
+        Assert.Equal(PublicAdvertiserRegistrationGate.ExecutiveOverviewEntryPages.Contains(path)
+            ? StatusCodes.Status302Found : StatusCodes.Status401Unauthorized, status);
+    }
+
+    [Theory]
+    [InlineData("GET", "/operations")]
+    [InlineData("GET", "/operations/")]
+    [InlineData("HEAD", "/operations/index.html")]
+    public async Task Signed_out_console_page_goes_to_the_existing_sign_in(string method, string path)
+    {
+        var (status, location, continued) = await InvokeWithLocation(method, path, null);
+        Assert.False(continued);
+        Assert.Equal(StatusCodes.Status302Found, status);
+        Assert.Equal("/api/auth/login?returnUrl=%2Foperations", location);
+        // Assets and data stay 401 (no redirect), and signed-in non-staff keep 403 (no sign-in loop).
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation("GET", "/api/runtime/status", null)).Status);
+        Assert.Equal(StatusCodes.Status401Unauthorized, (await InvokeWithLocation("GET", "/operations/app.js", null)).Status);
+        var customer = await InvokeWithLocation(method, path, Principal(subject: "customer"));
+        Assert.Equal(StatusCodes.Status403Forbidden, customer.Status);
+        Assert.True(string.IsNullOrEmpty(customer.Location));
     }
 
     [Theory]
