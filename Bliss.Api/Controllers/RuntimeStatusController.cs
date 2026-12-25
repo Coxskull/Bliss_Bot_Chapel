@@ -47,7 +47,9 @@ public sealed class RuntimeStatusController(
                 entry.Detail)).ToList(),
             events.LastVerification,
             events.RecentVerifications(),
-            posture.Document));
+            posture.Document,
+            DatabaseReadinessHealthCheck.PendingMigrations(
+                report.Entries.TryGetValue("database", out var readiness) ? readiness : null)));
     }
 
     [Authorize(Policy = BlissAuthorization.WritePolicy)]
@@ -70,7 +72,9 @@ public sealed record RuntimeStatusDto(
     IReadOnlyList<RuntimeEventDto> RecentEvents,
     ExportVerificationDto? LastVerification = null,
     IReadOnlyList<ExportVerificationDto>? RecentVerifications = null,
-    ProductionPostureDocument? ProductionPosture = null);
+    ProductionPostureDocument? ProductionPosture = null,
+    // Exact EF migration IDs the readiness check found pending (staff read only; empty when none or not checked).
+    IReadOnlyList<string>? PendingMigrations = null);
 
 public sealed record RuntimeEventDto(
     DateTime OccurredAt,
