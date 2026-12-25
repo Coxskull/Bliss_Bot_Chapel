@@ -79,7 +79,50 @@ Same structure as `CustomQuoteIncrementalMigration`:
    - rollback when empty, refusal when not empty;
    - refusal for any other pending set.
 
-## Step 5: owner execution checklist (later)
+## Step 5: execution runbook (existing authorized backup and invocation path; owner only)
+
+No live migration happens until the backup and the preflight below are verified. Claude never runs any of this.
+
+1. **Confirm the live inventory.**
+   - A staff session at `/operations#/executive` shows "Pending migrations" = `20261205010000_CreatorIndustryEvidence`, and nothing else.
+   - The same value is in `GET /api/runtime/status` → `pendingMigrations`.
+2. **Deploy the application commit** that contains `CreatorIndustryReviewedMigration` (this PR) to bliss-bot production.
+   The runner is in the image, but nothing runs it on start.
+3. **Take and verify the backup** with the existing `scripts/task3b-owner-start-backup.ps1` flow. This is the same custody as the custom-quote runs on 2026-12-22. It produces:
+   - a GPG-encrypted archive kept off the host;
+   - an off-host checksum;
+   - an isolated PostgreSQL 18 restore (Docker `--network none`, or WSL2) with an equal table count;
+   - `bliss-pg18-*.recovery-evidence.json` next to the archive.
+4. **Run the guarded owner script**: `scripts/creator-industry-guarded-incremental.ps1 -ReceiptPath <that recovery-evidence.json>`.
+   - Before anything remote, it applies the same receipt validation as the reviewed Gemini and custom-quote scripts (pinned by `scripts/creator-industry-guarded-migration-contract.test.mjs`):
+     - schema `alpha-bliss-pg18-recovery/v1`;
+     - project, environment and service identity;
+     - PostgreSQL 18, with at least 90 tables;
+     - off-host custody;
+     - isolated restore with an equal table count;
+     - the archive SHA-256;
+     - captured within the last 6 hours and after the first real advertiser;
+     - the owner typing `BLISS-CREATOR-INDUSTRY-CURRENT-RECOVERY-VERIFIED`;
+     - the Railway CLI with the owner's login.
+   - It then runs exactly one remote command over `railway ssh -p <project> -s bliss-bot -e production`. Remotely, it:
+     - verifies the Railway project, environment and service IDs and `ASPNETCORE_ENVIRONMENT=Production`;
+     - verifies that `BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST` is set and `BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME=bliss`;
+     - exports `BLISS_CREATOR_INDUSTRY_RECOVERY_MANIFEST_SHA256=<receipt SHA-256>`;
+     - executes `bliss-railway-entrypoint --migrate --creator-industry-reviewed`.
+   - Only allowlisted lines are printed.
+5. **Read the receipt.**
+
+| Line | Meaning |
+|---|---|
+| `CREATOR_INDUSTRY_REVIEWED_SCHEMA=PASS` | Applied and verified before COMMIT, then read back. |
+| `CREATOR_INDUSTRY_REVIEWED_SCHEMA=ALREADY_PRESENT_VERIFIED` | Already installed and verified; nothing changed. |
+| `CREATOR_INDUSTRY_REVIEWED_SCHEMA=COMMITTED_READBACK_UNAVAILABLE` | Exit 3. Committed after in-transaction verification; only the read-back failed. Re-run: it reports `ALREADY_PRESENT_VERIFIED`. |
+| `CREATOR_INDUSTRY_REVIEWED_SCHEMA=REFUSED_OR_NOT_VERIFIED` | Exit 2. A precondition failed (for example a different pending set or a catalog mismatch). Nothing was committed. |
+
+6. **Verify live.** `GET /api/runtime/status` must show `databaseStatus=Healthy` and `pendingMigrations=[]`. The Executive runtime card turns green.
+7. **Rollback, only while the table is empty.** Run `bliss-railway-entrypoint --migrate --creator-industry-reviewed-rollback` through the same guarded transport. A matching owner script is deliberately not provided. With any recorded evidence, rollback refuses, and recovery is restore-from-backup only.
+
+## Step 6: summary checklist
 
 1. Confirm the Step 1 inventory shows exactly the one ID.
 2. Take a logical backup and record its SHA-256.
