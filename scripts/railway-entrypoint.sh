@@ -3,6 +3,13 @@ set -eu
 umask 077
 if [ "$(id -u)" = 0 ]; then
     install -d -m 0700 -o app -g app /data/keys /data/secrets
+    # Prospect demonstration media (clips, renders) lives on the volume, never under the root-owned
+    # /app (GET /api/operations/routes failed with UnauthorizedAccessException on /app/App_Data).
+    # Dedicated directory only; no recursive ownership change.
+    if [ -z "${Demonstrations__Root:-}" ] || [ "${Demonstrations__Root:-}" = /data/demonstrations ]; then
+        test ! -L /data/demonstrations
+        install -d -m 0700 -o app -g app /data/demonstrations
+    fi
     # Dedicated media directory: never change ownership of the volume root,
     # existing keys, or other application data recursively.
     if [ "${BLISS_DESIGNED_PREVIEW_CUSTODY:-}" = "YES" ]; then
@@ -38,6 +45,7 @@ if [ -z "${BLISS_DP_CERTIFICATE_BASE64:-}" ] \
     # Never reuse keys from a real session/volume. This directory disappears
     # with the preview container; the middleware denies all auth/write routes.
     export Runtime__DataProtectionKeysPath=/tmp/bliss-restricted-preview-keys
+    export Demonstrations__Root="${Demonstrations__Root:-/tmp/bliss-restricted-preview-demonstrations}"
     echo "Bliss restricted interface preview: login and writes disabled."
     exec dotnet /app/Bliss.Api.dll "$@"
 fi
@@ -53,6 +61,13 @@ if [ -n "${BLISS_DATABASE_CA_PEM:-}" ]; then
     chmod 0600 /data/secrets/database-ca.pem
 fi
 test -w /data/keys
+if [ -z "${Demonstrations__Root:-}" ] || [ "${Demonstrations__Root:-}" = /data/demonstrations ]; then
+    export Demonstrations__Root=/data/demonstrations
+    test ! -L /data/demonstrations
+    test -d /data/demonstrations
+    test -w /data/demonstrations
+    echo "BLISS_DEMONSTRATIONS_DIRECTORY_READY"
+fi
 if [ "${BLISS_DESIGNED_PREVIEW_CUSTODY:-}" = "YES" ]; then
     test -d /data/designed-previews
     test ! -L /data/designed-previews
