@@ -746,7 +746,9 @@ if (runtime.RestrictedPreview)
             Bliss.Api.Security.CommercialReviewAccess.Enabled(app.Configuration, authentication),
             // UI-first Executive overview for authenticated issuer-bound staff only (default-off).
             authentication.Enabled && authentication.SupabaseEnabled && authentication.StaffCreativeReadinessRequested
-                && app.Configuration.GetValue<bool>("Runtime:ExecutiveOverview:StaffAccessEnabled")));
+                && app.Configuration.GetValue<bool>("Runtime:ExecutiveOverview:StaffAccessEnabled"),
+            // All console departments read-only for the same staff identity (default-off; needs the Executive switch).
+            app.Configuration.GetValue<bool>("Runtime:StaffConsole:ReadAccessEnabled")));
     else
         app.Use((context, next) => RestrictedPreviewGate.InvokeAsync(context, next));
 }
