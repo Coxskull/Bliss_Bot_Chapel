@@ -117,6 +117,54 @@ public sealed class ExecutiveOverviewStaffGateTests
     }
 
     [Theory]
+    [InlineData("GET", "/operations")]
+    [InlineData("GET", "/operations/index.html")]
+    public async Task Signed_in_non_staff_console_page_gets_a_readable_access_denied_page(string method, string path)
+    {
+        var services = new ServiceCollection().AddSingleton(Options())
+            .AddSingleton<IAuthenticationService>(new FixedAuthentication(Principal(subject: "unlisted-subject-1234"))).BuildServiceProvider();
+        var context = new DefaultHttpContext { RequestServices = services };
+        context.Request.Method = method;
+        context.Request.Path = path;
+        var body = new MemoryStream();
+        context.Response.Body = body;
+        var continued = false;
+        await PublicAdvertiserRegistrationGate.InvokeAsync(context, () => { continued = true; return Task.CompletedTask; },
+            executiveOverviewStaffEnabled: true);
+        Assert.False(continued);
+        Assert.Equal(StatusCodes.Status403Forbidden, context.Response.StatusCode);
+        Assert.StartsWith("text/html", context.Response.ContentType);
+        var html = System.Text.Encoding.UTF8.GetString(body.ToArray());
+        Assert.Contains("Staff access required", html);
+        Assert.Contains("unlisted-subject-1234", html);
+        Assert.Contains("subject-not-in-approved-test-subjects", html);
+        Assert.DoesNotContain("https://issuer.example", html);
+        Assert.DoesNotContain("staff\"", html);
+    }
+
+    [Fact]
+    public void Denial_reason_names_the_first_failed_requirement_without_configuration_values()
+    {
+        var auth = Options();
+        Assert.Equal("staff", PublicAdvertiserRegistrationGate.StaffDenialReason(Principal(), auth));
+        Assert.Equal("subject-not-in-approved-test-subjects", PublicAdvertiserRegistrationGate.StaffDenialReason(Principal(subject: "other"), auth));
+        var testOnly = Options(); testOnly.ApprovedRegistrationOperatorSubjects = [];
+        Assert.Equal("subject-not-in-approved-registration-operators", PublicAdvertiserRegistrationGate.StaffDenialReason(Principal(), testOnly));
+        Assert.Equal("role-not-from-configured-issuer", PublicAdvertiserRegistrationGate.StaffDenialReason(Principal(issuer: "https://other.example"), auth));
+        Assert.Equal("role-is-not-operator-or-admin", PublicAdvertiserRegistrationGate.StaffDenialReason(Principal(role: "bliss.viewer"), auth));
+        var noRole = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "staff") }, "test"));
+        Assert.Equal("no-staff-role", PublicAdvertiserRegistrationGate.StaffDenialReason(noRole, auth));
+        var applicant = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", "staff"),
+            new Claim(BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType, "true") }, "test"));
+        Assert.Equal("customer-or-applicant-identity", PublicAdvertiserRegistrationGate.StaffDenialReason(applicant, auth));
+        var customer = Options(); customer.ApprovedAdvertiserSubjects = ["staff"];
+        Assert.Equal("subject-is-customer-account", PublicAdvertiserRegistrationGate.StaffDenialReason(Principal(), customer));
+        var off = Options(); off.StaffCreativeReadinessRequested = false;
+        Assert.Equal("staff-access-not-configured", PublicAdvertiserRegistrationGate.StaffDenialReason(Principal(), off));
+        Assert.Equal("not-signed-in", PublicAdvertiserRegistrationGate.StaffDenialReason(new ClaimsPrincipal(new ClaimsIdentity()), auth));
+    }
+
+    [Theory]
     [MemberData(nameof(ExecutivePaths))]
     public async Task Default_off_switch_keeps_the_registration_only_503(string path)
     {
