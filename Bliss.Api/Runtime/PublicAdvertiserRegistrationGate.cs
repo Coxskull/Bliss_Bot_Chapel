@@ -359,6 +359,53 @@ public static class PublicAdvertiserRegistrationGate
         (string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase) || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
         && (ExecutiveOverviewStaticPaths.Contains(value) || ExecutiveOverviewReadPaths.Contains(value) || ExecutiveOverviewAsset.IsMatch(value));
 
+    // Mirrors StaffCreativeReadinessController.IsStaff step by step and names the first failed requirement.
+    // "staff" only when IsStaff is true. Codes are fixed strings; they never contain configuration values.
+    public static string StaffDenialReason(System.Security.Claims.ClaimsPrincipal user, Bliss.Api.Security.BlissAuthenticationOptions auth)
+    {
+        if (Bliss.Api.Controllers.StaffCreativeReadinessController.IsStaff(user, auth)) return "staff";
+        if (user.Identity?.IsAuthenticated != true) return "not-signed-in";
+        if (!auth.Enabled || !auth.SupabaseEnabled || !auth.StaffCreativeReadinessRequested
+            || string.IsNullOrWhiteSpace(auth.Authority) || string.IsNullOrWhiteSpace(auth.RoleClaimType)) return "staff-access-not-configured";
+        var tenant = new[] { BlissAuthenticationOptions.AdvertiserRegistrationPendingMarkerClaimType,
+            BlissAuthenticationOptions.AdvertiserSelfServiceMarkerClaimType, BlissAuthenticationOptions.CreatorRegistrationPendingMarkerClaimType,
+            auth.AdvertiserIdClaimType, auth.CreatorIdClaimType, auth.ReviewerWorkspaceClaimType };
+        if (user.Claims.Any(c => tenant.Contains(c.Type, StringComparer.OrdinalIgnoreCase))) return "customer-or-applicant-identity";
+        var subjects = user.Claims.Where(c => string.Equals(c.Type, "sub", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (subjects.Length != 1 || subjects[0].Type != "sub" || string.IsNullOrWhiteSpace(subjects[0].Value)) return "subject-missing";
+        var sub = subjects[0].Value;
+        if (auth.ApprovedAdvertiserSubjects.Contains(sub, StringComparer.Ordinal) || auth.ApprovedCreatorSubjects.Contains(sub, StringComparer.Ordinal))
+            return "subject-is-customer-account";
+        if (!auth.ApprovedTestSubjects.Contains(sub, StringComparer.Ordinal)) return "subject-not-in-approved-test-subjects";
+        if (!auth.ApprovedRegistrationOperatorSubjects.Contains(sub, StringComparer.Ordinal)) return "subject-not-in-approved-registration-operators";
+        var roles = user.Claims.Where(c => string.Equals(c.Type, auth.RoleClaimType, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.Type, System.Security.Claims.ClaimTypes.Role, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.Type, "role", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.Type, "roles", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (roles.Length == 0) return "no-staff-role";
+        if (roles.Length > 1) return "more-than-one-role";
+        if (roles[0].Issuer != auth.Authority || roles[0].OriginalIssuer != auth.Authority || roles[0].Type != auth.RoleClaimType) return "role-not-from-configured-issuer";
+        return "role-is-not-operator-or-admin";
+    }
+
+    public static string ExecutiveAccessDeniedPage(System.Security.Claims.ClaimsPrincipal user, string reason)
+    {
+        static string H(string? v) => System.Net.WebUtility.HtmlEncode(v ?? "");
+        var subject = user.Claims.Where(c => c.Type == "sub").Select(c => c.Value).FirstOrDefault();
+        return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            + "<title>Staff access required | Alpha Global Media</title><link rel=\"stylesheet\" href=\"/alpha-brand-system.css\"></head>"
+            + "<body class=\"agm-app-main\"><main style=\"max-width:720px;margin:48px auto\">"
+            + "<p class=\"agm-kicker\">Operations</p><h1 class=\"agm-page-heading\">Staff access required</h1>"
+            + "<div class=\"agm-state agm-state--error\" role=\"alert\"><p class=\"agm-state__title\">You are signed in, but this account is not an approved staff identity.</p>"
+            + "<p>Staff access is granted by an owner to an issuer subject, never by email address. Send the two values below to the owner.</p></div>"
+            + "<div class=\"agm-table-wrap\" style=\"margin-top:16px\"><table class=\"agm-table\"><tbody>"
+            + "<tr><th scope=\"row\">Your issuer subject</th><td><code>" + H(subject) + "</code></td></tr>"
+            + "<tr><th scope=\"row\">Reason code</th><td><code>" + H(reason) + "</code></td></tr>"
+            + "</tbody></table></div>"
+            + "<p class=\"agm-actions\" style=\"margin-top:16px\"><a class=\"agm-button agm-button--secondary\" href=\"/\">Return to the home page</a></p>"
+            + "</main></body></html>";
+    }
+
     public const string CorporateOrigin = "https://alphacreativecontent.com";
     public static readonly IReadOnlySet<string> CorporateOnlyPages = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -411,6 +458,17 @@ public static class PublicAdvertiserRegistrationGate
             {
                 context.Response.StatusCode = StatusCodes.Status302Found;
                 context.Response.Headers.Location = ExecutiveOverviewSignIn;
+                return;
+            }
+            // A signed-in non-staff browser on a console page gets a readable access-denied page with its own issuer
+            // subject and a non-secret reason code, so the owner can provision by subject (never by email). No token,
+            // claim value other than the user's own subject, or configuration value is shown. Data and assets keep JSON.
+            if (staffUser.Identity?.IsAuthenticated == true && staffAuth is not null
+                && ExecutiveOverviewEntryPages.Contains(context.Request.Path.Value ?? ""))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                context.Response.ContentType = "text/html; charset=utf-8";
+                await context.Response.WriteAsync(ExecutiveAccessDeniedPage(staffUser, StaffDenialReason(staffUser, staffAuth)));
                 return;
             }
             context.Response.StatusCode = staffUser.Identity?.IsAuthenticated == true ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized;
