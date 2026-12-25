@@ -87,6 +87,11 @@ var customQuoteRollback = MigrationCommand.CustomQuoteRollbackRequested(args);
 if ((args.Contains(MigrationCommand.CustomQuoteIncrementalArgument, StringComparer.Ordinal) && !customQuoteIncremental)
     || (args.Contains(MigrationCommand.CustomQuoteRollbackArgument, StringComparer.Ordinal) && !customQuoteRollback))
     throw new InvalidOperationException("Invalid guarded custom-quote invocation.");
+var industryReviewed = MigrationCommand.CreatorIndustryReviewedRequested(args);
+var industryReviewedRollback = MigrationCommand.CreatorIndustryReviewedRollbackRequested(args);
+if ((args.Contains(MigrationCommand.CreatorIndustryReviewedArgument, StringComparer.Ordinal) && !industryReviewed)
+    || (args.Contains(MigrationCommand.CreatorIndustryReviewedRollbackArgument, StringComparer.Ordinal) && !industryReviewedRollback))
+    throw new InvalidOperationException("Invalid guarded creator-industry reviewed invocation.");
 var economicsReferenceMarket = MigrationCommand.EconomicsReferenceMarketRequested(args);
 if (args.Contains(MigrationCommand.EconomicsReferenceMarketArgument, StringComparer.Ordinal) && !economicsReferenceMarket)
     throw new InvalidOperationException("Invalid guarded economics-reference invocation.");
@@ -162,7 +167,8 @@ if (!runtime.RestrictedPreview || runtime.PublicAdvertiserRegistrationOnly)
 // empty-catalog initial install or a ONE-MIGRATION creator-only path with a
 // current off-host/isolated recovery receipt can execute as one-shot processes.
 if (runtime.RestrictedPreview && applyMigrations && !initialInstall && !creatorIncrementalInstall && !geminiIncrementalInstall && !industryIncrementalInstall
-    && !customQuoteIncremental && !customQuoteRollback && !economicsReferenceMarket && !customerBudgetStatements)
+    && !customQuoteIncremental && !customQuoteRollback && !economicsReferenceMarket && !customerBudgetStatements
+    && !industryReviewed && !industryReviewedRollback)
     throw new InvalidOperationException("Migrations are unavailable in restricted preview.");
 
 builder.Services.AddControllers()
@@ -543,6 +549,37 @@ if (applyMigrations)
         catch
         {
             Console.WriteLine("CREATOR_INDUSTRY_SCHEMA=REFUSED_OR_NOT_VERIFIED");
+            Environment.ExitCode = 2;
+        }
+        return;
+    }
+    if (industryReviewed || industryReviewedRollback)
+    {
+        var prefix = industryReviewed ? "CREATOR_INDUSTRY_REVIEWED_SCHEMA" : "CREATOR_INDUSTRY_REVIEWED_SCHEMA_ROLLBACK";
+        try
+        {
+            var connectionString = app.Configuration.GetConnectionString("DefaultConnection");
+            var before = await HostedDatabaseDiagnostic.RunAsync(connectionString);
+            // The existing populated-production target, VerifyFull TLS and recovery-receipt check; own receipt variable.
+            MigrationCommand.ValidateGeminiIncrementalHostedInstall(
+                app.Environment.IsProduction(), connectionString, before,
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_HOST"),
+                Environment.GetEnvironmentVariable("BLISS_INITIAL_INSTALL_EXPECTED_DB_NAME"),
+                Environment.GetEnvironmentVariable("BLISS_CREATOR_INDUSTRY_RECOVERY_MANIFEST_SHA256"));
+            var outcome = industryReviewed
+                ? await CreatorIndustryReviewedMigration.ApplyOnceAsync(migrateDb, connectionString!)
+                : await CreatorIndustryReviewedMigration.RollbackIfEmptyAsync(migrateDb, connectionString!);
+            Console.WriteLine(prefix + outcome switch
+            {
+                CreatorIndustryReviewedMigration.Outcome.Applied => "=PASS",
+                CreatorIndustryReviewedMigration.Outcome.AlreadyPresentVerified => industryReviewed ? "=ALREADY_PRESENT_VERIFIED" : "=ALREADY_ABSENT_VERIFIED",
+                _ => "=COMMITTED_READBACK_UNAVAILABLE",
+            });
+            if (outcome == CreatorIndustryReviewedMigration.Outcome.CommittedReadbackUnavailable) Environment.ExitCode = 3;
+        }
+        catch
+        {
+            Console.WriteLine(prefix + "=REFUSED_OR_NOT_VERIFIED");
             Environment.ExitCode = 2;
         }
         return;
