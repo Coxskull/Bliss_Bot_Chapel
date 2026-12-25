@@ -50,8 +50,9 @@ test("all readings render from existing GET APIs only, read-only", async () => {
   assert.match(nodes.get("#executive-updated").textContent, /^5 of 5 readings available/);
   const cards = nodes.get("#executive-cards").innerHTML;
   assert.equal((cards.match(/class="agm-kpi"/g) || []).length, 5, "one shared KPI card per source");
-  assert.equal((cards.match(/agm-badge--success/g) || []).length, 5);
-  assert.ok(cards.includes(">Production<") && cards.includes(">3<") && cards.includes(">2<"), "cards show the stored headline values");
+  assert.equal((cards.match(/agm-badge--success/g) || []).length, 5, "4 available sources plus the runtime Healthy badge");
+  assert.ok(cards.includes("Source available") && cards.includes(">Healthy<"), "runtime card separates availability from health");
+  assert.ok(cards.includes(">3<") && cards.includes(">2<"), "cards show the stored headline values");
   assert.ok(html.includes('class="agm-table agm-table--compact"'));
   assert.equal(nodes.get("#executive-readings").attrs["aria-busy"], "false");
 });
@@ -84,7 +85,8 @@ test("nothing available says so plainly; stored text is escaped", async () => {
   assert.equal(down.nodes.get("#executive-updated").textContent, "No reading is available right now. Nothing was estimated.");
   assert.ok(down.nodes.get("#executive-readings").innerHTML.includes('agm-state agm-state--error'), "shared error state");
   const hostile = load({
-    "/api/runtime/status": { environment: "<img src=x onerror=alert(1)>", processStatus: "Healthy", databaseStatus: "Healthy" },
+    "/api/runtime/status": { environment: "<img src=x onerror=alert(1)>", processStatus: "Healthy", databaseStatus: "Healthy",
+      databaseDescription: "<img src=y onerror=alert(2)>" },
     "/api/operations/metrics": null, "/api/match-reviews/queue": [], "/api/operations/routes": {}, "/api/wedding-planner/workspaces": []
   });
   await hostile.ctx.loadExecutive();
@@ -95,6 +97,24 @@ test("nothing available says so plainly; stored text is escaped", async () => {
   const cards = hostile.nodes.get("#executive-cards").innerHTML;
   assert.ok(!cards.includes("<img") && cards.includes("&lt;img"), "card text is escaped");
   assert.ok(cards.includes("agm-badge--neutral"), "empty reading uses the neutral badge");
+});
+
+test("runtime card never shows a healthy badge for an unhealthy database", async () => {
+  const { ctx, nodes } = load({
+    "/api/runtime/status": { environment: "Production", processStatus: "Healthy", databaseStatus: "Unhealthy",
+      databaseDescription: "Application database migrations are pending.", authenticationEnabled: true },
+    "/api/operations/metrics": {}, "/api/match-reviews/queue": [], "/api/operations/routes": {}, "/api/wedding-planner/workspaces": []
+  });
+  await ctx.loadExecutive();
+  const cards = nodes.get("#executive-cards").innerHTML;
+  const runtime = cards.split("</li>")[0];
+  assert.ok(runtime.includes("agm-kpi--attention"));
+  assert.ok(runtime.includes(">Unhealthy<"), "headline is the stored database status");
+  assert.ok(runtime.includes("agm-badge--info\">Source available<"));
+  assert.ok(runtime.includes("agm-badge--warning\">Process Healthy · Database Unhealthy<"));
+  assert.ok(!runtime.includes("agm-badge--success"), "no green badge on the runtime card");
+  assert.ok(runtime.includes("Application database migrations are pending."));
+  assert.ok(nodes.get("#executive-readings").innerHTML.includes("Database detail"));
 });
 
 test("console wiring: nav entry, view section, route and script are all present", () => {

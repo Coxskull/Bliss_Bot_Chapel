@@ -9,8 +9,14 @@ const EXECUTIVE_SOURCES = [
       ["Process", s.processStatus],
       ["Database", s.databaseStatus],
       ["Pending migrations", Array.isArray(s.pendingMigrations) && s.pendingMigrations.length ? s.pendingMigrations.join(", ") : "None reported"],
+      ["Database detail", s.databaseDescription],
       ["Sign-in required", s.authenticationEnabled ? "Yes" : "No"]
-    ]
+    ],
+    // The source answering is not the same as the system being healthy: the card leads with the stored database
+    // status and a separate health badge, exactly as the readiness check reported it.
+    headline: s => ["Database readiness", s.databaseStatus, s.databaseDescription],
+    health: s => s.processStatus === "Healthy" && s.databaseStatus === "Healthy"
+      ? ["success", "Healthy"] : ["warning", `Process ${s.processStatus || "Not recorded"} · Database ${s.databaseStatus || "Not recorded"}`]
   },
   {
     key: "marketplace", label: "Marketplace", path: "/api/operations/metrics",
@@ -63,8 +69,12 @@ function executiveCards(results) {
     }
     const facts = value == null ? [] : source.read(value);
     if (!facts.length) return `<li class="agm-kpi"><p class="agm-kpi__label">${escapeHtml(source.label)}</p><p class="agm-kpi__value">—</p><span class="agm-badge agm-badge--neutral">No reading</span><p class="agm-kpi__meta">No stored reading.</p></li>`;
-    const [name, fact] = facts[0];
-    return `<li class="agm-kpi"><p class="agm-kpi__label">${escapeHtml(source.label)}</p><p class="agm-kpi__value">${escapeHtml(String(fact ?? "Not recorded"))}</p><span class="agm-badge agm-badge--success">Available</span><p class="agm-kpi__meta">${escapeHtml(name)}</p></li>`;
+    const [name, fact, detail] = source.headline ? source.headline(value) : facts[0];
+    const health = source.health ? source.health(value) : null;
+    const badges = health
+      ? `<span class="agm-badge agm-badge--info">Source available</span><span class="agm-badge agm-badge--${health[0]}">${escapeHtml(health[1])}</span>`
+      : `<span class="agm-badge agm-badge--success">Available</span>`;
+    return `<li class="agm-kpi${health && health[0] !== "success" ? " agm-kpi--attention" : ""}"><p class="agm-kpi__label">${escapeHtml(source.label)}</p><p class="agm-kpi__value">${escapeHtml(String(fact ?? "Not recorded"))}</p>${badges}<p class="agm-kpi__meta">${escapeHtml(detail ? `${name}: ${detail}` : name)}</p></li>`;
   }).join("");
 }
 
