@@ -9,7 +9,7 @@ namespace Bliss.Api.Operations;
 // Operator-triggered private custody only. Separate secret and fixed staging destination.
 public static class CreatorFactoryArtworkTransfer
 {
-    private static readonly Uri Endpoint=new("https://alpha-hf-factory-engine-staging.up.railway.app/internal/bliss/held-creative-artwork");
+    private static readonly Uri Endpoint=new(FactoryOrigin.Url("internal/bliss/held-creative-artwork"));
     private static readonly HttpClient Client=new(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){Timeout=TimeSpan.FromSeconds(30)};
     public static async Task<JsonElement?> Send(string body,byte[] png,CancellationToken ct)
     {
