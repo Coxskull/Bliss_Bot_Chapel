@@ -50,6 +50,8 @@ public sealed class SyntheticOpportunityFixtureTests : IClassFixture<BlissApiFac
             verifiedBefore = await db.AdvertiserOpportunities.CountAsync(x => x.AuthorityStatus != RecordAuthorityStatuses.SyntheticFixture);
         }
         var client = app.CreateClient();
+        var kpisBefore = Kpis(await client.GetStringAsync("/api/operations/metrics"));
+        Assert.DoesNotContain("absent", kpisBefore);
         var key = Guid.NewGuid();
         var request = new SyntheticOpportunityFixtureRequest(key, Phase2DataSeeder.Advertiser2Id, "TEST Manila cafe opportunity",
             "Food and beverage", "PH", "English");
@@ -94,6 +96,9 @@ public sealed class SyntheticOpportunityFixtureTests : IClassFixture<BlissApiFac
         }
         else Assert.Equal(HttpStatusCode.BadRequest, reviewed.StatusCode);
 
+        // Marketplace KPIs (advertisers, creators, slots, revenue rows) are unchanged by the fixture, its match and its review.
+        Assert.Equal(kpisBefore, Kpis(await client.GetStringAsync("/api/operations/metrics")));
+
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
@@ -105,6 +110,13 @@ public sealed class SyntheticOpportunityFixtureTests : IClassFixture<BlissApiFac
             Assert.Equal("alpha-test-" + key.ToString("N"), stored.ExternalOpportunityId);
             Assert.Equal(1, await db.AdvertiserOpportunities.CountAsync(x => x.Id == key));
         }
+    }
+
+    private static string Kpis(string metrics)
+    {
+        var root = JsonDocument.Parse(metrics).RootElement;
+        return string.Join('|', new[] { "advertiserCount", "creatorCount", "slotCount", "revenueRowCount" }
+            .Select(name => root.TryGetProperty(name, out var v) ? v.ToString() : "absent"));
     }
 
     [Fact]
