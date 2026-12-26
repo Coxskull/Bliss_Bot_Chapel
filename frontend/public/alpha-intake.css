@@ -44,3 +44,6 @@ main{gap:clamp(24px,4vw,56px)}.intro h1,.panel h2,.policy h1,.policy h2{color:va
 .check input{accent-color:var(--agm-navy-mid)}.check strong,.check a,.policy a,.creator-registration-page .panel a:not(.submit){color:var(--agm-navy-mid)}
 .submit{background:var(--agm-navy);color:white}.submit:hover{background:var(--agm-navy-mid);color:#fff}.submit:disabled{background:#dce3ed;color:#52627a}.submit.secondary-action{background:var(--agm-gold-light);color:var(--agm-navy);border-color:var(--agm-gold)}.submit.secondary-action:hover{background:#e8d39a;color:var(--agm-navy)}
 .account-steps li strong{color:var(--agm-navy)}.account-steps li span{color:var(--agm-muted)}footer{max-width:none;padding:24px max(24px,calc((100vw - 1130px)/2));background:var(--agm-navy);border-color:var(--agm-gold);color:#e5ecf5}footer a{color:#fff}footer a:hover{color:#e8d39a}
+/* P0 route inventory: policy and request pages never exceed a 390 px viewport (long select options set a min-content width). */
+.policy{min-width:0;width:100%;box-sizing:border-box}.policy :is(select,textarea,input:not([type=checkbox]):not([type=radio])){width:100%;max-width:100%;box-sizing:border-box}
+@media(max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
