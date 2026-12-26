@@ -12,7 +12,7 @@ namespace Bliss.Api.Operations;
 // Same existing staging destination and distinct private custody/intake keys.
 public sealed class StarterFactoryVideoTransfer(HttpClient client)
 {
-    private const string Root="https://alpha-hf-factory-engine-staging.up.railway.app/internal/bliss/starter-video/";
+    private static readonly string Root=FactoryOrigin.Url("internal/bliss/starter-video/");
     private static readonly HttpClient Shared=new(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){Timeout=TimeSpan.FromSeconds(45)};
     public static StarterFactoryVideoTransfer Default {get;}=new(Shared);
     private static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);

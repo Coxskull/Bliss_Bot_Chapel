@@ -8,7 +8,7 @@ namespace Bliss.Api.Operations;
 // Fixed existing staging destination; no redirects, retries, artifact uploads or execution.
 public static class CreatorFactorySubmission
 {
-    private static readonly Uri Endpoint=new("https://alpha-hf-factory-engine-staging.up.railway.app/internal/bliss/held-creative-jobs");
+    private static readonly Uri Endpoint=new(FactoryOrigin.Url("internal/bliss/held-creative-jobs"));
     private static readonly HttpClient Client=new(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){Timeout=TimeSpan.FromSeconds(12)};
     public static string Serialize(object manifest)=>JsonSerializer.Serialize(manifest,new JsonSerializerOptions(JsonSerializerDefaults.Web));
     public static async Task<JsonElement?> Submit(string body,Guid handoffId,CancellationToken ct,bool readOnly=false,bool renderStatus=false)

@@ -21,9 +21,9 @@ public sealed class FactoryRepositoryWriter(IConfiguration config, string actor,
     public const string Schema = "alpha.engineering-execution/v1";
     public const string EnabledKey = "Runtime:GeminiMcp:ExecutionRelayEnabled";
     public const string TokenKey = "FACTORY_GEMINI_EXECUTION_RELAY_TOKEN";
-    public const string ReadinessUrl = "https://alpha-hf-factory-engine-staging.up.railway.app/owner/engineering-execution/readiness";
+    public static readonly string ReadinessUrl = FactoryOrigin.Url("owner/engineering-execution/readiness");
     private static readonly string[] EnvelopeKeys = ["actor_sha256", "correlation_id", "data", "op", "reason", "request_sha256", "schema", "status"];
-    private const string Origin = "https://alpha-hf-factory-engine-staging.up.railway.app/owner/engineering-execution/";
+    private static readonly string Origin = FactoryOrigin.Url("owner/engineering-execution/");
     private const int MaxResponseBytes = 256 * 1024;
     private static readonly Regex Sha = new(@"\A[0-9a-f]{40}\z", RegexOptions.CultureInvariant);
     private readonly HttpClient client = new(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
