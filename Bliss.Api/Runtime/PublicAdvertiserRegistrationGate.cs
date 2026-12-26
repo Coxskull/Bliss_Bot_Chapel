@@ -451,6 +451,9 @@ public static class PublicAdvertiserRegistrationGate
     {
         "/api/bliss/matches", "/api/bliss/matches/{id}/evaluate-rules",
         "/api/creator-ingestions", "/api/campaign-placements", "/api/match-review-decisions",
+        // Chapel TEST acceptance: creates a NEW SYNTHETIC_FIXTURE ACTIVE opportunity only (never verifiable, never a real
+        // quote, placement, send or payment); existing opportunities are not touched.
+        "/api/advertiser-opportunities/synthetic-fixtures",
         "/api/economics/quotes", "/api/economics/quotes/{id}/approvals", "/api/economics/quotes/{id}/outcomes",
         "/api/economics/campaign-performance", "/api/economics/compensation-illustrations",
         "/api/economics/historical-placements", "/api/economics/recommendations",
