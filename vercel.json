@@ -10,13 +10,23 @@
   },
   "redirects": [
     {
+      "source": "/ask-alpha",
+      "destination": "/#ask-alpha",
+      "permanent": false
+    },
+    {
+      "source": "/chapel",
+      "destination": "https://app.alphacreativecontent.com/",
+      "permanent": false
+    },
+    {
       "source": "/operations",
       "destination": "https://app.alphacreativecontent.com/operations",
       "permanent": false
     },
     {
       "source": "/mission-control",
-      "destination": "https://app.alphacreativecontent.com/operations#/status",
+      "destination": "https://app.alphacreativecontent.com/operations#/overview",
       "permanent": false
     },
     {
@@ -36,7 +46,27 @@
     },
     {
       "source": "/academy",
+      "destination": "https://app.alphacreativecontent.com/production.html",
+      "permanent": false
+    },
+    {
+      "source": "/academy-assessment",
       "destination": "https://app.alphacreativecontent.com/internal-academy-assessment.html",
+      "permanent": false
+    },
+    {
+      "source": "/planner",
+      "destination": "https://app.alphacreativecontent.com/brand-intake.html",
+      "permanent": false
+    },
+    {
+      "source": "/handoff",
+      "destination": "https://app.alphacreativecontent.com/campaign-handoff.html",
+      "permanent": false
+    },
+    {
+      "source": "/measurement",
+      "destination": "https://app.alphacreativecontent.com/campaign-measurement.html",
       "permanent": false
     },
     {
@@ -47,11 +77,6 @@
     {
       "source": "/financial-review",
       "destination": "https://app.alphacreativecontent.com/operations/financial-review/",
-      "permanent": false
-    },
-    {
-      "source": "/planner",
-      "destination": "https://app.alphacreativecontent.com/production.html",
       "permanent": false
     },
     {
