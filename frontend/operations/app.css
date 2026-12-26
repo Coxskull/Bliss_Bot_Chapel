@@ -420,3 +420,8 @@ body{background:radial-gradient(1200px 600px at 100% -10%,#dbe6f6 0,transparent 
 #view-factory .panel-actions a{display:inline-flex;align-items:center;justify-content:center}
 #view-factory .agm-kpi__value{overflow-wrap:normal;word-break:keep-all}
 @media(max-width:700px){#view-factory .agm-kpi__value{font-size:22px}}
+
+/* Inline progressive disclosure inside safety notes (owner relay 8089060051). */
+.note-more { display:inline; }
+.note-more summary { display:inline; cursor:pointer; font-weight:700; text-decoration:underline; text-underline-offset:3px; }
+.note-more[open] { display:block; margin-top:6px; }

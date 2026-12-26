@@ -47,3 +47,9 @@ main{gap:clamp(24px,4vw,56px)}.intro h1,.panel h2,.policy h1,.policy h2{color:va
 /* P0 route inventory: policy and request pages never exceed a 390 px viewport (long select options set a min-content width). */
 .policy{min-width:0;width:100%;box-sizing:border-box}.policy :is(select,textarea,input:not([type=checkbox]):not([type=radio])){width:100%;max-width:100%;box-sizing:border-box}
 @media(max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
+
+/* Progressive disclosure for longer explanations (owner relay 8089060051). */
+.agm-more { margin: .25rem 0 .75rem; }
+.agm-more > summary { cursor: pointer; font-weight: 700; font-size: .9em; text-decoration: underline; text-underline-offset: 3px; }
+.agm-more > summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.agm-more > p { margin: .4rem 0 0; }
