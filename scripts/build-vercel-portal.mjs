@@ -161,15 +161,20 @@ for (const name of ['globe-560', 'globe-1120', 'chapel-480', 'chapel-800', 'aska
 // temporary (307) redirects in vercel.json, so sessions, CSRF and OIDC never split across origins; no proxy.
 const vercelConfig = JSON.parse(await readFile(resolve(root, 'vercel.json'), 'utf8'));
 const departmentLabels = {
-  '/operations': ['Mission Control console', 'All operations departments (staff sign-in)'],
-  '/mission-control': ['Mission Control evidence', 'Authorized commands and reconciliation'],
+  '/ask-alpha': ['Ask Alpha', 'Consultation on this website (corporate home)'],
+  '/chapel': ['Bliss Chapel', 'Creator and advertiser matchmaking home (application)'],
+  '/operations': ['Mission Control console', 'All 29 operations views (staff sign-in)'],
+  '/mission-control': ['Mission Control overview', 'Operational activity, commands and reconciliation'],
   '/executive': ['Executive overview', 'Stored readings across departments'],
-  '/fleet': ['Fleet', 'Lane tempo, spend ceilings and fleets'],
-  '/factory': ['Factory', 'Staff creative preparation and artwork'],
-  '/academy': ['Creative Academy', 'Internal assessment and QA'],
+  '/fleet': ['Fleet', 'Independent fleets, lane tempo and spend ceilings'],
+  '/factory': ['Factory (staff preparation)', 'Campaign preparation and Factory artwork'],
+  '/academy': ['Creative Academy', 'Production briefs, candidates and reviews'],
+  '/academy-assessment': ['Academy assessment', 'Internal assessment workspace'],
+  '/planner': ['The Wedding Planner', 'Brand intake and planning workspace'],
+  '/handoff': ['Creative handoff', 'Approvals, campaigns and plans'],
+  '/measurement': ['Campaign evidence', 'Observations, proposals and reviews'],
   '/commercial-desk': ['Commercial Desk', 'Quotes, orders and fulfillment (staff)'],
   '/financial-review': ['Financial review', 'Ledger review (payments stay disabled)'],
-  '/planner': ['Planner workspace', 'Brand intake, production, handoff, measurement'],
   '/ai-workspace': ['AI workspace', 'Controlled AI drafts (consent and budget enforced)'],
   '/advertiser': ['Advertiser portal', 'Advertiser dashboard (sign-in)'],
   '/creator': ['Creator portal', 'Creator dashboard (sign-in)'],
@@ -180,8 +185,11 @@ const departmentLabels = {
 const productionApplicationOrigin = 'https://app.alphacreativecontent.com';
 const departmentRedirects = vercelConfig.redirects || [];
 for (const r of departmentRedirects) {
-  const target = new URL(r.destination);
-  if (target.origin !== productionApplicationOrigin || target.username || target.password || r.permanent !== false || !departmentLabels[r.source])
+  // Either the corporate home's own Ask Alpha anchor, or the production application origin over HTTPS.
+  const sameOriginAnchor = /^\/#[a-z-]+$/.test(r.destination);
+  const target = new URL(r.destination, 'https://alphacreativecontent.com');
+  if ((!sameOriginAnchor && (target.origin !== productionApplicationOrigin || target.username || target.password))
+      || r.permanent !== false || !departmentLabels[r.source])
     throw new Error('Department redirect must be a labelled temporary redirect to the production application origin: ' + r.source);
 }
 if (departmentRedirects.length !== Object.keys(departmentLabels).length) throw new Error('Department index and redirects differ');

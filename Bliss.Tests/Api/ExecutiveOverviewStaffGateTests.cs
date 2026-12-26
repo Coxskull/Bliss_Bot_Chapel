@@ -395,7 +395,9 @@ public sealed class ExecutiveOverviewStaffGateTests
         Assert.True(redirects.Length >= 10);
         foreach (var r in redirects)
         {
-            Assert.StartsWith("https://app.alphacreativecontent.com/", r.GetProperty("destination").GetString());
+            var destination = r.GetProperty("destination").GetString()!;
+            Assert.True(destination.StartsWith("https://app.alphacreativecontent.com/", StringComparison.Ordinal)
+                || System.Text.RegularExpressions.Regex.IsMatch(destination, "^/#[a-z-]+$"), destination);
             Assert.False(r.GetProperty("permanent").GetBoolean());
             Assert.Matches("^/[a-z-]+$", r.GetProperty("source").GetString()!);
         }
