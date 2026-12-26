@@ -200,9 +200,13 @@ public static class PublicAdvertiserRegistrationGate
 
     // AGM-015 T02: commercial review/preview for staff (Runtime:CommercialReview:StaffAccessEnabled). Exact paths only; the
     // controllers additionally require the staff identity and role (CommercialReviewAccess). Issuance is never listed.
+    // The custom-quote order readback joined this lane (#575 8088156027): it answered the registration-only 503 on the staff
+    // Commercial Desk. It stays closed to the restricted-preview gate and to staff preparation alone; the controller still
+    // requires the desk switch, staff preparation and issuer-bound staff. Issue, reconcile and production writes stay unlisted.
     public static bool CommercialReviewStaffPath(string? method, string value) =>
         string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             ? string.Equals(value, "/api/internal/customer-budget-links", StringComparison.Ordinal)
+                || string.Equals(value, "/api/internal/custom-quote-desk/orders", StringComparison.Ordinal)
             : string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase)
                 && (string.Equals(value, "/api/internal/customer-budget-links", StringComparison.Ordinal)
                     || string.Equals(value, "/api/internal/customer-budget-links/unlink", StringComparison.Ordinal)
@@ -273,11 +277,7 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/slot-ledger", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase)
-                // Read-only custom-quote order readback for the staff Commercial Desk (#575 8088156027: it answered the
-                // registration-only 503). The controller still requires the desk switch, staff preparation and issuer-bound
-                // staff; issue, reconcile and production writes stay unlisted.
-                || string.Equals(value, "/api/internal/custom-quote-desk/orders", StringComparison.Ordinal))) return true;
+                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
         if (staffCreativePreparationEnabled && staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
         {
