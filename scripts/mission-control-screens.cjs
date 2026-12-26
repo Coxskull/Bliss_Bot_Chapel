@@ -59,6 +59,18 @@ const watchdog = setTimeout(() => { console.error(`WATCHDOG: no completion after
     await page.waitForTimeout(1200); // the SPA may poll; never wait for network idle
     const views = await page.evaluate(() => [...document.querySelectorAll(".nav-item[data-view]")].map(a => a.dataset.view));
     assert.ok(views.length >= 20, `found ${views.length} Mission Control views`);
+    // P0 departments: every department link is a same-origin page that exists in this checkout (Financial review is the
+    // SPA built into the container image, so only its route is checked). Factory opens the production preparation page.
+    const departments = await page.evaluate(() => [...document.querySelectorAll(".nav-item[data-department]")]
+      .map(a => ({ id: a.dataset.department, href: a.getAttribute("href")})));
+    assert.deepEqual(departments.map(d => d.id), ["planner", "academy", "academy-assessment", "factory", "handoff", "measurement",
+      "commercial-desk", "financial-review", "ai-workspace"], `${vp}: department navigation`);
+    for (const d of departments) {
+      assert.ok(d.href.startsWith("/") && !d.href.startsWith("//"), `${vp} ${d.id}: same-origin link`);
+      if (d.id === "financial-review") { assert.equal(d.href, "/operations/financial-review/"); continue; }
+      assert.ok(fs.existsSync(path.join(pub, d.href)), `${vp} ${d.id}: ${d.href} exists in frontend/public`);
+    }
+    assert.equal(departments.find(d => d.id === "factory").href, "/staff-creative-preparation.html");
     const brandVars = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--agm-navy").trim());
     assert.equal(brandVars.toLowerCase(), "#071b33", "shared AGM-023 maritime tokens resolve inside Mission Control");
     // AGM-UI-360-004 hero artwork: decorative, decoded, and never on top of the overview actions.
