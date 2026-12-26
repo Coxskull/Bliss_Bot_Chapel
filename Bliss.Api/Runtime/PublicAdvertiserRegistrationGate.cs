@@ -420,7 +420,7 @@ public static class PublicAdvertiserRegistrationGate
         "bliss/matches", "campaign-bindings", "campaign-placement-runs", "campaign-placements", "campaigns", "content-items",
         "creator-ingestions", "creators", "data-provenances", "economics", "match-evaluation-runs", "match-formation-runs",
         "match-review-decisions", "match-reviews", "network-accesses", "operations", "program-accesses", "rule-versions",
-        "runtime", "wedding-planner", "financials/mock-review"
+        "runtime", "wedding-planner", "financials/mock-review", "internal/factory-console"
     }.Select(p => p.Split('/')).ToArray();
     private static readonly System.Text.RegularExpressions.Regex StaffConsoleSegment =
         new(@"\A[a-z0-9]+(-[a-z0-9]+)*\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);

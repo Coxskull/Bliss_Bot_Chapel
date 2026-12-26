@@ -238,6 +238,12 @@ builder.Services.AddHttpClient<IControlledAiProvider, ConfiguredControlledAiProv
 {
     client.Timeout = Timeout.InfiniteTimeSpan;
 }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+// #983 Mission Control Factory view: fixed read-only Factory readings over the existing Bliss read channel.
+builder.Services.AddHttpClient<FactoryConsoleReader>(client =>
+{
+    client.BaseAddress = FactoryOrigin.Base;
+    client.Timeout = TimeSpan.FromSeconds(30);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddHttpClient<StarterLivePaymentReadback>(client =>
 {
     client.Timeout = Timeout.InfiniteTimeSpan;
