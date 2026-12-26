@@ -82,6 +82,18 @@ public sealed class SyntheticOpportunityFixtureTests : IClassFixture<BlissApiFac
         Assert.NotEqual("CREATED", match.MatchStatus);
         Assert.DoesNotContain(EligibilityReasonCodes.OpportunityInactive, await client.GetStringAsync($"/api/bliss/matches/{match.BlissMatchId}/evaluation-runs"));
 
+        // Human review on the synthetic match follows the normal rules: a REVIEW_REQUIRED match is approved by an operator,
+        // any other status cannot be approved. Nothing is sent or charged either way.
+        var review = new MatchReviewRequest("SyntheticFixture", $"fixture-review-{key:N}", match.BlissMatchId, "FIXTURE_OPERATOR", "APPROVE",
+            "Synthetic TEST fixture review.");
+        var reviewed = await client.PostAsJsonAsync("/api/match-review-decisions", review);
+        if (match.MatchStatus == "REVIEW_REQUIRED")
+        {
+            Assert.Equal(HttpStatusCode.Created, reviewed.StatusCode);
+            Assert.Equal("APPROVED", (await reviewed.Content.ReadFromJsonAsync<MatchReviewResultDto>())!.ResultingMatchStatus);
+        }
+        else Assert.Equal(HttpStatusCode.BadRequest, reviewed.StatusCode);
+
         using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
