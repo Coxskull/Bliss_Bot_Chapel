@@ -18,14 +18,21 @@ function factoryLabel(key) {
 function factoryScalar(value) {
   if (value === null || value === undefined) return "Not recorded";
   if (typeof value === "boolean") return value ? "Yes" : "No";
+  if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? "" : "s"}`;
+  // A nested object is summarised by its own scalar fields; never rendered as "[object Object]".
+  if (typeof value === "object") {
+    const parts = Object.entries(value).filter(([, v]) => v === null || typeof v !== "object")
+      .map(([k, v]) => `${factoryLabel(k)}: ${v === null ? "Not recorded" : typeof v === "boolean" ? (v ? "Yes" : "No") : String(v)}`);
+    return parts.length ? parts.join(" · ") : "Details recorded";
+  }
   return String(value);
 }
 function factoryTable(rows, headers) {
   return `<table class="agm-table agm-table--compact"><thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${
     rows.map(r => `<tr>${r.map(c => `<td>${escapeHtml(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
-// Facts: top-level scalars, one level of nested scalars, and array sizes. Arrays of objects also get a row table
-// (first 10 rows, scalar columns only).
+// Facts: top-level scalars, one level of nested values (deeper objects summarised by their scalar fields), and array
+// sizes. Arrays of objects also get a row table (first 10 rows, columns that are scalar in every row).
 function factoryRender(payload) {
   const facts = [], lists = [];
   for (const [key, value] of Object.entries(payload || {})) {
@@ -33,14 +40,16 @@ function factoryRender(payload) {
       facts.push([factoryLabel(key), `${value.length} item${value.length === 1 ? "" : "s"}`]);
       const objects = value.filter(x => x && typeof x === "object" && !Array.isArray(x));
       if (objects.length) {
-        const columns = [...new Set(objects.flatMap(o => Object.keys(o).filter(k => o[k] === null || typeof o[k] !== "object")))].slice(0, 8);
+        // A column is scalar only if no row holds an object there (a field that is null in one row and an object in another
+        // is summarised, not stringified).
+        const columns = [...new Set(objects.flatMap(o => Object.keys(o)))]
+          .filter(k => objects.every(o => o[k] === null || o[k] === undefined || typeof o[k] !== "object")).slice(0, 8);
         if (columns.length) lists.push(`<h4>${escapeHtml(factoryLabel(key))}</h4>` +
           factoryTable(objects.slice(0, 10).map(o => columns.map(c => factoryScalar(o[c]))), columns.map(factoryLabel)));
       }
     } else if (value && typeof value === "object") {
       for (const [sub, inner] of Object.entries(value))
-        if (inner === null || typeof inner !== "object") facts.push([`${factoryLabel(key)} · ${factoryLabel(sub)}`, factoryScalar(inner)]);
-        else if (Array.isArray(inner)) facts.push([`${factoryLabel(key)} · ${factoryLabel(sub)}`, `${inner.length} items`]);
+        facts.push([`${factoryLabel(key)} · ${factoryLabel(sub)}`, factoryScalar(inner)]);
     } else {
       facts.push([factoryLabel(key), factoryScalar(value)]);
     }

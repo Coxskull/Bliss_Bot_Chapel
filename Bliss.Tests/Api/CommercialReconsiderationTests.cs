@@ -260,6 +260,22 @@ public sealed class CommercialReconsiderationTests
     [Fact]
     public void Order_ledger_route_is_exact_staff_get_only() => ExactStaffGet("/api/internal/commercial-opportunities/orders");
 
+    [Fact]
+    public void Custom_quote_order_readback_opens_only_with_the_commercial_review_lane_and_writes_stay_closed()
+    {
+        const string path = "/api/internal/custom-quote-desk/orders";
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path)));
+        // Staff preparation alone (and the restricted preview) still does not open it.
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), staffCreativePreparationEnabled: true));
+        Assert.True(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path), commercialReviewStaffEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString(path), commercialReviewStaffEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path + "/x"), commercialReviewStaffEnabled: true));
+        Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString("/api/internal/custom-quote-desk/ORDERS"), commercialReviewStaffEnabled: true));
+        foreach (var write in new[] { "issue", "reconcile", "production-orders" })
+            Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("POST", new PathString("/api/internal/custom-quote-desk/" + write),
+                commercialReviewStaffEnabled: true, staffCreativePreparationEnabled: true, staffCreativeReadinessEnabled: true), write);
+    }
+
     private static void ExactStaffGet(string path)
     {
         Assert.False(PublicAdvertiserRegistrationGate.IsAllowed("GET", new PathString(path)));
