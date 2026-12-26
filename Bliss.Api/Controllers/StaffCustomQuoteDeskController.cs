@@ -253,6 +253,9 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
         catch (System.Data.Common.DbException) { return StatusCode(503); }
     }
 
+    // Commercial-review readers: every action off, whatever the stage.
+    public static readonly object ReadOnlyCapabilities = new { reconcile = false, startProduction = false, resolvePaymentReview = false, recordProduction = false };
+
     // Staff capabilities as advertised: production controls only when they could actually be executed now.
     public static object StaffCapabilityView(CustomQuoteFulfillment.StaffCapabilities can, bool productionExecutable) => new
     {
@@ -276,18 +279,24 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
     public async Task<IActionResult> Orders([FromServices] ICustomQuoteCheckoutProvider provider, CancellationToken ct)
     {
         Response.Headers.CacheControl = "private, no-store";
-        if (!Allowed()) return StatusCode(403);
+        // Operating staff (desk switch + staff preparation + issuer-bound staff) see the actions they may take. Listed staff on
+        // the commercial review lane (Runtime:CommercialReview:StaffAccessEnabled + approved subject + staff role, no customer
+        // or creator scope) get the same readback with every action off: reading never enables reconcile, production,
+        // issuance or payment, which keep requiring Allowed() and their own switches.
+        var operate = Allowed();
+        if (!operate && !CommercialReviewAccess.CanRead(User, auth, config)) return StatusCode(403);
         try
         {
             await using var connection = new NpgsqlConnection(ConnectionString());
             await connection.OpenAsync(ct);
-            if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct)) return Ok(new { items = Array.Empty<object>(), schema = "ABSENT" });
+            if (!await CustomQuoteOfferStore.SchemaPresentAsync(connection, ct))
+                return Ok(new { items = Array.Empty<object>(), schema = "ABSENT", access = operate ? "OPERATE" : "READ_ONLY" });
             var orders = await CustomQuoteFulfillmentReader.StaffOrdersAsync(connection, DateTimeOffset.UtcNow, CustomQuoteFulfillmentReader.MaximumOffers, ct);
             var evidence = await CustomQuoteFulfillmentReader.LoadAsync(connection, null, orders.Select(o => o.Offer.Id).ToList(), ct);
-            var reconciliation = CustomQuoteCheckout.Enabled(config) && provider.Configured && CustomQuoteDesk.BindingKey(config) is not null;
+            var reconciliation = operate && CustomQuoteCheckout.Enabled(config) && provider.Configured && CustomQuoteDesk.BindingKey(config) is not null;
             // Advertised production controls are executable controls: the same switch and installed schema the write
             // actions require. Financial readiness (fulfillment.productionAuthorized) is reported separately.
-            var productionExecutable = CustomQuoteProductionStore.Enabled(config)
+            var productionExecutable = operate && CustomQuoteProductionStore.Enabled(config)
                 && await CustomQuoteFulfillmentReader.ProductionSchemaPresentAsync(connection, null, ct);
             return Ok(new
             {
@@ -304,7 +313,7 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                         amountFormatted = Iso4217.Format(o.Offer.AmountMinor, o.Offer.CurrencyCode), issuedAt = o.Offer.IssuedAt,
                         expiresAt = o.Offer.ExpiresAt, acceptedAt = o.AcceptedAt, offerState = o.State,
                         fulfillment = new { stage = stage.Code, nextStep = stage.NextStep, nextActor = stage.NextActor, productionAuthorized = stage.ProductionAuthorized },
-                        capabilities = StaffCapabilityView(can, productionExecutable),
+                        capabilities = operate ? StaffCapabilityView(can, productionExecutable) : ReadOnlyCapabilities,
                         production = e.ProductionOrderId is { } productionOrderId ? new
                         {
                             orderId = productionOrderId,
@@ -318,7 +327,8 @@ public sealed class StaffCustomQuoteDeskController(BlissDbContext db, BlissAuthe
                         }
                     };
                 }),
-                schema = "PRESENT"
+                schema = "PRESENT",
+                access = operate ? "OPERATE" : "READ_ONLY"
             });
         }
         catch (System.Data.Common.DbException) { return StatusCode(503); }

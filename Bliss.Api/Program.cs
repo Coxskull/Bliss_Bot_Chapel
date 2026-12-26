@@ -1023,6 +1023,16 @@ app.MapGet(
         "/operations",
         () => Results.File(Path.Combine(operationsFrontend, "index.html"), "text/html"))
     .AllowAnonymous();
+// The financial review is its own built SPA (Dockerfile copies it to operations/financial-review/). Its canonical
+// directory URL must serve that app, not fall through to the Mission Control shell below (#575 8088156027). Without the
+// built app the URL is 404, never the generic console. The page is static; its APIs keep the reviewer boundary.
+var financialReviewIndex = Path.Combine(operationsFrontend, "financial-review", "index.html");
+// One endpoint: routing treats the slash and no-slash forms as the same template (two endpoints would be ambiguous).
+app.MapGet("/operations/financial-review", (HttpContext context) =>
+        !(context.Request.Path.Value ?? "").EndsWith('/') ? Results.Redirect("/operations/financial-review/")
+        : File.Exists(financialReviewIndex) ? Results.File(financialReviewIndex, "text/html")
+        : Results.NotFound())
+    .AllowAnonymous();
 app.MapFallbackToFile(
         "/operations/{*path:nonfile}",
         "index.html",
