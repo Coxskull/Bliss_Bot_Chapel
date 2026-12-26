@@ -80,7 +80,7 @@ public sealed class SyntheticOpportunityFixtureTests : IClassFixture<BlissApiFac
         Assert.Equal(HttpStatusCode.Created, formed.StatusCode);
         var match = (await formed.Content.ReadFromJsonAsync<MatchFormationResultDto>())!;
         Assert.NotEqual("CREATED", match.MatchStatus);
-        Assert.DoesNotContain(EntityStatuses.OpportunityInactive, await client.GetStringAsync($"/api/bliss/matches/{match.BlissMatchId}/evaluation-runs"));
+        Assert.DoesNotContain(EligibilityReasonCodes.OpportunityInactive, await client.GetStringAsync($"/api/bliss/matches/{match.BlissMatchId}/evaluation-runs"));
 
         using (var scope = app.Services.CreateScope())
         {
