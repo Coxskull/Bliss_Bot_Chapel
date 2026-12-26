@@ -169,4 +169,23 @@ public sealed class FrontendTests : IClassFixture<BlissApiFactory>
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("Match certificates", body);
     }
+
+    [Fact]
+    public async Task Financial_review_directory_url_never_falls_back_to_the_mission_control_shell()
+    {
+        var client = _factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        var bare = await client.GetAsync("/operations/financial-review");
+        Assert.True(bare.StatusCode is HttpStatusCode.Redirect or HttpStatusCode.Found, bare.StatusCode.ToString());
+        Assert.Equal("/operations/financial-review/", bare.Headers.Location?.OriginalString);
+
+        // The built review app is copied in by the Dockerfile; without it the canonical URL is 404, not the console shell.
+        var canonical = await client.GetAsync("/operations/financial-review/");
+        var body = await canonical.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("Match certificates", body);
+        Assert.True(canonical.StatusCode is HttpStatusCode.OK or HttpStatusCode.NotFound, canonical.StatusCode.ToString());
+
+        // Other client routes still fall back to the dashboard.
+        Assert.Contains("Match certificates", await (await client.GetAsync("/operations/matches")).Content.ReadAsStringAsync());
+    }
 }

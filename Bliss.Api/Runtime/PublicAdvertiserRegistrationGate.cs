@@ -273,7 +273,11 @@ public static class PublicAdvertiserRegistrationGate
                 || string.Equals(value, "/api/internal/commercial-proposal/slot-ledger", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(value, "/api/internal/commercial-fleet-quote/review", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase))) return true;
+                || string.Equals(value, "/api/internal/customer-budget-links", StringComparison.OrdinalIgnoreCase)
+                // Read-only custom-quote order readback for the staff Commercial Desk (#575 8088156027: it answered the
+                // registration-only 503). The controller still requires the desk switch, staff preparation and issuer-bound
+                // staff; issue, reconcile and production writes stay unlisted.
+                || string.Equals(value, "/api/internal/custom-quote-desk/orders", StringComparison.Ordinal))) return true;
         // Exact read-only staff gallery routes; controller independently checks issuer-bound staff and configured credential.
         if (staffCreativePreparationEnabled && staffCreativeReadinessEnabled && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
         {
