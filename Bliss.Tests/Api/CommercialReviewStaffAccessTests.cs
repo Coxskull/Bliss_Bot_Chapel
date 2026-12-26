@@ -210,4 +210,49 @@ public sealed class CommercialReviewStaffAccessTests : IClassFixture<OidcSecurit
         Assert.Equal(HttpStatusCode.Forbidden, (await staff.GetAsync("/api/internal/creative-preparation/queue")).StatusCode);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await staff.GetAsync("/api/internal/commercial-fleet-quote/unlisted")).StatusCode);
     }
+
+    // #575 8088156027 item 2 / review 8088448478: the custom-quote orders readback opens to listed commercial-review staff as a
+    // read-only view, at the edge gate and in the controller, with the desk switch off (as in production). Writes stay closed.
+    [Fact]
+    public async Task Orders_readback_is_read_only_for_listed_review_staff_and_refused_for_everyone_else()
+    {
+        const string Orders = "/api/internal/custom-quote-desk/orders";
+        await using (var baseOff = new OidcSecurityApiFactory())
+        await using (var off = Restricted(baseOff, commercialReview: false))
+        {
+            using var staffOff = Client(off, "bliss.operator", "Operator");
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await staffOff.GetAsync(Orders)).StatusCode);   // gate closed without the switch
+        }
+
+        await using var baseFactory = new OidcSecurityApiFactory();
+        await using var app = Restricted(baseFactory, commercialReview: true);
+        using var anonymous = Client(app, null);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync(Orders)).StatusCode);
+        foreach (var (role, name, scoped) in new[]
+                 {
+                     ("", "Signed-in user", false), ("bliss.advertiser", "Customer", true), ("bliss.operator", "Scoped operator", true),
+                     ("bliss.viewer", "Viewer", false), ("bliss.operator", "Unlisted operator", false)
+                 })
+        {
+            using var refused = Client(app, role, name, scoped ? Guid.NewGuid() : null);
+            Assert.Equal(HttpStatusCode.Forbidden, (await refused.GetAsync(Orders)).StatusCode);
+        }
+        foreach (var (role, name) in new[] { ("bliss.reviewer", "Reviewer"), ("bliss.operator", "Operator") })
+        {
+            using var reader = Client(app, role, name);
+            var status = (await reader.GetAsync(Orders)).StatusCode;
+            Assert.NotEqual(HttpStatusCode.Forbidden, status);       // past the gate and the controller's access check
+            Assert.NotEqual(HttpStatusCode.Unauthorized, status);
+            // Reading never opens the order actions: the desk switch is off, so they refuse at the gate or the controller.
+            foreach (var write in new[] { "/api/internal/custom-quote-desk/reconcile", "/api/internal/custom-quote-desk/production-orders",
+                         "/api/internal/custom-quote-desk/issue", Orders })
+            {
+                var refusedWrite = await Post(reader, write);
+                Assert.True(refusedWrite is HttpStatusCode.ServiceUnavailable or HttpStatusCode.Forbidden or HttpStatusCode.MethodNotAllowed,
+                    write + " " + refusedWrite);
+            }
+        }
+        Assert.Equal(new { reconcile = false, startProduction = false, resolvePaymentReview = false, recordProduction = false }.ToString(),
+            Bliss.Api.Controllers.StaffCustomQuoteDeskController.ReadOnlyCapabilities.ToString());
+    }
 }

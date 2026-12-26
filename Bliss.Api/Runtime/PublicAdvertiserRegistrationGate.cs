@@ -202,7 +202,8 @@ public static class PublicAdvertiserRegistrationGate
     // controllers additionally require the staff identity and role (CommercialReviewAccess). Issuance is never listed.
     // The custom-quote order readback joined this lane (#575 8088156027): it answered the registration-only 503 on the staff
     // Commercial Desk. It stays closed to the restricted-preview gate and to staff preparation alone; the controller still
-    // requires the desk switch, staff preparation and issuer-bound staff. Issue, reconcile and production writes stay unlisted.
+    // admits operating staff (desk switch, staff preparation, issuer-bound staff) or, read-only with every action
+    // off, listed commercial-review staff (CommercialReviewAccess). Issue, reconcile and production writes stay unlisted.
     public static bool CommercialReviewStaffPath(string? method, string value) =>
         string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)
             ? string.Equals(value, "/api/internal/customer-budget-links", StringComparison.Ordinal)
@@ -451,9 +452,6 @@ public static class PublicAdvertiserRegistrationGate
     {
         "/api/bliss/matches", "/api/bliss/matches/{id}/evaluate-rules",
         "/api/creator-ingestions", "/api/campaign-placements", "/api/match-review-decisions",
-        // Chapel TEST acceptance: creates a NEW SYNTHETIC_FIXTURE ACTIVE opportunity only (never verifiable, never a real
-        // quote, placement, send or payment); existing opportunities are not touched.
-        "/api/advertiser-opportunities/synthetic-fixtures",
         "/api/economics/quotes", "/api/economics/quotes/{id}/approvals", "/api/economics/quotes/{id}/outcomes",
         "/api/economics/campaign-performance", "/api/economics/compensation-illustrations",
         "/api/economics/historical-placements", "/api/economics/recommendations",
