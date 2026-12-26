@@ -460,7 +460,21 @@ public static class PublicAdvertiserRegistrationGate
         // modelCalls is always 0 and delivery NOT_SENT. Academy image generation stays closed: its legacy generator owns no
         // USD ledger (CreativeGenerationOptions.Configured refuses OpenAI), so it is not an authorized metered path.
         "/api/operations/blueprint/ask", "/api/operations/blueprint/adapt",
-        "/api/audit/verify"
+        "/api/audit/verify",
+        // P0 milestone 2: Planner workflow (Brand DNA -> Academy production -> Handoff -> Measurement), exact shapes from
+        // brand-intake.js, production.js, campaign-handoff.js and campaign-measurement.js. No provider calls (candidates
+        // are staff-supplied files; ControlledAi stays its own route); controllers keep workspace access, Review policy and
+        // idempotency. Academy geography evidence is not listed.
+        "/api/wedding-planner/workspaces/{id}/brand-dna", "/api/wedding-planner/workspaces/{id}/brand-dna/confirm",
+        "/api/wedding-planner/workspaces/{id}/production/briefs",
+        "/api/wedding-planner/workspaces/{id}/production/briefs/{id}/candidates",
+        "/api/wedding-planner/workspaces/{id}/production/briefs/{id}/candidates/{id}/reviews",
+        "/api/wedding-planner/workspaces/{id}/handoff/candidates/{id}/approvals",
+        "/api/wedding-planner/workspaces/{id}/handoff/campaigns", "/api/wedding-planner/workspaces/{id}/handoff/plans",
+        "/api/wedding-planner/workspaces/{id}/measurement/observations", "/api/wedding-planner/workspaces/{id}/measurement/proposals",
+        "/api/wedding-planner/workspaces/{id}/measurement/proposals/{id}/reviews",
+        // Financial review notes (the console's only financial write; the mock review never moves money).
+        "/api/financials/mock-review/notes"
     };
     public static bool StaffConsoleWritePath(string? method, string value)
     {
