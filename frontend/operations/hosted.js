@@ -4,7 +4,7 @@ function yesNo(value) {
 
 async function loadHosted() {
   const board = await api("/api/operations/hosted");
-  $("#hosted-notice").textContent = "This reading records the process posture. Hosted acceptance is not claimed. A local database is not a hosted database. An identity provider was not contacted. A backup drill was not run. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#hosted-notice"), "This reading records the process posture. Hosted acceptance is not claimed. A local database is not a hosted database. An identity provider was not contacted. A backup drill was not run. Green does not send. Delivery remains NOT_SENT.");
   $("#hosted-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Environment ${board.environmentName || ""}. Hosted acceptance claimed ${yesNo(board.hostedAcceptanceClaimed)}. Identity contacted ${yesNo(board.identityContacted)}. Backup drill run ${yesNo(board.backupDrillRun)}.`;
   const gates = [
     ["Production gates", board.productionGatesApplied ? "Applied" : "Not applied"],

@@ -1,6 +1,6 @@
 async function loadDiscovery() {
   const board = await api("/api/operations/discovery");
-  $("#discovery-notice").textContent = board.notice || "";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#discovery-notice"), board.notice || "");
   $("#discovery-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Green does not send.`;
   const facts = [
     ["Stored prospects", board.stored],

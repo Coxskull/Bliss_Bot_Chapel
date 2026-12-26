@@ -425,3 +425,4 @@ body{background:radial-gradient(1200px 600px at 100% -10%,#dbe6f6 0,transparent 
 .note-more { display:inline; }
 .note-more summary { display:inline; cursor:pointer; font-weight:700; text-decoration:underline; text-underline-offset:3px; }
 .note-more[open] { display:block; margin-top:6px; }
+p + .note-more { display:block; margin:-4px 0 10px; }

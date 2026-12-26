@@ -1,7 +1,7 @@
 async function loadHandoff(tenant) {
   const query = tenant ? `?tenant=${encodeURIComponent(tenant)}` : "";
   const board = await api(`/api/operations/handoff${query}`);
-  $("#handoff-notice").textContent = "A qualified advertiser and a stored creator are handed to DeterministicRuleEvaluator. The handoff does not open a match certificate. A preserved advertiser is not handed off. A duplicate pair is not a second row. Another tenant's handoff is not shown. This is not a win. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#handoff-notice"), "A qualified advertiser and a stored creator are handed to DeterministicRuleEvaluator. The handoff does not open a match certificate. A preserved advertiser is not handed off. A duplicate pair is not a second row. Another tenant's handoff is not shown. This is not a win. Green does not send. Delivery remains NOT_SENT.");
   $("#handoff-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Green does not send. The rule is ${board.ruleName || "not recorded"}.`;
   const advertisers = board.advertisers || [];
   const selected = board.tenant || tenant || advertisers.find(item => item.qualified)?.tenantKey || "";

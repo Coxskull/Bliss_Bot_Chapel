@@ -137,7 +137,7 @@ async function loadAcademy() {
 
 async function loadAcademyBoard() {
   const board = await api("/api/operations/academy");
-  $("#academy-notice").textContent = board.notice;
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#academy-notice"), board.notice);
   $("#academy-delivery").textContent = `Delivery ${board.delivery}. Model calls ${board.modelCalls}. Campaign ready ${board.campaignReady ? "Yes" : "No"}.`;
   const lessons = board.lessons || [];
   const creator = board.adCreator || {};

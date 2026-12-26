@@ -1,7 +1,7 @@
 async function loadLedger() {
   const board = await api("/api/operations/ledger");
-  $("#ledger-notice").textContent = board.notice || "";
-  $("#ledger-budget-notice").textContent = board.budgetNotice || "";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#ledger-notice"), board.notice || "");
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#ledger-budget-notice"), board.budgetNotice || "");
   $("#ledger-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Green does not send.`;
   const services = (board.services || []).map(service =>
     `<tr><td>${escapeHtml(service.displayName)}</td><td>${escapeHtml(service.classificationLine)}</td><td>${escapeHtml(service.status)}</td><td>${escapeHtml(service.costLine)}</td></tr>`).join("");

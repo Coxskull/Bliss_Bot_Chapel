@@ -1,7 +1,7 @@
 async function loadLearning(prospect) {
   const query = prospect ? `?prospect=${encodeURIComponent(prospect)}` : "";
   const board = await api(`/api/operations/learning${query}`);
-  $("#learning-notice").textContent = "A research note is appended only after the laboratory graduates. No authorized traffic is on file. The note does not change production. Research does not control production. A model is not the record. Seven grooming models are not configured. This is not a traffic count. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#learning-notice"), "A research note is appended only after the laboratory graduates. No authorized traffic is on file. The note does not change production. Research does not control production. A model is not the record. Seven grooming models are not configured. This is not a traffic count. Green does not send. Delivery remains NOT_SENT.");
   const scenarios = `${board.laboratoryPassedCount ?? 0} of ${board.laboratoryScenarios ?? 0}`;
   $("#learning-delivery").textContent = board.laboratoryPassed
     ? `Laboratory ${scenarios} graduated. Production was not changed. Delivery ${board.delivery || "NOT_SENT"}. Model calls ${board.modelCalls ?? 0}.`
