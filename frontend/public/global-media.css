@@ -31,3 +31,9 @@
 @media (max-width: 1080px) {
   .agm-corporate .agx-span-4 > .journey, .agm-corporate main > .journey { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Progressive disclosure for longer explanations (owner relay 8089060051): inherits the section's own text colour. */
+.agm-more { margin: .25rem 0 .75rem; }
+.agm-more > summary { cursor: pointer; font-weight: 700; font-size: .9em; letter-spacing: .02em; text-decoration: underline; text-underline-offset: 3px; }
+.agm-more > summary:focus-visible { outline: 2px solid #e8d39a; outline-offset: 3px; }
+.agm-more > p { margin: .4rem 0 0; }
