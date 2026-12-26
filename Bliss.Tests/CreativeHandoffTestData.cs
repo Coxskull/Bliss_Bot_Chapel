@@ -15,11 +15,15 @@ internal sealed record CreativeHandoffFixture(WeddingPlannerWorkspaceResult Work
 internal static class CreativeHandoffTestData
 {
     public const string Png = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAAAI0lEQVR4nGMI0Oj5P5CYYdQBow4YdcCoA0YdMOqAUQcMtAMAujoGPVlqwssAAAAASUVORK5CYII=";
-    public static async Task<CreativeHandoffFixture> Seed(BlissDbContext db, IWebHostEnvironment environment)
+    public static async Task SeedReferenceData(BlissDbContext db)
     {
         await new Phase1DataSeeder(db).SeedAsync(); await new Phase2DataSeeder(db).SeedAsync();
         await new EconomicsDataSeeder(db).SeedAsync(); await new EconomicsPhase2DataSeeder(db).SeedAsync();
         await new EconomicsPhase3DataSeeder(db).SeedAsync(); await new EconomicsPhase4DataSeeder(db).SeedAsync();
+    }
+    public static async Task<CreativeHandoffFixture> Seed(BlissDbContext db, IWebHostEnvironment environment)
+    {
+        await SeedReferenceData(db);
         var workspace = await new WeddingPlannerService(db).OpenPrimaryWorkspaceAsync(Phase2DataSeeder.Advertiser2Id,
             "HANDOFF_TEST", "fixture-workspace", true, null, "OPERATOR", "Fixture operator", "fixture");
         var brandService = new WeddingPlannerBrandDnaService(db);
@@ -34,7 +38,14 @@ internal static class CreativeHandoffTestData
         var review = (await production.ReviewAsync(workspace, brief.Id, candidate.Id,
             new RecordProductionReview(0, "PASS", "PASS", "PASS", "PASS", "PASS", false, "Synthetic instructor decision for authority tests", "", "", "fixture-review"),
             "OPERATOR", "Fixture QA", "fixture", default)).Row;
-        var campaign = new Campaign { Id = Guid.NewGuid(), AdvertiserOpportunityId = Phase2DataSeeder.OpportunityBrId, Name = "TEST handoff campaign", AuthorityStatus = Bliss.Domain.Common.RecordAuthorityStatuses.SyntheticFixture, CreatedAt = DateTime.UtcNow };
+        var economics = await SeedAcceptedEconomics(db);
+        return new(workspace, brief.Id, candidate.Id, review.Id, economics.Campaign, economics.QuoteLine, economics.Quote, economics.Amount);
+    }
+    // Accepted fictional Economics for the Brazil opportunity (campaign, overlay benchmark, rate recommendation, approved and
+    // accepted quote). No Planner records: callers that exercise the Planner chain over HTTP build those themselves.
+    public static async Task<(Guid Campaign, Guid QuoteLine, Guid Quote, decimal Amount)> SeedAcceptedEconomics(BlissDbContext db)
+    {
+        var campaign =new Campaign { Id = Guid.NewGuid(), AdvertiserOpportunityId = Phase2DataSeeder.OpportunityBrId, Name = "TEST handoff campaign", AuthorityStatus = Bliss.Domain.Common.RecordAuthorityStatuses.SyntheticFixture, CreatedAt = DateTime.UtcNow };
         db.Add(campaign); await db.SaveChangesAsync();
         // Explicitly fictional overlay benchmark; never modify or invent production Economics data.
         var baseline = await db.InventoryRateBenchmarks.AsNoTracking().FirstAsync(x => x.GeographicMarketId == EconomicsDataSeeder.ManilaId
@@ -55,7 +66,7 @@ internal static class CreativeHandoffTestData
         await quoteService.DecideApprovalAsync(new(quote.Quote.Id, version, QuoteApprovalDecisions.Approved, "Fixture quote reviewer", "Fictional approval", "HANDOFF_TEST", "fixture-quote-approval"));
         await quoteService.RecordOutcomeAsync(new(quote.Quote.Id, version, QuoteOutcomeResponses.Accepted, "Fixture owner", "Fictional acceptance", null, "HANDOFF_TEST", "fixture-quote-accept"));
         var line = quote.Quote.Versions.Single(x => x.Id == version).LineItems.Single();
-        return new(workspace, brief.Id, candidate.Id, review.Id, campaign.Id, line.Id, quote.Quote.Id, line.LineAmount);
+        return (campaign.Id, line.Id, quote.Quote.Id, line.LineAmount);
     }
     public static DecideCandidateApproval Approval(CreativeHandoffFixture f, string stage, string key, int version = 0, string decision = "APPROVE") =>
         new(stage, decision, f.Review, stage == "INVENTORY_FIT" ? CreativeHandoffFixture.Slot : null,
