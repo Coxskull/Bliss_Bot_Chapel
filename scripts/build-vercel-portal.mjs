@@ -194,18 +194,65 @@ for (const r of departmentRedirects) {
 }
 if (departmentRedirects.length !== Object.keys(departmentLabels).length) throw new Error('Department index and redirects differ');
 const escapeText = value => value.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const departmentItems = departmentRedirects.map(r => `<li class="agm-kpi"><a href="${r.source}">${escapeText(departmentLabels[r.source][0])}</a> <span>${escapeText(departmentLabels[r.source][1])}</span></li>`).join('\n');
+// Group the existing canonical routes into work areas; never invent a new endpoint.
+const departmentGroups = [
+  ['Command', ['/operations', '/executive', '/mission-control', '/fleet']],
+  ['Creative production', ['/factory', '/academy', '/academy-assessment', '/planner', '/handoff', '/measurement']],
+  ['Commercial', ['/chapel', '/commercial-desk', '/financial-review', '/ai-workspace']],
+  ['Customer access', ['/ask-alpha', '/advertiser', '/creator', '/sign-in']]
+];
+const departmentDescriptions = {
+  '/operations': 'Operations console', '/executive': 'Executive readings',
+  '/mission-control': 'Activity and commands', '/fleet': 'Fleets and lane tempo',
+  '/factory': 'Campaign preparation and artwork', '/academy': 'Briefs, candidates and reviews',
+  '/academy-assessment': 'Internal assessment', '/planner': 'Brand intake and planning',
+  '/handoff': 'Approvals and handoff', '/measurement': 'Campaign evidence',
+  '/chapel': 'Creator–advertiser matchmaking', '/commercial-desk': 'Quotes and fulfillment',
+  '/financial-review': 'Ledger review · payments disabled', '/ai-workspace': 'AI drafts · consent and budget',
+  '/ask-alpha': 'Consultation', '/advertiser': 'Advertiser dashboard',
+  '/creator': 'Creator dashboard', '/sign-in': 'Existing ALPHA account'
+};
+const groupedPaths = departmentGroups.flatMap(([, paths]) => paths);
+if (new Set(groupedPaths).size !== groupedPaths.length ||
+    groupedPaths.length !== departmentRedirects.length ||
+    departmentRedirects.some(r => !groupedPaths.includes(r.source) || !departmentDescriptions[r.source]))
+  throw new Error('Department groups must contain every canonical route exactly once');
+const departmentSections = departmentGroups.map(([label, paths], i) => `<section aria-labelledby="group-${i}">
+<h2 id="group-${i}">${escapeText(label)}</h2>
+<ul class="agm-grid department-grid">
+${paths.map(path => `<li><a class="agm-card department-card" href="${path}"><strong>${escapeText(departmentLabels[path][0])}</strong><span class="agm-muted">${escapeText(departmentDescriptions[path])}</span><span class="department-arrow" aria-hidden="true">→</span></a></li>`).join('\n')}
+</ul></section>`).join('\n');
 await writeFile(resolve(output, 'departments.html'), `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Departments | ALPHA GLOBAL MEDIA</title><meta name="robots" content="noindex,nofollow">
-<link rel="stylesheet" href="/alpha-brand-system.css"><link rel="icon" href="/favicon.ico" sizes="any"></head>
-<body class="agm-app-main" style="font-family:var(--agm-font);color:var(--agm-text);background:var(--agm-paper)"><main style="max-width:880px;margin:40px auto">
-<p class="agm-kicker">ALPHA GLOBAL MEDIA</p><h1 class="agm-page-heading">Departments</h1>
-<p class="agm-muted">Each department opens on the secure application website with your existing sign-in. Access is limited to approved accounts; nothing here changes permissions.</p>
-<ul class="agm-kpi-grid">
-${departmentItems}
-</ul>
-<p><a href="/">Return to the home page</a></p>
+<link rel="stylesheet" href="/alpha-brand-system.css"><link rel="icon" href="/favicon.ico" sizes="any">
+<style>
+*{box-sizing:border-box}body{margin:0;color:var(--agm-text);background:var(--agm-paper);font-family:var(--agm-font)}
+.department-header{background:var(--agm-navy);border-bottom:3px solid var(--agm-gold);padding:12px clamp(16px,4vw,48px)}
+.department-header-inner{max-width:1240px;margin:auto;display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.department-header .brand{max-width:200px;height:52px}
+.department-main{max-width:1336px;margin:auto;padding:clamp(20px,4vw,48px)}
+.department-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:32px}
+.department-intro p{margin:8px 0 0;font-size:.95rem}
+.department-main section{margin:0 0 28px}
+.department-main h2{margin:0 0 12px;font-size:1.12rem;color:var(--agm-navy)}
+.department-grid{margin:0;padding:0;list-style:none;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.department-grid li{min-width:0}
+.department-card{position:relative;display:flex;flex-direction:column;gap:7px;height:100%;min-height:108px;padding:18px 44px 18px 18px;border-left:3px solid var(--agm-gold);text-decoration:none;color:var(--agm-navy)}
+.department-card strong{font-size:1rem;line-height:1.35;overflow-wrap:anywhere}
+.department-card .agm-muted{font-size:.83rem;line-height:1.45}
+.department-card:hover{border-color:var(--agm-gold);box-shadow:var(--agm-shadow-raised)}
+.department-arrow{position:absolute;right:17px;top:20px;color:var(--agm-gold-deep);font-size:1.2rem}
+</style></head>
+<body><header class="department-header"><div class="department-header-inner">
+<a class="brand" href="/" aria-label="ALPHA GLOBAL MEDIA home">ALPHA GLOBAL MEDIA</a>
+<a href="/sign-in" class="agm-button agm-button--accent">Sign in</a>
+</div></header>
+<main class="department-main"><div class="department-intro"><div>
+<h1 class="agm-page-heading">Departments</h1>
+<p class="agm-muted">Choose a workspace. Approved accounts are required for protected pages.</p>
+</div></div>
+${departmentSections}
 </main></body></html>
 `);
 
