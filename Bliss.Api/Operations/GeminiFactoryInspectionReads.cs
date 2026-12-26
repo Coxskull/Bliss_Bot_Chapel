@@ -15,7 +15,7 @@ public sealed class GeminiFactoryInspectionReads(IConfiguration config)
     private static readonly HttpClient Client = new(new HttpClientHandler
         { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = TimeSpan.FromSeconds(25) };
-    private const string Origin = "https://alpha-hf-factory-engine-staging.up.railway.app/owner/engineering-inspection/";
+    private static readonly string Origin = FactoryOrigin.Url("owner/engineering-inspection/");
     private const int MaxBytes = 12 * 1024;
     public sealed record Observation(string Source, string Resource, DateTimeOffset ObservedAtUtc,
         string Status, string? Reason, JsonElement? Data, string? EvidenceReference, string? EvidenceSha256);

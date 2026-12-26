@@ -17,7 +17,7 @@ namespace Bliss.Api.Controllers;
 public sealed class StaffFactoryArtworkController(BlissAuthenticationOptions auth, IConfiguration configuration) : ControllerBase
 {
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-    { BaseAddress = new Uri("https://alpha-hf-factory-engine-staging.up.railway.app/"), Timeout = TimeSpan.FromSeconds(30) };
+    { BaseAddress = FactoryOrigin.Base, Timeout = TimeSpan.FromSeconds(30) };
     private static readonly Regex Hex = new("^[a-f0-9]{64}$", RegexOptions.CultureInvariant);
     private const int MaxPng = 10 * 1024 * 1024;
     private bool Allowed() => auth.StaffCreativePreparationRequested && StaffCreativeReadinessController.IsStaff(User, auth);

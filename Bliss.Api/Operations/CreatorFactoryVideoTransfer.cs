@@ -6,7 +6,7 @@ public static class CreatorFactoryVideoTransfer
 {
     public static bool Enabled => Environment.GetEnvironmentVariable("BLISS_FACTORY_PRIVATE_VIDEO_READ")=="YES";
     private const int MaxBytes=16*1024*1024;
-    private static readonly Uri Endpoint=new("https://alpha-hf-factory-engine-staging.up.railway.app/internal/bliss/held-creative-jobs/private-video");
+    private static readonly Uri Endpoint=new(FactoryOrigin.Url("internal/bliss/held-creative-jobs/private-video"));
     private static readonly HttpClient Client=new(new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false}){Timeout=TimeSpan.FromSeconds(45)};
     public static bool FictionalPlaybackEnabled => Environment.GetEnvironmentVariable("BLISS_FICTIONAL_PREVIEW_PLAYBACK")=="YES";
     public const string FictionalPreviewSha256="cac4bba8da33e7dba83538de5334fadecea568e46adb7562483d0a2ff832997a";

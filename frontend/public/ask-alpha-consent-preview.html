@@ -2,23 +2,23 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ask Alpha · Visitor consent prototype</title>
+<link rel="stylesheet" href="/alpha-brand-system.css"><title>Ask Alpha · Visitor consent prototype</title>
 <style>
-:root{color-scheme:light;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#17253b;background:#f4f7fb}
+:root{color-scheme:light;font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:var(--agm-navy);background:#f4f7fb}
 *{box-sizing:border-box}body{margin:0}header{background:#102340;color:#fff;padding:1rem max(1rem,calc((100vw - 860px)/2))}
 header strong{letter-spacing:.08em}main{max-width:860px;margin:2rem auto;padding:0 1rem 3rem}
 h1{font-size:clamp(1.7rem,4vw,2.5rem);line-height:1.15;margin:.2rem 0 1rem}h2{font-size:1.2rem;margin:0 0 .75rem}
 .card{background:white;border:1px solid #dbe2ec;border-radius:14px;padding:1.3rem;margin:1rem 0;box-shadow:0 6px 25px #1023400b}
-.notice{border-left:4px solid #c48118;background:#fff7e7;padding:.8rem 1rem;border-radius:7px}
+.notice{border-left:4px solid var(--agm-gold-deep);background:#fff7e7;padding:.8rem 1rem;border-radius:7px}
 .eyebrow{color:#355e96;text-transform:uppercase;letter-spacing:.13em;font-size:.76rem;font-weight:750}
-button{font:inherit;background:#164c88;color:white;border:0;border-radius:8px;padding:.8rem 1.1rem;cursor:pointer;min-height:44px}
+button{font:inherit;background:var(--agm-navy-mid);color:white;border:0;border-radius:8px;padding:.8rem 1.1rem;cursor:pointer;min-height:44px}
 button:disabled{background:#8c98a8;cursor:not-allowed}
 button.secondary{background:#fff;color:#823b3b;border:1px solid #b18c8c}
 label.choice{display:flex;align-items:flex-start;gap:.8rem;padding:1rem;border:1px solid #cad6e3;border-radius:10px;margin:1rem 0}
-input[type=checkbox]{width:1.3rem;height:1.3rem;flex:none;margin:.15rem 0;accent-color:#164c88}
+input[type=checkbox]{width:1.3rem;height:1.3rem;flex:none;margin:.15rem 0;accent-color:var(--agm-navy-mid)}
 .actions{display:flex;flex-wrap:wrap;gap:.8rem}p,li{line-height:1.6}ul{padding-left:1.3rem}
 small,.muted{color:#56667a}#state{font-weight:700;margin:0}#timeline{white-space:pre-wrap;overflow-wrap:anywhere}
-:focus-visible{outline:3px solid #fa9b38;outline-offset:3px}
+:focus-visible{outline:3px solid var(--agm-gold);outline-offset:3px}
 </style>
 <script src="/ask-alpha-consent-preview.js" defer></script>
 </head>
