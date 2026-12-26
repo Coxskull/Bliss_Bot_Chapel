@@ -613,3 +613,11 @@ html.has-ask-alpha-widget body.agm-cinematic > footer { padding-bottom: calc(104
 .agm-more { margin: .25rem 0 .75rem; font-size: .95em; color: var(--agm-muted, #52627a); }
 .agm-more > summary { cursor: pointer; color: var(--agm-gold-deep, #7a5c12); font-weight: 700; font-size: .85em; letter-spacing: .02em; }
 .agm-more > p { margin: .4rem 0 0; }
+/* Requirement cards: one-line summary per workspace, full conditions behind a toggle. */
+.agm-access-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: .85rem; margin: .5rem 0 1.5rem; }
+.agm-access-card { border: 1px solid rgba(7, 27, 51, .14); border-top: 3px solid var(--agm-gold, #d4af37); border-radius: 12px; padding: .9rem 1rem; background: #fff; min-width: 0; }
+.agm-access-card h2 { font-size: 1.02rem; margin: 0 0 .35rem; }
+.agm-access-card > p { margin: 0 0 .35rem; line-height: 1.45; }
+.agm-access-grid > .agm-access-card { margin: 0; padding: .9rem 1rem; }
+.agm-access-grid > .agm-access-card > h2 { margin-top: 0; }
+.agm-access-card .agm-more { margin-bottom: 0; }
