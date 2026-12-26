@@ -111,7 +111,7 @@ public sealed class EndToEndPlannerAcceptanceMissionTests : IClassFixture<Weddin
         {
             var request = new DecideCandidateApproval(stage, "APPROVE", productionReview.Id,
                 stage == "INVENTORY_FIT" ? CreativeHandoffFixture.Slot : null, 0, "Fictional human decision for the end-to-end mission",
-                stage == "INVENTORY_FIT", stage == "INVENTORY_FIT", stage == "INVENTORY_FIT", $"e2e-approval-{stage.ToLowerInvariant()}");
+                stage == "INVENTORY_FIT", stage == "INVENTORY_FIT", stage == "INVENTORY_FIT", $"e2e-approval-{stage.ToLowerInvariant().Replace('_', '-')}");
             var path = $"{handoffRoot}/candidates/{candidate.Id}/approvals";
             var response = await client.PostAsJsonAsync(path, request);
             Assert.True(response.StatusCode == HttpStatusCode.Created, $"{stage}: {await response.Content.ReadAsStringAsync()}");
