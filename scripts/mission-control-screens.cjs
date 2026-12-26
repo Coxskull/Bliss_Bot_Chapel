@@ -102,6 +102,8 @@ const watchdog = setTimeout(() => { console.error(`WATCHDOG: no completion after
         return { activeId: active?.id || active?.dataset.view || null, hasActive: !!active,
           activeVisible: !!active && active.getBoundingClientRect().height > 0,
           overflowX: document.documentElement.scrollWidth > window.innerWidth + 1, matched: !!el,
+          // Concise-copy metric (relay 8083195351): visible words in the active view.
+          words: active ? (active.innerText || "").split(/\s+/).filter(Boolean).length : 0,
           culprits: document.documentElement.scrollWidth > window.innerWidth + 1
             ? [...(active || document.body).querySelectorAll("*")].filter(n => n.getBoundingClientRect().right > window.innerWidth + 1
                 && n.getBoundingClientRect().width > 0)
