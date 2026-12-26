@@ -1,6 +1,6 @@
 async function loadRoutes() {
   const board = await api("/api/operations/routes");
-  $("#route-notice").textContent = board.notice || "";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#route-notice"), board.notice || "");
   $("#route-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Green does not send.`;
   const facts = [
     ["Stored prospects", board.stored],

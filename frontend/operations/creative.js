@@ -1,7 +1,7 @@
 async function loadCreative(workspaceId) {
   const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
   const board = await api(`/api/operations/creative${query}`);
-  $("#creative-notice").textContent = "A human records one creative decision inside an open workspace. A discovered business is not opened. Campaign ready is refused. A price is not invented. Six roles are not called. A match is not written. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#creative-notice"), "A human records one creative decision inside an open workspace. A discovered business is not opened. Campaign ready is refused. A price is not invented. Six roles are not called. A match is not written. Green does not send. Delivery remains NOT_SENT.");
   $("#creative-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Model calls ${board.modelCalls ?? 0}. Campaign ready ${board.campaignReady ? "yes" : "no"}.`;
   const workspaces = board.workspaces || [];
   const selected = board.workspaceId || workspaceId || workspaces[0]?.id || "";

@@ -1,6 +1,6 @@
 async function loadWeek() {
   const board = await api("/api/operations/week");
-  $("#week-notice").textContent = "A calendar week stores the measured coverage. It does not add a market. A missing market stays unlisted. This is not a census. The fuel gauge is unchanged. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#week-notice"), "A calendar week stores the measured coverage. It does not add a market. A missing market stays unlisted. This is not a census. The fuel gauge is unchanged. Green does not send. Delivery remains NOT_SENT.");
   $("#week-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Qualified slices ${board.qualifiedSlices ?? 0}. Fuel ${board.fuelStatus || ""}.`;
   const markets = board.markets || [];
   $("#week-markets").innerHTML = markets.length

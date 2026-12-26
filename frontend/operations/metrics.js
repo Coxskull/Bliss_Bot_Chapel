@@ -1,6 +1,6 @@
 async function loadMetrics() {
   const board = await api("/api/operations/metrics");
-  $("#metrics-notice").textContent = "A marketplace reading stores the measured advertiser count, the measured creator count, and the stored slot count. A revenue amount is not on file. This is not a census. The balance page is unchanged. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#metrics-notice"), "A marketplace reading stores the measured advertiser count, the measured creator count, and the stored slot count. A revenue amount is not on file. This is not a census. The balance page is unchanged. Green does not send. Delivery remains NOT_SENT.");
   $("#metrics-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Advertisers ${board.advertiserCount ?? 0}. Creators ${board.creatorCount ?? 0}. Slots ${board.slotCount ?? 0}.`;
   $("#metrics-pressure").textContent = `${board.pressure || ""} ${board.revenueLine || ""} Balance page: ${board.balanceRevenue || ""} ${board.balanceInventory || ""}`;
   const advertisers = board.advertisers || [];

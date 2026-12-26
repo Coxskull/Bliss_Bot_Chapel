@@ -1,6 +1,6 @@
 async function loadRotation() {
   const board = await api("/api/operations/rotation");
-  $("#rotation-notice").textContent = "A later period stores the measured open slots and the creator decision. It does not fill a theoretical slot. No revenue row is on file. This is not a census. Economics remains the only price authority. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#rotation-notice"), "A later period stores the measured open slots and the creator decision. It does not fill a theoretical slot. No revenue row is on file. This is not a census. Economics remains the only price authority. Green does not send. Delivery remains NOT_SENT.");
   $("#rotation-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Stored advertisers ${board.advertiserCount ?? 0}. Stored slots ${board.slotCount ?? 0}. ${board.revenueLine || ""}`;
   const names = board.advertisers || [];
   $("#rotation-advertisers").innerHTML = names.length

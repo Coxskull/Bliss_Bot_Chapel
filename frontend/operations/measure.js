@@ -1,6 +1,6 @@
 async function loadMeasure() {
   const board = await api("/api/operations/measure");
-  $("#measure-notice").textContent = board.notice || "";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#measure-notice"), board.notice || "");
   $("#measure-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Green does not send.`;
   const latest = board.latest;
   const facts = latest

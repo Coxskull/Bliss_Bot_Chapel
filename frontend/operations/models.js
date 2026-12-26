@@ -1,6 +1,6 @@
 async function loadModels() {
   const board = await api("/api/operations/models");
-  $("#models-notice").textContent = "A closed-model reading stores that seven grooming models are not configured. Configured models stay at zero. Model calls stay at the stored count. No authorized traffic is on file. Production is not changed. This is not a traffic count. The learning page is unchanged. Green does not send. Delivery remains NOT_SENT.";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#models-notice"), "A closed-model reading stores that seven grooming models are not configured. Configured models stay at zero. Model calls stay at the stored count. No authorized traffic is on file. Production is not changed. This is not a traffic count. The learning page is unchanged. Green does not send. Delivery remains NOT_SENT.");
   $("#models-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Configured models ${board.configuredModels ?? 0}. Model calls ${board.modelCalls ?? 0}. Notes ${board.noteCount ?? 0}.`;
   $("#models-laboratory").textContent = `Laboratory ${board.passedCount ?? 0} of ${board.scenarioCount ?? 0}. ${board.learningNotice || ""}`;
   const history = board.history || [];

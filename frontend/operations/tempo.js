@@ -22,7 +22,7 @@ function tempoSummaryCards(lanes) {
 async function loadLaneTempo() {
   const board = await api("/api/operations/tempo");
   await loadFleets();
-  $("#tempo-notice").textContent = board.notice || "";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#tempo-notice"), board.notice || "");
   $("#tempo-summary").innerHTML = tempoSummaryCards(board.lanes || []);
   const rows = (board.lanes || []).map(lane => {
     const ceiling = lane.ceilingAmount == null
@@ -39,7 +39,7 @@ async function loadLaneTempo() {
 
 async function loadFleets() {
   const board = await api("/api/operations/tempo/fleets");
-  $("#fleet-notice").textContent = board.notice || "";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#fleet-notice"), board.notice || "");
   $("#fleet-ocean").textContent = board.ocean || "";
   $("#fleet-bliss").textContent = board.bliss || "";
   const rows = (board.fleets || []).map(fleet => {

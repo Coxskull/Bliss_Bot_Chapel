@@ -1,6 +1,6 @@
 async function loadFuel() {
   const board = await api("/api/operations/fuel");
-  $("#fuel-notice").textContent = board.notice || "";
+  (typeof setNotice === "function" ? setNotice : (el, t) => { el.textContent = t; })($("#fuel-notice"), board.notice || "");
   $("#fuel-delivery").textContent = `Delivery ${board.delivery || "NOT_SENT"}. Green does not send.`;
   const fuel = board.fuel || {};
   const facts = [
