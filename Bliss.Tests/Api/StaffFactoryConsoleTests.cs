@@ -31,7 +31,7 @@ public sealed class StaffFactoryConsoleTests
     private static (StaffFactoryConsoleController Controller, DefaultHttpContext Context, Stub Stub) Build(string subject, string? token,
         Func<HttpRequestMessage, HttpResponseMessage>? answer = null)
     {
-        var options = new BlissAuthenticationOptions { Enabled = true, SupabaseEnabled = true, Authority = Authority,
+        var options = new BlissAuthenticationOptions { Enabled = true, SupabaseEnabled = true, Authority = Authority, StaffCreativeReadinessRequested = true,
             ApprovedTestSubjects = ["staff"], ApprovedRegistrationOperatorSubjects = ["staff"] };
         var context = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim("sub", subject), new Claim("roles", "bliss.operator", ClaimValueTypes.String, Authority, Authority)], "test", "name", "roles")) };
