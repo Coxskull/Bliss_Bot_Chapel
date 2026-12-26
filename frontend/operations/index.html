@@ -7,7 +7,7 @@
   <title>Bliss Chapel · Operations</title>
   <meta name="description" content="Creator partnership operations, deterministic matching, human review, and campaign planning.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cpath fill='%23071b33' d='M20 2 37 11v18L20 38 3 29V11z'/%3E%3Cpath fill='none' stroke='%23d4af37' stroke-width='3' d='m11 21 6 6 12-14'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/operations/app.css?v=premium-2">
+  <link rel="stylesheet" href="/operations/app.css?v=premium-3">
   <script src="/operations/mission-control.js?v=evidence-6" defer></script>
   <script src="/operations/app.js?v=evidence-1" defer></script>
   <script src="/operations/tempo.js?v=fleet-2" defer></script>
@@ -28,6 +28,7 @@
   <script src="/operations/metrics.js?v=metrics-1" defer></script>
   <script src="/operations/models.js?v=models-1" defer></script>
   <script src="/operations/executive.js?v=executive-4" defer></script>
+  <script src="/operations/factory.js?v=factory-1" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
@@ -54,6 +55,7 @@
         <a class="nav-item" href="/brand-intake.html" data-department="planner"><span class="nav-icon" aria-hidden="true">✦</span><span>Planner intake</span></a>
         <a class="nav-item" href="/production.html" data-department="academy"><span class="nav-icon" aria-hidden="true">🎓</span><span>Academy production</span></a>
         <a class="nav-item" href="/internal-academy-assessment.html" data-department="academy-assessment"><span class="nav-icon" aria-hidden="true">☑</span><span>Academy assessment</span></a>
+        <a class="nav-item" href="#/factory" data-view="factory"><span class="nav-icon" aria-hidden="true">⚒</span><span>Factory console</span></a>
         <a class="nav-item" href="/staff-creative-preparation.html" data-department="factory"><span class="nav-icon" aria-hidden="true">⚙</span><span>Factory preparation</span></a>
         <a class="nav-item" href="/campaign-handoff.html" data-department="handoff"><span class="nav-icon" aria-hidden="true">⇄</span><span>Creative handoff</span></a>
         <a class="nav-item" href="/campaign-measurement.html" data-department="measurement"><span class="nav-icon" aria-hidden="true">◷</span><span>Campaign evidence</span></a>
@@ -483,6 +485,20 @@
           </div>
           <p class="verify-result" id="verify-audit-result" hidden></p>
           <div class="panel table-panel"><div class="table-wrap" id="audit-content"></div></div>
+        </section>
+
+        <section class="view" id="view-factory" aria-labelledby="factory-title">
+          <section class="panel">
+            <div class="panel-header"><div><p class="eyebrow">HENRY FORD INDUSTRIAL SAILOR FACTORY</p><h2 id="factory-title">Factory console</h2>
+              <p id="factory-notice">Read-only Factory readings for staff. Nothing here issues a mission, starts a Sailor, calls a provider or sends anything. Delivery remains NOT_SENT.</p></div>
+              <div class="panel-actions"><button class="secondary-button" type="button" id="factory-refresh">Refresh readings</button>
+                <a class="secondary-button" href="/staff-creative-preparation.html">Factory artwork library</a></div></div>
+            <ul id="factory-summary" class="agm-kpi-grid" aria-label="Factory reading status"></ul>
+            <p id="factory-source" class="tempo-result" role="status" aria-live="polite"></p>
+          </section>
+          <section class="panel"><div class="panel-header"><div><p class="eyebrow">PRODUCTIVITY</p><h3>Mission productivity</h3></div></div><div class="table-wrap" id="factory-productivity"></div></section>
+          <section class="panel"><div class="panel-header"><div><p class="eyebrow">PLANNING</p><h3>Missions preview</h3></div></div><div class="table-wrap" id="factory-missions-preview"></div></section>
+          <section class="panel"><div class="panel-header"><div><p class="eyebrow">COMMERCIAL</p><h3>Factory commercial desk</h3></div></div><div class="table-wrap" id="factory-commercial-desk"></div></section>
         </section>
 
         <section class="view" id="view-tempo" aria-labelledby="tempo-title">

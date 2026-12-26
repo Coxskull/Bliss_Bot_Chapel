@@ -1,6 +1,6 @@
 # Factory console in production: smallest secure integration (plan, P0)
 
-Status: **plan only**. No code, configuration, deployment or data change is made by this document. It answers relay #575
+Status: **implemented in this PR** (the read-only view, controller, gate entry and tests), after the owner chose a production Factory of record (relay 8081975131). No configuration, deployment or data change is made by Claude. It answers relay #575
 comment 8081341560: integrate the Factory console into production using existing service code and staff authentication,
 with no public staging proxy, no new spend, and no duplicate of the existing artwork interface.
 
@@ -32,9 +32,8 @@ The artwork library is **not** repeated. The view links to the existing Factory 
 
 Security properties, all from existing mechanisms:
 - **Staff only.** The controller requires `IsStaff` (issuer-bound operator or admin, approved subject) and the existing
-  `StaffCreativePreparationRequested` switch. Optionally it also requires a new default-off switch,
-  `Runtime:FactoryConsole:ReadAccessEnabled`. The production gate gets the same exact-route entry style as
-  `/api/internal/factory-artwork`.
+  `StaffCreativePreparationRequested` switch. The production gate admits the GETs only through the existing default-off console read switch
+  (`Runtime:StaffConsole:ReadAccessEnabled`, prefix `internal/factory-console`). No new switch was added.
 - **Not a proxy.** The route set is a fixed server-side allowlist. Query strings and arbitrary paths are refused. Each response
   is size-capped (256 KiB), JSON shape-checked, sent `no-store`, and never cached or persisted in Bliss.
 - **Credential stays server-side.** The existing `read`-scope channel token is reused (`ReadChannel`). There is no new
@@ -57,7 +56,7 @@ Not adopted:
 
    Option (b) needs: an isolated PostgreSQL with the Factory migrations applied under the README's migration acceptance steps; STOP set; the
    owner channel tokens re-issued; and no `DATABASE_URL` shared with Bliss.
-2. **Switch.** If adopted, the owner sets `Runtime:FactoryConsole:ReadAccessEnabled=true` on bliss-bot. It is default-off; Claude never sets it.
+2. **Switch.** None new: the view follows `Runtime:StaffConsole:ReadAccessEnabled`, which the owner already controls.
 3. **Channel scope.** No change. `FACTORY_CHANNEL_SCOPE_BLISS` stays `read`. Granting `illustrate` to Bliss is out of scope.
 4. **Data isolation (required in both options).**
    - Factory data stays in the Factory database.
@@ -65,7 +64,7 @@ Not adopted:
    - Bliss logs record only route, status and timing, never bodies.
    - The Factory's tenant guard (`tenant=ALPHA_INTERNAL`, `release=HELD`, `delivery=NOT_SENT`) is re-checked on any artwork-linked field.
 
-## 4. Implementation slice (after decision 1)
+## 4. Implementation slice (done in this PR)
 
 One draft PR in Bliss:
 - the controller with the allowlist and shape checks;
@@ -75,4 +74,4 @@ One draft PR in Bliss:
   oversized or invalid upstream 503; no write verb accepted; the token never appears in a response;
 - a Mission Control browser check.
 
-Estimated effort: one session, on the included subscription.
+Each response also states `factorySource` (`CONFIGURED` or `STAGING_DEFAULT`), so staff can see whether production still reads the staging Factory.
