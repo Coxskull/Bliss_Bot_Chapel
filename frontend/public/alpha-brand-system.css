@@ -608,3 +608,8 @@ html.has-ask-alpha-widget body.agm-cinematic > footer { padding-bottom: calc(104
 @media (prefers-reduced-motion: reduce) {
   .ask-alpha-widget *, .ask-alpha-widget *::before, .ask-alpha-widget *::after { animation: none !important; transition: none !important; }
 }
+
+/* Concise copy (relay 8083195351): optional detail behind a short toggle; disclosures stay in the visible text. */
+.agm-more { margin: .25rem 0 .75rem; font-size: .95em; color: var(--agm-muted, #52627a); }
+.agm-more > summary { cursor: pointer; color: var(--agm-gold-deep, #7a5c12); font-weight: 700; font-size: .85em; letter-spacing: .02em; }
+.agm-more > p { margin: .4rem 0 0; }

@@ -75,7 +75,10 @@ const watchdog = setTimeout(() => { console.error("WATCHDOG: route inventory exc
           scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth,
           tokens: getComputedStyle(doc).getPropertyValue("--agm-navy").trim().toLowerCase() === "#071b33",
           brand, h1: h1 ? h1.textContent.trim().slice(0, 80) : "",
-          lang: doc.getAttribute("lang") || ""
+          lang: doc.getAttribute("lang") || "",
+          // Concise-copy metrics (relay 8083195351): visible words and visible paragraphs over 200 characters.
+          words: (document.body.innerText || "").split(/\s+/).filter(Boolean).length,
+          longParagraphs: [...document.querySelectorAll("p, li, dd")].filter(el => visible(el) && el.textContent.trim().length > 200).length
         };
       }).catch(e => ({ evaluateError: String(e.message).slice(0, 120) }));
       const name = route === "/operations" ? "operations" : route.slice(1).replace(/\.html$/, "");
