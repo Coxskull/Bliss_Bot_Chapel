@@ -28,14 +28,14 @@ assert.throws(()=>normalizeStructuredAdvertiser({
   campaign_objective:"awareness",preferred_media_formats:["podcast"],
   preferred_languages:["English"],contact_consent:false
 }),/INVALID_OR_UNCONSENTED_ADVERTISER_INTAKE/);
-assert.deepEqual(Object.keys(MARKET_CURRENCIES).sort(),["JAKARTA","KUALA_LUMPUR","MANILA","MEDELLIN","PANAMA_CITY","SANTO_DOMINGO"]);
+assert.deepEqual(Object.keys(MARKET_CURRENCIES).sort(),["BUCHAREST","JAKARTA","KUALA_LUMPUR","LISBON","MADRID","MANILA","MEDELLIN","PANAMA_CITY","SANTO_DOMINGO","VILNIUS"]);
 assert.equal(parseBudgetToMinor("900.00","PHP"),90000);
 for(const [market,currency,label] of [["BUCHAREST","RON","Bucharest, Romania"],["MADRID","EUR","Madrid, Spain"],["LISBON","EUR","Lisbon, Portugal"],["VILNIUS","EUR","Vilnius, Lithuania"]]){
  const input={budget_amount:"149.25",budget_currency:currency,market_code:market,campaign_objective:"sales",preferred_media_formats:["digital_creator"],preferred_languages:["English"],contact_consent:true};
  const normalized=normalizeStructuredAdvertiser(input);
  assert.equal(normalized.market,label);assert.equal(normalized.budget_amount_minor,14925);
  assert.equal(INTAKE_MARKET_CURRENCIES[market],currency);
- assert.equal(Object.hasOwn(MARKET_CURRENCIES,market),false);
+ assert.equal(MARKET_CURRENCIES[market],currency);
  assert.throws(()=>normalizeStructuredAdvertiser({...input,budget_currency:currency==="EUR"?"RON":"EUR"}),/INVALID_OR_UNCONSENTED/);
  assert.throws(()=>normalizeStructuredAdvertiser({...input,contact_consent:false}),/INVALID_OR_UNCONSENTED/);
  assert.throws(()=>normalizeStructuredAdvertiser({...input,budget_amount:"149.251"}),/CURRENCY_PRECISION/);
@@ -160,4 +160,20 @@ for(const bad of [undefined,{...reach(1000),unit:"FOLLOWERS"},{...reach(1000),se
   assert.equal(evaluateLocalReachInventory(localBrief,[{...national,localReach:bad}],policy,{now}).result,"NO_SUSTAINABLE_MATCH");
 }
 assert.throws(()=>evaluateLocalReachInventory({...localBrief,localReachRequirement:{...localBrief.localReachRequirement,minimumEligibleImpressions:0}},[localCreator],policy,{now}),/INVALID_LOCAL_REACH_REQUIREMENT/);
-console.log("AGM-015 local reach fixture: comparable area/window, budget and reach efficiency verified.");
+
+/* AGM-GLOBAL-DYNAMIC-PRICING-014 European market parity in budget & local reach evaluators. */
+for(const [market,currency] of [["BUCHAREST","RON"],["MADRID","EUR"],["LISBON","EUR"],["VILNIUS","EUR"]]){
+  const euBrief={...localBrief,marketCode:market,currency,budgetMinor:50000,
+    localReachRequirement:{...localBrief.localReachRequirement,serviceAreaCode:`SYNTHETIC-${market}-METRO`}};
+  const euOffer=offer({offerId:`SYNTHETIC-${market}-60S`,marketCode:market,currency,
+    scope:"60-second host read",
+    localReach:{...reach(2000),serviceAreaCode:`SYNTHETIC-${market}-METRO`},
+    costs:{creatorCompensationMinor:20000,alphaFeeMinor:15000,paymentProcessingMinor:1000,fulfillmentMinor:1000,taxMinor:0}});
+  const euMatch=evaluateLocalReachInventory(euBrief,[euOffer],policy,{now});
+  assert.equal(euMatch.result,"MATCH_FOUND");
+  assert.equal(euMatch.preferred.offerId,`SYNTHETIC-${market}-60S`);
+  assert.equal(euMatch.preferred.quote.currency,currency);
+  assert.throws(()=>evaluateLocalReachInventory({...euBrief,currency:currency==="EUR"?"RON":"EUR"},[euOffer],policy,{now}),/INVALID_OR_UNCONSENTED_BUDGET_BRIEF/);
+  assert.throws(()=>evaluateVerifiedInventory({...euBrief,currency:"USD"},[euOffer],policy,{now}),/INVALID_OR_UNCONSENTED_BUDGET_BRIEF/);
+}
+console.log("AGM-015 local reach and European market parity fixtures verified.");

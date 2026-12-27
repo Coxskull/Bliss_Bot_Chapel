@@ -23,13 +23,18 @@ const v61 = {
   "marketplace-intake.mjs": "1ba9e9642c79e407381755c68978e8deef2847c99a520f632625a9de4b588e5a",
   "prospect-provenance.mjs": "981f1364888549bf0c3e9ebf627893e3831459f1856a4c3458c9d090562e6205"
 };
+// Assemble the approved chat artifact independently of unreleased intake changes.
+// The v61 hash check below applies to every frozen input, including the budget file.
+const reviewed = new Map([
+  ["agent-illustration.mjs", "supabase/review/edge-v60/agent-illustration.mjs"],
+  ["marketplace-budget.mjs", "supabase/review/edge-v61/marketplace-budget.mjs"]
+]);
 const changed = new Set(["ask-alpha.mjs"]);
 await mkdir(out, { recursive: true });
 if ((await readdir(out)).length) throw Error("Output directory must be empty");
 const manifest = {};
 for (const name of Object.keys(v61)) {
-  const bytes = await readFile(name === "agent-illustration.mjs"
-    ? new URL("supabase/review/edge-v60/agent-illustration.mjs", root) : source(name));
+  const bytes = await readFile(reviewed.has(name) ? new URL(reviewed.get(name), root) : source(name));
   const hash = sha(bytes);
   if (changed.has(name) ? hash === v61[name] : hash !== v61[name])
     throw Error(`Unexpected content for ${name}: ${hash}`);

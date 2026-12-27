@@ -2,7 +2,8 @@
 // This module is server-side only; the public guide must never receive raw supply data.
 export const MARKET_CURRENCIES = Object.freeze({
   "SANTO_DOMINGO":"DOP", "PANAMA_CITY":"PAB", "MEDELLIN":"COP",
-  "MANILA":"PHP", "KUALA_LUMPUR":"MYR", "JAKARTA":"IDR"
+  "MANILA":"PHP", "KUALA_LUMPUR":"MYR", "JAKARTA":"IDR",
+  "BUCHAREST":"RON", "MADRID":"EUR", "LISBON":"EUR", "VILNIUS":"EUR"
 });
 const media = new Set(["podcast","digital_creator","radio","television","newspaper","magazine","other"]);
 const currencyExponent = Object.freeze({DOP:2,PAB:2,COP:2,PHP:2,MYR:2,IDR:0,RON:2,EUR:2});
