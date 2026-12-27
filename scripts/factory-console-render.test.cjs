@@ -143,9 +143,11 @@ test("custom quote orders are summarised by stage and paid orders counted per cu
   const { context, nodes } = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: null, "custom-quote": reading });
   await context.loadFactoryConsole();
   const html = nodes["#factory-custom-quote-orders"].innerHTML;
-  assert.match(html, /<td>Orders listed<\/td><td>4<\/td>/);
-  assert.match(html, /<td>Paid, by currency<\/td><td>PHP 2 · USD 1<\/td>/);
+  assert.match(html, /<td>Offer versions listed<\/td><td>4<\/td>/);
+  assert.match(html, /<td>Paid-stage offers, by currency<\/td><td>PHP 2 · USD 1<\/td>/);
   assert.match(html, /<td>Access<\/td><td>Read only<\/td>/);
+  assert.match(html, /Latest 50 offer versions at most, not all orders/);
+  assert.match(html, /not net revenue or confirmed live-only totals/);
   assert.match(html, /<summary>By stage \(4\)<\/summary>.*Awaiting checkout<\/td><td>1/s);
   assert.doesNotMatch(html, /Q-SECRET-REF|11111111|22222222|500000/);
   assert.match(nodes["#factory-summary"].innerHTML, /Custom quote orders<\/span><strong class="agm-kpi__value">Available/);

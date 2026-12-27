@@ -149,11 +149,11 @@ function customQuoteRender(reading) {
   const summary = reading && reading.schema === "PRESENT" ? customQuoteSummary(reading) : null;
   if (!summary) return emptyState("Bliss could not read custom quote orders. Nothing was estimated.");
   const paid = summary.paidByCurrency.length ? summary.paidByCurrency.map(([c, n]) => `${c} ${n}`).join(" · ") : "None";
-  const card = factoryTable([["Orders listed", String(summary.total)], ["Paid, by currency", paid],
+  const card = factoryTable([["Offer versions listed", String(summary.total)], ["Paid-stage offers, by currency", paid],
     ["Access", summary.access === "OPERATE" ? "Operate" : "Read only"]], ["Custom quote orders", "Bliss now"]);
-  const stages = summary.stages.length ? factoryTable(summary.stages.map(([stage, n]) => [factoryLabel(stage.toLowerCase()), String(n)]), ["Stage", "Orders"])
+  const stages = summary.stages.length ? factoryTable(summary.stages.map(([stage, n]) => [factoryLabel(stage.toLowerCase()), String(n)]), ["Stage", "Offer versions"])
     : emptyState("No custom quote orders.");
-  return `<p class="tempo-result">Counts only. Currencies are counted separately, never added. Manage orders on the custom quote desk.</p>`
+  return `<p class="tempo-result">Latest 50 offer versions at most, not all orders. Paid-stage counts reflect recorded settlement evidence, not net revenue or confirmed live-only totals. Currencies stay separate. Manage orders on the custom quote desk.</p>`
     + card + `<details class="note-more"><summary>By stage (${summary.stages.length})</summary>${stages}</details>`;
 }
 async function loadCustomQuoteOrders(summary) {
