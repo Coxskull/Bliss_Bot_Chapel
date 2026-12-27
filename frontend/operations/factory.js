@@ -54,8 +54,10 @@ function factoryTable(rows, headers) {
 }
 // Facts: top-level scalars, one level of nested values (deeper objects summarised by their scalar fields), and array
 // sizes. Arrays of objects also get a row table (first 10 rows, columns that are scalar in every row).
+// Concise by default (#575 8116266743): top-level values and list sizes stay visible; nested values and row tables are
+// behind a "Details" disclosure, word for word.
 function factoryRender(payload) {
-  const facts = [], lists = [];
+  const facts = [], nested = [], lists = [];
   for (const [key, value] of Object.entries(payload || {})) {
     if (Array.isArray(value)) {
       facts.push([factoryLabel(key), `${value.length} item${value.length === 1 ? "" : "s"}`]);
@@ -70,13 +72,54 @@ function factoryRender(payload) {
       }
     } else if (value && typeof value === "object") {
       for (const [sub, inner] of Object.entries(value))
-        facts.push([`${factoryLabel(key)} · ${factoryLabel(sub)}`, factoryScalar(inner)]);
+        nested.push([`${factoryLabel(key)} · ${factoryLabel(sub)}`, factoryScalar(inner)]);
     } else {
       facts.push([factoryLabel(key), factoryScalar(value)]);
     }
   }
-  if (!facts.length && !lists.length) return emptyState("The Factory returned no readings for this view. None were invented.");
-  return factoryTable(facts, ["Reading", "Factory value"]) + lists.join("");
+  if (!facts.length && !nested.length && !lists.length) return emptyState("The Factory returned no readings for this view. None were invented.");
+  const details = nested.length || lists.length
+    ? `<details class="note-more"><summary>Details (${nested.length + lists.length})</summary>${
+        nested.length ? factoryTable(nested, ["Reading", "Factory value"]) : ""}${lists.join("")}</details>` : "";
+  return (facts.length ? factoryTable(facts, ["Reading", "Factory value"]) : "") + details;
+}
+
+// Current Bliss Starter orders (#575 8116266743): the existing staff aggregate at /api/internal/commercial-opportunities/orders,
+// computed by Bliss now. Shown separately from the Factory desk's last-known order snapshot; never relabelled as all orders.
+const BLISS_ORDERS_PATH = "/api/internal/commercial-opportunities/orders";
+function blissCount(value) { return value === null || value === undefined ? "Not recorded" : String(value); }
+function blissUsd(cents) { return cents === null || cents === undefined ? "Not recorded" : `US$${(cents / 100).toFixed(2)}`; }
+function blissOrdersRender(reading) {
+  const r = reading || {}, o = r.orders || {}, a = r.amounts_usd_cents || {};
+  if (r.ledger_status !== "CONNECTED")
+    return emptyState("Bliss could not compute the current Starter order count. Nothing was estimated.");
+  const card = factoryTable([
+    ["Created", blissCount(o.created)], ["Accepted", blissCount(o.accepted)], ["Paid", blissCount(o.paid)],
+    ["Fulfilled", blissCount(o.fulfilled)], ["Paid (historical, reconciled)", blissUsd(a.paid)],
+    ["Computed (UTC)", blissCount(r.generated_utc)]], ["Starter orders", "Bliss now"]);
+  const details = factoryTable([
+    ["Schema", blissCount(r.schema)], ["Environment", blissCount(r.environment)],
+    ["Test or fixture orders excluded", o.created === null ? "Not proven" : blissCount(r.excluded_test_or_fixture_orders)],
+    ["Refunded", blissCount(o.refunded)], ["Contracted", blissUsd(a.contracted)],
+    ["Payment authority", factoryScalar(r.authority && r.authority.payment)],
+    ["Outreach authority", factoryScalar(r.authority && r.authority.outreach)],
+    ["Fulfillment authority", factoryScalar(r.authority && r.authority.fulfillment)]], ["Reading", "Bliss value"]);
+  return `<p class="tempo-result">Starter orders only, in USD. Custom quotes are on the custom quote desk. The Factory desk's order ledger is a separate last-known snapshot.</p>`
+    + card + `<details class="note-more"><summary>Details</summary>${details}</details>`;
+}
+async function loadBlissOrders(summary) {
+  const box = $("#factory-bliss-orders");
+  if (!box) return;
+  try {
+    box.innerHTML = blissOrdersRender(await api(BLISS_ORDERS_PATH));
+    summary.push(["Bliss Starter orders", "Available"]);
+  } catch (error) {
+    const status = error && error.status;
+    box.innerHTML = emptyState(status === 403 || status === 404
+      ? "The current Bliss order reading needs staff creative-preparation access (Runtime:StaffCreativePreparation). No access was added."
+      : "The current Bliss order reading is unavailable right now. Nothing was estimated.");
+    summary.push(["Bliss Starter orders", "Unavailable"]);
+  }
 }
 
 // #575 8115882825: every Factory reading opens its own monitor database connection, and the preview opens several. Loading
@@ -92,6 +135,7 @@ function loadFactoryConsole() {
 async function runFactoryConsole() {
   const summary = [], sources = new Set(), modes = new Set();
   for (const source of FACTORY_READINGS) $(source.target).innerHTML = emptyState("Loading the Factory reading…");
+  if ($("#factory-bliss-orders")) $("#factory-bliss-orders").innerHTML = emptyState("Loading the current Bliss reading…");
   for (const source of FACTORY_READINGS) {
     const box = $(source.target);
     try {
@@ -110,7 +154,9 @@ async function runFactoryConsole() {
       summary.push([source.label, "Unavailable"]);
     }
   }
-  summary.sort((a, b) => FACTORY_READINGS.findIndex(s => s.label === a[0]) - FACTORY_READINGS.findIndex(s => s.label === b[0]));
+  await loadBlissOrders(summary);
+  const order = [...FACTORY_READINGS.map(s => s.label), "Bliss Starter orders"];
+  summary.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
   $("#factory-summary").innerHTML = summary.map(([label, state]) =>
     `<li class="agm-kpi${state === "Available" ? "" : " agm-kpi--unavailable"}"><span class="agm-kpi__label">${escapeHtml(label)}</span><strong class="agm-kpi__value">${escapeHtml(state)}</strong></li>`).join("");
   const origin = sources.size === 1 ? (FACTORY_SOURCE_TEXT[[...sources][0]] || "") : sources.size > 1
