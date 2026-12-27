@@ -1,5 +1,5 @@
 "use strict";
-// Concise notices: frontend/operations/notice.js keeps every word of a long notice, showing two sentences first.
+// Concise notices keep operational boundaries visible and preserve all text.
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -22,16 +22,29 @@ function load(withDocument = true) {
 const long = "One evidence id is one package. Upload stays NOT_CONNECTED until a shared drive is configured. Retrieval stays NOT_RUN "
   + "until that drive exists. Nothing is sent. Delivery remains NOT_SENT and no payment, outreach or release is started here.";
 
-test("a long notice shows two sentences and keeps the rest verbatim behind More", () => {
+test("late boundaries remain visible, including delivery, payment, outreach and release", () => {
   const ctx = load(); const el = node("p");
   ctx.setNotice(el, long);
-  assert.equal(el._text, "One evidence id is one package. Upload stays NOT_CONNECTED until a shared drive is configured. ");
+  assert.equal(el._text, long);
+  assert.equal(el.children.length, 0);
+  assert.equal(ctx.window.setNotice, ctx.setNotice);
+});
+
+test("only optional trailing guidance folds; dotted versions and decimal text are retained", () => {
+  const ctx = load(); const el = node("p");
+  const head = "The dashboard shows the latest v1.2 report with 3.5 example points. Read the overview to understand the display. Never start payment here.";
+  const tail = " The chart uses a monthly view with a detailed category legend. The table groups rows by month and includes an example.";
+  ctx.setNotice(el, head + tail);
+  assert.equal(el._text, head + " ");
   const more = el.children[0];
   assert.equal(more.tag, "details"); assert.equal(more.className, "note-more");
   assert.equal(more.children[0].textContent, "More");
-  assert.equal(more.children[1].textContent.trim(), "Retrieval stays NOT_RUN until that drive exists. Nothing is sent. Delivery remains NOT_SENT and no payment, outreach or release is started here.");
-  assert.equal(el.dataset.fullNotice, long);
-  assert.equal(ctx.window.setNotice, ctx.setNotice);
+  assert.equal(more.children[1].textContent, tail);
+  assert.equal(el.dataset.fullNotice, head + tail);
+  assert.equal(el._text.trimEnd() + more.children[1].textContent, head + tail);
+  ctx.setNotice(el, "Short notice.");
+  assert.equal(el.children.length, 0);
+  assert.equal(el.dataset.fullNotice, undefined);
 });
 
 test("short notices, two-sentence notices, empty values and no-DOM contexts stay plain text", () => {
