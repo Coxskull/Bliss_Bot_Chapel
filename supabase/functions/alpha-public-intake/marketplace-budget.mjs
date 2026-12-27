@@ -72,8 +72,9 @@ export function calculatePlanningServiceQuote(offer, policy, now = new Date()) {
   if (!offer || offer.kind !== "PLANNING_ONLY")
     return {eligible:false,reason:"INVALID_SERVICE_QUOTE_TYPE",status:"DRAFT"};
 
-  const market=String(offer.marketCode||"").trim().toUpperCase();
-  const currency=String(offer.currency||"").trim().toUpperCase();
+  // Strings only: an array or object must not coerce into a supported code (["MANILA"] -> "MANILA").
+  const market=typeof offer.marketCode==="string"?offer.marketCode.trim().toUpperCase():"";
+  const currency=typeof offer.currency==="string"?offer.currency.trim().toUpperCase():"";
   if (!Object.hasOwn(MARKET_CURRENCIES,market) || MARKET_CURRENCIES[market] !== currency ||
       !Object.hasOwn(currencyExponent,currency) || offer.creatorId || offer.adInventorySlotId || offer.placementId)
     return {eligible:false,reason:"UNSUPPORTED_MARKET_OR_CURRENCY",status:"DRAFT"};
