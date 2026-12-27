@@ -85,8 +85,49 @@ test("concurrent console loads coalesce and readings are fetched sequentially", 
   const first = context.loadFactoryConsole(), second = context.loadFactoryConsole();
   assert.equal(first, second, "a call during a load joins it");
   await first;
-  assert.deepEqual(calls, ["productivity", "missions-preview", "commercial-desk"]);
+  assert.deepEqual(calls, ["productivity", "missions-preview", "commercial-desk", "orders"]);
   assert.equal(maxInFlight, 1);
   await context.loadFactoryConsole();
-  assert.equal(calls.length, 6, "a later call starts a fresh load");
+  assert.equal(calls.length, 8, "a later call starts a fresh load");
+});
+
+// #575 8116266743: a current Bliss Starter reading beside the Factory snapshot; concise by default.
+test("current Bliss Starter orders render separately, with unknowns as Not recorded", async () => {
+  const reading = { schema: "alpha.bliss-commercial-orders-readback/v1", generated_utc: "2026-12-27T09:00:00Z", environment: "live",
+    ledger_status: "CONNECTED", orders: { created: null, accepted: null, paid: 2, fulfilled: 1, refunded: null },
+    amounts_usd_cents: { contracted: null, paid: 29800, refunded: null }, excluded_test_or_fixture_orders: null,
+    authority: { payment: false, outreach: false, fulfillment: false } };
+  const prod = { factorySource: "DEFAULT_ORIGIN", payload: { classification: { mode: "PRODUCTION" } } };
+  const { context, nodes } = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: reading });
+  await context.loadFactoryConsole();
+  const html = nodes["#factory-bliss-orders"].innerHTML;
+  assert.match(html, /Starter orders only, in USD/);
+  assert.match(html, /<td>Created<\/td><td>Not recorded<\/td>/);
+  assert.match(html, /<td>Paid<\/td><td>2<\/td>/);
+  assert.match(html, /US\$298\.00/);
+  assert.match(html, /Test or fixture orders excluded<\/td><td>Not proven/);
+  assert.match(html, /<details class="note-more"><summary>Details<\/summary>/);
+  assert.match(nodes["#factory-summary"].innerHTML, /Bliss Starter orders<\/span><strong class="agm-kpi__value">Available/);
+});
+
+test("no access to the current Bliss reading names the existing switch and adds nothing", async () => {
+  const prod = { factorySource: "DEFAULT_ORIGIN", payload: {} };
+  const denied = Object.assign(new Error("Request failed with HTTP 403"), { status: 403 });
+  const { context, nodes } = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: denied });
+  await context.loadFactoryConsole();
+  assert.match(nodes["#factory-bliss-orders"].innerHTML, /Runtime:StaffCreativePreparation\)\. No access was added\./);
+  const unavailable = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: { ledger_status: "UNAVAILABLE" } });
+  await unavailable.context.loadFactoryConsole();
+  assert.match(unavailable.nodes["#factory-bliss-orders"].innerHTML, /could not compute the current Starter order count\. Nothing was estimated\./);
+  assert.match(unavailable.nodes["#factory-summary"].innerHTML, /Bliss Starter orders<\/span><strong class="agm-kpi__value">Unavailable/);
+  const missing = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: null });
+  await missing.context.loadFactoryConsole();
+  assert.match(missing.nodes["#factory-summary"].innerHTML, /Bliss Starter orders<\/span><strong class="agm-kpi__value">Unavailable/);
+});
+
+test("nested Factory values and row tables sit behind Details; top-level values stay visible", () => {
+  const { factoryRender } = load();
+  const html = factoryRender({ schema: "s/v1", status: "STALE", lastKnown: { orders: 3 }, rows: [{ a: 1 }] });
+  assert.match(html.split("<details")[0], /<td>Status<\/td><td>STALE<\/td>/);
+  assert.match(html, /<details class="note-more"><summary>Details \(2\)<\/summary>.*Last Known · Orders<\/td><td>3/s);
 });
