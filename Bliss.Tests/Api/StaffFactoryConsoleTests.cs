@@ -142,6 +142,47 @@ public sealed class StaffFactoryConsoleTests
         Assert.Equal(503, Status(await Build("staff", Token, _ => throw new HttpRequestException("down")).Controller.Reading("productivity", CancellationToken.None)));
     }
 
+    // #575 8114144213: a transient Factory 503 (parallel readings contending for the monitor connection) is retried once.
+    [Fact]
+    public async Task One_transient_upstream_failure_is_retried_once_and_then_served()
+    {
+        var calls = 0;
+        var (controller, _, stub) = Build("staff", Token, _ => ++calls == 1
+            ? Json("""{"error":"OWNER_MISSIONS_PREVIEW_UNAVAILABLE"}""", HttpStatusCode.ServiceUnavailable)
+            : Json("""{"schema":"alpha.captain-mission-plan-preview/v1","totals":{"plans":1}}"""));
+        var result = Assert.IsType<OkObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Equal(2, stub.Requests.Count);
+        Assert.All(stub.Requests, r => Assert.Equal("https://factory.example.test/owner/missions/preview", r.RequestUri!.AbsoluteUri));
+        Assert.Contains("\"plans\":1", JsonSerializer.Serialize(result.Value));
+    }
+
+    [Fact]
+    public async Task A_persistent_failure_is_tried_at_most_twice_and_refusals_are_never_retried()
+    {
+        var down = Build("staff", Token, _ => Json("{}", HttpStatusCode.ServiceUnavailable));
+        Assert.Equal(503, Status(await down.Controller.Reading("productivity", CancellationToken.None)));
+        Assert.Equal(2, down.Stub.Requests.Count);
+        var unreachable = Build("staff", Token, _ => throw new HttpRequestException("down"));
+        Assert.Equal(503, Status(await unreachable.Controller.Reading("productivity", CancellationToken.None)));
+        Assert.Equal(2, unreachable.Stub.Requests.Count);
+        foreach (var answer in new Func<HttpResponseMessage>[] {
+            () => Json("""{"accessToken":"abc"}"""), () => Json("{}", HttpStatusCode.InternalServerError),
+            () => Json("{}", HttpStatusCode.Unauthorized), () => Json("{}", HttpStatusCode.NotFound) })
+        {
+            var built = Build("staff", Token, _ => answer());
+            await built.Controller.Reading("productivity", CancellationToken.None);
+            Assert.Single(built.Stub.Requests);
+        }
+    }
+
+    [Fact]
+    public async Task The_source_label_never_claims_staging_from_the_host()
+    {
+        var json = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(await Build("staff", Token).Controller.Reading("productivity", CancellationToken.None)).Value);
+        Assert.DoesNotContain("STAGING", json);
+        Assert.Matches("\"factorySource\":\"(CONFIGURED|DEFAULT_ORIGIN)\"", json);
+    }
+
     [Fact]
     public void Ordinary_count_fields_are_not_mistaken_for_credentials()
     {

@@ -13,6 +13,17 @@ public sealed class FactoryOriginTests
     public void Unset_keeps_the_existing_staging_origin(string? value) =>
         Assert.Equal(FactoryOrigin.StagingDefault, FactoryOrigin.Resolve(value).AbsoluteUri);
 
+    // #575 8114144213: the production engine keeps the "-staging" host, so setting the origin to that same host is still
+    // CONFIGURED; the label never infers an environment from the host name.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    [InlineData(FactoryOrigin.StagingDefault, true)]
+    [InlineData("https://alpha-hf-factory-engine-staging.up.railway.app", true)]
+    public void Configured_reflects_an_explicit_value_not_the_host_name(string? value, bool configured) =>
+        Assert.Equal(configured, FactoryOrigin.IsConfigured(value));
+
     [Theory]
     [InlineData("https://factory.alphacreativecontent.com", "https://factory.alphacreativecontent.com/")]
     [InlineData("https://factory.alphacreativecontent.com/", "https://factory.alphacreativecontent.com/")]

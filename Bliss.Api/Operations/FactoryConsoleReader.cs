@@ -26,32 +26,54 @@ public sealed class FactoryConsoleReader(HttpClient client)
 
     public sealed record Result(int Status, JsonElement? Payload, string Error);
 
+    // #575 8114144213: each Factory owner read opens its own monitor database connection, and the console asks for its
+    // readings in parallel. A transient 502/503/504 or connection failure is retried once after a short pause; these are
+    // read-only GETs, so a retry changes nothing. A refused, invalid, oversized or not-found reading is never retried.
+    public static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(600);
+
     public async Task<Result> ReadAsync(string route, string token, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        for (var attempt = 1; ; attempt++)
+        {
+            var (result, transient) = await AttemptAsync(route, token, ct, deadline.Token);
+            if (!transient || attempt == 2) return result;
+            try { await Task.Delay(RetryDelay, deadline.Token); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return result; }
+        }
+    }
+
+    private static bool Transient(int status) => status is 502 or 503 or 504;
+
+    private async Task<(Result Result, bool Transient)> AttemptAsync(string route, string token, CancellationToken ct, CancellationToken deadline)
+    {
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, route);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-            if ((int)response.StatusCode == 404) return new(404, null, "FACTORY_READING_NOT_FOUND");
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline);
+            if ((int)response.StatusCode == 404) return (new(404, null, "FACTORY_READING_NOT_FOUND"), false);
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaximumBytes)
-                return new(503, null, "FACTORY_READING_UNAVAILABLE");
-            await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
+                return (new(503, null, "FACTORY_READING_UNAVAILABLE"), Transient((int)response.StatusCode));
+            await using var stream = await response.Content.ReadAsStreamAsync(deadline);
             using var buffer = new MemoryStream();
             var chunk = new byte[8192];
             int n;
-            while ((n = await stream.ReadAsync(chunk.AsMemory(), deadline.Token)) > 0)
+            while ((n = await stream.ReadAsync(chunk.AsMemory(), deadline)) > 0)
             {
-                if (buffer.Length + n > MaximumBytes) return new(503, null, "FACTORY_READING_TOO_LARGE");
+                if (buffer.Length + n > MaximumBytes) return (new(503, null, "FACTORY_READING_TOO_LARGE"), false);
                 buffer.Write(chunk, 0, n);
             }
-            return Validate(buffer.ToArray());
+            return (Validate(buffer.ToArray()), false);
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or OperationCanceledException && !ct.IsCancellationRequested)
+        catch (HttpRequestException)
         {
-            return new(503, null, "FACTORY_READING_UNAVAILABLE");
+            return (new(503, null, "FACTORY_READING_UNAVAILABLE"), true);
+        }
+        catch (Exception e) when (e is TaskCanceledException or OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            return (new(503, null, "FACTORY_READING_UNAVAILABLE"), false);
         }
     }
 

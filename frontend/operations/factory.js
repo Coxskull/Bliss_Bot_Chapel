@@ -8,8 +8,8 @@ const FACTORY_READINGS = [
   { key: "commercial-desk", label: "Factory commercial desk", target: "#factory-commercial-desk" }
 ];
 const FACTORY_SOURCE_TEXT = {
-  CONFIGURED: "Reading the configured production Factory.",
-  STAGING_DEFAULT: "Reading the staging Factory (Factory__BaseAddress is not set). Production acceptance requires the production Factory."
+  CONFIGURED: "Reading the Factory at its configured origin. Each reading states its own environment.",
+  DEFAULT_ORIGIN: "Reading the Factory at its built-in origin (Factory__BaseAddress is not set). Each reading states its own environment."
 };
 
 function factoryLabel(key) {
