@@ -189,9 +189,15 @@ for (const marketCode of Object.keys(MARKET_CURRENCIES)) {
     assert.equal(result.eligible,false);
     assert.equal(result.reason,"UNSUPPORTED_MARKET_OR_CURRENCY");
   }
+  // JSON-shaped hostile scalars ({toString:null,valueOf:null}) are refused, never coerced, and never
+  // abort the evaluation: the valid offer listed last is still found.
+  const hostile={toString:null,valueOf:null};
   const mixed=evaluateVerifiedInventory(request,[{...lower,currency:123},
-    {...lower,marketCode:{}},lower],policy,{now});
-  assert.equal(mixed.rejectedCount,2);
+    {...lower,marketCode:{}},{...lower,languages:[hostile]},
+    {...lower,audienceEvidence:{...lower.audienceEvidence,sha256:hostile}},
+    {...lower,availabilityEvidence:{...lower.availabilityEvidence,observedAt:hostile}},
+    {...lower,geographyEvidence:{...lower.geographyEvidence,expiresAt:hostile}},lower],policy,{now});
+  assert.equal(mixed.rejectedCount,6);
   assert.equal(mixed.preferred.offerId,lower.offerId);
 }
 console.log("Every quoting market verified at and one minor unit below the quote, including malformed inventory.");

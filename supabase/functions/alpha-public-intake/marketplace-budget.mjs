@@ -26,8 +26,9 @@ const marginBasisPoints=(contribution,total)=>{
   const n=BigInt(contribution)*10000n,d=BigInt(total);
   return Number(n/d-(n<0n&&n%d!==0n?1n:0n));
 };
+// Strings only: a JSON-shaped object ({toString:null}) must be refused, never coerced (coercion throws).
 const overlap = (a,b) => Array.isArray(a) && Array.isArray(b) &&
-  a.some(x => b.map(y => String(y).toLowerCase()).includes(String(x).toLowerCase()));
+  a.some(x => typeof x === "string" && b.some(y => typeof y === "string" && y.toLowerCase() === x.toLowerCase()));
 const nowMs = value => new Date(value).getTime();
 
 export function validateAdvertiserBrief(brief) {
@@ -57,8 +58,8 @@ export function validateAdvertiserBrief(brief) {
 function evidenceIsCurrent(evidence, now) {
   if (!evidence || evidence.status !== "VERIFIED" ||
       !validText(evidence.sourceRef,200) ||
-      !/^[a-f0-9]{64}$/i.test(evidence.sha256 || "") ||
-      !evidence.observedAt || !evidence.expiresAt) return false;
+      typeof evidence.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(evidence.sha256) ||
+      typeof evidence.observedAt !== "string" || typeof evidence.expiresAt !== "string") return false;
   const observed=nowMs(evidence.observedAt), expires=nowMs(evidence.expiresAt);
   return Number.isFinite(observed) && Number.isFinite(expires) && observed<=now && expires>=now;
 }
@@ -87,8 +88,8 @@ export function calculatePlanningServiceQuote(offer, policy, now = new Date()) {
     return {eligible:false,reason:"SERVICE_SCOPE_UNVERIFIED",status:"DRAFT"};
 
   const capacity=offer.deliveryCapacity;
-  const start=Date.parse(capacity?.windowStart||"");
-  const end=Date.parse(capacity?.windowEnd||"");
+  const start=typeof capacity?.windowStart==="string"?Date.parse(capacity.windowStart):NaN;
+  const end=typeof capacity?.windowEnd==="string"?Date.parse(capacity.windowEnd):NaN;
   const nowTime=now.getTime();
   if (!capacity || capacity.status !== "CONFIRMED" ||
       !validText(capacity.ownerRef,120) ||

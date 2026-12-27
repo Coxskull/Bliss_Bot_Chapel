@@ -151,6 +151,8 @@ test("planning quote fails closed across all missing evidence and approval gates
     ["market code as an array",x=>{x.marketCode=[x.marketCode];},"","UNSUPPORTED_MARKET_OR_CURRENCY"],
     ["currency as an array",x=>{x.currency=[x.currency];},"","UNSUPPORTED_MARKET_OR_CURRENCY"],
     ["market code as a number",x=>{x.marketCode=1;},"","UNSUPPORTED_MARKET_OR_CURRENCY"],
+    ["hostile capacity window",x=>{x.deliveryCapacity.windowStart={toString:null,valueOf:null};},"","DELIVERY_CAPACITY_UNVERIFIED"],
+    ["hostile evidence timestamp",x=>{x.scopeEvidence.observedAt={toString:null,valueOf:null};},"","SERVICE_SCOPE_UNVERIFIED"],
     ["creator placement binding",x=>{x.placementId="SYNTHETIC_SLOT";},"","UNSUPPORTED_MARKET_OR_CURRENCY"],
     ["no verified requirements",x=>{x.requirementsVerified=false;},"","CUSTOMER_REQUIREMENTS_UNVERIFIED"],
     ["stale customer evidence",x=>{x.customerRequirementsEvidence.expiresAt="2026-11-01T00:00:00.000Z";},"","CUSTOMER_REQUIREMENTS_UNVERIFIED"],
