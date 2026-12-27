@@ -44,6 +44,58 @@ public sealed class GeminiCommercialResearchTests
         Assert.Null(gap.Data);
     }
 
+    // Production Factory (createProductionResearchLeadsReader): v2 plus a top-level classification block.
+    private static GeminiFactoryInspectionReads.Observation ProductionSource(object? classification = null, string schema = "alpha.research-leads/v2")
+    {
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            schema, generatedAt = "2026-12-05T03:59:00Z", market = "PH",
+            leads = new[] { new { discovery_id = Discovery, review_id = Review, market = "PH", industry = "HOTEL",
+                contact_stage = "NOT_CONTACTED", contact_data = "COMPLETE", verification = "VERIFIED",
+                classification = "RESEARCH_LEAD", observed_at_utc = "2026-12-05T03:00:00Z", duplicate_of = (string?)null } },
+            summary = new { matched = 1, listed = 1, truncated = false, byMarket = new { PH = 1 }, byIndustry = new { HOTEL = 1 }, distinctBusinesses = 1 },
+            consent = "NONE_RESEARCH_LEADS_ONLY", outreachAuthorized = false,
+            classification = classification ?? Production()
+        });
+        return new("factory", "research_leads/PH", Now, "OK", null, data, "factory://research-leads", new string('a', 64));
+    }
+
+    private static object Production(string mode = "PRODUCTION", string[]? admitted = null, object? excluded = null, bool truncated = false, bool retained = true) =>
+        new { mode, basis = "discovery_source", admitted = admitted ?? new[] { "dataforseo_google_maps" },
+            excludedBySource = excluded ?? new { dataforseo_google_organic = 3 }, sourceListTruncated = truncated, historicalRecordsRetained = retained };
+
+    [Fact]
+    public void Production_classified_snapshot_is_accepted_and_names_admitted_sources()
+    {
+        var observation = GeminiInspectionTools.SummarizeResearch(ProductionSource(), "PH", Now);
+        Assert.Equal("OK", observation.Status);
+        Assert.Equal(1, observation.Data!["verified_research_leads"]!.GetValue<int>());
+        Assert.Equal(1, observation.Data["distinct_businesses"]!.GetValue<int>());
+        Assert.Equal("dataforseo_google_maps", Assert.Single(observation.Data["admitted_sources"]!.AsArray())!.GetValue<string>());
+        Assert.Null(GeminiInspectionTools.SummarizeResearch(Source(), "PH", Now).Data!["admitted_sources"]);
+        var empty = GeminiInspectionTools.SummarizeResearch(ProductionSource(Production(admitted: [], excluded: new { })), "PH", Now);
+        Assert.Equal("OK", empty.Status);
+        Assert.Empty(empty.Data!["admitted_sources"]!.AsArray());
+    }
+
+    [Fact]
+    public void Production_classification_deviations_are_refused()
+    {
+        string Status(object c, string schema = "alpha.research-leads/v2") =>
+            GeminiInspectionTools.SummarizeResearch(ProductionSource(c, schema), "PH", Now).Status;
+        Assert.Equal("ERROR", Status(Production(), "alpha.research-leads/v1"));
+        Assert.Equal("ERROR", Status(Production(mode: "STAGING")));
+        Assert.Equal("ERROR", Status(Production(truncated: true)));
+        Assert.Equal("ERROR", Status(Production(retained: false)));
+        Assert.Equal("ERROR", Status(Production(admitted: ["overture_maps"])));
+        Assert.Equal("ERROR", Status(Production(admitted: ["dataforseo_google_maps", "dataforseo_google_maps"])));
+        Assert.Equal("ERROR", Status(Production(excluded: new { dataforseo_google_maps = 1 })));
+        Assert.Equal("ERROR", Status(Production(excluded: new { dataforseo_google_organic = 0 })));
+        Assert.Equal("ERROR", Status(new { mode = "PRODUCTION", basis = "discovery_source", admitted = new string[0],
+            excludedBySource = new { }, sourceListTruncated = false, historicalRecordsRetained = true, extra = 1 }));
+        Assert.Equal("ERROR", Status("PRODUCTION"));
+    }
+
     [Fact]
     public async Task Registry_restricts_market_and_exact_arguments()
     {
