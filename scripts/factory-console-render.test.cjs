@@ -46,7 +46,8 @@ function loadConsole(answers) {
   const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const nodes = {};
   const $ = sel => (nodes[sel] ||= { innerHTML: "", textContent: "" });
-  const api = async url => { const a = answers[url.split("/").pop()]; if (a instanceof Error) throw a; return a; };
+  const key = url => url.includes("/custom-quote-desk/") ? "custom-quote" : url.split("/").pop();
+  const api = async url => { const a = answers[key(url)]; if (a instanceof Error) throw a; return a; };
   const context = { escapeHtml, emptyState: m => `<p>${escapeHtml(m)}</p>`, document: { addEventListener() {} }, console, $, api };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../frontend/operations/factory.js"), "utf8") + "\nthis.loadFactoryConsole=loadFactoryConsole;", context);
@@ -78,17 +79,17 @@ test("concurrent console loads coalesce and readings are fetched sequentially", 
   const answers = { productivity: {}, "missions-preview": {}, "commercial-desk": {} };
   const { context } = loadConsole(answers);
   context.api = async url => {
-    calls.push(url.split("/").pop()); inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    calls.push(url.includes("/custom-quote-desk/") ? "custom-quote" : url.split("/").pop()); inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
     await new Promise(r => setTimeout(r, 5)); inFlight--;
     return { factorySource: "DEFAULT_ORIGIN", payload: { classification: { mode: "PRODUCTION" } } };
   };
   const first = context.loadFactoryConsole(), second = context.loadFactoryConsole();
   assert.equal(first, second, "a call during a load joins it");
   await first;
-  assert.deepEqual(calls, ["productivity", "missions-preview", "commercial-desk", "orders"]);
+  assert.deepEqual(calls, ["productivity", "missions-preview", "commercial-desk", "orders", "custom-quote"]);
   assert.equal(maxInFlight, 1);
   await context.loadFactoryConsole();
-  assert.equal(calls.length, 8, "a later call starts a fresh load");
+  assert.equal(calls.length, 10, "a later call starts a fresh load");
 });
 
 // #575 8116266743: a current Bliss Starter reading beside the Factory snapshot; concise by default.
@@ -130,4 +131,37 @@ test("nested Factory values and row tables sit behind Details; top-level values 
   const html = factoryRender({ schema: "s/v1", status: "STALE", lastKnown: { orders: 3 }, rows: [{ a: 1 }] });
   assert.match(html.split("<details")[0], /<td>Status<\/td><td>STALE<\/td>/);
   assert.match(html, /<details class="note-more"><summary>Details \(2\)<\/summary>.*Last Known · Orders<\/td><td>3/s);
+});
+
+// #575 8116583087: current custom-quote orders, counted by stage; currencies never added together; no identifiers shown.
+test("custom quote orders are summarised by stage and paid orders counted per currency", async () => {
+  const prod = { factorySource: "DEFAULT_ORIGIN", payload: {} };
+  const item = (stage, currency) => ({ offerId: "11111111-1111-1111-1111-111111111111", advertiserId: "22222222-2222-2222-2222-222222222222",
+    orderReference: "Q-SECRET-REF", amountMinor: 500000, currency, fulfillment: { stage } });
+  const reading = { schema: "PRESENT", access: "READ_ONLY", items: [item("AWAITING_CHECKOUT", "php"), item("IN_PRODUCTION", "php"),
+    item("COMPLETED", "usd"), item("PAID_READY_FOR_PRODUCTION", "php")] };
+  const { context, nodes } = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: null, "custom-quote": reading });
+  await context.loadFactoryConsole();
+  const html = nodes["#factory-custom-quote-orders"].innerHTML;
+  assert.match(html, /<td>Offer versions listed<\/td><td>4<\/td>/);
+  assert.match(html, /<td>Paid-stage offers, by currency<\/td><td>PHP 2 · USD 1<\/td>/);
+  assert.match(html, /<td>Access<\/td><td>Read only<\/td>/);
+  assert.match(html, /Latest 50 offer versions at most, not all orders/);
+  assert.match(html, /not net revenue or confirmed live-only totals/);
+  assert.match(html, /<summary>By stage \(4\)<\/summary>.*Awaiting checkout<\/td><td>1/s);
+  assert.doesNotMatch(html, /Q-SECRET-REF|11111111|22222222|500000/);
+  assert.match(nodes["#factory-summary"].innerHTML, /Custom quote orders<\/span><strong class="agm-kpi__value">Available/);
+});
+
+test("custom quote orders: absent schema, refusal and malformed readings never invent counts", async () => {
+  const prod = { factorySource: "DEFAULT_ORIGIN", payload: {} };
+  const run = async answer => { const r = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: null, "custom-quote": answer });
+    await r.context.loadFactoryConsole(); return r.nodes; };
+  let nodes = await run({ schema: "ABSENT", items: [], access: "READ_ONLY" });
+  assert.match(nodes["#factory-custom-quote-orders"].innerHTML, /not installed on this Bliss\. Nothing was estimated\./);
+  assert.match(nodes["#factory-summary"].innerHTML, /Custom quote orders<\/span><strong class="agm-kpi__value">Unavailable/);
+  nodes = await run(Object.assign(new Error("Request failed with HTTP 403"), { status: 403 }));
+  assert.match(nodes["#factory-custom-quote-orders"].innerHTML, /Runtime:CommercialReview:StaffAccessEnabled\) or custom quote desk access\. No access was added\./);
+  nodes = await run({ schema: "PRESENT" });
+  assert.match(nodes["#factory-custom-quote-orders"].innerHTML, /could not read custom quote orders\. Nothing was estimated\./);
 });
