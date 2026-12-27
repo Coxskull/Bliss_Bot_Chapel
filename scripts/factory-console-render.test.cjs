@@ -55,7 +55,7 @@ function loadConsole(answers) {
 const refusal = (code, status = 503) => Object.assign(new Error(`${code} [abcd1234…]`), { status });
 
 test("default origin with production readings is not described as staging", async () => {
-  const prod = { factorySource: "STAGING_DEFAULT", payload: { classification: { mode: "PRODUCTION" } } };
+  const prod = { factorySource: "DEFAULT_ORIGIN", payload: { classification: { mode: "PRODUCTION" } } };
   const { context, nodes } = loadConsole({ productivity: prod, "commercial-desk": prod, "missions-preview": refusal("OWNER_MISSIONS_DISABLED") });
   await context.loadFactoryConsole();
   const banner = nodes["#factory-source"].textContent;

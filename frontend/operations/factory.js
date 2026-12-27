@@ -10,7 +10,7 @@ const FACTORY_READINGS = [
 // Origin only: the environment is what the readings themselves report (#575 8114144213), never inferred from the host.
 const FACTORY_SOURCE_TEXT = {
   CONFIGURED: "Factory origin: configured.",
-  STAGING_DEFAULT: "Factory origin: default engine host (Factory__BaseAddress not set)."
+  DEFAULT_ORIGIN: "Factory origin: default engine host (Factory__BaseAddress not set)."
 };
 // Fixed reason codes the server may pass through; anything else is shown as the generic message.
 const FACTORY_REASON_TEXT = {
