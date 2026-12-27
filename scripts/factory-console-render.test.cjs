@@ -119,6 +119,10 @@ test("no access to the current Bliss reading names the existing switch and adds 
   const unavailable = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: { ledger_status: "UNAVAILABLE" } });
   await unavailable.context.loadFactoryConsole();
   assert.match(unavailable.nodes["#factory-bliss-orders"].innerHTML, /could not compute the current Starter order count\. Nothing was estimated\./);
+  assert.match(unavailable.nodes["#factory-summary"].innerHTML, /Bliss Starter orders<\/span><strong class="agm-kpi__value">Unavailable/);
+  const missing = loadConsole({ productivity: prod, "missions-preview": prod, "commercial-desk": prod, orders: null });
+  await missing.context.loadFactoryConsole();
+  assert.match(missing.nodes["#factory-summary"].innerHTML, /Bliss Starter orders<\/span><strong class="agm-kpi__value">Unavailable/);
 });
 
 test("nested Factory values and row tables sit behind Details; top-level values stay visible", () => {

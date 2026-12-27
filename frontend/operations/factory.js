@@ -111,8 +111,9 @@ async function loadBlissOrders(summary) {
   const box = $("#factory-bliss-orders");
   if (!box) return;
   try {
-    box.innerHTML = blissOrdersRender(await api(BLISS_ORDERS_PATH));
-    summary.push(["Bliss Starter orders", "Available"]);
+    const reading = await api(BLISS_ORDERS_PATH);
+    box.innerHTML = blissOrdersRender(reading);
+    summary.push(["Bliss Starter orders", reading && reading.ledger_status === "CONNECTED" ? "Available" : "Unavailable"]);
   } catch (error) {
     const status = error && error.status;
     box.innerHTML = emptyState(status === 403 || status === 404
