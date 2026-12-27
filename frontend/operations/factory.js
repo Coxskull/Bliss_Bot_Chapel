@@ -7,10 +7,31 @@ const FACTORY_READINGS = [
   { key: "missions-preview", label: "Missions preview", target: "#factory-missions-preview" },
   { key: "commercial-desk", label: "Factory commercial desk", target: "#factory-commercial-desk" }
 ];
+// Origin only: the environment is what the readings themselves report (#575 8114144213), never inferred from the host.
 const FACTORY_SOURCE_TEXT = {
-  CONFIGURED: "Reading the configured production Factory.",
-  STAGING_DEFAULT: "Reading the staging Factory (Factory__BaseAddress is not set). Production acceptance requires the production Factory."
+  CONFIGURED: "Factory origin: configured.",
+  STAGING_DEFAULT: "Factory origin: default engine host (Factory__BaseAddress not set)."
 };
+// Fixed reason codes the server may pass through; anything else is shown as the generic message.
+const FACTORY_REASON_TEXT = {
+  OWNER_MISSIONS_DISABLED: "Missions are not enabled on this Factory.",
+  OWNER_MISSIONS_PREVIEW_UNAVAILABLE: "The Factory could not build the missions preview.",
+  OWNER_MISSION_PRODUCTIVITY_DISABLED: "Mission productivity is not enabled on this Factory.",
+  OWNER_COMMERCIAL_DESK_DISABLED: "The commercial desk is not enabled on this Factory.",
+  OWNER_AUTH_REQUIRED: "The Factory refused the Bliss read channel.",
+  OWNER_SCOPE_REQUIRED: "The Bliss read channel lacks read scope.",
+  FACTORY_READING_TOO_LARGE: "The Factory reading is larger than Bliss accepts.",
+  FACTORY_READING_REFUSED: "The Factory reading contained a credential-shaped value and was refused.",
+  FACTORY_READING_INVALID: "The Factory returned an unreadable reading."
+};
+function factoryReason(error) {
+  const code = String((error && error.message) || "").split(" ")[0];
+  return FACTORY_REASON_TEXT[code] ? `${FACTORY_REASON_TEXT[code]} (${code})` : "";
+}
+function factoryEnvironment(payload) {
+  const mode = payload && payload.classification && payload.classification.mode;
+  return typeof mode === "string" ? mode : null;
+}
 
 function factoryLabel(key) {
   return String(key).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").replace(/^./, c => c.toUpperCase());
@@ -59,20 +80,22 @@ function factoryRender(payload) {
 }
 
 async function loadFactoryConsole() {
-  const summary = [], sources = new Set();
+  const summary = [], sources = new Set(), modes = new Set();
   await Promise.all(FACTORY_READINGS.map(async source => {
     const box = $(source.target);
     box.innerHTML = emptyState("Loading the Factory reading…");
     try {
       const answer = await api(`/api/internal/factory-console/${source.key}`);
       if (answer && answer.factorySource) sources.add(answer.factorySource);
+      const mode = factoryEnvironment(answer && answer.payload);
+      if (mode) modes.add(mode);
       box.innerHTML = factoryRender(answer ? answer.payload : null);
       summary.push([source.label, "Available"]);
     } catch (error) {
       const status = error && error.status;
       const message = status === 403 ? "Staff access is required for Factory readings."
         : status === 404 ? "This Factory reading is not available."
-        : "The Factory reading is unavailable right now. Nothing was estimated.";
+        : (factoryReason(error) || "The Factory reading is unavailable right now.") + " Nothing was estimated.";
       box.innerHTML = emptyState(message);
       summary.push([source.label, "Unavailable"]);
     }
@@ -80,8 +103,10 @@ async function loadFactoryConsole() {
   summary.sort((a, b) => FACTORY_READINGS.findIndex(s => s.label === a[0]) - FACTORY_READINGS.findIndex(s => s.label === b[0]));
   $("#factory-summary").innerHTML = summary.map(([label, state]) =>
     `<li class="agm-kpi${state === "Available" ? "" : " agm-kpi--unavailable"}"><span class="agm-kpi__label">${escapeHtml(label)}</span><strong class="agm-kpi__value">${escapeHtml(state)}</strong></li>`).join("");
-  $("#factory-source").textContent = sources.size === 1 ? (FACTORY_SOURCE_TEXT[[...sources][0]] || "") : sources.size > 1
+  const origin = sources.size === 1 ? (FACTORY_SOURCE_TEXT[[...sources][0]] || "") : sources.size > 1
     ? "Readings came from more than one Factory origin. Check the configuration." : "";
+  const environment = modes.size === 1 ? ` Readings report ${[...modes][0]}.` : modes.size > 1 ? " Readings report mixed environments." : "";
+  $("#factory-source").textContent = (origin + environment).trim();
 }
 
 document.addEventListener("DOMContentLoaded", () => {

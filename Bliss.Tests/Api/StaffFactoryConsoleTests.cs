@@ -142,6 +142,31 @@ public sealed class StaffFactoryConsoleTests
         Assert.Equal(503, Status(await Build("staff", Token, _ => throw new HttpRequestException("down")).Controller.Reading("productivity", CancellationToken.None)));
     }
 
+    // #575 8114144213: a refused Factory reading reports its fixed reason code instead of a bare "unavailable".
+    [Theory]
+    [InlineData("""{"error":"OWNER_MISSIONS_DISABLED"}""", "OWNER_MISSIONS_DISABLED")]
+    [InlineData("""{"error":"OWNER_MISSIONS_PREVIEW_UNAVAILABLE"}""", "OWNER_MISSIONS_PREVIEW_UNAVAILABLE")]
+    [InlineData("""{"error":"OWNER_AUTH_REQUIRED"}""", "OWNER_AUTH_REQUIRED")]
+    [InlineData("""{"error":"postgres://user:secret@host/db"}""", "FACTORY_READING_UNAVAILABLE")]
+    [InlineData("""{"error":"SOME_OTHER_CODE"}""", "FACTORY_READING_UNAVAILABLE")]
+    [InlineData("""{"message":"OWNER_MISSIONS_DISABLED"}""", "FACTORY_READING_UNAVAILABLE")]
+    [InlineData("""not json""", "FACTORY_READING_UNAVAILABLE")]
+    public async Task Refused_upstream_passes_through_only_allowlisted_reason_codes(string body, string expected)
+    {
+        var (controller, _, _) = Build("staff", Token, _ => Json(body, HttpStatusCode.ServiceUnavailable));
+        var result = Assert.IsType<ObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Equal(503, result.StatusCode);
+        Assert.Contains(expected, System.Text.Json.JsonSerializer.Serialize(result.Value));
+        Assert.Equal(expected == "FACTORY_READING_UNAVAILABLE" ? null : expected, FactoryConsoleReader.FactoryReason(Encoding.UTF8.GetBytes(body)));
+    }
+
+    [Fact]
+    public void Oversized_refusal_body_is_ignored()
+    {
+        var body = "{\"error\":\"OWNER_MISSIONS_DISABLED\",\"pad\":\"" + new string('a', 1100) + "\"}";
+        Assert.Null(FactoryConsoleReader.FactoryReason(Encoding.UTF8.GetBytes(body)));
+    }
+
     [Fact]
     public void Ordinary_count_fields_are_not_mistaken_for_credentials()
     {

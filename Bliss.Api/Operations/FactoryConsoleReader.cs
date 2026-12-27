@@ -36,8 +36,10 @@ public sealed class FactoryConsoleReader(HttpClient client)
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if ((int)response.StatusCode == 404) return new(404, null, "FACTORY_READING_NOT_FOUND");
-            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaximumBytes)
-                return new(503, null, "FACTORY_READING_UNAVAILABLE");
+            if (!response.IsSuccessStatusCode)
+                return new(503, null, await FactoryReasonAsync(response, deadline.Token) ?? "FACTORY_READING_UNAVAILABLE");
+            if (response.Content.Headers.ContentLength > MaximumBytes)
+                return new(503, null, "FACTORY_READING_TOO_LARGE");
             await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token);
             using var buffer = new MemoryStream();
             var chunk = new byte[8192];
@@ -53,6 +55,41 @@ public sealed class FactoryConsoleReader(HttpClient client)
         {
             return new(503, null, "FACTORY_READING_UNAVAILABLE");
         }
+    }
+
+    // #575 8114144213: a refused reading used to show only "unavailable". The Factory answers these owner routes with fixed
+    // reason codes; pass one through only when it is on this list. Any other body text is ignored and never shown.
+    public static readonly IReadOnlySet<string> FactoryReasons = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "OWNER_AUTH_REQUIRED", "OWNER_SCOPE_REQUIRED",
+        "OWNER_MISSIONS_DISABLED", "OWNER_MISSIONS_PREVIEW_UNAVAILABLE",
+        "OWNER_MISSION_PRODUCTIVITY_DISABLED", "OWNER_MISSION_PRODUCTIVITY_UNAVAILABLE",
+        "OWNER_COMMERCIAL_DESK_DISABLED", "OWNER_COMMERCIAL_DESK_UNAVAILABLE",
+        "OWNER_MISSION_RECEIPTS_DISABLED", "OWNER_MISSION_RECEIPTS_UNAVAILABLE", "MISSION_RECEIPT_ID_INVALID"
+    };
+
+    private static async Task<string?> FactoryReasonAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            if (response.Content.Headers.ContentLength is > 1024) return null;
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            return FactoryReason(bytes);
+        }
+        catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException) { return null; }
+    }
+
+    public static string? FactoryReason(byte[] body)
+    {
+        if (body.Length is 0 or > 1024) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String
+                && FactoryReasons.Contains(error.GetString()!) ? error.GetString() : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     public static Result Validate(byte[] body)
