@@ -149,6 +149,10 @@ public sealed class HeldPoolCompatibilityTests
         { "pairing-id-forged", "PAIRING_ID_MISMATCH" },
         { "missing-pairing", "POOL_SIZE" },
         { "unknown-reference", "UNKNOWN_REFERENCE" },
+        { "advertiser-id-trailing-space", "MALFORMED_IDENTITY" },
+        { "creator-id-inner-space", "MALFORMED_IDENTITY" },
+        { "city-leading-space", "WRONG_MARKET" },
+        { "title-padded", "MALFORMED_RECORD" },
     };
 
     [Theory]
@@ -178,6 +182,23 @@ public sealed class HeldPoolCompatibilityTests
 
             var fromDb = HeldPoolCompatibility.EvaluateAll(readBack, Sha);
             Assert.Equal(100, fromDb.Count);
+
+            var summary = HeldPoolCompatibility.Summarize(pool, readBack, fromDb);
+            Assert.Equal(10, summary.IdentitiesByNamespace["overture:place"]);
+            Assert.Equal(4, summary.IdentitiesByNamespace["podcastindex:feed"]);
+            Assert.Equal(6, summary.IdentitiesByNamespace["rss"]);
+            Assert.Equal(20, summary.UniqueCanonicalIds);
+            Assert.Equal(20, summary.UniqueProjectedIds);
+            Assert.Equal(100, summary.SourcePairs);
+            Assert.Equal(100, summary.ReloadedPairs);
+            Assert.True(summary.SourcePairMappingEqualAfterReload);
+            Assert.Equal(60, summary.SuitabilityHolds);
+            Assert.Equal(10, summary.ExtractOnlyEvaluations);
+            Assert.Equal(0, summary.CommercialOrContactPermitted);
+            // Full, case-preserved canonical ids survive; only the evaluator sees bounded ids.
+            Assert.Equal(pool.Creators.Select(c => c.CanonicalId).OrderBy(x => x, StringComparer.Ordinal),
+                fromDb.Select(r => r.CreatorId).Distinct().OrderBy(x => x, StringComparer.Ordinal));
+            Assert.All(fromDb, r => Assert.True(r.Finding.CreatorRecordId.Length <= 128 && r.Finding.AdvertiserRecordId.Length <= 128));
             Assert.Equal(Digest(HeldPoolCompatibility.EvaluateAll(pool, Sha)), Digest(fromDb));
             Assert.Equal(Digest(fromDb), Digest(HeldPoolCompatibility.EvaluateAll(await store.ReadAsync(), Sha)));
         });
@@ -197,6 +218,31 @@ public sealed class HeldPoolCompatibilityTests
             await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync("UPDATE held_creator SET audience_geography = 'Madrid'"));
             await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync(
                 "INSERT INTO held_pairing SELECT '0000000000000000', advertiser_id, 'rss:https://unknown.example.org/x.xml', topic_fit, topic_score, suitability_decision, suitability_flags, status, may_dispatch FROM held_pairing LIMIT 1"));
+        });
+    }
+
+    [HeldPoolPostgresFact]
+    public async Task Replay_with_same_key_must_match_stored_payload()
+    {
+        await WithStore(async store =>
+        {
+            var pool = HeldPoolSources.Synthetic();
+            Assert.True(await store.SeedAsync(pool));
+            Assert.False(await store.SeedAsync(HeldPoolSources.Synthetic()));   // identical retry: no-op
+
+            var creators = pool.Creators.ToList();
+            creators[0] = creators[0] with { Title = "Changed Title" };
+            var changed = pool with { Creators = creators };                    // same manifest hash, changed input
+            var ex = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.SeedAsync(changed));
+            Assert.Equal("REPLAY_PAYLOAD_MISMATCH", ex.Code);
+
+            var pairings = pool.Pairings.ToList();
+            pairings[0] = pairings[0] with { TopicScore = 0, TopicFit = "GENERAL" };
+            ex = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.SeedAsync(pool with { Pairings = pairings }));
+            Assert.Equal("REPLAY_PAYLOAD_MISMATCH", ex.Code);
+
+            // Stored rows are untouched by the refused replays.
+            Assert.Equal(HeldPoolPostgresStore.Fingerprint(pool), HeldPoolPostgresStore.Fingerprint(await store.ReadAsync()));
         });
     }
 
@@ -249,7 +295,15 @@ public sealed class HeldPoolCompatibilityTests
         await WithStore(async store =>
         {
             await store.SeedAsync(pool);
-            var results = HeldPoolCompatibility.EvaluateAll(await store.ReadAsync(), HeldPoolCompatibility.AcceptedManifestSha256);
+            var reloaded = await store.ReadAsync();
+            var results = HeldPoolCompatibility.EvaluateAll(reloaded, HeldPoolCompatibility.AcceptedManifestSha256);
+            var summary = HeldPoolCompatibility.Summarize(pool, reloaded, results);
+            Assert.True(summary.SourcePairMappingEqualAfterReload);
+            Assert.Equal(20, summary.UniqueProjectedIds);
+            Assert.Equal(0, summary.CommercialOrContactPermitted);
+            var receipt = Environment.GetEnvironmentVariable("BLISS_HELD_RECEIPT_PATH");
+            if (!string.IsNullOrWhiteSpace(receipt))
+                await File.WriteAllTextAsync(receipt, JsonSerializer.Serialize(summary));   // counts only, no ids
 
             Assert.Equal(100, results.Count);
             Assert.Equal(60, results.Count(r => r.SuitabilityDecision == HeldPoolCompatibility.SuitabilityHold));
@@ -317,6 +371,10 @@ public sealed class HeldPoolCompatibilityTests
             case "pairing-id-forged": x[0] = x[0] with { PairingId = "0123456789abcdef" }; break;
             case "missing-pairing": x.RemoveAt(0); break;
             case "unknown-reference": x[0] = x[0] with { CreatorId = "podcastindex:feed:1" }; break;
+            case "advertiser-id-trailing-space": a[0] = a[0] with { CanonicalId = a[0].CanonicalId + " " }; break;
+            case "creator-id-inner-space": c[1] = c[1] with { CanonicalId = c[1].CanonicalId.Replace("show1", "show 1") }; break;
+            case "city-leading-space": a[0] = a[0] with { City = " Madrid" }; break;
+            case "title-padded": c[0] = c[0] with { Title = c[0].Title + " " }; break;
             default: throw new ArgumentOutOfRangeException(nameof(injection));
         }
         return p with { Advertisers = a, Creators = c, Pairings = x };

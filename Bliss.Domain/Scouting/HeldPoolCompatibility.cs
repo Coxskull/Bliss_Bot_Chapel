@@ -73,6 +73,19 @@ public sealed record HeldPairEvaluation(
     bool SpendPermitted,
     bool PricingPermitted);
 
+/// <summary>ID-free receipt facts for independent review (bridge 8125043210 item 3).</summary>
+public sealed record HeldPoolSummary(
+    IReadOnlyDictionary<string, int> IdentitiesByNamespace,
+    int UniqueCanonicalIds,
+    int UniqueProjectedIds,
+    int SourcePairs,
+    int ReloadedPairs,
+    bool SourcePairMappingEqualAfterReload,
+    int Evaluations,
+    int SuitabilityHolds,
+    int ExtractOnlyEvaluations,
+    int CommercialOrContactPermitted);
+
 public sealed class HeldPoolRejectedException(string code, string detail)
     : InvalidOperationException($"{code}: {detail}")
 {
@@ -154,7 +167,7 @@ public static class HeldPoolCompatibility
         {
             if (a is null || !AdvertiserId.IsMatch(a.CanonicalId ?? "")) throw Reject("MALFORMED_IDENTITY", "advertiser canonical id");
             if (!advertiserIds.Add(a.CanonicalId)) throw Reject("DUPLICATE_IDENTITY", a.CanonicalId);
-            if (string.IsNullOrWhiteSpace(a.Name) || a.Name.Length > 256) throw Reject("MALFORMED_RECORD", $"{a.CanonicalId} name");
+            if (string.IsNullOrWhiteSpace(a.Name) || a.Name.Length > 256 || a.Name.Trim() != a.Name) throw Reject("MALFORMED_RECORD", $"{a.CanonicalId} name");
             if (a.CountryCode != MarketCountry || a.City != MarketCity) throw Reject("WRONG_MARKET", a.CanonicalId);
             if (!IsHttps(a.EntityUrl) || !Sha256Hex.IsMatch(a.EntitySha256 ?? "")) throw Reject("MISSING_EVIDENCE", $"{a.CanonicalId} entity observation");
             if (a.VerificationStatus != "SOURCE_VERIFIED") throw Reject("UNKNOWN_AUTHORITY", $"{a.CanonicalId} verification {a.VerificationStatus}");
@@ -169,7 +182,7 @@ public static class HeldPoolCompatibility
             if (c is null || !CreatorId.IsMatch(c.CanonicalId ?? "")) throw Reject("MALFORMED_IDENTITY", "creator canonical id");
             if (!creatorIds.Add(c.CanonicalId)) throw Reject("DUPLICATE_IDENTITY", c.CanonicalId);
             if (advertiserIds.Contains(c.CanonicalId)) throw Reject("DUPLICATE_IDENTITY", "creator equals advertiser");
-            if (string.IsNullOrWhiteSpace(c.Title) || c.Title.Length > 256) throw Reject("MALFORMED_RECORD", $"{c.CanonicalId} title");
+            if (string.IsNullOrWhiteSpace(c.Title) || c.Title.Length > 256 || c.Title.Trim() != c.Title) throw Reject("MALFORMED_RECORD", $"{c.CanonicalId} title");
             if (c.Language != "es") throw Reject("WRONG_MARKET", $"{c.CanonicalId} language");
             if (c.PublisherCountryCode != MarketCountry || c.PublisherCity != MarketCity) throw Reject("WRONG_MARKET", c.CanonicalId);
             if (!IsHttps(c.CanonicalRssUrl)) throw Reject("MISSING_EVIDENCE", $"{c.CanonicalId} canonical RSS");
@@ -202,13 +215,48 @@ public static class HeldPoolCompatibility
             if (p.SuitabilityDecision != expectedDecision) throw Reject("SUITABILITY_MISMATCH", $"{p.PairingId} decision {p.SuitabilityDecision}");
         }
         if (pairs.Count != ExpectedPairings) throw Reject("INCOMPLETE_CARTESIAN", $"{pairs.Count} unique pairs");
+
+        // Bounded evaluator IDs must stay one-to-one with the full, case-preserved canonical IDs.
+        var projected = pool.Advertisers.Select(a => ProjectAdvertiser(a.CanonicalId))
+            .Concat(pool.Creators.Select(c => ProjectCreator(c.CanonicalId))).ToList();
+        if (projected.Distinct(StringComparer.Ordinal).Count() != projected.Count) throw Reject("PROJECTION_COLLISION", "bounded evaluator ids collide");
+    }
+
+    /// <summary>Bounded (<=128) evaluator id; the full canonical id is kept in every output.</summary>
+    public static string ProjectAdvertiser(string canonicalId) => "adv:" + ShortHash(canonicalId);
+
+    public static string ProjectCreator(string canonicalId) => "cre:" + ShortHash(canonicalId);
+
+    public static string IdentityNamespace(string canonicalId) =>
+        canonicalId.StartsWith("overture:place:", StringComparison.Ordinal) ? "overture:place"
+        : canonicalId.StartsWith("podcastindex:feed:", StringComparison.Ordinal) ? "podcastindex:feed"
+        : canonicalId.StartsWith("rss:", StringComparison.Ordinal) ? "rss" : "unknown";
+
+    public static HeldPoolSummary Summarize(HeldPool source, HeldPool reloaded, IReadOnlyList<HeldPairEvaluation> results)
+    {
+        var ids = source.Advertisers.Select(a => a.CanonicalId).Concat(source.Creators.Select(c => c.CanonicalId)).ToList();
+        var projected = source.Advertisers.Select(a => ProjectAdvertiser(a.CanonicalId))
+            .Concat(source.Creators.Select(c => ProjectCreator(c.CanonicalId)));
+        static HashSet<(string, string, string)> Map(HeldPool p) =>
+            p.Pairings.Select(x => (x.PairingId, x.AdvertiserId, x.CreatorId)).ToHashSet();
+        var sourceMap = Map(source); var reloadMap = Map(reloaded);
+        return new HeldPoolSummary(
+            ids.GroupBy(IdentityNamespace).OrderBy(g => g.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Count()),
+            ids.Distinct(StringComparer.Ordinal).Count(),
+            projected.Distinct(StringComparer.Ordinal).Count(),
+            sourceMap.Count, reloadMap.Count, sourceMap.SetEquals(reloadMap),
+            results.Count,
+            results.Count(r => r.SuitabilityDecision == SuitabilityHold),
+            results.Count(r => r.CreatorProvenance == ExtractOnly),
+            results.Count(r => r.Finding.IsCommercialMatch || r.Finding.IsOutreachAuthorized || r.ContactPermitted
+                || r.DispatchPermitted || r.RegistrationPermitted || r.SpendPermitted || r.PricingPermitted));
     }
 
     private static HeldPairEvaluation Evaluate(string manifestSha, HeldPairingRecord pairing, HeldAdvertiserRecord a, HeldCreatorRecord c)
     {
         var extractOnly = c.ProvenanceStatus == ExtractOnly;
         var advertiserProspect = new ScoutReviewProspect(
-            RecordId: "adv:" + ShortHash(a.CanonicalId),
+            RecordId: ProjectAdvertiser(a.CanonicalId),
             Name: a.Name,
             CountryCode: a.CountryCode,
             City: a.City,
@@ -220,7 +268,7 @@ public static class HeldPoolCompatibility
             EvidenceId: "entity:" + a.EntitySha256[..16],
             Language: null);
         var creatorProspect = new ScoutReviewProspect(
-            RecordId: "cre:" + ShortHash(c.CanonicalId),
+            RecordId: ProjectCreator(c.CanonicalId),
             Name: c.Title,
             CountryCode: c.PublisherCountryCode,
             City: c.PublisherCity,

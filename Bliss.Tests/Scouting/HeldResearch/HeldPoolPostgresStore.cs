@@ -89,6 +89,9 @@ public sealed class HeldPoolPostgresStore(string connectionString, string schema
                 if (current != pool.ManifestSha256)
                     throw new HeldPoolRejectedException("MANIFEST_HASH_MISMATCH", "store already holds a different manifest");
                 await tx.RollbackAsync();
+                // A matching key is not enough: the replayed payload must equal what is stored.
+                if (Fingerprint(await ReadAsync()) != Fingerprint(pool))
+                    throw new HeldPoolRejectedException("REPLAY_PAYLOAD_MISMATCH", "same manifest hash with a changed payload");
                 return false;
             }
         }
@@ -145,6 +148,18 @@ public sealed class HeldPoolPostgresStore(string connectionString, string schema
                     r.GetString(5), r.GetFieldValue<string[]>(6), r.GetString(7), r.GetBoolean(8)));
 
         return new(sha, advertisers, creators, pairings);
+    }
+
+    /// <summary>Order-independent payload fingerprint used to verify replays.</summary>
+    public static string Fingerprint(HeldPool pool)
+    {
+        static string J(string[] xs) => string.Join(",", xs.OrderBy(x => x, StringComparer.Ordinal));
+        var lines = new List<string> { "m|" + pool.ManifestSha256 };
+        lines.AddRange(pool.Advertisers.Select(a => $"a|{a.CanonicalId}|{a.Name}|{a.CountryCode}|{a.City}|{a.EntityUrl}|{a.EntitySha256}|{a.VerificationStatus}|{a.CommercialQualification}|{a.MayContact}"));
+        lines.AddRange(pool.Creators.Select(c => $"c|{c.CanonicalId}|{c.Title}|{c.Language}|{c.PublisherCountryCode}|{c.PublisherCity}|{c.CanonicalRssUrl}|{c.ProvenanceStatus}|{c.AudienceGeography}|{c.Qualification}|{c.MayContact}|{J(c.SuitabilityFlags.ToArray())}"));
+        lines.AddRange(pool.Pairings.Select(p => $"p|{p.PairingId}|{p.AdvertiserId}|{p.CreatorId}|{p.TopicFit}|{p.TopicScore}|{p.SuitabilityDecision}|{J(p.SuitabilityFlags.ToArray())}|{p.Status}|{p.MayDispatch}"));
+        lines.Sort(StringComparer.Ordinal);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", lines)))).ToLowerInvariant();
     }
 
     /// <summary>Raw SQL hook used only by injection tests.</summary>
