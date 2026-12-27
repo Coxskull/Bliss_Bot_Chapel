@@ -79,11 +79,21 @@ function factoryRender(payload) {
   return factoryTable(facts, ["Reading", "Factory value"]) + lists.join("");
 }
 
-async function loadFactoryConsole() {
+// #575 8115882825: every Factory reading opens its own monitor database connection, and the preview opens several. Loading
+// the readings in parallel, and starting a second load (navigation plus Refresh) while one was running, made them contend
+// and fail with intermittent 503s; an older load could also overwrite a newer panel. One load runs at a time (a call made
+// during a load joins it) and its readings are fetched one after another.
+let factoryConsoleLoad = null;
+function loadFactoryConsole() {
+  if (!factoryConsoleLoad) factoryConsoleLoad = runFactoryConsole().finally(() => { factoryConsoleLoad = null; });
+  return factoryConsoleLoad;
+}
+
+async function runFactoryConsole() {
   const summary = [], sources = new Set(), modes = new Set();
-  await Promise.all(FACTORY_READINGS.map(async source => {
+  for (const source of FACTORY_READINGS) $(source.target).innerHTML = emptyState("Loading the Factory reading…");
+  for (const source of FACTORY_READINGS) {
     const box = $(source.target);
-    box.innerHTML = emptyState("Loading the Factory reading…");
     try {
       const answer = await api(`/api/internal/factory-console/${source.key}`);
       if (answer && answer.factorySource) sources.add(answer.factorySource);
@@ -99,7 +109,7 @@ async function loadFactoryConsole() {
       box.innerHTML = emptyState(message);
       summary.push([source.label, "Unavailable"]);
     }
-  }));
+  }
   summary.sort((a, b) => FACTORY_READINGS.findIndex(s => s.label === a[0]) - FACTORY_READINGS.findIndex(s => s.label === b[0]));
   $("#factory-summary").innerHTML = summary.map(([label, state]) =>
     `<li class="agm-kpi${state === "Available" ? "" : " agm-kpi--unavailable"}"><span class="agm-kpi__label">${escapeHtml(label)}</span><strong class="agm-kpi__value">${escapeHtml(state)}</strong></li>`).join("");

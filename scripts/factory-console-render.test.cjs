@@ -71,3 +71,22 @@ test("unknown refusal text is never echoed; the generic message is shown", async
   assert.equal(nodes["#factory-source"].textContent, "Factory origin: configured.");
   assert.equal(nodes["#factory-missions-preview"].innerHTML, "<p>The Factory reading is unavailable right now. Nothing was estimated.</p>");
 });
+
+// #575 8115882825: one console load at a time; readings fetched one after another; a second call joins the running load.
+test("concurrent console loads coalesce and readings are fetched sequentially", async () => {
+  let inFlight = 0, maxInFlight = 0; const calls = [];
+  const answers = { productivity: {}, "missions-preview": {}, "commercial-desk": {} };
+  const { context } = loadConsole(answers);
+  context.api = async url => {
+    calls.push(url.split("/").pop()); inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise(r => setTimeout(r, 5)); inFlight--;
+    return { factorySource: "DEFAULT_ORIGIN", payload: { classification: { mode: "PRODUCTION" } } };
+  };
+  const first = context.loadFactoryConsole(), second = context.loadFactoryConsole();
+  assert.equal(first, second, "a call during a load joins it");
+  await first;
+  assert.deepEqual(calls, ["productivity", "missions-preview", "commercial-desk"]);
+  assert.equal(maxInFlight, 1);
+  await context.loadFactoryConsole();
+  assert.equal(calls.length, 6, "a later call starts a fresh load");
+});
