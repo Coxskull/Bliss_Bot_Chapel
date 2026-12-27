@@ -7,7 +7,7 @@ const now=new Date('2026-11-08T12:00:00Z');
 const evidence={status:'VERIFIED',sourceRef:'SYNTHETIC',sha256:'a'.repeat(64),
   observedAt:'2026-11-07T00:00:00Z',expiresAt:'2026-11-09T00:00:00Z'};
 const policy={policyId:'SYNTHETIC',minimumContributionMinor:0,minimumContributionBasisPoints:0};
-const offer={currency:'PHP',creatorAgreement:{status:'ACCEPTED',agreementRef:'SYNTHETIC'},
+const offer={marketCode:'MANILA',currency:'PHP',creatorAgreement:{status:'ACCEPTED',agreementRef:'SYNTHETIC'},
   priceEvidence:evidence,taxEvidence:evidence};
 
 test('decimal budgets retain every minor unit up to the safe integer boundary',()=>{
