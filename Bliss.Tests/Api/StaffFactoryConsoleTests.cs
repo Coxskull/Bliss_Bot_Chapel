@@ -201,6 +201,50 @@ public sealed class StaffFactoryConsoleTests
         Assert.Equal(expected == "FACTORY_READING_UNAVAILABLE" ? null : expected, FactoryConsoleReader.FactoryReason(Encoding.UTF8.GetBytes(body)));
     }
 
+    // Review 8115421911: a refusal body without Content-Length (chunked) is read only up to the limit, never buffered whole.
+    private sealed class EndlessStream : Stream
+    {
+        public long BytesRead;
+        public override int Read(byte[] buffer, int offset, int count) { Array.Fill(buffer, (byte)'a', offset, count); BytesRead += count; return count; }
+        public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Unknown_length_refusal_body_is_read_only_up_to_the_limit()
+    {
+        var streams = new List<EndlessStream>();
+        var (controller, _, stub) = Build("staff", Token, _ =>
+        {
+            var stream = new EndlessStream(); streams.Add(stream);
+            var content = new StreamContent(stream);
+            Assert.Null(content.Headers.ContentLength);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = content };
+        });
+        var result = Assert.IsType<ObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Equal(503, result.StatusCode);
+        Assert.Contains("FACTORY_READING_UNAVAILABLE", JsonSerializer.Serialize(result.Value));
+        Assert.Equal(2, stub.Requests.Count); // transient without a known reason: one retry
+        Assert.All(streams, s => Assert.True(s.BytesRead <= 64 * 1024, $"read {s.BytesRead} bytes"));
+    }
+
+    [Theory]
+    [InlineData("OWNER_MISSIONS_DISABLED")]
+    [InlineData("OWNER_AUTH_REQUIRED")]
+    [InlineData("OWNER_SCOPE_REQUIRED")]
+    public async Task Deterministic_refusal_codes_are_not_retried_even_as_503(string code)
+    {
+        var (controller, _, stub) = Build("staff", Token, _ => Json($$"""{"error":"{{code}}"}""", HttpStatusCode.ServiceUnavailable));
+        var result = Assert.IsType<ObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Contains(code, JsonSerializer.Serialize(result.Value));
+        Assert.Single(stub.Requests);
+    }
+
     [Fact]
     public void Oversized_refusal_body_is_ignored()
     {

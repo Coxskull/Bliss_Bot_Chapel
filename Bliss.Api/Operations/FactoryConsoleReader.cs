@@ -56,7 +56,12 @@ public sealed class FactoryConsoleReader(HttpClient client)
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline);
             if ((int)response.StatusCode == 404) return (new(404, null, "FACTORY_READING_NOT_FOUND"), false);
             if (!response.IsSuccessStatusCode)
-                return (new(503, null, await FactoryReasonAsync(response, deadline) ?? "FACTORY_READING_UNAVAILABLE"), Transient((int)response.StatusCode));
+            {
+                var reason = await FactoryReasonAsync(response, deadline);
+                // A deterministic refusal (disabled route, auth, scope, invalid id) is never retried, even as a 503.
+                var transient = Transient((int)response.StatusCode) && (reason is null || !DeterministicReasons.Contains(reason));
+                return (new(503, null, reason ?? "FACTORY_READING_UNAVAILABLE"), transient);
+            }
             if (response.Content.Headers.ContentLength > MaximumBytes)
                 return (new(503, null, "FACTORY_READING_TOO_LARGE"), false);
             await using var stream = await response.Content.ReadAsStreamAsync(deadline);
@@ -91,20 +96,35 @@ public sealed class FactoryConsoleReader(HttpClient client)
         "OWNER_MISSION_RECEIPTS_DISABLED", "OWNER_MISSION_RECEIPTS_UNAVAILABLE", "MISSION_RECEIPT_ID_INVALID"
     };
 
+    public static readonly IReadOnlySet<string> DeterministicReasons = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "OWNER_AUTH_REQUIRED", "OWNER_SCOPE_REQUIRED", "MISSION_RECEIPT_ID_INVALID",
+        "OWNER_MISSIONS_DISABLED", "OWNER_MISSION_PRODUCTIVITY_DISABLED", "OWNER_COMMERCIAL_DESK_DISABLED", "OWNER_MISSION_RECEIPTS_DISABLED"
+    };
+
+    public const int MaximumReasonBytes = 1024;
+
+    // Reads at most MaximumReasonBytes + 1 bytes of a refusal body, whether or not Content-Length is sent (a chunked body
+    // is never buffered whole); a longer body is ignored. The caller's deadline still applies.
     private static async Task<string?> FactoryReasonAsync(HttpResponseMessage response, CancellationToken ct)
     {
         try
         {
-            if (response.Content.Headers.ContentLength is > 1024) return null;
-            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-            return FactoryReason(bytes);
+            if (response.Content.Headers.ContentLength is > MaximumReasonBytes) return null;
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            var buffer = new byte[MaximumReasonBytes + 1];
+            var total = 0;
+            int n;
+            while (total < buffer.Length && (n = await stream.ReadAsync(buffer.AsMemory(total, buffer.Length - total), ct)) > 0)
+                total += n;
+            return total > MaximumReasonBytes ? null : FactoryReason(buffer.AsSpan(0, total).ToArray());
         }
         catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException) { return null; }
     }
 
     public static string? FactoryReason(byte[] body)
     {
-        if (body.Length is 0 or > 1024) return null;
+        if (body.Length is 0 or > MaximumReasonBytes) return null;
         try
         {
             using var document = JsonDocument.Parse(body);
