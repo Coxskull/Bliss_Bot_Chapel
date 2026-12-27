@@ -99,8 +99,9 @@ public static class ResearchLeadMatching
         }
         var ex = c.GetProperty("excludedBySource");
         if (ex.ValueKind != JsonValueKind.Object) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var p in ex.EnumerateObject())
-            if (!DiscoverySources.Contains(p.Name) || admitted.Contains(p.Name) || !Count(p.Value, out var n) || n == 0) return false;
+            if (!seen.Add(p.Name) || !DiscoverySources.Contains(p.Name) || admitted.Contains(p.Name) || !Count(p.Value, out var n) || n == 0) return false;
         return true;
     }
 
@@ -124,6 +125,8 @@ public static class ResearchLeadMatching
             || listed != rows.GetArrayLength() || matched < listed
             || summary.GetProperty("truncated").ValueKind != (matched > MaxLeads ? JsonValueKind.True : JsonValueKind.False)
             || (matched > MaxLeads ? listed != MaxLeads : listed != matched)) return null;
+        // Production rows are only those from admitted sources: with none admitted, nothing can match.
+        if (admitted is { Count: 0 } && matched != 0) return null;
         var truncated = matched > MaxLeads;
         var byMarket = summary.GetProperty("byMarket");
         if (!Tally(byMarket, Markets, matched) || !Tally(summary.GetProperty("byIndustry"), Industries, matched)) return null;

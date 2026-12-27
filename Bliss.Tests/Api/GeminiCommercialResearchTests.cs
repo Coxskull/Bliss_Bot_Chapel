@@ -73,9 +73,39 @@ public sealed class GeminiCommercialResearchTests
         Assert.Equal(1, observation.Data["distinct_businesses"]!.GetValue<int>());
         Assert.Equal("dataforseo_google_maps", Assert.Single(observation.Data["admitted_sources"]!.AsArray())!.GetValue<string>());
         Assert.Null(GeminiInspectionTools.SummarizeResearch(Source(), "PH", Now).Data!["admitted_sources"]);
-        var empty = GeminiInspectionTools.SummarizeResearch(ProductionSource(Production(admitted: [], excluded: new { })), "PH", Now);
+        var empty = GeminiInspectionTools.SummarizeResearch(EmptyProductionSource(), "PH", Now);
         Assert.Equal("OK", empty.Status);
-        Assert.Empty(empty.Data!["admitted_sources"]!.AsArray());
+        Assert.Equal(0, empty.Data!["verified_research_leads"]!.GetValue<int>());
+        Assert.Empty(empty.Data["admitted_sources"]!.AsArray());
+    }
+
+    // No admitted source: the producer lists no rows, so the only consistent snapshot is empty.
+    private static GeminiFactoryInspectionReads.Observation EmptyProductionSource()
+    {
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            schema = "alpha.research-leads/v2", generatedAt = "2026-12-05T03:59:00Z", market = "PH",
+            leads = Array.Empty<object>(),
+            summary = new { matched = 0, listed = 0, truncated = false, byMarket = new { }, byIndustry = new { }, distinctBusinesses = 0 },
+            consent = "NONE_RESEARCH_LEADS_ONLY", outreachAuthorized = false,
+            classification = Production(admitted: [], excluded: new { dataforseo_google_maps = 2 })
+        });
+        return new("factory", "research_leads/PH", Now, "OK", null, data, "factory://research-leads", new string('a', 64));
+    }
+
+    [Fact]
+    public void Production_classification_inconsistencies_are_refused()
+    {
+        // Nothing admitted but a lead matched: the producer cannot emit this.
+        Assert.Equal("ERROR", GeminiInspectionTools.SummarizeResearch(
+            ProductionSource(Production(admitted: [], excluded: new { })), "PH", Now).Status);
+        // A repeated excluded-source key (raw JSON, since anonymous types cannot repeat a name).
+        var good = ProductionSource().Data!.Value.GetRawText();
+        var repeated = good.Replace("\"excludedBySource\":{\"dataforseo_google_organic\":3}",
+            "\"excludedBySource\":{\"dataforseo_google_organic\":3,\"dataforseo_google_organic\":1}");
+        Assert.NotEqual(good, repeated);
+        var data = JsonDocument.Parse(repeated).RootElement.Clone();
+        Assert.Equal("ERROR", GeminiInspectionTools.SummarizeResearch(ProductionSource() with { Data = data }, "PH", Now).Status);
     }
 
     [Fact]
