@@ -123,6 +123,55 @@ async function loadBlissOrders(summary) {
   }
 }
 
+// Current custom-quote orders (#575 8116583087): the existing staff readback GET /api/internal/custom-quote-desk/orders,
+// summarised in the browser by fulfillment stage. No identifiers or terms are shown; currencies are never added together
+// (paid orders are counted per currency, no amounts are summed). Read-only whatever the caller's access.
+const CUSTOM_QUOTE_ORDERS_PATH = "/api/internal/custom-quote-desk/orders";
+const CUSTOM_QUOTE_PAID_STAGES = new Set(["PAID_READY_FOR_PRODUCTION", "IN_PRODUCTION", "PRODUCTION_ON_HOLD", "DELIVERED", "COMPLETED"]);
+function customQuoteSummary(reading) {
+  const items = Array.isArray(reading && reading.items) ? reading.items : null;
+  if (!items) return null;
+  const stages = new Map(), paidByCurrency = new Map();
+  for (const item of items) {
+    const stage = (item && item.fulfillment && typeof item.fulfillment.stage === "string") ? item.fulfillment.stage : "UNKNOWN";
+    stages.set(stage, (stages.get(stage) || 0) + 1);
+    if (CUSTOM_QUOTE_PAID_STAGES.has(stage)) {
+      const currency = item && typeof item.currency === "string" ? item.currency.toUpperCase() : "UNKNOWN";
+      paidByCurrency.set(currency, (paidByCurrency.get(currency) || 0) + 1);
+    }
+  }
+  return { total: items.length, stages: [...stages].sort((a, b) => a[0].localeCompare(b[0])),
+    paidByCurrency: [...paidByCurrency].sort((a, b) => a[0].localeCompare(b[0])), access: reading.access };
+}
+function customQuoteRender(reading) {
+  if (reading && reading.schema === "ABSENT")
+    return emptyState("Custom quotes are not installed on this Bliss. Nothing was estimated.");
+  const summary = reading && reading.schema === "PRESENT" ? customQuoteSummary(reading) : null;
+  if (!summary) return emptyState("Bliss could not read custom quote orders. Nothing was estimated.");
+  const paid = summary.paidByCurrency.length ? summary.paidByCurrency.map(([c, n]) => `${c} ${n}`).join(" · ") : "None";
+  const card = factoryTable([["Orders listed", String(summary.total)], ["Paid, by currency", paid],
+    ["Access", summary.access === "OPERATE" ? "Operate" : "Read only"]], ["Custom quote orders", "Bliss now"]);
+  const stages = summary.stages.length ? factoryTable(summary.stages.map(([stage, n]) => [factoryLabel(stage.toLowerCase()), String(n)]), ["Stage", "Orders"])
+    : emptyState("No custom quote orders.");
+  return `<p class="tempo-result">Counts only. Currencies are counted separately, never added. Manage orders on the custom quote desk.</p>`
+    + card + `<details class="note-more"><summary>By stage (${summary.stages.length})</summary>${stages}</details>`;
+}
+async function loadCustomQuoteOrders(summary) {
+  const box = $("#factory-custom-quote-orders");
+  if (!box) return;
+  try {
+    const reading = await api(CUSTOM_QUOTE_ORDERS_PATH);
+    box.innerHTML = customQuoteRender(reading);
+    summary.push(["Custom quote orders", customQuoteSummary(reading) && reading.schema === "PRESENT" ? "Available" : "Unavailable"]);
+  } catch (error) {
+    const status = error && error.status;
+    box.innerHTML = emptyState(status === 403 || status === 404
+      ? "Custom quote orders need commercial-review staff access (Runtime:CommercialReview:StaffAccessEnabled) or custom quote desk access. No access was added."
+      : "Custom quote orders are unavailable right now. Nothing was estimated.");
+    summary.push(["Custom quote orders", "Unavailable"]);
+  }
+}
+
 // #575 8115882825: every Factory reading opens its own monitor database connection, and the preview opens several. Loading
 // the readings in parallel, and starting a second load (navigation plus Refresh) while one was running, made them contend
 // and fail with intermittent 503s; an older load could also overwrite a newer panel. One load runs at a time (a call made
@@ -137,6 +186,7 @@ async function runFactoryConsole() {
   const summary = [], sources = new Set(), modes = new Set();
   for (const source of FACTORY_READINGS) $(source.target).innerHTML = emptyState("Loading the Factory reading…");
   if ($("#factory-bliss-orders")) $("#factory-bliss-orders").innerHTML = emptyState("Loading the current Bliss reading…");
+  if ($("#factory-custom-quote-orders")) $("#factory-custom-quote-orders").innerHTML = emptyState("Loading the current Bliss reading…");
   for (const source of FACTORY_READINGS) {
     const box = $(source.target);
     try {
@@ -156,7 +206,8 @@ async function runFactoryConsole() {
     }
   }
   await loadBlissOrders(summary);
-  const order = [...FACTORY_READINGS.map(s => s.label), "Bliss Starter orders"];
+  await loadCustomQuoteOrders(summary);
+  const order = [...FACTORY_READINGS.map(s => s.label), "Bliss Starter orders", "Custom quote orders"];
   summary.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
   $("#factory-summary").innerHTML = summary.map(([label, state]) =>
     `<li class="agm-kpi${state === "Available" ? "" : " agm-kpi--unavailable"}"><span class="agm-kpi__label">${escapeHtml(label)}</span><strong class="agm-kpi__value">${escapeHtml(state)}</strong></li>`).join("");
