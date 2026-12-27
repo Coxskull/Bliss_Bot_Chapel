@@ -142,6 +142,116 @@ public sealed class StaffFactoryConsoleTests
         Assert.Equal(503, Status(await Build("staff", Token, _ => throw new HttpRequestException("down")).Controller.Reading("productivity", CancellationToken.None)));
     }
 
+    // #575 8114144213: a transient Factory 503 (parallel readings contending for the monitor connection) is retried once.
+    [Fact]
+    public async Task One_transient_upstream_failure_is_retried_once_and_then_served()
+    {
+        var calls = 0;
+        var (controller, _, stub) = Build("staff", Token, _ => ++calls == 1
+            ? Json("""{"error":"OWNER_MISSIONS_PREVIEW_UNAVAILABLE"}""", HttpStatusCode.ServiceUnavailable)
+            : Json("""{"schema":"alpha.captain-mission-plan-preview/v1","totals":{"plans":1}}"""));
+        var result = Assert.IsType<OkObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Equal(2, stub.Requests.Count);
+        Assert.All(stub.Requests, r => Assert.Equal("https://factory.example.test/owner/missions/preview", r.RequestUri!.AbsoluteUri));
+        Assert.Contains("\"plans\":1", JsonSerializer.Serialize(result.Value));
+    }
+
+    [Fact]
+    public async Task A_persistent_failure_is_tried_at_most_twice_and_refusals_are_never_retried()
+    {
+        var down = Build("staff", Token, _ => Json("{}", HttpStatusCode.ServiceUnavailable));
+        Assert.Equal(503, Status(await down.Controller.Reading("productivity", CancellationToken.None)));
+        Assert.Equal(2, down.Stub.Requests.Count);
+        var unreachable = Build("staff", Token, _ => throw new HttpRequestException("down"));
+        Assert.Equal(503, Status(await unreachable.Controller.Reading("productivity", CancellationToken.None)));
+        Assert.Equal(2, unreachable.Stub.Requests.Count);
+        foreach (var answer in new Func<HttpResponseMessage>[] {
+            () => Json("""{"accessToken":"abc"}"""), () => Json("{}", HttpStatusCode.InternalServerError),
+            () => Json("{}", HttpStatusCode.Unauthorized), () => Json("{}", HttpStatusCode.NotFound) })
+        {
+            var built = Build("staff", Token, _ => answer());
+            await built.Controller.Reading("productivity", CancellationToken.None);
+            Assert.Single(built.Stub.Requests);
+        }
+    }
+
+    [Fact]
+    public async Task The_source_label_never_claims_staging_from_the_host()
+    {
+        var json = JsonSerializer.Serialize(Assert.IsType<OkObjectResult>(await Build("staff", Token).Controller.Reading("productivity", CancellationToken.None)).Value);
+        Assert.DoesNotContain("STAGING", json);
+        Assert.Matches("\"factorySource\":\"(CONFIGURED|DEFAULT_ORIGIN)\"", json);
+    }
+
+    // #575 8114144213: a refused Factory reading reports its fixed reason code instead of a bare "unavailable".
+    [Theory]
+    [InlineData("""{"error":"OWNER_MISSIONS_DISABLED"}""", "OWNER_MISSIONS_DISABLED")]
+    [InlineData("""{"error":"OWNER_MISSIONS_PREVIEW_UNAVAILABLE"}""", "OWNER_MISSIONS_PREVIEW_UNAVAILABLE")]
+    [InlineData("""{"error":"OWNER_AUTH_REQUIRED"}""", "OWNER_AUTH_REQUIRED")]
+    [InlineData("""{"error":"postgres://user:secret@host/db"}""", "FACTORY_READING_UNAVAILABLE")]
+    [InlineData("""{"error":"SOME_OTHER_CODE"}""", "FACTORY_READING_UNAVAILABLE")]
+    [InlineData("""{"message":"OWNER_MISSIONS_DISABLED"}""", "FACTORY_READING_UNAVAILABLE")]
+    [InlineData("""not json""", "FACTORY_READING_UNAVAILABLE")]
+    public async Task Refused_upstream_passes_through_only_allowlisted_reason_codes(string body, string expected)
+    {
+        var (controller, _, _) = Build("staff", Token, _ => Json(body, HttpStatusCode.ServiceUnavailable));
+        var result = Assert.IsType<ObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Equal(503, result.StatusCode);
+        Assert.Contains(expected, System.Text.Json.JsonSerializer.Serialize(result.Value));
+        Assert.Equal(expected == "FACTORY_READING_UNAVAILABLE" ? null : expected, FactoryConsoleReader.FactoryReason(Encoding.UTF8.GetBytes(body)));
+    }
+
+    // Review 8115421911: a refusal body without Content-Length (chunked) is read only up to the limit, never buffered whole.
+    private sealed class EndlessStream : Stream
+    {
+        public long BytesRead;
+        public override int Read(byte[] buffer, int offset, int count) { Array.Fill(buffer, (byte)'a', offset, count); BytesRead += count; return count; }
+        public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Unknown_length_refusal_body_is_read_only_up_to_the_limit()
+    {
+        var streams = new List<EndlessStream>();
+        var (controller, _, stub) = Build("staff", Token, _ =>
+        {
+            var stream = new EndlessStream(); streams.Add(stream);
+            var content = new StreamContent(stream);
+            Assert.Null(content.Headers.ContentLength);
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = content };
+        });
+        var result = Assert.IsType<ObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Equal(503, result.StatusCode);
+        Assert.Contains("FACTORY_READING_UNAVAILABLE", JsonSerializer.Serialize(result.Value));
+        Assert.Equal(2, stub.Requests.Count); // transient without a known reason: one retry
+        Assert.All(streams, s => Assert.True(s.BytesRead <= 64 * 1024, $"read {s.BytesRead} bytes"));
+    }
+
+    [Theory]
+    [InlineData("OWNER_MISSIONS_DISABLED")]
+    [InlineData("OWNER_AUTH_REQUIRED")]
+    [InlineData("OWNER_SCOPE_REQUIRED")]
+    public async Task Deterministic_refusal_codes_are_not_retried_even_as_503(string code)
+    {
+        var (controller, _, stub) = Build("staff", Token, _ => Json($$"""{"error":"{{code}}"}""", HttpStatusCode.ServiceUnavailable));
+        var result = Assert.IsType<ObjectResult>(await controller.Reading("missions-preview", CancellationToken.None));
+        Assert.Contains(code, JsonSerializer.Serialize(result.Value));
+        Assert.Single(stub.Requests);
+    }
+
+    [Fact]
+    public void Oversized_refusal_body_is_ignored()
+    {
+        var body = "{\"error\":\"OWNER_MISSIONS_DISABLED\",\"pad\":\"" + new string('a', 1100) + "\"}";
+        Assert.Null(FactoryConsoleReader.FactoryReason(Encoding.UTF8.GetBytes(body)));
+    }
+
     [Fact]
     public void Ordinary_count_fields_are_not_mistaken_for_credentials()
     {

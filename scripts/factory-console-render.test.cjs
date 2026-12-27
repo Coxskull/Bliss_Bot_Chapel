@@ -40,3 +40,34 @@ test("scalar summaries for nested values are readable and bounded", () => {
   assert.equal(factoryScalar(null), "Not recorded");
   assert.equal(factoryScalar(false), "No");
 });
+
+// #575 8114144213: the origin banner never labels the environment from the host; readings report it.
+function loadConsole(answers) {
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const nodes = {};
+  const $ = sel => (nodes[sel] ||= { innerHTML: "", textContent: "" });
+  const api = async url => { const a = answers[url.split("/").pop()]; if (a instanceof Error) throw a; return a; };
+  const context = { escapeHtml, emptyState: m => `<p>${escapeHtml(m)}</p>`, document: { addEventListener() {} }, console, $, api };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../frontend/operations/factory.js"), "utf8") + "\nthis.loadFactoryConsole=loadFactoryConsole;", context);
+  return { context, nodes };
+}
+const refusal = (code, status = 503) => Object.assign(new Error(`${code} [abcd1234…]`), { status });
+
+test("default origin with production readings is not described as staging", async () => {
+  const prod = { factorySource: "DEFAULT_ORIGIN", payload: { classification: { mode: "PRODUCTION" } } };
+  const { context, nodes } = loadConsole({ productivity: prod, "commercial-desk": prod, "missions-preview": refusal("OWNER_MISSIONS_DISABLED") });
+  await context.loadFactoryConsole();
+  const banner = nodes["#factory-source"].textContent;
+  assert.equal(banner, "Factory origin: default engine host (Factory__BaseAddress not set). Readings report PRODUCTION.");
+  assert.doesNotMatch(banner, /staging Factory|requires the production/i);
+  assert.match(nodes["#factory-missions-preview"].innerHTML, /Missions are not enabled on this Factory\. \(OWNER_MISSIONS_DISABLED\) Nothing was estimated\./);
+});
+
+test("unknown refusal text is never echoed; the generic message is shown", async () => {
+  const ok = { factorySource: "CONFIGURED", payload: {} };
+  const { context, nodes } = loadConsole({ productivity: ok, "commercial-desk": ok, "missions-preview": refusal("postgres://user:secret@host") });
+  await context.loadFactoryConsole();
+  assert.equal(nodes["#factory-source"].textContent, "Factory origin: configured.");
+  assert.equal(nodes["#factory-missions-preview"].innerHTML, "<p>The Factory reading is unavailable right now. Nothing was estimated.</p>");
+});

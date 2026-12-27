@@ -33,7 +33,7 @@ public sealed class StaffFactoryConsoleController(BlissAuthenticationOptions aut
         return Ok(new
         {
             reading,
-            factorySource = FactoryOrigin.UsesStagingDefault ? "STAGING_DEFAULT" : "CONFIGURED",
+            factorySource = FactoryOrigin.Configured ? "CONFIGURED" : "DEFAULT_ORIGIN",
             readOnly = true,
             delivery = "NOT_SENT",
             payload = result.Payload

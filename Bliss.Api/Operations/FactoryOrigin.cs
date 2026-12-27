@@ -11,7 +11,10 @@ public static class FactoryOrigin
     private static readonly Lazy<Uri> Resolved = new(() => Resolve(Environment.GetEnvironmentVariable("Factory__BaseAddress")));
 
     public static Uri Base => Resolved.Value;
-    public static bool UsesStagingDefault => Base.AbsoluteUri == StagingDefault;
+    // #575 8114144213: whether the origin was set explicitly. The engine promoted to PRODUCTION in place keeps its
+    // "-staging" host name, so the host never says which environment runs there; each Factory reading states that itself.
+    public static bool Configured => IsConfigured(Environment.GetEnvironmentVariable("Factory__BaseAddress"));
+    public static bool IsConfigured(string? value) => !string.IsNullOrWhiteSpace(value);
     public static string Url(string relative) => new Uri(Base, relative).AbsoluteUri;
 
     public static Uri Resolve(string? value)
