@@ -1,0 +1,324 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Bliss.Domain.Scouting;
+using Npgsql;
+
+namespace Bliss.Tests.Scouting.HeldResearch;
+
+public sealed class HeldPoolPostgresFactAttribute : FactAttribute
+{
+    public HeldPoolPostgresFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")))
+            Skip = "Explicit disposable loopback PostgreSQL fixture required (BLISS_TEST_POSTGRES_CONNECTION).";
+    }
+}
+
+public sealed class HeldManifestPostgresFactAttribute : FactAttribute
+{
+    public HeldManifestPostgresFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION"))
+            || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BLISS_HELD_MANIFEST_PATH")))
+            Skip = "Operator-custodied accepted manifest (BLISS_HELD_MANIFEST_PATH) and loopback PostgreSQL required.";
+    }
+}
+
+public sealed class HeldPoolCompatibilityTests
+{
+    private static readonly string Sha = HeldPoolSources.SyntheticManifestSha256;
+
+    // ---------- pure evaluation (fixture, no database) ----------
+
+    [Fact]
+    public void Synthetic_pool_yields_exactly_100_unique_held_evaluations()
+    {
+        var results = HeldPoolCompatibility.EvaluateAll(HeldPoolSources.Synthetic(), Sha);
+
+        Assert.Equal(100, results.Count);
+        Assert.Equal(100, results.Select(r => r.PairingId).Distinct().Count());
+        Assert.Equal(100, results.Select(r => (r.AdvertiserId, r.CreatorId)).Distinct().Count());
+        Assert.All(results, r =>
+        {
+            Assert.False(r.Finding.IsCommercialMatch);
+            Assert.False(r.Finding.IsOutreachAuthorized);
+            Assert.Equal("NOT_SENT", r.Finding.Delivery);
+            Assert.Equal("NOT_ASSESSED", r.Finding.BrandSuitability);
+            Assert.False(r.ContactPermitted || r.DispatchPermitted || r.RegistrationPermitted || r.SpendPermitted || r.PricingPermitted);
+            Assert.Equal(HeldPoolCompatibility.HeldStatus, r.Status);
+            Assert.Equal("UNKNOWN", r.AudienceGeography);
+            Assert.Contains("PUBLISHER_LOCATION_NOT_AUDIENCE", r.ReasonCodes);
+            Assert.Contains("AUDIENCE_GEOGRAPHY_UNKNOWN", r.ReasonCodes);
+            Assert.Contains("HELD_DO_NOT_CONTACT", r.ReasonCodes);
+            // Advertisers carry no language evidence: never inferred.
+            Assert.Equal("UNKNOWN_REQUIRES_REVIEW", r.Finding.LanguageCompatibility);
+        });
+    }
+
+    [Fact]
+    public void Output_is_deterministic_and_order_independent()
+    {
+        var pool = HeldPoolSources.Synthetic();
+        var shuffled = pool with
+        {
+            Advertisers = pool.Advertisers.Reverse().ToList(),
+            Creators = pool.Creators.Reverse().ToList(),
+            Pairings = pool.Pairings.OrderByDescending(p => p.AdvertiserId + p.CreatorId).ToList(),
+        };
+        Assert.Equal(Digest(HeldPoolCompatibility.EvaluateAll(pool, Sha)), Digest(HeldPoolCompatibility.EvaluateAll(shuffled, Sha)));
+        Assert.Equal(Digest(HeldPoolCompatibility.EvaluateAll(pool, Sha)), Digest(HeldPoolCompatibility.EvaluateAll(pool, Sha)));
+    }
+
+    [Fact]
+    public void Extract_only_creator_never_becomes_a_source_verified_candidate()
+    {
+        var results = HeldPoolCompatibility.EvaluateAll(HeldPoolSources.Synthetic(), Sha);
+        var extractOnly = results.Where(r => HeldPoolCompatibility.ExtractOnlyCreatorIds.Contains(r.CreatorId)).ToList();
+
+        Assert.Equal(10, extractOnly.Count);
+        Assert.All(extractOnly, r =>
+        {
+            Assert.Equal("INSUFFICIENT_EVIDENCE_REVIEW_ONLY", r.Finding.ReviewStatus);
+            Assert.Equal(HeldPoolCompatibility.ExtractOnly, r.CreatorProvenance);
+            Assert.Contains("CREATOR_PROVENANCE_EXTRACT_ONLY_CEO_EXCEPTION_8124852502", r.ReasonCodes);
+        });
+        Assert.All(results.Except(extractOnly), r => Assert.Equal("GEOGRAPHIC_CANDIDATE_REVIEW_ONLY", r.Finding.ReviewStatus));
+    }
+
+    [Fact]
+    public void Suitability_flags_are_preserved_and_unflagged_is_not_clearance()
+    {
+        var results = HeldPoolCompatibility.EvaluateAll(HeldPoolSources.Synthetic(), Sha);
+        var flagged = results.Where(r => r.SuitabilityFlags.Count > 0).ToList();
+
+        Assert.Equal(60, flagged.Count);
+        Assert.All(flagged, r =>
+        {
+            Assert.Equal(HeldPoolCompatibility.SuitabilityHold, r.SuitabilityDecision);
+            Assert.Contains("SUITABILITY_REVIEW_REQUIRED", r.ReasonCodes);
+        });
+        Assert.All(results.Except(flagged), r =>
+        {
+            Assert.Equal(HeldPoolCompatibility.SuitabilityNoFlag, r.SuitabilityDecision);
+            Assert.Contains("SUITABILITY_NOT_FLAGGED_NOT_CLEARED", r.ReasonCodes);
+        });
+    }
+
+    [Fact]
+    public void Madrid_same_city_publisher_location_is_review_only()
+    {
+        var finding = ScoutCompatibilityReview.Evaluate(new ScoutReviewPair(
+            new ScoutReviewProspect("cre:madrid", "Synthetic Madrid Show", "ES", "Madrid", "podcast:adjacent",
+                "https://feeds.example.org/madrid.xml", "INDEPENDENT_PUBLIC_WEB_REVIEW", "SOURCE_VERIFIED",
+                "PUBLIC_SOURCE_SUPPORTED", "ev:madrid-creator", "es"),
+            new ScoutReviewProspect("adv:madrid", "Synthetic Madrid Cafe", "ES", "Madrid", "specialty_coffee",
+                "https://cafe.example.org/", "INDEPENDENT_PUBLIC_WEB_REVIEW", "SOURCE_VERIFIED",
+                "PUBLIC_SOURCE_SUPPORTED", "ev:madrid-advertiser")));
+
+        Assert.Equal("GEOGRAPHIC_CANDIDATE_REVIEW_ONLY", finding.ReviewStatus);
+        Assert.Equal("CLAIMED_SAME_CITY_REQUIRES_INDEPENDENT_CHECK", finding.GeographicCompatibility);
+        Assert.False(finding.IsCommercialMatch);
+        Assert.False(finding.IsOutreachAuthorized);
+    }
+
+    public static TheoryData<string, string> Injections() => new()
+    {
+        { "wrong-manifest-hash", "MANIFEST_HASH_MISMATCH" },
+        { "duplicate-advertiser", "DUPLICATE_IDENTITY" },
+        { "duplicate-creator-case", "DUPLICATE_IDENTITY" },
+        { "malformed-advertiser-id", "MALFORMED_IDENTITY" },
+        { "malformed-creator-id", "MALFORMED_IDENTITY" },
+        { "wrong-market-advertiser", "WRONG_MARKET" },
+        { "wrong-market-creator", "WRONG_MARKET" },
+        { "wrong-language", "WRONG_MARKET" },
+        { "audience-claim", "UNSUPPORTED_AUDIENCE_CLAIM" },
+        { "advertiser-may-contact", "HELD_FLAG_VIOLATION" },
+        { "creator-may-contact", "HELD_FLAG_VIOLATION" },
+        { "pairing-may-dispatch", "HELD_FLAG_VIOLATION" },
+        { "pairing-commercial-status", "HELD_FLAG_VIOLATION" },
+        { "unknown-verification", "UNKNOWN_AUTHORITY" },
+        { "unknown-qualification", "UNKNOWN_AUTHORITY" },
+        { "unknown-flag", "UNKNOWN_AUTHORITY" },
+        { "topic-score-forged", "UNKNOWN_AUTHORITY" },
+        { "missing-entity-hash", "MISSING_EVIDENCE" },
+        { "http-rss", "MISSING_EVIDENCE" },
+        { "extract-only-upgraded", "PROVENANCE_MISMATCH" },
+        { "suitability-cleared", "SUITABILITY_MISMATCH" },
+        { "pairing-id-forged", "PAIRING_ID_MISMATCH" },
+        { "missing-pairing", "POOL_SIZE" },
+        { "unknown-reference", "UNKNOWN_REFERENCE" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Injections))]
+    public void Malformed_or_unauthorised_input_is_rejected_fail_closed(string injection, string expectedCode)
+    {
+        var ex = Assert.Throws<HeldPoolRejectedException>(() =>
+            HeldPoolCompatibility.EvaluateAll(Inject(HeldPoolSources.Synthetic(), injection), Sha));
+        Assert.Equal(expectedCode, ex.Code);
+    }
+
+    // ---------- real isolated PostgreSQL readback ----------
+
+    [HeldPoolPostgresFact]
+    public async Task Database_readback_evaluates_100_held_pairs_identically_and_seed_is_idempotent()
+    {
+        await WithStore(async store =>
+        {
+            var pool = HeldPoolSources.Synthetic();
+            Assert.True(await store.SeedAsync(pool));
+            Assert.False(await store.SeedAsync(pool));   // same manifest: no-op
+
+            var readBack = await store.ReadAsync();
+            Assert.Equal(10, readBack.Advertisers.Count);
+            Assert.Equal(10, readBack.Creators.Count);
+            Assert.Equal(100, readBack.Pairings.Count);
+
+            var fromDb = HeldPoolCompatibility.EvaluateAll(readBack, Sha);
+            Assert.Equal(100, fromDb.Count);
+            Assert.Equal(Digest(HeldPoolCompatibility.EvaluateAll(pool, Sha)), Digest(fromDb));
+            Assert.Equal(Digest(fromDb), Digest(HeldPoolCompatibility.EvaluateAll(await store.ReadAsync(), Sha)));
+        });
+    }
+
+    [HeldPoolPostgresFact]
+    public async Task Database_refuses_a_different_manifest_and_held_flag_tampering()
+    {
+        await WithStore(async store =>
+        {
+            await store.SeedAsync(HeldPoolSources.Synthetic());
+            var other = HeldPoolSources.Synthetic() with { ManifestSha256 = new string('a', 64) };
+            await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.SeedAsync(other));
+
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync("UPDATE held_pairing SET may_dispatch = true"));
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync("UPDATE held_creator SET may_contact = true"));
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync("UPDATE held_creator SET audience_geography = 'Madrid'"));
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync(
+                "INSERT INTO held_pairing SELECT '0000000000000000', advertiser_id, 'rss:https://unknown.example.org/x.xml', topic_fit, topic_score, suitability_decision, suitability_flags, status, may_dispatch FROM held_pairing LIMIT 1"));
+        });
+    }
+
+    [HeldPoolPostgresFact]
+    public async Task Tampered_rows_that_pass_the_database_still_fail_validation()
+    {
+        await WithStore(async store =>
+        {
+            await store.SeedAsync(HeldPoolSources.Synthetic());
+            await store.ExecuteRawAsync("UPDATE held_advertiser SET city = 'Barcelona' WHERE canonical_id = (SELECT min(canonical_id) FROM held_advertiser)");
+            var ex = Assert.Throws<HeldPoolRejectedException>(() => HeldPoolCompatibility.EvaluateAll(store.ReadAsync().GetAwaiter().GetResult(), Sha));
+            Assert.Equal("WRONG_MARKET", ex.Code);
+        });
+        await WithStore(async store =>
+        {
+            await store.SeedAsync(HeldPoolSources.Synthetic());
+            await store.ExecuteRawAsync("UPDATE held_creator SET provenance_status = 'FINGERPRINTED' WHERE canonical_id LIKE 'rss:https://feeds.ivoox.com/%'");
+            var ex = Assert.Throws<HeldPoolRejectedException>(() => HeldPoolCompatibility.EvaluateAll(store.ReadAsync().GetAwaiter().GetResult(), Sha));
+            Assert.Equal("PROVENANCE_MISMATCH", ex.Code);
+        });
+    }
+
+    [Fact]
+    public async Task Database_failure_is_fail_closed_and_yields_no_evaluations()
+    {
+        // Loopback port 1 is never a PostgreSQL server; no external host is contacted.
+        var store = new HeldPoolPostgresStore("Host=127.0.0.1;Port=1;Database=bliss_ci;Username=x;Password=x;Timeout=2", "held_unreachable");
+        IReadOnlyList<HeldPairEvaluation>? results = null;
+        await Assert.ThrowsAnyAsync<Exception>(async () => results = HeldPoolCompatibility.EvaluateAll(await store.ReadAsync(), Sha));
+        Assert.Null(results);
+    }
+
+    [HeldPoolPostgresFact]
+    public async Task Empty_store_is_rejected_not_treated_as_an_empty_pool()
+    {
+        await WithStore(async store =>
+        {
+            var ex = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.ReadAsync());
+            Assert.Equal("POOL_INCOMPLETE", ex.Code);
+        });
+    }
+
+    // ---------- accepted-manifest execution (operator-custodied input) ----------
+
+    [HeldManifestPostgresFact]
+    public async Task Accepted_manifest_round_trips_through_postgres_and_evaluates_all_100_held_pairs()
+    {
+        var path = Environment.GetEnvironmentVariable("BLISS_HELD_MANIFEST_PATH")!;
+        var pool = HeldPoolSources.LoadAcceptedManifest(path, HeldPoolCompatibility.AcceptedManifestSha256);
+        await WithStore(async store =>
+        {
+            await store.SeedAsync(pool);
+            var results = HeldPoolCompatibility.EvaluateAll(await store.ReadAsync(), HeldPoolCompatibility.AcceptedManifestSha256);
+
+            Assert.Equal(100, results.Count);
+            Assert.Equal(60, results.Count(r => r.SuitabilityDecision == HeldPoolCompatibility.SuitabilityHold));
+            Assert.Equal(10, results.Count(r => r.CreatorProvenance == HeldPoolCompatibility.ExtractOnly));
+            Assert.All(results, r => Assert.False(r.Finding.IsCommercialMatch || r.ContactPermitted || r.DispatchPermitted));
+
+            var output = Environment.GetEnvironmentVariable("BLISS_HELD_OUTPUT_PATH");
+            if (!string.IsNullOrWhiteSpace(output))
+                await File.WriteAllTextAsync(output, Canonical(results));   // no contact details exist in the pool
+        });
+    }
+
+    // ---------- helpers ----------
+
+    private static async Task WithStore(Func<HeldPoolPostgresStore, Task> body)
+    {
+        var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
+        var builder = new NpgsqlConnectionStringBuilder(connection);
+        var loopback = string.Equals(builder.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+            || IPAddress.TryParse(builder.Host, out var address) && IPAddress.IsLoopback(address);
+        if (!loopback) throw new InvalidOperationException("Held-pool tests require a loopback disposable PostgreSQL fixture.");
+
+        var store = new HeldPoolPostgresStore(connection, "held_pool_" + Guid.NewGuid().ToString("N"));
+        await store.CreateSchemaAsync();
+        try { await body(store); }
+        finally { await store.DropSchemaAsync(); }
+    }
+
+    private static string Canonical(IReadOnlyList<HeldPairEvaluation> results) =>
+        JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = false });
+
+    private static string Digest(IReadOnlyList<HeldPairEvaluation> results) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Canonical(results)))).ToLowerInvariant();
+
+    private static HeldPool Inject(HeldPool p, string injection)
+    {
+        var a = p.Advertisers.ToList(); var c = p.Creators.ToList(); var x = p.Pairings.ToList();
+        switch (injection)
+        {
+            case "wrong-manifest-hash": return p with { ManifestSha256 = new string('0', 64) };
+            case "duplicate-advertiser": a[1] = a[1] with { CanonicalId = a[0].CanonicalId }; break;
+            case "duplicate-creator-case": c[3] = c[3] with { CanonicalId = c[1].CanonicalId.Replace("feeds.example.org", "FEEDS.example.org") }; break;
+            case "malformed-advertiser-id": a[0] = a[0] with { CanonicalId = "place:123" }; break;
+            case "malformed-creator-id": c[0] = c[0] with { CanonicalId = "podcastindex:feed:abc" }; break;
+            case "wrong-market-advertiser": a[0] = a[0] with { City = "Barcelona" }; break;
+            case "wrong-market-creator": c[0] = c[0] with { PublisherCountryCode = "MX" }; break;
+            case "wrong-language": c[0] = c[0] with { Language = "en" }; break;
+            case "audience-claim": c[0] = c[0] with { AudienceGeography = "Madrid" }; break;
+            case "advertiser-may-contact": a[0] = a[0] with { MayContact = true }; break;
+            case "creator-may-contact": c[0] = c[0] with { MayContact = true }; break;
+            case "pairing-may-dispatch": x[0] = x[0] with { MayDispatch = true }; break;
+            case "pairing-commercial-status": x[0] = x[0] with { Status = "COMMERCIAL_MATCH" }; break;
+            case "unknown-verification": a[0] = a[0] with { VerificationStatus = "TRUSTED" }; break;
+            case "unknown-qualification": c[0] = c[0] with { Qualification = "COMMERCIALLY_QUALIFIED" }; break;
+            case "unknown-flag": x[0] = x[0] with { SuitabilityFlags = ["CLEARED"] }; break;
+            case "topic-score-forged": x[0] = x[0] with { TopicScore = 2 }; break;
+            case "missing-entity-hash": a[0] = a[0] with { EntitySha256 = "" }; break;
+            case "http-rss": c[0] = c[0] with { CanonicalRssUrl = "http://feeds.example.org/x.xml" }; break;
+            case "extract-only-upgraded":
+                var i = c.FindIndex(r => r.ProvenanceStatus == HeldPoolCompatibility.ExtractOnly);
+                c[i] = c[i] with { ProvenanceStatus = HeldPoolCompatibility.Fingerprinted }; break;
+            case "suitability-cleared":
+                var j = x.FindIndex(r => r.SuitabilityFlags.Count > 0);
+                x[j] = x[j] with { SuitabilityFlags = [], SuitabilityDecision = HeldPoolCompatibility.SuitabilityNoFlag }; break;
+            case "pairing-id-forged": x[0] = x[0] with { PairingId = "0123456789abcdef" }; break;
+            case "missing-pairing": x.RemoveAt(0); break;
+            case "unknown-reference": x[0] = x[0] with { CreatorId = "podcastindex:feed:1" }; break;
+            default: throw new ArgumentOutOfRangeException(nameof(injection));
+        }
+        return p with { Advertisers = a, Creators = c, Pairings = x };
+    }
+}
