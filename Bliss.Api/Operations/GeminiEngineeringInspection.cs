@@ -117,6 +117,9 @@ public sealed class GeminiInspectionTools
             ["distinct_businesses"] = snapshot.DistinctBusinesses,
             ["by_industry"] = snapshot.ByIndustry?.DeepClone(),
             ["grouped_totals_complete"] = snapshot.ByIndustry is not null,
+            // Production Factory: the discovery sources whose rows were admitted; null when the producer did not classify.
+            ["admitted_sources"] = snapshot.AdmittedSources is null ? null
+                : new JsonArray(snapshot.AdmittedSources.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
             ["consent"] = "NONE_RESEARCH_LEADS_ONLY",
             ["outreach_authorized"] = false,
             ["source_evidence_sha256"] = upstream.EvidenceSha256,

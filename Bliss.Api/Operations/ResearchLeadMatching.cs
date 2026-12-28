@@ -25,6 +25,12 @@ public static class ResearchLeadMatching
     public static readonly IReadOnlySet<string> Stages = new HashSet<string>(StringComparer.Ordinal)
         { "REPLIED", "DELIVERED", "SENT_DELIVERY_UNKNOWN", "BOUNCED", "NOT_CONTACTED" };
     private static readonly string[] TopKeys = ["consent", "generatedAt", "leads", "market", "outreachAuthorized", "schema", "summary"];
+    // Production Factory (068, createProductionResearchLeadsReader) adds one top-level block naming how rows were
+    // admitted by discovery source. It is accepted only on v2 and only in this exact shape.
+    private static readonly string[] TopKeysProduction = ["classification", "consent", "generatedAt", "leads", "market", "outreachAuthorized", "schema", "summary"];
+    private static readonly string[] ClassificationKeys = ["admitted", "basis", "excludedBySource", "historicalRecordsRetained", "mode", "sourceListTruncated"];
+    public static readonly IReadOnlySet<string> DiscoverySources = new HashSet<string>(StringComparer.Ordinal)
+        { "dataforseo_google_maps", "dataforseo_google_organic" };
     private static readonly string[] SummaryKeys = ["byIndustry", "byMarket", "listed", "matched", "truncated"];
     private static readonly string[] SummaryKeysV2 = ["byIndustry", "byMarket", "distinctBusinesses", "listed", "matched", "truncated"];
     private static readonly string[] RowKeys = ["classification", "contact_data", "contact_stage", "discovery_id", "industry", "market",
@@ -36,7 +42,8 @@ public static class ResearchLeadMatching
         string ContactData, DateTimeOffset ObservedAtUtc, Guid? DuplicateOf = null);
     // DistinctBusinesses: null for v1 (identity not provided) or when the producer could not count every row.
     public sealed record Snapshot(string Market, DateTimeOffset GeneratedAt, int Matched, bool Truncated, IReadOnlyList<Lead> Leads,
-        JsonNode? ByMarket, JsonNode? ByIndustry, bool CanonicalIdentity = false, int? DistinctBusinesses = null);
+        JsonNode? ByMarket, JsonNode? ByIndustry, bool CanonicalIdentity = false, int? DistinctBusinesses = null,
+        IReadOnlyList<string>? AdmittedSources = null);
     public sealed record CreatorSupply(Guid CreatorId, string Name, string? PrimaryLanguage, int AvailableSlots);
     // Complete = every eligible creator in the market was read (no more than MaxCandidates exist).
     public sealed record Supply(IReadOnlyList<CreatorSupply> Candidates, bool Complete);
@@ -74,11 +81,41 @@ public static class ResearchLeadMatching
         return actual.Length == expected.Count && actual.All(p => expected.TryGetValue(p.Name, out var n) && p.Value.GetInt32() == n);
     }
 
+    // The production classification block: mode PRODUCTION, basis discovery_source, distinct admitted sources,
+    // positive per-source exclusion counts, history retained. A truncated source list is refused: the producer's
+    // counts then cover only the rows it read, so they would not be exact.
+    private static bool ProductionClassification(JsonElement c, out List<string> admitted)
+    {
+        admitted = [];
+        if (!Keys(c, ClassificationKeys) || S(c, "mode") != "PRODUCTION" || S(c, "basis") != "discovery_source"
+            || c.GetProperty("sourceListTruncated").ValueKind != JsonValueKind.False
+            || c.GetProperty("historicalRecordsRetained").ValueKind != JsonValueKind.True) return false;
+        var a = c.GetProperty("admitted");
+        if (a.ValueKind != JsonValueKind.Array) return false;
+        foreach (var x in a.EnumerateArray())
+        {
+            if (x.ValueKind != JsonValueKind.String || x.GetString() is not { } src || !DiscoverySources.Contains(src) || admitted.Contains(src)) return false;
+            admitted.Add(src);
+        }
+        var ex = c.GetProperty("excludedBySource");
+        if (ex.ValueKind != JsonValueKind.Object) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in ex.EnumerateObject())
+            if (!seen.Add(p.Name) || !DiscoverySources.Contains(p.Name) || admitted.Contains(p.Name) || !Count(p.Value, out var n) || n == 0) return false;
+        return true;
+    }
+
     // Exact contract: any deviation refuses the whole snapshot (returns null); nothing is silently truncated.
     public static Snapshot? Parse(JsonElement data, string market, DateTimeOffset nowUtc)
     {
         var v2 = S(data, "schema") == SchemaV2;
-        if (!Markets.Contains(market) || !Keys(data, TopKeys) || (S(data, "schema") != Schema && !v2) || S(data, "market") != market
+        List<string>? admitted = null;
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("classification", out var cls))
+        {
+            if (!v2 || !Keys(data, TopKeysProduction) || !ProductionClassification(cls, out var a)) return null;
+            admitted = a;
+        }
+        if (!Markets.Contains(market) || (admitted is null && !Keys(data, TopKeys)) || (S(data, "schema") != Schema && !v2) || S(data, "market") != market
             || S(data, "consent") != "NONE_RESEARCH_LEADS_ONLY" || data.GetProperty("outreachAuthorized").ValueKind != JsonValueKind.False
             || !Utc(S(data, "generatedAt"), out var generated) || generated > nowUtc.AddMinutes(1) || nowUtc - generated > MaxAge) return null;
         var rows = data.GetProperty("leads");
@@ -88,6 +125,8 @@ public static class ResearchLeadMatching
             || listed != rows.GetArrayLength() || matched < listed
             || summary.GetProperty("truncated").ValueKind != (matched > MaxLeads ? JsonValueKind.True : JsonValueKind.False)
             || (matched > MaxLeads ? listed != MaxLeads : listed != matched)) return null;
+        // Production rows are only those from admitted sources: with none admitted, nothing can match.
+        if (admitted is { Count: 0 } && matched != 0) return null;
         var truncated = matched > MaxLeads;
         var byMarket = summary.GetProperty("byMarket");
         if (!Tally(byMarket, Markets, matched) || !Tally(summary.GetProperty("byIndustry"), Industries, matched)) return null;
@@ -139,7 +178,7 @@ public static class ResearchLeadMatching
         if (!truncated && (!SameTally(summary.GetProperty("byMarket"), leads.GroupBy(l => l.Market))
             || !SameTally(summary.GetProperty("byIndustry"), leads.GroupBy(l => l.Industry)))) return null;
         return new(market, generated, matched, matched > MaxLeads, leads,
-            JsonNode.Parse(summary.GetProperty("byMarket").GetRawText()), JsonNode.Parse(summary.GetProperty("byIndustry").GetRawText()), v2, distinct);
+            JsonNode.Parse(summary.GetProperty("byMarket").GetRawText()), JsonNode.Parse(summary.GetProperty("byIndustry").GetRawText()), v2, distinct, admitted);
     }
 
     // Per lead: an industry shortlist of verified same-market creators with available inventory AND active
