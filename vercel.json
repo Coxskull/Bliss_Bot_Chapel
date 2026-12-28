@@ -5,6 +5,7 @@
   "outputDirectory": ".vercel-portal",
   "git": {
     "deploymentEnabled": {
+      "main": false,
       "factory/agm-commercial-dashboard-integration": false
     }
   },
