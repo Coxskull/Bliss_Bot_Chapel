@@ -26,6 +26,12 @@ public sealed class StaffCreativePreparationController(
     public static string CampaignDigest(Guid id, string name, string brief) =>
         ControlledAiService.Hash(id.ToString("D") + "\n" + name + "\n" + brief);
 
+    /// <summary>The v1 campaign digest only when it is unambiguous; null for a legacy multiline name.
+    /// Every current offer, preparation, consent, image-grant and acceptance check binds through this, so a
+    /// row whose name could be re-split into its brief fails closed. Stored digests are never recomputed.</summary>
+    public static string? BoundCampaignDigest(Guid id, string name, string brief) =>
+        AdvertiserCampaignDraftsController.SingleLineName(name) ? CampaignDigest(id, name, brief) : null;
+
     public static bool ValidBrandAction(StaffCampaignPreparationRequest request)
     {
         if (request.BrandAction is null)
@@ -78,7 +84,12 @@ public sealed class StaffCreativePreparationController(
         {
             foreach (var row in rows.Take(20))
             {
-                var digest = CampaignDigest(row.Id, row.Name, row.Brief);
+                if (BoundCampaignDigest(row.Id, row.Name, row.Brief) is not string digest)
+                {   // Legacy multiline name: historical evidence is held for review, never shown as verified.
+                    progress[row.Id] = "REVIEW_REQUIRED";
+                    if (auth.StarterServiceOfferRequested) orderProgress[row.Id] = "REVIEW_REQUIRED";
+                    continue;
+                }
                 if (auth.StarterServiceOfferRequested)
                 {
                     var offerId = StarterServiceOffer.OfferId(row.Id, digest);
@@ -165,7 +176,7 @@ public sealed class StaffCreativePreparationController(
             }
         }
         return Ok(new { campaigns = rows.Select(x => new { campaignId = x.Id, campaignName = x.Name,
-            creativeBrief = x.Brief, briefSha256 = CampaignDigest(x.Id, x.Name, x.Brief),
+            creativeBrief = x.Brief, briefSha256 = BoundCampaignDigest(x.Id, x.Name, x.Brief),
             creativeMilestone = progress.GetValueOrDefault(x.Id, "NOT_LOADED"),
             orderMilestone = orderProgress.GetValueOrDefault(x.Id, "NOT_LOADED"),
             deliveryMilestone = deliveryProgress.GetValueOrDefault(x.Id, "NOT_LOADED") }),
@@ -725,7 +736,7 @@ public sealed class StaffCreativePreparationController(
                 && x.AdvertiserOpportunity.AdvertiserProgram.Status=="DRAFT"
                 && x.AdvertiserOpportunity.AdvertiserProgram.ExternalProgramId=="alpha:customer-campaign-draft:v1")
                 .Select(x=>new{x.Name,Brief=x.AdvertiserOpportunity!.Description,AdvertiserId=x.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId}).SingleOrDefaultAsync(ct);
-            if(campaign?.Brief is null || CampaignDigest(request.CampaignId,campaign.Name,campaign.Brief)!=request.BriefSha256
+            if(campaign?.Brief is null || BoundCampaignDigest(request.CampaignId,campaign.Name,campaign.Brief)!=request.BriefSha256
                 || !await StarterServiceOffer.ActiveMember(db,campaign.AdvertiserId,null,ct)
                 || !await db.WeddingPlannerWorkspaces.AnyAsync(x=>x.Id==request.WorkspaceId && x.AdvertiserId==campaign.AdvertiserId && x.IsPrimary && x.Status=="ACTIVE",ct))return Conflict();
             var id=StarterServiceOffer.OfferId(request.CampaignId,request.BriefSha256);
@@ -786,7 +797,7 @@ public sealed class StaffCreativePreparationController(
                 AdvertiserId = c.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId })
             .SingleOrDefaultAsync(ct);
         if (draft is null || draft.Brief is null
-            || CampaignDigest(draft.Id, draft.Name, draft.Brief) != request.BriefSha256)
+            || BoundCampaignDigest(draft.Id, draft.Name, draft.Brief) != request.BriefSha256)
             return NotFound(new { error = "Matching current campaign draft not found." });
         var eligible = await (from m in db.AdvertiserAccountMemberships.AsNoTracking()
             join r in db.AdvertiserRegistrationReceipts.AsNoTracking()

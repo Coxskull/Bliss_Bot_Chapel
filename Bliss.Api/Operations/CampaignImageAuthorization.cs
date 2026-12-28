@@ -28,7 +28,7 @@ public static class CampaignImageAuthorization
             && x.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId == prepared.AdvertiserId)
             .Select(x => new { x.Id, x.Name, Brief = x.AdvertiserOpportunity!.Description }).SingleOrDefaultAsync(ct);
         if (draft is null || draft.Brief is null) return null;
-        var digest = StaffCreativePreparationController.CampaignDigest(draft.Id, draft.Name, draft.Brief);
+        if (StaffCreativePreparationController.BoundCampaignDigest(draft.Id, draft.Name, draft.Brief) is not string digest) return null;
         if (!CampaignRecipeRevision.Matches(prepared.Brief.IdempotencyKey,campaignId,digest)) return null;
         var current = await CampaignRecipeRevision.ForCampaign(db.AcademyProductionBriefs.AsNoTracking()
             .Where(x=>x.WorkspaceId==workspaceId),campaignId,digest).Select(x=>x.Id).FirstOrDefaultAsync(ct);

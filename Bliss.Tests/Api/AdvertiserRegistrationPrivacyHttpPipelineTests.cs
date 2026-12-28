@@ -211,6 +211,69 @@ public sealed class AdvertiserRegistrationPrivacyHttpPipelineTests
     }
 
     [Fact]
+    public async Task Http_campaign_name_must_be_one_line_so_the_v1_handoff_checksum_is_unambiguous()
+    {
+        // "Spring\nSale" + "Bright photo" and "Spring" + "Sale\nBright photo" join to identical v1 bytes.
+        // Fictional identities only, on an isolated PostgreSQL database.
+        await using var isolated = Task3bHttpPostgresDatabase.TryCreate();
+        await using var factory = new AdvertiserPrivacyHttpFactory(
+            postgresConnectionString: isolated?.ConnectionString, operatorReviewEnabled: true,
+            membershipProfileEnabled: true, campaignDraftsEnabled: true,
+            creativeHandoffPreviewEnabled: true);
+        const string route = "/api/advertisers/my-campaign-drafts", handoff = route + "/creative-handoff-preview";
+        const string review = "/api/advertisers/operator-review";
+        using var a = IdentityClient(factory, "fixture-line-a");
+        var aId = await Register(a, "Fictional Line A");
+        if (isolated is null) return; // PostgreSQL CI exercises serializable writes.
+        using var staff = IdentityClient(factory, "fixture-operator", "operator");
+        using (var queue = await staff.GetAsync(review))
+        {
+            using var json = JsonDocument.Parse(await queue.Content.ReadAsStringAsync());
+            staff.DefaultRequestHeaders.Add("X-CSRF-TOKEN", await Csrf(staff));
+            var receiptId = json.RootElement.EnumerateArray()
+                .Single(x => x.GetProperty("advertiserId").GetGuid() == aId).GetProperty("receiptId").GetGuid();
+            using var approval = await staff.PostAsJsonAsync(review, new { receiptId, advertiserId = aId,
+                subject = "fixture-line-a", businessIdentityReviewed = true, consentReviewed = true });
+            Assert.Equal(HttpStatusCode.OK, approval.StatusCode);
+        }
+
+        foreach (var name in new[] { "Spring\nSale", "Spring\rSale", "Spring\r\nSale" })
+        {
+            var rejected = Guid.NewGuid();
+            Assert.Equal(HttpStatusCode.BadRequest, (await a.PostAsJsonAsync(route,
+                new { requestKey = rejected, name, brief = "Bright photo" })).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await a.PostAsJsonAsync(handoff, new { campaignId = rejected })).StatusCode);
+        }
+
+        // A multiline brief stays valid and its v1 checksum is unchanged.
+        var key = Guid.NewGuid();
+        const string brief = "Sale\nBright photo";
+        Assert.Equal(HttpStatusCode.Created, (await a.PostAsJsonAsync(route, new { requestKey = key, name = "Spring", brief })).StatusCode);
+        using var preview = await a.PostAsJsonAsync(handoff, new { campaignId = key });
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        using var contract = JsonDocument.Parse(await preview.Content.ReadAsStringAsync());
+        Assert.Equal(brief, contract.RootElement.GetProperty("creativeBrief").GetString());
+        var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            key.ToString("D") + "\nSpring\n" + brief))).ToLowerInvariant();
+        Assert.Equal(expected, contract.RootElement.GetProperty("briefSha256").GetString());
+        Assert.Equal(expected, StaffCreativePreparationController.CampaignDigest(key, "Spring", brief));
+
+        // A row that predates the guard is refused at preview rather than emitting an ambiguous checksum.
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
+            var campaign = await db.Campaigns.SingleAsync(c => c.Id == key);
+            campaign.Name = "Spring\nSale";
+            await db.SaveChangesAsync();
+        }
+        using var legacy = await a.PostAsJsonAsync(handoff, new { campaignId = key });
+        Assert.Equal(HttpStatusCode.Conflict, legacy.StatusCode);
+        var body = await legacy.Content.ReadAsStringAsync();
+        Assert.Contains("CAMPAIGN_NAME_NOT_SINGLE_LINE", body);
+        Assert.DoesNotContain("briefSha256", body);
+    }
+
+    [Fact]
     public async Task Http_customer_budget_is_scoped_to_own_draft_exact_idempotent_and_never_another_advertisers()
     {
         // AGM-015 T02: the advertiser budget endpoint over the real HTTP pipeline on an isolated PostgreSQL database with

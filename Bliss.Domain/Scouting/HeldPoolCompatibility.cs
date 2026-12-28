@@ -84,7 +84,9 @@ public sealed record HeldPoolSummary(
     int Evaluations,
     int SuitabilityHolds,
     int ExtractOnlyEvaluations,
-    int CommercialOrContactPermitted);
+    int CommercialOrContactPermitted,
+    int DistinctCanonicalFeeds,
+    int CrossNamespaceFeedCollisions);
 
 public sealed class HeldPoolRejectedException(string code, string detail)
     : InvalidOperationException($"{code}: {detail}")
@@ -176,6 +178,7 @@ public static class HeldPoolCompatibility
         }
 
         var creatorIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var feedUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var creatorFlags = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var c in pool.Creators)
         {
@@ -186,6 +189,12 @@ public static class HeldPoolCompatibility
             if (c.Language != "es") throw Reject("WRONG_MARKET", $"{c.CanonicalId} language");
             if (c.PublisherCountryCode != MarketCountry || c.PublisherCity != MarketCity) throw Reject("WRONG_MARKET", c.CanonicalId);
             if (!IsHttps(c.CanonicalRssUrl)) throw Reject("MISSING_EVIDENCE", $"{c.CanonicalId} canonical RSS");
+            // rss: identities are bound to their full, case-preserved feed URL (review 8126249160).
+            if (c.CanonicalId.StartsWith("rss:", StringComparison.Ordinal)
+                && !string.Equals(c.CanonicalRssUrl, c.CanonicalId[4..], StringComparison.Ordinal))
+                throw Reject("RSS_IDENTITY_MISMATCH", c.CanonicalId);
+            // One feed may back only one creator, across all identity namespaces.
+            if (!feedUrls.Add(c.CanonicalRssUrl)) throw Reject("DUPLICATE_FEED_URL", c.CanonicalId);
             if (c.AudienceGeography != AudienceUnknown) throw Reject("UNSUPPORTED_AUDIENCE_CLAIM", $"{c.CanonicalId} audience geography must stay UNKNOWN");
             if (c.Qualification != "PASS_HELD_ONLY") throw Reject("UNKNOWN_AUTHORITY", $"{c.CanonicalId} qualification {c.Qualification}");
             var expectedProvenance = ExtractOnlyCreatorIds.Contains(c.CanonicalId) ? ExtractOnly : Fingerprinted;
@@ -222,6 +231,11 @@ public static class HeldPoolCompatibility
         if (projected.Distinct(StringComparer.Ordinal).Count() != projected.Count) throw Reject("PROJECTION_COLLISION", "bounded evaluator ids collide");
     }
 
+    /// <summary>Canonical JSON of one evaluation; the stored bytes are what a reviewer sees and what is hashed.</summary>
+    public static string EvaluationJson(HeldPairEvaluation e) => System.Text.Json.JsonSerializer.Serialize(e);
+
+    public static string HashText(string text) => Hex(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
     /// <summary>Bounded (<=128) evaluator id; the full canonical id is kept in every output.</summary>
     public static string ProjectAdvertiser(string canonicalId) => "adv:" + ShortHash(canonicalId);
 
@@ -249,7 +263,10 @@ public static class HeldPoolCompatibility
             results.Count(r => r.SuitabilityDecision == SuitabilityHold),
             results.Count(r => r.CreatorProvenance == ExtractOnly),
             results.Count(r => r.Finding.IsCommercialMatch || r.Finding.IsOutreachAuthorized || r.ContactPermitted
-                || r.DispatchPermitted || r.RegistrationPermitted || r.SpendPermitted || r.PricingPermitted));
+                || r.DispatchPermitted || r.RegistrationPermitted || r.SpendPermitted || r.PricingPermitted),
+            source.Creators.Select(c => c.CanonicalRssUrl).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            source.Creators.GroupBy(c => c.CanonicalRssUrl, StringComparer.OrdinalIgnoreCase)
+                .Count(g => g.Select(c => IdentityNamespace(c.CanonicalId)).Distinct(StringComparer.Ordinal).Count() > 1));
     }
 
     private static HeldPairEvaluation Evaluate(string manifestSha, HeldPairingRecord pairing, HeldAdvertiserRecord a, HeldCreatorRecord c)

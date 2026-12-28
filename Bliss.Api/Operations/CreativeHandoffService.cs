@@ -93,6 +93,8 @@ public sealed class CreativeHandoffService(BlissDbContext db, AcademyProductionS
     {
         if (request.CampaignId == Guid.Empty) throw new InvalidOperationException("A stable campaign request UUID is required.");
         var name = Text(request.Name, 200);
+        if (!Bliss.Api.Controllers.AdvertiserCampaignDraftsController.SingleLineName(name))
+            throw new InvalidOperationException("The campaign name must be a single line.");
         var match = await db.BlissMatches.AsNoTracking().Include(x => x.AdvertiserOpportunity).SingleOrDefaultAsync(x => x.Id == request.BlissMatchId
             && x.Status == EntityStatuses.Approved && x.AdvertiserOpportunity.Status == EntityStatuses.Active
             && x.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId == workspace.AdvertiserId, ct)

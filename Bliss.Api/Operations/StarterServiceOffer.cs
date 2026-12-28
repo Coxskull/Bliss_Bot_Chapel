@@ -121,7 +121,7 @@ public static class StarterServiceOffer
             && x.AdvertiserOpportunity.AdvertiserProgram.ExternalProgramId=="alpha:customer-campaign-draft:v1"
             && x.AdvertiserOpportunity.AdvertiserProgram.AdvertiserId==offer.AdvertiserId)
             .Select(x=>new{x.Name,Brief=x.AdvertiserOpportunity!.Description}).SingleOrDefaultAsync(ct);
-        if(campaign?.Brief is null || StaffCreativePreparationController.CampaignDigest(campaignId,campaign.Name,campaign.Brief)!=terms.CampaignDigest
+        if(campaign?.Brief is null || StaffCreativePreparationController.BoundCampaignDigest(campaignId,campaign.Name,campaign.Brief)!=terms.CampaignDigest
             || !await db.WeddingPlannerWorkspaces.AnyAsync(x=>x.Id==offer.WorkspaceId && x.AdvertiserId==offer.AdvertiserId && x.IsPrimary && x.Status=="ACTIVE",ct))return null;
         var digest=ControlledAiService.Hash(offer.Detail!);
         var acceptance=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==AcceptanceId(offerId)

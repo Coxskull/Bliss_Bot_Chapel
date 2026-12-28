@@ -602,11 +602,17 @@ public sealed class CreativeHandoffTests : IClassFixture<WeddingPlannerOidcFacto
         var request = new CreateHandoffCampaign(Guid.NewGuid(), Phase2DataSeeder.MatchBrazilApprovedId, "TEST draft campaign");
         Assert.Equal(HttpStatusCode.Forbidden, (await owner.PostAsJsonAsync(s.Path + "/campaigns", request)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await staff.PostAsJsonAsync(s.Path + "/campaigns", request with { BlissMatchId = Phase1DataSeeder.MatchAId })).StatusCode);
+        var multiline = new[] { "TEST draft\ncampaign", "TEST draft\rcampaign", "TEST\r\ndraft" }
+            .Select(name => request with { CampaignId = Guid.NewGuid(), Name = name }).ToArray();
+        foreach (var bad in multiline) // CR/LF delimit the v1 campaign binding; a name must be one line.
+            Assert.Equal(HttpStatusCode.BadRequest, (await staff.PostAsJsonAsync(s.Path + "/campaigns", bad)).StatusCode);
         Assert.Equal(HttpStatusCode.Created, (await staff.PostAsJsonAsync(s.Path + "/campaigns", request)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await staff.PostAsJsonAsync(s.Path + "/campaigns", request)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await staff.PostAsJsonAsync(s.Path + "/campaigns", request with { Name = "Changed intent" })).StatusCode);
         using var scope = s.App.Services.CreateScope(); var db = scope.ServiceProvider.GetRequiredService<BlissDbContext>();
         Assert.Equal("DRAFT", (await db.Campaigns.SingleAsync(x => x.Id == request.CampaignId)).Status);
+        var rejectedIds = multiline.Select(x => x.CampaignId).ToArray();
+        Assert.False(await db.Campaigns.AnyAsync(x => rejectedIds.Contains(x.Id)));
         Assert.Single(await db.WeddingPlannerAuditEvents.Where(x => x.Action == "HANDOFF_CAMPAIGN_DRAFT_CREATED").ToListAsync());
     }
     [Fact]

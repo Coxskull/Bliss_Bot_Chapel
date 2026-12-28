@@ -16,13 +16,17 @@ public sealed class HeldPoolPostgresFactAttribute : FactAttribute
     }
 }
 
-public sealed class HeldManifestPostgresFactAttribute : FactAttribute
+/// <summary>
+/// Operator-only phases on one persisted schema, each run in its own process:
+/// BLISS_HELD_PHASE=evaluate, then review, then readback.
+/// </summary>
+public sealed class HeldOperatorPhaseFactAttribute : FactAttribute
 {
-    public HeldManifestPostgresFactAttribute()
+    public HeldOperatorPhaseFactAttribute(string phase)
     {
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION"))
-            || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("BLISS_HELD_MANIFEST_PATH")))
-            Skip = "Operator-custodied accepted manifest (BLISS_HELD_MANIFEST_PATH) and loopback PostgreSQL required.";
+        foreach (var name in new[] { "BLISS_TEST_POSTGRES_CONNECTION", "BLISS_HELD_MANIFEST_PATH", "BLISS_HELD_SCHEMA" })
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))) { Skip = $"Operator phase requires {name}."; return; }
+        if (Environment.GetEnvironmentVariable("BLISS_HELD_PHASE") != phase) Skip = $"Runs only when BLISS_HELD_PHASE={phase}.";
     }
 }
 
@@ -153,6 +157,9 @@ public sealed class HeldPoolCompatibilityTests
         { "creator-id-inner-space", "MALFORMED_IDENTITY" },
         { "city-leading-space", "WRONG_MARKET" },
         { "title-padded", "MALFORMED_RECORD" },
+        { "rss-url-aliased-to-podcastindex-feed", "RSS_IDENTITY_MISMATCH" },
+        { "podcastindex-feeds-shared", "DUPLICATE_FEED_URL" },
+        { "feed-shared-case-variant", "DUPLICATE_FEED_URL" },
     };
 
     [Theory]
@@ -285,51 +292,324 @@ public sealed class HeldPoolCompatibilityTests
         });
     }
 
-    // ---------- accepted-manifest execution (operator-custodied input) ----------
+    // ---------- held review decision (synthetic) ----------
 
-    [HeldManifestPostgresFact]
-    public async Task Accepted_manifest_round_trips_through_postgres_and_evaluates_all_100_held_pairs()
+    [Fact]
+    public void Human_decision_bound_to_a_stored_evaluated_candidate_is_accepted()
     {
-        var path = Environment.GetEnvironmentVariable("BLISS_HELD_MANIFEST_PATH")!;
-        var pool = HeldPoolSources.LoadAcceptedManifest(path, HeldPoolCompatibility.AcceptedManifestSha256);
+        var stored = Stored(HeldPoolCompatibility.EvaluateAll(HeldPoolSources.Synthetic(), Sha));
+        HeldReviewRules.Validate(SyntheticReview(stored), stored, Sha);
+    }
+
+    [Fact]
+    public void Review_fingerprint_distinguishes_delimiters_and_null_evidence()
+    {
+        var stored = Stored(HeldPoolCompatibility.EvaluateAll(HeldPoolSources.Synthetic(), Sha));
+        var d = SyntheticReview(stored) with { Category = new("UNKNOWN", "a|b", "c") };
+        var other = d with { Category = new("UNKNOWN", "a", "b|c") };
+        HeldReviewRules.Validate(d, stored, Sha);
+        HeldReviewRules.Validate(other, stored, Sha);
+        Assert.NotEqual(HeldReviewRules.Fingerprint(d), HeldReviewRules.Fingerprint(other));
+        Assert.NotEqual(
+            HeldReviewRules.Fingerprint(d with { Category = new("UNKNOWN", "a", null) }),
+            HeldReviewRules.Fingerprint(d with { Category = new("UNKNOWN", "a", "") }));
+        Assert.Equal(HeldReviewRules.Fingerprint(d), HeldReviewRules.Fingerprint(d with { }));
+    }
+
+    public static TheoryData<string, string> ReviewInjections() => new()
+    {
+        { "agent-reviewer", "AGENT_REVIEW_NOT_ACCEPTED" },
+        { "audience-supported", "UNSUPPORTED_AUDIENCE_CLAIM" },
+        { "sponsorship-format-only", "SPONSORSHIP_FORMAT_ONLY" },
+        { "relationship-supported", "UNSUPPORTED_RELATIONSHIP_CLAIM" },
+        { "inventory-supported", "UNSUPPORTED_INVENTORY_CLAIM" },
+        { "supported-without-evidence", "MISSING_EVIDENCE" },
+        { "binding-mismatch", "REVIEW_BINDING_MISMATCH" },
+        { "unknown-pairing", "UNKNOWN_REFERENCE" },
+        { "reviewer-email", "MALFORMED_RECORD" },
+        { "commercial-decision", "UNKNOWN_AUTHORITY" },
+        { "wrong-manifest", "MANIFEST_HASH_MISMATCH" },
+        { "geography-on-extract-only", "UNSUPPORTED_GEOGRAPHY_CLAIM" },
+        { "brand-cleared-on-flagged", "SUITABILITY_MISMATCH" },
+        { "sub-second-time", "MALFORMED_RECORD" },
+        { "stale-evaluation", "STALE_EVALUATION" },
+    };
+
+    [Theory]
+    [MemberData(nameof(ReviewInjections))]
+    public void Review_decisions_that_overreach_the_evidence_are_rejected(string injection, string expectedCode)
+    {
+        var stored = Stored(HeldPoolCompatibility.EvaluateAll(HeldPoolSources.Synthetic(), Sha));
+        var d = SyntheticReview(stored);
+        var flagged = stored.First(x => x.Evaluation.SuitabilityFlags.Count > 0 && x.Evaluation.Finding.ReviewStatus == "GEOGRAPHIC_CANDIDATE_REVIEW_ONLY");
+        var extractOnly = stored.First(x => x.Evaluation.CreatorProvenance == HeldPoolCompatibility.ExtractOnly);
+        HeldReviewDecision Retarget(StoredEvaluation t) => d with
+        {
+            PairingId = t.Evaluation.PairingId, AdvertiserId = t.Evaluation.AdvertiserId,
+            CreatorId = t.Evaluation.CreatorId, EvaluationDigest = t.Digest,
+        };
+        d = injection switch
+        {
+            "agent-reviewer" => d with { ReviewerKind = "AGENT" },
+            "audience-supported" => d with { Audience = new("SUPPORTED", "Claimed Madrid listeners.", "audience:claim") },
+            "sponsorship-format-only" => d with { Sponsorship = new("SUPPORTED", "Show has ad breaks.", "format:ad-breaks") },
+            "relationship-supported" => d with { Relationship = new("SUPPORTED", "Assumed prior deal.", "rel:assumed") },
+            "inventory-supported" => d with { Inventory = new("SUPPORTED", "Assumed open slots.", "inv:assumed") },
+            "supported-without-evidence" => d with { Category = new("SUPPORTED", "Looks like a fit.") },
+            "binding-mismatch" => d with { CreatorId = stored.First(x => x.Evaluation.CreatorId != d.CreatorId).Evaluation.CreatorId },
+            "unknown-pairing" => d with { PairingId = "ffffffffffffffff" },
+            "reviewer-email" => d with { ReviewerRef = "reviewer@example.org" },
+            "commercial-decision" => d with { Decision = "APPROVE_FOR_OUTREACH" },
+            "wrong-manifest" => d with { ManifestSha256 = new string('1', 64) },
+            "geography-on-extract-only" => Retarget(extractOnly),
+            "brand-cleared-on-flagged" => Retarget(flagged) with { Brand = new("SUPPORTED", "Reviewer cleared brand risk.", "brand:review") },
+            "sub-second-time" => d with { DecidedAt = d.DecidedAt.AddMilliseconds(5) },
+            "stale-evaluation" => d with { EvaluationDigest = new string('e', 64) },
+            _ => throw new ArgumentOutOfRangeException(nameof(injection)),
+        };
+        var ex = Assert.Throws<HeldPoolRejectedException>(() => HeldReviewRules.Validate(d, stored, Sha));
+        Assert.Equal(expectedCode, ex.Code);
+    }
+
+    [HeldPoolPostgresFact]
+    public async Task Review_is_bound_to_the_stored_evaluation_and_conflicting_retries_are_refused()
+    {
         await WithStore(async store =>
         {
-            await store.SeedAsync(pool);
-            var reloaded = await store.ReadAsync();
-            var results = HeldPoolCompatibility.EvaluateAll(reloaded, HeldPoolCompatibility.AcceptedManifestSha256);
-            var summary = HeldPoolCompatibility.Summarize(pool, reloaded, results);
-            Assert.True(summary.SourcePairMappingEqualAfterReload);
-            Assert.Equal(20, summary.UniqueProjectedIds);
-            Assert.Equal(0, summary.CommercialOrContactPermitted);
-            var receipt = Environment.GetEnvironmentVariable("BLISS_HELD_RECEIPT_PATH");
-            if (!string.IsNullOrWhiteSpace(receipt))
-                await File.WriteAllTextAsync(receipt, JsonSerializer.Serialize(summary));   // counts only, no ids
+            await store.SeedAsync(HeldPoolSources.Synthetic());
+            var results = HeldPoolCompatibility.EvaluateAll(await store.ReadAsync(), Sha);
+            Assert.Equal(100, await store.SaveEvaluationsAsync(Sha, results));
+            Assert.Equal(0, await store.SaveEvaluationsAsync(Sha, results));               // identical retry: no-op
+            var stored = await store.ReadEvaluationsAsync();
+            Assert.Equal(100, stored.Count);
 
-            Assert.Equal(100, results.Count);
-            Assert.Equal(60, results.Count(r => r.SuitabilityDecision == HeldPoolCompatibility.SuitabilityHold));
-            Assert.Equal(10, results.Count(r => r.CreatorProvenance == HeldPoolCompatibility.ExtractOnly));
-            Assert.All(results, r => Assert.False(r.Finding.IsCommercialMatch || r.ContactPermitted || r.DispatchPermitted));
+            // A changed evaluation under unchanged ids is refused, and nothing changes.
+            var changed = results.Select((r, i) => i == 0 ? r with { ReasonCodes = [.. r.ReasonCodes, "FORGED"] } : r).ToList();
+            var conflict = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.SaveEvaluationsAsync(Sha, changed));
+            Assert.Equal("EVALUATION_CONFLICT", conflict.Code);
+            Assert.Equal(stored.Select(x => x.Digest), (await store.ReadEvaluationsAsync()).Select(x => x.Digest));
 
-            var output = Environment.GetEnvironmentVariable("BLISS_HELD_OUTPUT_PATH");
-            if (!string.IsNullOrWhiteSpace(output))
-                await File.WriteAllTextAsync(output, Canonical(results));   // no contact details exist in the pool
+            var d = SyntheticReview(stored) with { Category = new("UNKNOWN", "a|b", "c") };
+            HeldReviewRules.Validate(d, stored, Sha);
+            Assert.True(await store.RecordReviewAsync(d));
+            Assert.False(await store.RecordReviewAsync(d));                              // identical retry: one row
+
+            var fresh = new HeldPoolPostgresStore(LoopbackConnection(), store.Schema);     // new store, new connection
+            var single = Assert.Single(await fresh.ReadReviewsAsync());
+            Assert.Equal(HeldReviewRules.Fingerprint(d), HeldReviewRules.Fingerprint(single));
+            Assert.Equal(single.EvaluationDigest, (await fresh.ReadEvaluationsAsync()).Single(x => x.Evaluation.PairingId == single.PairingId).Digest);
+
+            var changedDecision = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.RecordReviewAsync(d with { Decision = "REJECT_FROM_POOL" }));
+            Assert.Equal("REVIEW_CONFLICT", changedDecision.Code);
+            var changedEvidence = d with { Category = new("UNKNOWN", "a", "b|c") };
+            HeldReviewRules.Validate(changedEvidence, stored, Sha);
+            var changedEvidenceConflict = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.RecordReviewAsync(changedEvidence));
+            Assert.Equal("REVIEW_CONFLICT", changedEvidenceConflict.Code);
+            var secondId = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.RecordReviewAsync(d with { ReviewId = "rev-second-id-01" }));
+            Assert.Equal("REVIEW_CONFLICT", secondId.Code);
+            Assert.Single(await fresh.ReadReviewsAsync());
+
+            // Database-level binding (review 8127420828): the whole tuple must match the saved evaluation.
+            var other = stored.First(x => x.Evaluation.PairingId != d.PairingId);
+            var otherCreator = stored.First(x => x.Evaluation.CreatorId != d.CreatorId).Evaluation.CreatorId;
+            await store.ExecuteRawAsync("DELETE FROM held_review_decision");
+            string Insert(string pairing, string adv, string cre, string digest, string manifest) =>
+                "INSERT INTO held_review_decision VALUES ('rev-raw-000001','" + manifest + "','" + pairing + "','" + adv.Replace("'", "''") +
+                "','" + cre.Replace("'", "''") + "','" + digest + "','HUMAN','reviewer-raw','KEEP_HELD',now(),'UNKNOWN','{}','" + new string('a', 64) + "')";
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync(Insert(d.PairingId, d.AdvertiserId, otherCreator, d.EvaluationDigest, Sha)));          // swapped creator
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync(Insert(other.Evaluation.PairingId, d.AdvertiserId, d.CreatorId, d.EvaluationDigest, Sha))); // different valid pair
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync(Insert(d.PairingId, d.AdvertiserId, d.CreatorId, new string('e', 64), Sha)));          // stale evaluation
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync(Insert(d.PairingId, d.AdvertiserId, d.CreatorId, d.EvaluationDigest, new string('b', 64)))); // different manifest
+            Assert.Equal(1, await store.ExecuteRawAsync(Insert(d.PairingId, d.AdvertiserId, d.CreatorId, d.EvaluationDigest, Sha)));                                       // control
+
+            // A referenced evaluation cannot be changed underneath its review; forged stored JSON is detected.
+            await Assert.ThrowsAsync<PostgresException>(() => store.ExecuteRawAsync(
+                "UPDATE held_evaluation SET evaluation_digest = '" + new string('c', 64) + "' WHERE pairing_id = '" + d.PairingId + "'"));
+            await store.ExecuteRawAsync("UPDATE held_evaluation SET evaluation_json = evaluation_json || ' ' WHERE pairing_id = '" + other.Evaluation.PairingId + "'");
+            var forged = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => fresh.ReadEvaluationsAsync());
+            Assert.Equal("EVALUATION_PAYLOAD_MISMATCH", forged.Code);
         });
+    }
+
+    // ---------- accepted-manifest execution: three operator processes on one persisted schema ----------
+
+    [HeldOperatorPhaseFact("evaluate")]
+    public async Task Phase_evaluate_persists_pool_and_evaluations_for_human_review()
+    {
+        var pool = AcceptedPool();
+        var store = new HeldPoolPostgresStore(LoopbackConnection(), OperatorSchema());
+        await store.CreateSchemaAsync();                                                   // fresh schema only
+        Assert.True(await store.SeedAsync(pool));
+        Assert.False(await store.SeedAsync(pool));
+        var reloaded = await store.ReadAsync();
+        Assert.Equal(HeldPoolPostgresStore.Fingerprint(pool), HeldPoolPostgresStore.Fingerprint(reloaded));
+
+        var results = HeldPoolCompatibility.EvaluateAll(reloaded, HeldPoolCompatibility.AcceptedManifestSha256);
+        Assert.Equal(Digest(results), Digest(HeldPoolCompatibility.EvaluateAll(await store.ReadAsync(), HeldPoolCompatibility.AcceptedManifestSha256)));
+        var summary = HeldPoolCompatibility.Summarize(pool, reloaded, results);
+        AssertAcceptedSummary(summary);
+
+        Assert.Equal(100, await store.SaveEvaluationsAsync(HeldPoolCompatibility.AcceptedManifestSha256, results));
+        Assert.Equal(0, await store.SaveEvaluationsAsync(HeldPoolCompatibility.AcceptedManifestSha256, results));
+        var stored = await store.ReadEvaluationsAsync();
+        Assert.Equal(100, stored.Count);
+
+        // Private output (what the reviewer reads, including each stored digest) first; receipt LAST.
+        var outputSha = await WriteNew(RequiredPath("BLISS_HELD_OUTPUT_PATH"),
+            JsonSerializer.Serialize(stored.Select(x => new { x.Evaluation, evaluationDigest = x.Digest })));
+        await WriteNew(RequiredPath("BLISS_HELD_RECEIPT_PATH"), JsonSerializer.Serialize(new
+        {
+            phase = "evaluate", summary, persistedEvaluations = stored.Count, outputSha256 = outputSha,
+            sourceFingerprintEqualsReload = true, identicalSeedRetryNoOp = true, identicalEvaluationRetryNoOp = true, freshReadDigestStable = true,
+        }));
+    }
+
+    [HeldOperatorPhaseFact("review")]
+    public async Task Phase_review_records_the_human_decision_against_the_stored_candidate()
+    {
+        var pool = AcceptedPool();
+        var store = new HeldPoolPostgresStore(LoopbackConnection(), OperatorSchema());   // existing schema
+        Assert.Equal(HeldPoolPostgresStore.Fingerprint(pool), HeldPoolPostgresStore.Fingerprint(await store.ReadAsync()));
+        var stored = await store.ReadEvaluationsAsync();
+        Assert.Equal(100, stored.Count);
+
+        var decision = LoadReview(RequiredPath("BLISS_HELD_REVIEW_PATH"));                // authored by a human reviewer
+        HeldReviewRules.Validate(decision, stored, HeldPoolCompatibility.AcceptedManifestSha256);
+        Assert.True(await store.RecordReviewAsync(decision));
+        Assert.False(await store.RecordReviewAsync(decision));
+        Assert.Single(await store.ReadReviewsAsync());
+
+        await WriteNew(RequiredPath("BLISS_HELD_RECEIPT_PATH"), JsonSerializer.Serialize(new
+        {
+            phase = "review", persistedEvaluations = stored.Count, persistedReviews = 1,
+            reviewFingerprint = HeldReviewRules.Fingerprint(decision), candidateEvaluationDigest = decision.EvaluationDigest,
+            decisionMatchesStoredCandidate = true, identicalReviewRetryNoOp = true,
+        }));
+    }
+
+    [HeldOperatorPhaseFact("readback")]
+    public async Task Phase_readback_fresh_process_resolves_the_decision_to_the_same_stored_candidate()
+    {
+        var pool = AcceptedPool();
+        var decision = LoadReview(RequiredPath("BLISS_HELD_REVIEW_PATH"));
+        var store = new HeldPoolPostgresStore(LoopbackConnection(), OperatorSchema());   // existing schema, fresh process
+
+        var reloaded = await store.ReadAsync();
+        Assert.Equal(HeldPoolPostgresStore.Fingerprint(pool), HeldPoolPostgresStore.Fingerprint(reloaded));
+        var stored = await store.ReadEvaluationsAsync();
+        Assert.Equal(100, stored.Count);
+        var reEvaluated = Stored(HeldPoolCompatibility.EvaluateAll(reloaded, HeldPoolCompatibility.AcceptedManifestSha256));
+        Assert.Equal(stored.Select(x => x.Digest), reEvaluated.OrderBy(x => x.Evaluation.PairingId, StringComparer.Ordinal).Select(x => x.Digest));
+
+        var review = Assert.Single(await store.ReadReviewsAsync());
+        Assert.Equal(HeldReviewRules.Fingerprint(decision), HeldReviewRules.Fingerprint(review));
+        var candidate = stored.Single(x => x.Evaluation.PairingId == review.PairingId);
+        Assert.Equal(candidate.Digest, review.EvaluationDigest);                          // same candidate at review and reload
+        HeldReviewRules.Validate(review, stored, HeldPoolCompatibility.AcceptedManifestSha256);
+
+        Assert.False(await store.SeedAsync(pool));
+        Assert.Equal(0, await store.SaveEvaluationsAsync(HeldPoolCompatibility.AcceptedManifestSha256, reEvaluated.Select(x => x.Evaluation).ToList()));
+        Assert.False(await store.RecordReviewAsync(decision));
+        var changedEvaluation = stored.Select(x => x.Evaluation.PairingId == review.PairingId
+            ? x.Evaluation with { ReasonCodes = [.. x.Evaluation.ReasonCodes, "CHANGED"] } : x.Evaluation).ToList();
+        var evalConflict = await Assert.ThrowsAsync<HeldPoolRejectedException>(() =>
+            store.SaveEvaluationsAsync(HeldPoolCompatibility.AcceptedManifestSha256, changedEvaluation));
+        Assert.Equal("EVALUATION_CONFLICT", evalConflict.Code);
+        var reviewConflict = await Assert.ThrowsAsync<HeldPoolRejectedException>(() => store.RecordReviewAsync(
+            decision with { Decision = decision.Decision == "KEEP_HELD" ? "REJECT_FROM_POOL" : "KEEP_HELD" }));
+        Assert.Equal("REVIEW_CONFLICT", reviewConflict.Code);
+        Assert.Single(await store.ReadReviewsAsync());
+        Assert.Equal(candidate.Digest, (await store.ReadEvaluationsAsync()).Single(x => x.Evaluation.PairingId == review.PairingId).Digest);
+
+        await WriteNew(RequiredPath("BLISS_HELD_RECEIPT_PATH"), JsonSerializer.Serialize(new
+        {
+            phase = "readback", persistedEvaluations = stored.Count, persistedReviews = 1,
+            candidateDigestEqualAtReviewAndReload = true, reEvaluationDigestsEqualStored = true,
+            identicalRetriesNoOp = true, changedEvaluationUnderUnchangedIdsRejected = true, conflictingReviewRejected = true,
+            reviewFingerprint = HeldReviewRules.Fingerprint(review),
+        }));
     }
 
     // ---------- helpers ----------
 
-    private static async Task WithStore(Func<HeldPoolPostgresStore, Task> body)
+    private static string LoopbackConnection()
     {
         var connection = Environment.GetEnvironmentVariable("BLISS_TEST_POSTGRES_CONNECTION")!;
         var builder = new NpgsqlConnectionStringBuilder(connection);
         var loopback = string.Equals(builder.Host, "localhost", StringComparison.OrdinalIgnoreCase)
             || IPAddress.TryParse(builder.Host, out var address) && IPAddress.IsLoopback(address);
         if (!loopback) throw new InvalidOperationException("Held-pool tests require a loopback disposable PostgreSQL fixture.");
+        return connection;
+    }
 
-        var store = new HeldPoolPostgresStore(connection, "held_pool_" + Guid.NewGuid().ToString("N"));
+    private static string OperatorSchema()
+    {
+        var schema = Environment.GetEnvironmentVariable("BLISS_HELD_SCHEMA") ?? "";
+        if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^held_[a-z0-9_]{1,50}$"))
+            throw new InvalidOperationException("BLISS_HELD_SCHEMA must match ^held_[a-z0-9_]{1,50}$.");
+        return schema;
+    }
+
+    private static HeldPool AcceptedPool() => HeldPoolSources.LoadAcceptedManifest(
+        RequiredPath("BLISS_HELD_MANIFEST_PATH"), HeldPoolCompatibility.AcceptedManifestSha256);
+
+    private static string RequiredPath(string name) =>
+        Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v : throw new InvalidOperationException($"{name} is required.");
+
+    private static IReadOnlyList<StoredEvaluation> Stored(IReadOnlyList<HeldPairEvaluation> results) =>
+        results.Select(r => new StoredEvaluation(r, HeldPoolCompatibility.HashText(HeldPoolCompatibility.EvaluationJson(r)))).ToList();
+
+    private static void AssertAcceptedSummary(HeldPoolSummary summary)
+    {
+        Assert.Equal(10, summary.IdentitiesByNamespace["overture:place"]);
+        Assert.Equal(7, summary.IdentitiesByNamespace["podcastindex:feed"]);
+        Assert.Equal(3, summary.IdentitiesByNamespace["rss"]);
+        Assert.Equal(20, summary.UniqueCanonicalIds);
+        Assert.Equal(20, summary.UniqueProjectedIds);
+        Assert.True(summary.SourcePairMappingEqualAfterReload);
+        Assert.Equal(100, summary.Evaluations);
+        Assert.Equal(60, summary.SuitabilityHolds);
+        Assert.Equal(10, summary.ExtractOnlyEvaluations);
+        Assert.Equal(0, summary.CommercialOrContactPermitted);
+        Assert.Equal(10, summary.DistinctCanonicalFeeds);
+        Assert.Equal(0, summary.CrossNamespaceFeedCollisions);
+    }
+
+    private static async Task WithStore(Func<HeldPoolPostgresStore, Task> body)
+    {
+        var store = new HeldPoolPostgresStore(LoopbackConnection(), "held_pool_" + Guid.NewGuid().ToString("N"));
         await store.CreateSchemaAsync();
         try { await body(store); }
         finally { await store.DropSchemaAsync(); }
+    }
+
+    private static HeldReviewDecision LoadReview(string path) =>
+        JsonSerializer.Deserialize<HeldReviewDecision>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+        ?? throw new HeldPoolRejectedException("MALFORMED_RECORD", "review decision file");
+
+    /// <summary>Writes a new file only (never overwrites) and returns its SHA-256.</summary>
+    private static async Task<string> WriteNew(string path, string content)
+    {
+        var bytes = Encoding.UTF8.GetBytes(content);
+        await using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+            await stream.WriteAsync(bytes);
+        return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    }
+
+    private static HeldReviewDecision SyntheticReview(IReadOnlyList<StoredEvaluation> stored)
+    {
+        var c = stored.First(x => x.Evaluation.SuitabilityFlags.Count == 0 && x.Evaluation.Finding.ReviewStatus == "GEOGRAPHIC_CANDIDATE_REVIEW_ONLY");
+        return new HeldReviewDecision(
+            "rev-synthetic-0001", Sha, c.Evaluation.PairingId, c.Evaluation.AdvertiserId, c.Evaluation.CreatorId, c.Digest,
+            HeldReviewRules.HumanReviewer, "reviewer-synthetic-a",
+            "KEEP_HELD", new DateTimeOffset(2026, 12, 27, 17, 30, 0, TimeSpan.Zero),
+            Geography: new("SUPPORTED", "Publisher and advertiser are both located in Madrid; not audience.", "publisher-location:fixture"),
+            Category: new("UNKNOWN", "Coffee vs podcast topic adjacency needs human judgement."),
+            Audience: new("UNKNOWN", "Listener geography is unknown for the whole pool."),
+            Sponsorship: new("NOT_ASSESSED", "No sponsorship evidence; format alone is insufficient."),
+            Brand: new("NOT_ASSESSED", "Brand suitability not assessed in this record."),
+            Inventory: new("UNKNOWN", "No inventory evidence exists."),
+            Relationship: new("UNKNOWN", "No advertiser-creator relationship evidence exists."));
     }
 
     private static string Canonical(IReadOnlyList<HeldPairEvaluation> results) =>
@@ -375,6 +655,10 @@ public sealed class HeldPoolCompatibilityTests
             case "creator-id-inner-space": c[1] = c[1] with { CanonicalId = c[1].CanonicalId.Replace("show1", "show 1") }; break;
             case "city-leading-space": a[0] = a[0] with { City = " Madrid" }; break;
             case "title-padded": c[0] = c[0] with { Title = c[0].Title + " " }; break;
+            // Review 8126249160: provider keys unchanged, one rss creator points at a Podcast Index creator's feed.
+            case "rss-url-aliased-to-podcastindex-feed": c[1] = c[1] with { CanonicalRssUrl = c[0].CanonicalRssUrl }; break;
+            case "podcastindex-feeds-shared": c[2] = c[2] with { CanonicalRssUrl = c[0].CanonicalRssUrl }; break;
+            case "feed-shared-case-variant": c[2] = c[2] with { CanonicalRssUrl = c[0].CanonicalRssUrl.Replace("feeds.example.org", "FEEDS.example.org") }; break;
             default: throw new ArgumentOutOfRangeException(nameof(injection));
         }
         return p with { Advertisers = a, Creators = c, Pairings = x };

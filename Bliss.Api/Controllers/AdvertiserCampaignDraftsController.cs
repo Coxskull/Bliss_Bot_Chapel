@@ -207,7 +207,7 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             if(advertiserId==Guid.Empty || !await StarterServiceOffer.ActiveMember(db,advertiserId,subject,ct))return StatusCode(403);
             var draft=await Summaries(OwnDrafts(advertiserId).Where(x=>x.Id==request.CampaignId)).SingleOrDefaultAsync(ct);
             if(draft is null)return NotFound();
-            var digest=StaffCreativePreparationController.CampaignDigest(draft.CampaignId,draft.Name,draft.Brief);
+            if(StaffCreativePreparationController.BoundCampaignDigest(draft.CampaignId,draft.Name,draft.Brief) is not string digest)return NotFound();
             var offerId=StarterServiceOffer.OfferId(draft.CampaignId,digest);
             var offer=await db.WeddingPlannerAuditEvents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==offerId && x.AdvertiserId==advertiserId
                 && x.Action==StarterServiceOffer.OfferAction && x.ActorType=="OPERATOR" && x.Outcome=="OFFERED",ct);
@@ -518,6 +518,9 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
         var draft = await Summaries(OwnDrafts(id).Where(c => c.Id == request.CampaignId && allowed.Contains(id)))
             .SingleOrDefaultAsync(ct);
         if (draft is null) return NotFound();
+        // The v1 binding joins id, name and brief with LF, so a multiline name could be re-split
+        // into the (multiline) brief with identical bytes. Refuse rather than emit an ambiguous checksum.
+        if (!SingleLineName(draft.Name)) return Conflict(new { error = "CAMPAIGN_NAME_NOT_SINGLE_LINE" });
         // This checksum detects accidental changes in an offline handoff only.
         // It is NOT a signature, issuer authority, approval, or delivery permit.
         var binding = draft.CampaignId.ToString("D") + "\n" + draft.Name + "\n" + draft.Brief;
@@ -546,6 +549,9 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             signedAuthorization = false
         });
     }
+
+    /// <summary>Campaign names are one line: CR and LF are the delimiters of the v1 campaign binding.</summary>
+    public static bool SingleLineName(string name) => name.AsSpan().IndexOfAny('\r', '\n') < 0;
 
     public const string ProviderConsentNotice = "alpha-creative-provider-consent-v1";
     public const string ProviderConsentModel = "gpt-image-2.5-flare";
@@ -594,7 +600,8 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             if (!currentConsent) return StatusCode(403);
             var draft = await Summaries(OwnDrafts(advertiserId).Where(x => x.Id == request.CampaignId && allowed.Contains(advertiserId))).SingleOrDefaultAsync(ct);
             if (draft is null) return NotFound();
-            var digest = StaffCreativePreparationController.CampaignDigest(draft.CampaignId, draft.Name, draft.Brief);
+            if (StaffCreativePreparationController.BoundCampaignDigest(draft.CampaignId, draft.Name, draft.Brief) is not string digest)
+                return NotFound();
             var prepared = await CampaignRecipeRevision.ForCampaign(
                 from p in db.AcademyProductionBriefs.AsNoTracking()
                 join w in db.WeddingPlannerWorkspaces.AsNoTracking() on p.WorkspaceId equals w.Id
@@ -776,7 +783,8 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
             if (!currentConsent) return StatusCode(403);
             var draft = await Summaries(OwnDrafts(id).Where(c => c.Id == request.CampaignId && allowed.Contains(id))).SingleOrDefaultAsync(ct);
             if (draft is null) return NotFound();
-            var digest = StaffCreativePreparationController.CampaignDigest(draft.CampaignId, draft.Name, draft.Brief);
+            if (StaffCreativePreparationController.BoundCampaignDigest(draft.CampaignId, draft.Name, draft.Brief) is not string digest)
+                return NotFound();
             var prepared = await CampaignRecipeRevision.ForCampaign(
                 from p in db.AcademyProductionBriefs.AsNoTracking()
                 join w in db.WeddingPlannerWorkspaces.AsNoTracking() on p.WorkspaceId equals w.Id
@@ -860,6 +868,8 @@ public sealed class AdvertiserCampaignDraftsController(BlissDbContext db, BlissA
         if (request.RequestKey == Guid.Empty || string.IsNullOrWhiteSpace(name) || name.Length > 256
             || string.IsNullOrWhiteSpace(brief) || brief.Length > 4000)
             return BadRequest(new { error = "A request key, campaign name and brief are required." });
+        if (!SingleLineName(name))
+            return BadRequest(new { error = "The campaign name must be a single line." });
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
