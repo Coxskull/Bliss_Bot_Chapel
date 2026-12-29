@@ -148,7 +148,10 @@ public static class CustomQuoteDesk
         minor = 0;
         if (!Iso4217.TryExponent(currencyCode, out var exponent) || amount <= 0) return false;
         var scaled = amount;
-        for (var i = 0; i < exponent; i++) scaled *= 10m;
+        // Decimal scaling can overflow before the range check (for example decimal.MaxValue in a 2- or 3-decimal
+        // currency); that is an unrepresentable amount, refused like any other, never thrown or rounded.
+        try { for (var i = 0; i < exponent; i++) scaled *= 10m; }
+        catch (OverflowException) { return false; }
         if (scaled != decimal.Truncate(scaled) || scaled > long.MaxValue) return false;
         minor = (long)scaled;
         return true;
@@ -238,13 +241,18 @@ public static class CustomQuoteDesk
                 { missing.Add($"EXTRA_COST_EVIDENCE_STALE:{i}"); continue; }
             if (b.Value is not decimal unit) { missing.Add($"EXTRA_COST_POINT_VALUE_REQUIRED:{i}"); continue; }
             if (!TryMinorUnits(unit, s.VersionCurrency, out var unitMinor)) { missing.Add($"COST_AMOUNT_NOT_EXACT_MINOR_UNITS:extra:{i}"); continue; }
-            var minor = checked(unitMinor * x.Quantity);
+            long minor;
+            try { minor = checked(unitMinor * x.Quantity); }
+            catch (OverflowException) { missing.Add($"EXTRA_COST_AMOUNT_OUT_OF_RANGE:{i}"); continue; }
             costs.Add(new CostLine(x.Kind, description, minor, s.VersionCurrency, "benchmark:" + b.Id.ToString("D"), true));
             evidence.Add(new { kind = x.Kind, description, benchmarkObservationId = b.Id, researchSourceId = b.ResearchSourceId, metric = b.Metric,
                 unitAmountMinor = unitMinor, quantity = x.Quantity, amountMinor = minor, currency = s.VersionCurrency,
                 retrievedAt = DateTime.SpecifyKind(b.RetrievedAt, DateTimeKind.Utc) });
         }
         extraRefused |= missing.Count > before;
+        // A placement line that could not be priced exactly makes any total partial: report no amounts at all rather
+        // than a total computed from the surviving lines (the request is already withheld whenever anything is missing).
+        if (missing.Any(m => m.StartsWith("COST_AMOUNT_NOT_EXACT_MINOR_UNITS:", StringComparison.Ordinal))) extraRefused = true;
         if (policy is not null && missing.Any(m => m.StartsWith("PLACEMENT_COMMISSION_INFEASIBLE:", StringComparison.Ordinal)
             || m == "COMMISSION_RATE_REQUIRED")) extraRefused = true;
         long? budgetMinor = null;
