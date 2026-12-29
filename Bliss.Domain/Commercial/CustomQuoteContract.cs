@@ -78,6 +78,9 @@ public static class CustomQuoteCalculator
     /// Compose a quote only from verified, local-currency evidence. Anything missing is reported as information
     /// to request; no amount is invented, defaulted, converted or floored.
     /// </summary>
+    /// <summary>Refusal code when the subtotal, margin, tax or total cannot be represented in 64-bit minor units.</summary>
+    public const string AmountOutOfRange = "AMOUNT_OUT_OF_RANGE";
+
     public static QuoteComputation Compute(CustomQuoteRequest r)
     {
         ArgumentNullException.ThrowIfNull(r);
@@ -121,19 +124,29 @@ public static class CustomQuoteCalculator
             return new QuoteComputation(QuoteComputationStatus.InformationRequired, missing, null, null, null, null,
                 currency, BudgetFit.NotProvided, null);
 
-        var subtotal = checked(costs.Sum(c => c.AmountMinor));
-        var margin = RoundHalfUp(subtotal, r.MarginBasisPoints);
-        var taxable = checked(subtotal + margin);
-        var tax = RoundHalfUp(taxable, r.Tax!.RateBasisPoints);
-        var total = checked(taxable + tax);
+        long subtotal, margin, tax, total;
+        try
+        {
+            subtotal = checked(costs.Sum(c => c.AmountMinor));
+            margin = RoundHalfUp(subtotal, r.MarginBasisPoints);
+            var taxable = checked(subtotal + margin);
+            tax = RoundHalfUp(taxable, r.Tax!.RateBasisPoints);
+            total = checked(taxable + tax);
+        }
+        catch (OverflowException)
+        {
+            // Fail closed: a total that cannot be represented in 64-bit minor units is refused, never thrown or wrapped.
+            return new QuoteComputation(QuoteComputationStatus.InformationRequired, [AmountOutOfRange], null, null, null, null,
+                currency, BudgetFit.NotProvided, null);
+        }
         var fit = r.CustomerBudgetMinor is null ? BudgetFit.NotProvided
             : total <= r.CustomerBudgetMinor ? BudgetFit.WithinBudget : BudgetFit.ExceedsBudget;
         return new QuoteComputation(QuoteComputationStatus.Ready, [], subtotal, margin, tax, total, currency, fit,
             r.IssuedAt + r.ValidFor);
     }
 
-    // Integer minor units only; half-up rounding of a basis-point share.
-    private static long RoundHalfUp(long amount, int basisPoints) =>
+    // Integer minor units only; half-up rounding of a basis-point share. Shared with the section 14 comparison.
+    internal static long RoundHalfUp(long amount, int basisPoints) =>
         (long)decimal.Round(amount * (decimal)basisPoints / 10_000m, 0, MidpointRounding.AwayFromZero);
 }
 
