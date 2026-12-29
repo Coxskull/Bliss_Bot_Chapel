@@ -24,3 +24,20 @@ test("tampered bytes fail closed",async t=>{const {root}=await fixture(t);await 
 test("explicit brand never silently substitutes original",async t=>{const {root,manifest}=await fixture(t);manifest.jobs[0].files.pop();await writeFile(join(root,"manifest.json"),JSON.stringify(manifest));await assert.rejects(verifyExport(root),/BRANDED_MISSING/);});
 test("manifest traversal and symlink paths rejected",async t=>{const {root,manifest}=await fixture(t);await rm(join(root,id,"branded.png"));await symlink("artwork.png",join(root,id,"branded.png"));await assert.rejects(verifyExport(root),/PRIVATE_EXPORT_FILE_INVALID/);manifest.jobs[0].files[0].file="../artwork.png";await writeFile(join(root,"manifest.json"),JSON.stringify(manifest));await assert.rejects(verifyExport(root),/FACTORY_EXPORT_FILE_INVALID/);});
 test("receipt mismatch fails closed",async t=>{const {root,receipt}=await fixture(t);receipt.delivery="SENT";await writeFile(join(root,id,"receipt.json"),JSON.stringify(receipt));await assert.rejects(verifyExport(root),/RECEIPT_INVALID/);});
+test("private composition previews bind both outputs to the master and never grant approval",async t=>{
+ const {root,manifest,receipt}=await fixture(t);
+ const svg='<svg><image xlink:href="data:image/png;base64,'+png(1).toString("base64")+'"/></svg>';
+ const e={plan:{schema:"alpha.internal.catalog.v1",mode:"FICTIONAL_PROTOTYPE",source:receipt.artworkSha256},
+  stage:"AD_COMPOSITION_CANDIDATE",acceptedCount:0,release:"HELD",delivery:"NOT_SENT",incrementalProviderCostMicroUsd:0,
+  outputs:["landscape.svg","mobile.svg"].map(file=>({file,sha256:sha(svg),review:"INDEPENDENT_VISUAL_REVIEW_REQUIRED"}))};
+ manifest.creative=e;
+ for(const out of e.outputs)await writeFile(join(root,id,out.file),svg);
+ await writeFile(join(root,id,"creative.json"),JSON.stringify(e));
+ await writeFile(join(root,"manifest.json"),JSON.stringify(manifest));
+ await buildGallery(root);
+ const html=await readFile(join(root,"factory-artwork-review.html"),"utf8");
+ assert.match(html,/mobile.svg/);assert.match(html,/Held for independent review/);
+ assert.doesNotMatch(html,/href="[^"]+\.svg"|<svg>/);
+ await writeFile(join(root,id,"mobile.svg"),svg+" ");
+ await assert.rejects(verifyExport(root),/COMPOSITION_INVALID/);
+});
