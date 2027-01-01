@@ -8,6 +8,16 @@ import {pathToFileURL} from "node:url";
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HEX=/^[a-f0-9]{64}$/;
+function recordedCost(value){
+ if(value==null)return null;
+ if(!Number.isSafeInteger(value)||value<0)throw Error("FACTORY_EXPORT_COST_INVALID");
+ return value;
+}
+function costLabel(value){
+ if(value==null)return "Unavailable";
+ const n=BigInt(recordedCost(value));
+ return "USD "+n/1000000n+"."+String(n%1000000n).padStart(6,"0");
+}
 const escape=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function safeRead(root,path,max){
  const p=join(root,path),st=await lstat(p);
@@ -68,14 +78,15 @@ export async function verifyExport(directory){
   if(receipt.jobId!==job.jobId||receipt.status!=="COMPLETED"||receipt.release!=="HELD"||receipt.delivery!=="NOT_SENT"||receipt.providerReceiptId!==job.providerReceiptId||receipt.actualCostMicroUsd!==job.actualCostMicroUsd||receipt.receiptSha256!==job.premiumReceiptSha256)throw Error("FACTORY_EXPORT_RECEIPT_INVALID");
   for(const f of files)if(f.sha256!==(f.variant==="Branded"?receipt.branded?.artworkSha256:receipt.artworkSha256))throw Error("FACTORY_EXPORT_RECEIPT_HASH_MISMATCH");
   if(receipt.brand&&!paths.has(job.jobId+"/branded.png"))throw Error("FACTORY_EXPORT_BRANDED_MISSING");
-  assets.push({proofs:await proofImages(root,job,receipt,m.creative),jobId:job.jobId,brand:typeof receipt.brand==="string"?receipt.brand.slice(0,40):null,createdAt:typeof receipt.createdAt==="string"?receipt.createdAt.slice(0,40):null,files});
+  const actualCostMicroUsd=recordedCost(receipt.actualCostMicroUsd);
+  assets.push({actualCostMicroUsd,proofs:await proofImages(root,job,receipt,m.creative),jobId:job.jobId,brand:typeof receipt.brand==="string"?receipt.brand.slice(0,40):null,createdAt:typeof receipt.createdAt==="string"?receipt.createdAt.slice(0,40):null,files});
  }
  if(!assets.length)throw Error("FACTORY_EXPORT_NO_VERIFIED_ASSETS");
  return {root,assets,unavailable};
 }
 const script='const q=document.querySelector("#q");q.addEventListener("input",()=>{const s=q.value.toLowerCase().trim();for(const a of document.querySelectorAll("article"))a.hidden=!a.dataset.search.includes(s)});';
 export function renderGallery({assets,unavailable}){
- const cards=assets.map(a=>'<article data-search="'+escape([a.brand,a.jobId,a.createdAt].join(" ").toLowerCase())+'"><h2>'+escape(a.brand||"Untitled internal advertisement")+'</h2><p class="meta">'+escape(a.jobId)+' · '+escape(a.createdAt||"Date not supplied")+'</p><div class="media">'+a.files.map(f=>'<figure><a href="'+escape(f.path)+'"><img loading="lazy" src="'+escape(f.path)+'" alt="'+escape((a.brand||"Advertisement")+" — "+f.variant)+'"></a><figcaption><strong>'+f.variant+'</strong> · '+f.width+' × '+f.height+'<br><a download href="'+escape(f.path)+'">Download full-resolution PNG</a><details><summary>SHA-256</summary><code>'+f.sha256+'</code></details></figcaption></figure>').join("")+'</div>'+previews(a)+'</article>').join("");
+ const cards=assets.map(a=>'<article data-search="'+escape([a.brand,a.jobId,a.createdAt].join(" ").toLowerCase())+'"><h2>'+escape(a.brand||"Untitled internal advertisement")+'</h2><p class="meta">'+escape(a.jobId)+' · '+escape(a.createdAt||"Date not supplied")+'</p><p class="meta">Recorded production cost: '+costLabel(a.actualCostMicroUsd)+' · Not a customer quote or profit.</p><div class="media">'+a.files.map(f=>'<figure><a href="'+escape(f.path)+'"><img loading="lazy" src="'+escape(f.path)+'" alt="'+escape((a.brand||"Advertisement")+" — "+f.variant)+'"></a><figcaption><strong>'+f.variant+'</strong> · '+f.width+' × '+f.height+'<br><a download href="'+escape(f.path)+'">Download full-resolution PNG</a><details><summary>SHA-256</summary><code>'+f.sha256+'</code></details></figcaption></figure>').join("")+'</div>'+previews(a)+'</article>').join("");
  const csp="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'sha256-"+createHash("sha256").update(script).digest("base64")+"'; connect-src 'none'; form-action 'none'; base-uri 'none'";
  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="'+escape(csp)+'"><title>ALPHA Private Factory Artwork Review</title><style>body{font:16px system-ui;background:#f3f5f9;color:#182238;margin:0}main{max-width:1050px;margin:auto;padding:24px}article{background:white;padding:20px;margin:20px 0;border:1px solid #dce2ec;border-radius:12px}.meta,code{overflow-wrap:anywhere}.media{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px}figure{margin:0}img{width:100%;height:auto}a{color:#214c96}input{box-sizing:border-box;width:100%;padding:12px}summary{cursor:pointer}</style></head><body><main><h1>ALPHA Private Factory Artwork Review</h1><p>Verified exported PNG bytes. HELD / NOT SENT. Internal review only; no external sharing or approval. Extract the private artifact to an authorized device before opening.</p><p>'+assets.length+' verified job(s); '+unavailable.length+' unavailable. No generation performed.</p><label for="q">Search brand, job ID or date</label><input id="q" type="search">'+cards+'</main><script>'+script+'</script></body></html>';
 }
@@ -88,3 +99,4 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  if(process.argv.length!==3){console.error("Usage: node scripts/alpha346-factory-export-gallery.mjs EXTRACTED_PRIVATE_ARTIFACT");process.exitCode=1;}
  else buildGallery(process.argv[2]).then(s=>console.log(JSON.stringify(s))).catch(()=>{console.error("PRIVATE_FACTORY_GALLERY_REFUSED");process.exitCode=1;});
 }
+
